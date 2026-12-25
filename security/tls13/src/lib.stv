@@ -474,8 +474,7 @@ pub fn tls13_check_cnsa2_suite(
 ) -> Result<(), TlsError> {
     if !is_allowed_cnsa2_cipher_suite(cipher_suite)
         || !is_allowed_cnsa2_group(group_id)
-        || !is_allowed_cnsa2_sig_alg(sig_alg)
-    {
+        || !is_allowed_cnsa2_sig_alg(sig_alg) {
         tls13_abort(conn);
         return Result.Err(TlsError.ClassicalCryptoForbidden);
     }

@@ -243,8 +243,7 @@ pub fn cspace_revoke_subtree(cs: &mut CSpace, root: CapHandle) -> Result<u32, Ca
             while j < MAX_CAPS {
                 if cs.entries[j].parent_slot == cur_slot
                     && cs.entries[j].parent_gen == cur_gen
-                    && !cs.entries[j].revoked
-                {
+                    && !cs.entries[j].revoked {
                     if sp < MAX_CAPS {
                         stack_slot[sp] = j as% u32;
                         stack_gen[sp] = cs.entries[j].gen;

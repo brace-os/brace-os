@@ -76,8 +76,7 @@ pub fn tier_b_rx_drain(
     without(alloc, rec, block)
     requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
     requires(n <= cap && descs.len() >= (cap as usize))
-    requires(out_idx.len() >= (n as usize) && out_len.len() >= (n as usize))
-{
+    requires(out_idx.len() >= (n as usize) && out_len.len() >= (n as usize)) {
     let mask = cap - 1u32;
     let zero_desc = NetDesc.{ offset: 0u32, len_bytes: 0u32, flags: 0u32, cookie: 0u32 };
     let mut i: u32 = 0u32;

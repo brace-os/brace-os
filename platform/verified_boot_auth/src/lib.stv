@@ -593,9 +593,9 @@ pub fn lms_ots_sha384_w8_derive_pub(
     while i < LMS_W8_P {
         let digit: u8 = if i < LMS_W8_U then
             q_hash[i]
-        else if i == LMS_W8_U then
+            else if i == LMS_W8_U then
             (csum >> 8u16) as% u8
-        else
+            else
             csum as% u8;
         let mut y_i: [u8; 48] = [0u8; 48];
         let base_off = i * VERITY_DIGEST_BYTES;
@@ -829,13 +829,7 @@ pub fn can_boot_slot(meta: &SlotMeta, hw_fuse_idx: u32) -> bool {
 }
 
 fn try_read_slot_meta(state: &AbBootState, slot: u32) -> Option<SlotMeta> {
-    if slot == SLOT_A {
-        return Option.Some(state.slot_a);
-    }
-    if slot == SLOT_B {
-        return Option.Some(state.slot_b);
-    }
-    return Option.None;
+    return ab_slot_meta(state, slot);
 }
 
 fn try_write_slot_meta(state: &mut AbBootState, slot: u32, meta: SlotMeta) -> bool {

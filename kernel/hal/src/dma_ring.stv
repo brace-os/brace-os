@@ -183,8 +183,7 @@ impl DmaClaimTable {
                 && self.bases[i] == reg.base
                 && self.sizes[i] == reg.size
                 && self.iovas[i] == reg.iova
-                && self.stream_ids[i] == reg.stream_id
-            {
+                && self.stream_ids[i] == reg.stream_id {
                 self.active_mask = self.active_mask & ~bit;
                 self.bases[i] = 0usize;
                 self.sizes[i] = 0usize;

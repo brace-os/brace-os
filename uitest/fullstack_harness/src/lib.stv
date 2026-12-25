@@ -440,8 +440,7 @@ pub fn run_local_apk_to_ui_and_tls_trace(
         if initial.data_dir_gen == MAX_EPOCH_U64
             || initial.key_slot_gen == MAX_EPOCH_U64
             || initial.perm_epoch == MAX_EPOCH_U64
-            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16
-        {
+            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16 {
             return Result.Err(IntegrationError.EpochOverflow);
         }
         next_data_gen = initial.data_dir_gen + 1u64;
@@ -459,8 +458,7 @@ pub fn run_local_apk_to_ui_and_tls_trace(
         if initial.data_dir_gen == MAX_EPOCH_U64
             || initial.key_slot_gen == MAX_EPOCH_U64
             || initial.perm_epoch == MAX_EPOCH_U64
-            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16
-        {
+            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16 {
             return Result.Err(IntegrationError.EpochOverflow);
         }
         next_data_gen = initial.data_dir_gen + 1u64;
@@ -622,8 +620,7 @@ pub fn run_background_camera_revoke_and_hud_trace(
     }
     if target_app_state != APP_STATE_FOREGROUND
         && target_app_state != APP_STATE_BACKGROUND
-        && target_app_state != APP_STATE_TERMINATED
-    {
+        && target_app_state != APP_STATE_TERMINATED {
         return Result.Err(IntegrationError.InvalidTargetAppState);
     }
     if initial.app_state != APP_STATE_FOREGROUND {

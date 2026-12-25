@@ -406,6 +406,17 @@ pub struct Rcg2Clock {
     regs: mmio.MmioRegion,
 }
 
+fn read_mmio_reg_u32(regs: &mmio.MmioRegion, off: usize) -> Result<u32, GeniError> {
+    match regs.read_u32(off) {
+        Result.Ok(v) => {
+            return Result.Ok(v);
+        }
+        Result.Err(_) => {
+            return Result.Err(GeniError.MmioFail);
+        }
+    }
+}
+
 impl Rcg2Clock {
     pub fn from_region(regs: mmio.MmioRegion) -> Result<Rcg2Clock, GeniError> {
         if regs.base() == 0usize || (regs.base() & 3usize) != 0usize || regs.size() < 8usize || regs.base() > mmio.MMIO_MAX_ADDR - regs.size() {
@@ -432,16 +443,7 @@ impl Rcg2Clock {
     }
 
     pub fn read_cmd(&self) -> Result<u32, GeniError> {
-        let mut val: u32 = 0u32;
-        match self.regs.read_u32(RCG2_CMD_RCGR) {
-            Result.Ok(v) => {
-                val = v;
-            }
-            Result.Err(_) => {
-                return Result.Err(GeniError.MmioFail);
-            }
-        }
-        return Result.Ok(val);
+        return read_mmio_reg_u32(&self.regs, RCG2_CMD_RCGR);
     }
 
     pub fn read_cfg(&self) -> Result<u32, GeniError> {
@@ -554,16 +556,7 @@ impl GdscrDomain {
     }
 
     pub fn read_raw(&self) -> Result<u32, GeniError> {
-        let mut val: u32 = 0u32;
-        match self.regs.read_u32(GDSCR_OFFSET) {
-            Result.Ok(v) => {
-                val = v;
-            }
-            Result.Err(_) => {
-                return Result.Err(GeniError.MmioFail);
-            }
-        }
-        return Result.Ok(val);
+        return read_mmio_reg_u32(&self.regs, GDSCR_OFFSET);
     }
 
     pub fn is_powered_on(&self) -> Result<bool, GeniError> {

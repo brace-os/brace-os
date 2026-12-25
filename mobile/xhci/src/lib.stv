@@ -279,9 +279,18 @@ pub fn write_trb_ordered_dma(
     coherent: bool,
 ) -> Result<(), XhciFault> {
     let ctrl = (trb.control & ~TRB_CYCLE_BIT) | (pcs & TRB_CYCLE_BIT);
-    match ring.write_once_u32(slot_off, trb.param_lo) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_mmio_err(e)); } }
-    match ring.write_once_u32(slot_off +% 4usize, trb.param_hi) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_mmio_err(e)); } }
-    match ring.write_once_u32(slot_off +% 8usize, trb.status) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_mmio_err(e)); } }
+    match ring.write_once_u32(slot_off, trb.param_lo) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_mmio_err(e)); }
+    }
+    match ring.write_once_u32(slot_off +% 4usize, trb.param_hi) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_mmio_err(e)); }
+    }
+    match ring.write_once_u32(slot_off +% 8usize, trb.status) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_mmio_err(e)); }
+    }
     if coherent {
         barriers.dmb_ishst();
     } else {
@@ -293,7 +302,10 @@ pub fn write_trb_ordered_dma(
         }
         barriers.dsb_oshst();
     }
-    match ring.write_once_u32(slot_off +% 12usize, ctrl) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_mmio_err(e)); } }
+    match ring.write_once_u32(slot_off +% 12usize, ctrl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_mmio_err(e)); }
+    }
     if coherent {
         barriers.dmb_ishst();
     } else {
@@ -541,8 +553,7 @@ pub fn tier_b_trb_summary(trbs: &[XhciTrb], out_types: &mut [u32], head: u32, n:
     without(alloc, rec, block)
     requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
     requires(n <= cap && trbs.len() >= (cap as usize))
-    requires(out_types.len() >= (n as usize))
-{
+    requires(out_types.len() >= (n as usize)) {
     let mask = cap - 1u32;
     let mut i: u32 = 0u32;
     while i < n {

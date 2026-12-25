@@ -34,6 +34,8 @@ PACKAGE_ROOTS = (
     "capstone",
 )
 
+FORBIDDEN_EFFECTS = ("alloc", "rec", "lock", "io", "block", "park")
+
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -196,11 +198,41 @@ def discover_packages():
     return pkgs
 
 
-def has_diagnostics(output):
+def check_suggest_output(output):
+    bad = []
     for line in output.splitlines():
-        if "error[" in line or "warning[" in line:
-            return True
-    return False
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("compiled on CPU in "):
+            continue
+        bad.append(line)
+    return bad
+
+
+def check_dup_output(output):
+    summary = None
+    for line in output.splitlines():
+        if line.startswith("dup: "):
+            summary = line
+    if summary is None:
+        return "missing dup summary line"
+    if not summary.startswith("dup: 0 classes ("):
+        return summary
+    return None
+
+
+def check_effects_output(output):
+    bad = []
+    for line in output.splitlines():
+        parts = line.split(": ")
+        if len(parts) < 3:
+            continue
+        effs = parts[-1].strip().split()
+        forbidden = [e for e in effs if e in FORBIDDEN_EFFECTS]
+        if forbidden:
+            bad.append(f"{line} (forbidden: {','.join(forbidden)})")
+    return bad
 
 
 def run_checks_linux(archive_path, pkgs, target, cache_root, tag, expected_sha):
@@ -237,15 +269,49 @@ def run_checks_linux(archive_path, pkgs, target, cache_root, tag, expected_sha):
 
     failures = []
     for pkg in pkgs:
-        res = subprocess.run(
-            [stave_bin, "check", pkg, "--target", target],
+        res_chk = subprocess.run(
+            [stave_bin, "check", pkg, "--target", target, "--suggest"],
             cwd=ROOT,
             capture_output=True,
             text=True,
         )
-        combined = (res.stdout + "\n" + res.stderr).strip()
-        if res.returncode != 0 or has_diagnostics(combined):
-            failures.append((pkg, res.returncode, combined))
+        out_chk = (res_chk.stdout + "\n" + res_chk.stderr).strip()
+        bad_sug = check_suggest_output(out_chk)
+        if res_chk.returncode != 0 or bad_sug:
+            failures.append((f"{pkg} [check --suggest]", res_chk.returncode, "\n".join(bad_sug) or out_chk))
+
+        res_fmt = subprocess.run(
+            [stave_bin, "fmt", pkg, "--check"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        out_fmt = (res_fmt.stdout + "\n" + res_fmt.stderr).strip()
+        if res_fmt.returncode != 0:
+            failures.append((f"{pkg} [fmt --check]", res_fmt.returncode, out_fmt))
+
+        res_dup = subprocess.run(
+            [stave_bin, "dup", pkg, "--target", target],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        out_dup = (res_dup.stdout + "\n" + res_dup.stderr).strip()
+        dup_err = check_dup_output(out_dup)
+        if res_dup.returncode != 0 or dup_err is not None:
+            failures.append((f"{pkg} [dup]", res_dup.returncode, dup_err or out_dup))
+
+        res_eff = subprocess.run(
+            [stave_bin, "effects", pkg],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        out_eff = (res_eff.stdout + "\n" + res_eff.stderr).strip()
+        bad_eff = check_effects_output(out_eff)
+        if res_eff.returncode != 0 or bad_eff:
+            failures.append((f"{pkg} [effects]", res_eff.returncode, "\n".join(bad_eff) or out_eff))
+
     return failures
 
 
@@ -269,15 +335,37 @@ def run_checks_lima(archive_path, pkgs, target, lima_vm):
         "cd \"$TMP/ws\" || exit 2\n"
         "fail=0\n"
         f"for pkg in {q_pkgs}; do\n"
-        f"  out=$(\"$STAVE\" check \"$pkg\" --target {q_target} 2>&1)\n"
-        "  rc=$?\n"
-        "  bad=0\n"
-        "  if [ \"$rc\" -ne 0 ]; then bad=1; fi\n"
-        "  case \"$out\" in *'error['*|*'warning['*) bad=1 ;; esac\n"
-        "  if [ \"$bad\" -ne 0 ]; then\n"
+        f"  out_chk=$(\"$STAVE\" check \"$pkg\" --target {q_target} --suggest 2>&1)\n"
+        "  rc_chk=$?\n"
+        "  bad_chk=$(printf '%s\\n' \"$out_chk\" | grep -v '^compiled on CPU in ' | grep -v '^$' || true)\n"
+        "  if [ \"$rc_chk\" -ne 0 ] || [ -n \"$bad_chk\" ]; then\n"
         "    fail=$((fail + 1))\n"
-        "    echo \"FAIL_PKG: $pkg (exit=$rc)\"\n"
-        "    if [ -n \"$out\" ]; then echo \"$out\"; fi\n"
+        "    echo \"FAIL_PKG: $pkg [check --suggest] (exit=$rc_chk)\"\n"
+        "    if [ -n \"$bad_chk\" ]; then printf '%s\\n' \"$bad_chk\"; fi\n"
+        "  fi\n"
+        "  out_fmt=$(\"$STAVE\" fmt \"$pkg\" --check 2>&1)\n"
+        "  rc_fmt=$?\n"
+        "  if [ \"$rc_fmt\" -ne 0 ]; then\n"
+        "    fail=$((fail + 1))\n"
+        "    echo \"FAIL_PKG: $pkg [fmt --check] (exit=$rc_fmt)\"\n"
+        "    if [ -n \"$out_fmt\" ]; then printf '%s\\n' \"$out_fmt\"; fi\n"
+        "  fi\n"
+        f"  out_dup=$(\"$STAVE\" dup \"$pkg\" --target {q_target} 2>&1)\n"
+        "  rc_dup=$?\n"
+        "  dup_sum=$(printf '%s\\n' \"$out_dup\" | grep '^dup: ' | tail -n 1 || true)\n"
+        "  case \"$dup_sum\" in 'dup: 0 classes ('*) dup_ok=1 ;; *) dup_ok=0 ;; esac\n"
+        "  if [ \"$rc_dup\" -ne 0 ] || [ \"$dup_ok\" -ne 1 ]; then\n"
+        "    fail=$((fail + 1))\n"
+        "    echo \"FAIL_PKG: $pkg [dup] (exit=$rc_dup)\"\n"
+        "    if [ -n \"$out_dup\" ]; then printf '%s\\n' \"$out_dup\"; fi\n"
+        "  fi\n"
+        "  out_eff=$(\"$STAVE\" effects \"$pkg\" 2>&1)\n"
+        "  rc_eff=$?\n"
+        "  bad_eff=$(printf '%s\\n' \"$out_eff\" | awk -F': ' 'NF>=3 {n=split($NF,a,\" \"); for(i=1;i<=n;i++) if(a[i]==\"alloc\"||a[i]==\"rec\"||a[i]==\"lock\"||a[i]==\"io\"||a[i]==\"block\"||a[i]==\"park\"){print; break}}' || true)\n"
+        "  if [ \"$rc_eff\" -ne 0 ] || [ -n \"$bad_eff\" ]; then\n"
+        "    fail=$((fail + 1))\n"
+        "    echo \"FAIL_PKG: $pkg [effects] (exit=$rc_eff)\"\n"
+        "    if [ -n \"$bad_eff\" ]; then printf '%s\\n' \"$bad_eff\"; elif [ \"$rc_eff\" -ne 0 ]; then printf '%s\\n' \"$out_eff\"; fi\n"
         "  fi\n"
         "done\n"
         "exit $fail\n"
@@ -352,7 +440,8 @@ def main(argv):
 
     print(
         f"check_stave_compile: stave={toolchain['version']} commit={toolchain['commit'][:12]} "
-        f"target={target} packages={len(pkgs)}/{expected_packages} PASS"
+        f"target={target} packages={len(pkgs)}/{expected_packages} suggest=0 fmt={len(pkgs)}/{expected_packages} "
+        f"dup_classes=0 forbidden_effects=0 PASS"
     )
     return 0
 

@@ -1,8 +1,8 @@
 import hal.barriers;
+import hal.dma_ring;
 import hal.intrinsics;
 import hal.sysreg;
 
-pub const MAX_ADDR_USIZE: usize = 0xffff_ffff_ffff_ffffusize;
 pub const PAGE_MASK: usize = 0xfffusize;
 
 pub struct PteTableRegion {
@@ -17,11 +17,11 @@ impl PteTableRegion {
         if base == 0usize || (base & PAGE_MASK) != 0usize || entries == 0usize {
             return Option.None;
         }
-        if entries > MAX_ADDR_USIZE / 8usize {
+        if entries > dma_ring.MAX_ADDR_USIZE / 8usize {
             return Option.None;
         }
         let span = entries * 8usize;
-        if base > MAX_ADDR_USIZE - span {
+        if base > dma_ring.MAX_ADDR_USIZE - span {
             return Option.None;
         }
         return Option.Some(PteTableRegion.{ base: base, entries: entries });
@@ -83,7 +83,7 @@ impl PerCoreSlot {
         if addr == 0usize || size == 0usize || (addr & 7usize) != 0usize {
             return Option.None;
         }
-        if addr > MAX_ADDR_USIZE - size {
+        if addr > dma_ring.MAX_ADDR_USIZE - size {
             return Option.None;
         }
         return Option.Some(PerCoreSlot.{ addr: addr, size: size });
@@ -151,7 +151,7 @@ pub fn mcs_handoff_next(next_node_addr: usize) -> bool {
     if next_node_addr == 0usize || (next_node_addr & 7usize) != 0usize {
         return false;
     }
-    if next_node_addr > MAX_ADDR_USIZE - 8usize {
+    if next_node_addr > dma_ring.MAX_ADDR_USIZE - 8usize {
         return false;
     }
     unsafe("validated successor MCS node locked flag cleared with dsb ishst before sev") {
@@ -321,7 +321,7 @@ pub fn sync_icache_pou_range(va: usize, len: usize) -> bool {
     if len == 0usize {
         return true;
     }
-    if va == 0usize || len > MAX_ADDR_USIZE - va {
+    if va == 0usize || len > dma_ring.MAX_ADDR_USIZE - va {
         return false;
     }
     let dic = sysreg.ctr_dic_set();
@@ -386,7 +386,7 @@ pub fn scrub_raw_range_checked(base: usize, start_off: usize, end_off: usize) ->
     if base == 0usize || start_off > end_off {
         return false;
     }
-    if end_off > MAX_ADDR_USIZE - base {
+    if end_off > dma_ring.MAX_ADDR_USIZE - base {
         return false;
     }
     if start_off == end_off {
@@ -515,7 +515,7 @@ pub fn dma_clean_range_checked(base: usize, len: usize, line_bytes: usize) -> bo
     if len == 0usize {
         return true;
     }
-    if base == 0usize || len > MAX_ADDR_USIZE - base {
+    if base == 0usize || len > dma_ring.MAX_ADDR_USIZE - base {
         return false;
     }
     unsafe("validated non-wrapping DMA range for clean to PoC") {
@@ -528,7 +528,7 @@ pub fn dma_clean_inval_range_checked(base: usize, len: usize, line_bytes: usize)
     if len == 0usize {
         return true;
     }
-    if base == 0usize || len > MAX_ADDR_USIZE - base {
+    if base == 0usize || len > dma_ring.MAX_ADDR_USIZE - base {
         return false;
     }
     unsafe("validated non-wrapping DMA range for clean+invalidate to PoC") {
@@ -555,7 +555,7 @@ pub fn ring_prod_publish_checked(
         }
         return true;
     }
-    if desc_bytes > 0usize && (desc_base == 0usize || desc_bytes > MAX_ADDR_USIZE - desc_base) {
+    if desc_bytes > 0usize && (desc_base == 0usize || desc_bytes > dma_ring.MAX_ADDR_USIZE - desc_base) {
         return false;
     }
     if desc_bytes > 0usize {
@@ -592,7 +592,7 @@ pub fn ring_prod_publish_u16_checked(
         }
         return true;
     }
-    if desc_bytes > 0usize && (desc_base == 0usize || desc_bytes > MAX_ADDR_USIZE - desc_base) {
+    if desc_bytes > 0usize && (desc_base == 0usize || desc_bytes > dma_ring.MAX_ADDR_USIZE - desc_base) {
         return false;
     }
     if desc_bytes > 0usize {

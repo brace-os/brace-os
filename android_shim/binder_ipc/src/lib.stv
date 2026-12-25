@@ -662,8 +662,7 @@ fn purge_stale_parcels_for_service(
     }
     if router.has_last_parcel
         && router.last_parcel.target_handle == handle
-        && router.last_parcel.target_epoch == epoch
-    {
+        && router.last_parcel.target_epoch == epoch {
         router.last_parcel = empty_parcel_meta();
         router.has_last_parcel = false;
     }
@@ -803,8 +802,7 @@ pub fn transact_parcel(
     }
     if parcel.is_ashmem {
         match validate_ashmem_prot(parcel.prot_flags) {
-            Result.Ok(_) => {
-            }
+            Result.Ok(_) => {}
             Result.Err(err) => {
                 return Result.Err(err);
             }
@@ -849,8 +847,7 @@ pub fn transact_parcel(
             prev = prev + 1usize;
         }
         match validate_cap_grant(router, caller_domain, cid, cep) {
-            Result.Ok(_) => {
-            }
+            Result.Ok(_) => {}
             Result.Err(err) => {
                 return Result.Err(err);
             }

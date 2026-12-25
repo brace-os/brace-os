@@ -241,8 +241,7 @@ pub fn parse_dex_header(bytes: &[u8]) -> Result<DexHeader, VerifyError> {
         || bytes[5usize] != DEX_VER_B1
         || bytes[6usize] < DEX_VER_MIN_B2
         || bytes[6usize] > DEX_VER_MAX_B2
-        || bytes[7usize] != DEX_VER_B3
-    {
+        || bytes[7usize] != DEX_VER_B3 {
         return Result.Err(VerifyError.BadVersion);
     }
     let Option.Some(version_tag) = read_u32_be(bytes, 4usize) else {
@@ -555,23 +554,20 @@ pub fn dex_insn_width_units(opcode: u8) -> usize {
     if opcode == 0x00u8 || opcode == 0x01u8 || opcode == 0x04u8 || opcode == 0x07u8
         || opcode == 0x0Au8 || opcode == 0x0Bu8 || opcode == 0x0Cu8 || opcode == 0x0Du8
         || opcode == 0x0Eu8 || opcode == 0x0Fu8 || opcode == 0x10u8 || opcode == 0x11u8
-        || opcode == 0x12u8 || opcode == 0x27u8 || opcode == 0x28u8
-    {
+        || opcode == 0x12u8 || opcode == 0x27u8 || opcode == 0x28u8 {
         return 1usize;
     }
     if opcode == 0x02u8 || opcode == 0x05u8 || opcode == 0x08u8
         || opcode == 0x13u8 || opcode == 0x15u8 || opcode == 0x16u8 || opcode == 0x19u8
         || opcode == 0x29u8
         || (opcode >= 0x32u8 && opcode <= 0x3Du8)
-        || (opcode >= 0x90u8 && opcode <= 0xAFu8)
-    {
+        || (opcode >= 0x90u8 && opcode <= 0xAFu8) {
         return 2usize;
     }
     if opcode == 0x03u8 || opcode == 0x06u8 || opcode == 0x09u8
         || opcode == 0x14u8 || opcode == 0x17u8 || opcode == 0x2Au8
         || (opcode >= 0x6Eu8 && opcode <= 0x72u8)
-        || (opcode >= 0x74u8 && opcode <= 0x78u8)
-    {
+        || (opcode >= 0x74u8 && opcode <= 0x78u8) {
         return 3usize;
     }
     if opcode == 0x18u8 {

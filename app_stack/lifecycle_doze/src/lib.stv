@@ -297,8 +297,7 @@ fn count_non_fg_hud_leases(gov: &LifecycleGovernor) -> usize without(unsafe, all
         if gov.slots[i].occupied
             && gov.slots[i].state != LIFE_FOREGROUND_ACTIVE
             && gov.slots[i].state != LIFE_EVICTED
-            && gov.slots[i].has_live_activity_hud
-        {
+            && gov.slots[i].has_live_activity_hud {
             count = count + 1usize;
         }
         i = i + 1usize;
@@ -503,8 +502,7 @@ pub fn set_app_wakelock(gov: &mut LifecycleGovernor, app_id: u32, active: bool) 
     if st == LIFE_CREATED
         || st == LIFE_CACHED_FROZEN
         || st == LIFE_CHECKPOINTED_SWAPPED
-        || st == LIFE_EVICTED
-    {
+        || st == LIFE_EVICTED {
         return Result.Err(LifeError.InvalidTransition);
     }
     if st != LIFE_FOREGROUND_ACTIVE && gov.slots[idx].bg_wakelock_exhausted {
@@ -575,8 +573,7 @@ pub fn enforce_wakelock_timeout(
     if gov.slots[idx].state == LIFE_CACHED_FROZEN
         || gov.slots[idx].state == LIFE_CHECKPOINTED_SWAPPED
         || gov.slots[idx].state == LIFE_EVICTED
-        || next_held >= MAX_WAKELOCK_HOLD_MS
-    {
+        || next_held >= MAX_WAKELOCK_HOLD_MS {
         gov.slots[idx].wakelock_active = false;
         gov.slots[idx].wakelock_held_ms = 0u32;
         gov.slots[idx].bg_wakelock_exhausted = true;
@@ -876,8 +873,7 @@ pub fn select_jetsam_oom_victim_under_pressure(
     let mut i: usize = 0usize;
     while i < MAX_APPS {
         if gov.slots[i].occupied
-            && gov.slots[i].state == LIFE_FG_SERVICE_LEASE
-        {
+            && gov.slots[i].state == LIFE_FG_SERVICE_LEASE {
             let rss = gov.slots[i].rss_kb;
             let tick = gov.slots[i].last_active_tick;
             let aid = gov.slots[i].app_id;
