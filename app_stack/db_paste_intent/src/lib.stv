@@ -492,8 +492,7 @@ fn reclaim_dead_rows(store: &mut MvccStore, safe_floor_ts: u64) -> usize without
             && row.created_ts > 0u64
             && row.created_ts <= safe_floor_ts
             && row.deleted_ts != 0u64
-            && row.deleted_ts <= safe_floor_ts
-        {
+            && row.deleted_ts <= safe_floor_ts {
             store.rows[i] = empty_mvcc_row();
             if store.row_count > 0usize {
                 store.row_count = store.row_count - 1usize;
@@ -772,8 +771,7 @@ pub fn commit_tx(
             if store.rows[ri].occupied
                 && store.rows[ri].committed
                 && store.rows[ri].key == w.key
-                && store.rows[ri].deleted_ts == 0u64
-            {
+                && store.rows[ri].deleted_ts == 0u64 {
                 store.rows[ri].deleted_ts = new_ts;
                 if store.live_row_count > 0usize {
                     store.live_row_count = store.live_row_count - 1usize;
@@ -987,8 +985,7 @@ pub fn eval_typed_query(
         let row = store.rows[i];
         if row.owner_domain == caller_domain
             && row_is_visible(&row, snap_ts)
-            && eval_typed_predicate(&row, pred)
-        {
+            && eval_typed_predicate(&row, pred) {
             if written < out_cap {
                 out_rows[written] = row;
                 written = written + 1usize;
@@ -1020,8 +1017,7 @@ pub fn eval_typed_query_count(
         let row = store.rows[i];
         if row.owner_domain == caller_domain
             && row_is_visible(&row, snap_ts)
-            && eval_typed_predicate(&row, pred)
-        {
+            && eval_typed_predicate(&row, pred) {
             matched = matched + 1usize;
         }
         i = i + 1usize;
@@ -1222,8 +1218,7 @@ pub fn read_clipboard_with_paste_cap(
         || entry.token_tag != expected_tag
         || cap.target_domain != entry.target_domain
         || cap.bound_version != entry.bound_version
-        || cap.issued_at_ms != entry.issued_at_ms
-    {
+        || cap.issued_at_ms != entry.issued_at_ms {
         return Result.Err(DbError.PasteTokenInvalid);
     }
     if !is_valid_domain(cap.target_domain) || cap.target_domain != caller_domain {

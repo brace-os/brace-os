@@ -206,7 +206,7 @@ fn checked_tls_tprel(
     let base_off = tcb_offset + sym_addr;
     let mut final_val: u64 = 0u64;
     if r_addend >= 0i64 {
-        let pos = r_addend as u64;
+        let pos = r_addend as% u64;
         if 0xFFFF_FFFF_FFFF_FFFFu64 - base_off < pos {
             return Result.Err(DynRelocError.RelocOverflow);
         }

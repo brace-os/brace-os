@@ -339,14 +339,38 @@ fn to_be32(v: u32) -> u32 {
 }
 
 fn write_once_utrd(utrl: &dma_ring.DmaRegion, off: usize, desc: &UtrdDesc) -> Result<(), UfsFault> {
-    match utrl.write_once_u32(off, desc.dw0_header) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.write_once_u32(off +% 4usize, desc.dw1_reserved) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.write_once_u32(off +% 8usize, desc.dw2_ocs) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.write_once_u32(off +% 12usize, desc.dw3_reserved) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.write_once_u32(off +% 16usize, desc.ucd_base_lo) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.write_once_u32(off +% 20usize, desc.ucd_base_hi) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.write_once_u32(off +% 24usize, desc.resp_upiu_len_off) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.write_once_u32(off +% 28usize, desc.prdt_len_off) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.write_once_u32(off, desc.dw0_header) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.write_once_u32(off +% 4usize, desc.dw1_reserved) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.write_once_u32(off +% 8usize, desc.dw2_ocs) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.write_once_u32(off +% 12usize, desc.dw3_reserved) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.write_once_u32(off +% 16usize, desc.ucd_base_lo) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.write_once_u32(off +% 20usize, desc.ucd_base_hi) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.write_once_u32(off +% 24usize, desc.resp_upiu_len_off) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.write_once_u32(off +% 28usize, desc.prdt_len_off) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
     return Result.Ok(());
 }
 
@@ -359,14 +383,38 @@ fn read_once_utrd(utrl: &dma_ring.DmaRegion, off: usize) -> Result<UtrdDesc, Ufs
     let mut hi: u32 = 0u32;
     let mut resp: u32 = 0u32;
     let mut prdt: u32 = 0u32;
-    match utrl.read_once_u32(off) { Result.Ok(v) => { dw0 = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.read_once_u32(off +% 4usize) { Result.Ok(v) => { dw1 = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.read_once_u32(off +% 8usize) { Result.Ok(v) => { dw2 = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.read_once_u32(off +% 12usize) { Result.Ok(v) => { dw3 = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.read_once_u32(off +% 16usize) { Result.Ok(v) => { lo = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.read_once_u32(off +% 20usize) { Result.Ok(v) => { hi = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.read_once_u32(off +% 24usize) { Result.Ok(v) => { resp = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match utrl.read_once_u32(off +% 28usize) { Result.Ok(v) => { prdt = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.read_once_u32(off) {
+        Result.Ok(v) => { dw0 = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.read_once_u32(off +% 4usize) {
+        Result.Ok(v) => { dw1 = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.read_once_u32(off +% 8usize) {
+        Result.Ok(v) => { dw2 = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.read_once_u32(off +% 12usize) {
+        Result.Ok(v) => { dw3 = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.read_once_u32(off +% 16usize) {
+        Result.Ok(v) => { lo = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.read_once_u32(off +% 20usize) {
+        Result.Ok(v) => { hi = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.read_once_u32(off +% 24usize) {
+        Result.Ok(v) => { resp = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match utrl.read_once_u32(off +% 28usize) {
+        Result.Ok(v) => { prdt = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
     return Result.Ok(UtrdDesc.{
         dw0_header: dw0,
         dw1_reserved: dw1,
@@ -380,26 +428,74 @@ fn read_once_utrd(utrl: &dma_ring.DmaRegion, off: usize) -> Result<UtrdDesc, Ufs
 }
 
 fn write_once_prdt(ucd: &dma_ring.DmaRegion, off: usize, prdt: &PrdtEntry) -> Result<(), UfsFault> {
-    match ucd.write_once_u32(off, prdt.addr_lo) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u32(off +% 4usize, prdt.addr_hi) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u32(off +% 8usize, prdt.reserved) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u32(off +% 12usize, prdt.byte_count_m1) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u32(off, prdt.addr_lo) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u32(off +% 4usize, prdt.addr_hi) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u32(off +% 8usize, prdt.reserved) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u32(off +% 12usize, prdt.byte_count_m1) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
     return Result.Ok(());
 }
 
 fn write_once_upiu_cmd(ucd: &dma_ring.DmaRegion, off: usize, upiu: &UpiuCmd) -> Result<(), UfsFault> {
-    match ucd.write_once_u8(off, upiu.tx_type) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 1usize, upiu.flags) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 2usize, upiu.lun) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 3usize, upiu.task_tag) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 4usize, upiu.cmd_set_type) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 5usize, upiu.query_fn) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 6usize, upiu.response) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 7usize, upiu.status) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 8usize, upiu.ehs_len) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u8(off +% 9usize, upiu.device_info) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u16(off +% 10usize, upiu.data_seg_len_be) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.write_once_u32(off +% 12usize, upiu.expected_len_be) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off, upiu.tx_type) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 1usize, upiu.flags) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 2usize, upiu.lun) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 3usize, upiu.task_tag) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 4usize, upiu.cmd_set_type) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 5usize, upiu.query_fn) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 6usize, upiu.response) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 7usize, upiu.status) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 8usize, upiu.ehs_len) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u8(off +% 9usize, upiu.device_info) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u16(off +% 10usize, upiu.data_seg_len_be) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.write_once_u32(off +% 12usize, upiu.expected_len_be) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
     let mut k: usize = 0usize;
     while k < 16usize {
         match ucd.write_once_u8(off +% 16usize +% k, upiu.cdb[k]) {
@@ -416,8 +512,14 @@ fn write_once_upiu_cmd(ucd: &dma_ring.DmaRegion, off: usize, upiu: &UpiuCmd) -> 
 fn read_once_upiu_resp_status(ucd: &dma_ring.DmaRegion, resp_off: usize) -> Result<UpiuRespStatus, UfsFault> {
     let mut response: u8 = 0u8;
     let mut status: u8 = 0u8;
-    match ucd.read_once_u8(resp_off +% 6usize) { Result.Ok(v) => { response = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
-    match ucd.read_once_u8(resp_off +% 7usize) { Result.Ok(v) => { status = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.read_once_u8(resp_off +% 6usize) {
+        Result.Ok(v) => { response = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
+    match ucd.read_once_u8(resp_off +% 7usize) {
+        Result.Ok(v) => { status = v; }
+        Result.Err(e) => { return Result.Err(map_dma_err(e)); }
+    }
     return Result.Ok(UpiuRespStatus.{ response: response, status: status });
 }
 
@@ -833,7 +935,7 @@ impl<const DOM: u32> UfsHost<DOM> {
             return Result.Err(UfsFault.InvalidRange);
         }
         check_iova_width(self.supports_64bit, ucd_iova, UCD_NOP_CLEAN_BYTES as u64)?;
-        let mut ucd_reg = self.utrl_region;
+        let ucd_reg: dma_ring.DmaRegion;
         match dma_ring.claim_dma_region(slot, ucd_cpu_addr, UCD_NOP_CLEAN_BYTES, 1u64, ucd_iova, DOM) {
             Option.Some(r) => {
                 ucd_reg = r;
@@ -949,7 +1051,7 @@ impl<const DOM: u32> UfsHost<DOM> {
             }
         }
 
-        let mut ucd_reg = self.utrl_region;
+        let ucd_reg: dma_ring.DmaRegion;
         match dma_ring.claim_dma_region(slot, ucd_cpu_addr, UCD_SCSI_CLEAN_BYTES, 1u64, ucd_iova, DOM) {
             Option.Some(r) => {
                 ucd_reg = r;
@@ -1046,16 +1148,9 @@ impl<const DOM: u32> UfsHost<DOM> {
         let ucd_iova = self.ucd_iovas[slot as usize];
         let resp_len = self.resp_bytes[slot as usize];
         let was_scsi = self.is_scsi[slot as usize];
-        let mut has_ucd: bool = false;
-        let mut ucd_reg = self.utrl_region;
+        let mut ucd_reg_opt: Option<dma_ring.DmaRegion> = Option.None;
         if ucd_addr != 0usize && resp_len > 0usize && check_addr_range(ucd_addr, UCD_RESP_OFF_BYTES) && check_addr_range(ucd_addr + UCD_RESP_OFF_BYTES, resp_len) {
-            match dma_ring.claim_dma_region(slot, ucd_addr, UCD_RESP_OFF_BYTES + resp_len, 1u64, ucd_iova, DOM) {
-                Option.Some(r) => {
-                    ucd_reg = r;
-                    has_ucd = true;
-                }
-                Option.None => {}
-            }
+            ucd_reg_opt = dma_ring.claim_dma_region(slot, ucd_addr, UCD_RESP_OFF_BYTES + resp_len, 1u64, ucd_iova, DOM);
         }
         if !self.coherent {
             match self.utrl_region.clean_inval_cache_range(utrd_off, UTRD_BYTES, barriers.DEFAULT_CACHE_LINE) {
@@ -1064,13 +1159,16 @@ impl<const DOM: u32> UfsHost<DOM> {
                     return Result.Err(map_dma_err(e));
                 }
             }
-            if has_ucd {
-                match ucd_reg.clean_inval_cache_range(UCD_RESP_OFF_BYTES, resp_len, barriers.DEFAULT_CACHE_LINE) {
-                    Result.Ok(()) => {}
-                    Result.Err(e) => {
-                        return Result.Err(map_dma_err(e));
+            match &ucd_reg_opt {
+                Option.Some(ucd_reg) => {
+                    match ucd_reg.clean_inval_cache_range(UCD_RESP_OFF_BYTES, resp_len, barriers.DEFAULT_CACHE_LINE) {
+                        Result.Ok(()) => {}
+                        Result.Err(e) => {
+                            return Result.Err(map_dma_err(e));
+                        }
                     }
                 }
+                Option.None => {}
             }
             if is_read && buf_len > 0usize {
                 if !hw_state.dma_clean_inval_range_checked(buf_cpu_addr, buf_len, barriers.DEFAULT_CACHE_LINE) {
@@ -1091,10 +1189,18 @@ impl<const DOM: u32> UfsHost<DOM> {
         if ocs != UTRD_OCS_SUCCESS {
             return Result.Err(UfsFault.InvalidOcs);
         }
-        if !has_ucd || resp_len < 8usize {
+        if resp_len < 8usize {
             return Result.Err(UfsFault.DeviceResponseError);
         }
-        let resp_sts = read_once_upiu_resp_status(&ucd_reg, UCD_RESP_OFF_BYTES)?;
+        let resp_sts: UpiuRespStatus;
+        match ucd_reg_opt {
+            Option.Some(ucd_reg) => {
+                resp_sts = read_once_upiu_resp_status(&ucd_reg, UCD_RESP_OFF_BYTES)?;
+            }
+            Option.None => {
+                return Result.Err(UfsFault.DeviceResponseError);
+            }
+        }
         if resp_sts.response != UPIU_RESP_TARGET_SUCCESS {
             return Result.Err(UfsFault.DeviceResponseError);
         }

@@ -40,7 +40,7 @@ pub struct McsNode {
 impl Copy for McsNode {}
 
 pub struct McsQueueLock {
-    pub tail: usize,
+    pub tail_ptr: usize,
     pub nodes: [McsNode; 64],
 }
 
@@ -54,7 +54,7 @@ pub fn empty_mcs_node() -> McsNode {
 
 pub fn mcs_lock_init() -> McsQueueLock {
     return McsQueueLock.{
-        tail: MCS_UNLOCKED,
+        tail_ptr: MCS_UNLOCKED,
         nodes: [empty_mcs_node(); 64],
     };
 }
@@ -64,7 +64,7 @@ impl McsQueueLock {
         if cpu_id >= MAX_CPUS {
             return Result.Err(SmpError.InvalidCpuId);
         }
-        hw_state.mcs_lock_acquire(&self.tail, &self.nodes[cpu_id].next, &self.nodes[cpu_id].locked);
+        hw_state.mcs_lock_acquire(&self.tail_ptr, &self.nodes[cpu_id].next, &self.nodes[cpu_id].locked);
         return Result.Ok(());
     }
 
@@ -72,7 +72,7 @@ impl McsQueueLock {
         if cpu_id >= MAX_CPUS {
             return Result.Err(SmpError.InvalidCpuId);
         }
-        hw_state.mcs_lock_release(&self.tail, &self.nodes[cpu_id].next, &self.nodes[cpu_id].locked);
+        hw_state.mcs_lock_release(&self.tail_ptr, &self.nodes[cpu_id].next, &self.nodes[cpu_id].locked);
         return Result.Ok(());
     }
 }
@@ -240,7 +240,7 @@ impl SmpState {
             return Result.Err(SmpError.NotOnline);
         }
         let aff1 = (target_cpu >> 4) as% u8;
-        let bit = (1u16 << ((target_cpu & 15usize) as u16)) as u16;
+        let bit = 1u16 << ((target_cpu & 15usize) as% u16);
         let sgi_val = encode_sgi1r(SGI_RESCHED_ID, bit, aff1, 0u8, 0u8, false);
         send_sgi_with_barrier(sgi_val);
         self.resched_ipi_count = self.resched_ipi_count +% 1u64;

@@ -233,8 +233,8 @@ pub fn domain_has_any_sensor_lease(d: FullStackDomain) -> bool {
 
 pub fn pack_obj_handle(slot_idx: u32, gen_epoch: u16, mte_tag: u8) -> u64 {
     let slot_part = (slot_idx as u64) & 0xFFFF_FFFFu64;
-    let gen_part = ((gen_epoch as u64) & 0xFFFFu64) << 32u32;
-    let tag_part = ((mte_tag as u64) & 0xFFu64) << 48u32;
+    let gen_part = ((gen_epoch as u64) & 0xFFFFu64) << 32u64;
+    let tag_part = ((mte_tag as u64) & 0xFFu64) << 48u64;
     return slot_part | gen_part | tag_part;
 }
 
@@ -243,11 +243,11 @@ pub fn unpack_handle_slot(handle: u64) -> u32 {
 }
 
 pub fn unpack_handle_gen(handle: u64) -> u16 {
-    return ((handle >> 32u32) & 0xFFFFu64) as% u16;
+    return ((handle >> 32u64) & 0xFFFFu64) as% u16;
 }
 
 pub fn unpack_handle_tag(handle: u64) -> u8 {
-    return ((handle >> 48u32) & 0xFFu64) as% u8;
+    return ((handle >> 48u64) & 0xFFu64) as% u8;
 }
 
 pub fn is_valid_mte_tag(tag: u8) -> bool {
@@ -440,8 +440,7 @@ pub fn run_local_apk_to_ui_and_tls_trace(
         if initial.data_dir_gen == MAX_EPOCH_U64
             || initial.key_slot_gen == MAX_EPOCH_U64
             || initial.perm_epoch == MAX_EPOCH_U64
-            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16
-        {
+            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16 {
             return Result.Err(IntegrationError.EpochOverflow);
         }
         next_data_gen = initial.data_dir_gen + 1u64;
@@ -459,8 +458,7 @@ pub fn run_local_apk_to_ui_and_tls_trace(
         if initial.data_dir_gen == MAX_EPOCH_U64
             || initial.key_slot_gen == MAX_EPOCH_U64
             || initial.perm_epoch == MAX_EPOCH_U64
-            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16
-        {
+            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16 {
             return Result.Err(IntegrationError.EpochOverflow);
         }
         next_data_gen = initial.data_dir_gen + 1u64;
@@ -622,8 +620,7 @@ pub fn run_background_camera_revoke_and_hud_trace(
     }
     if target_app_state != APP_STATE_FOREGROUND
         && target_app_state != APP_STATE_BACKGROUND
-        && target_app_state != APP_STATE_TERMINATED
-    {
+        && target_app_state != APP_STATE_TERMINATED {
         return Result.Err(IntegrationError.InvalidTargetAppState);
     }
     if initial.app_state != APP_STATE_FOREGROUND {

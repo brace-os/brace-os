@@ -587,8 +587,7 @@ pub fn assert_outside_damage_untouched(
                 if before_rgba[off] != after_rgba[off]
                     || before_rgba[off + 1usize] != after_rgba[off + 1usize]
                     || before_rgba[off + 2usize] != after_rgba[off + 2usize]
-                    || before_rgba[off + 3usize] != after_rgba[off + 3usize]
-                {
+                    || before_rgba[off + 3usize] != after_rgba[off + 3usize] {
                     return false;
                 }
             }
@@ -691,8 +690,7 @@ pub fn assert_privacy_capsule_pixels_intact(
             if fb_rgba[off] != expected.r
                 || fb_rgba[off + 1usize] != expected.g
                 || fb_rgba[off + 2usize] != expected.b
-                || fb_rgba[off + 3usize] != expected.a
-            {
+                || fb_rgba[off + 3usize] != expected.a {
                 return false;
             }
             x = x + 1usize;

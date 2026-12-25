@@ -165,12 +165,16 @@ pub fn is_valid_lock_state(lock_state: u32) -> bool without(unsafe, alloc, rec, 
         || lock_state == LOCK_STATE_EMERGENCY_WIPED;
 }
 
+fn is_two_way_tag(val: u32, a: u32, b: u32) -> bool without(unsafe, alloc, rec, block) {
+    return val == a || val == b;
+}
+
 pub fn is_valid_usb_mode(mode: u32) -> bool without(unsafe, alloc, rec, block) {
-    return mode == USB_MODE_CHARGE_ONLY || mode == USB_MODE_DATA_ENABLED;
+    return is_two_way_tag(mode, USB_MODE_CHARGE_ONLY, USB_MODE_DATA_ENABLED);
 }
 
 pub fn is_valid_core_class(core_class: u32) -> bool without(unsafe, alloc, rec, block) {
-    return core_class == CORE_CLASS_LITTLE_A520 || core_class == CORE_CLASS_BIG_A720;
+    return is_two_way_tag(core_class, CORE_CLASS_LITTLE_A520, CORE_CLASS_BIG_A720);
 }
 
 pub fn thermal_total_core_capacity() -> u32 without(unsafe, alloc, rec, block) {

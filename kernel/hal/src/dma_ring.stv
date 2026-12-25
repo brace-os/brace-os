@@ -183,8 +183,7 @@ impl DmaClaimTable {
                 && self.bases[i] == reg.base
                 && self.sizes[i] == reg.size
                 && self.iovas[i] == reg.iova
-                && self.stream_ids[i] == reg.stream_id
-            {
+                && self.stream_ids[i] == reg.stream_id {
                 self.active_mask = self.active_mask & ~bit;
                 self.bases[i] = 0usize;
                 self.sizes[i] = 0usize;
@@ -714,8 +713,8 @@ pub fn arm_consumer_check_region(
     reg.store_release_u64(armed_off, 1u64)?;
     barriers.dmb_ish();
     let head = reg.load_acquire_u64(head_off)?;
-    let tail = reg.load_acquire_u64(tail_off)?;
-    if head != tail {
+    let tail_val = reg.load_acquire_u64(tail_off)?;
+    if head != tail_val {
         reg.store_release_u64(armed_off, 0u64)?;
         return Result.Ok(false);
     }
@@ -752,8 +751,8 @@ pub fn arm_consumer_check_cells(
     cons_armed.store_release(1u64);
     barriers.dmb_ish();
     let head = head_prod.load_acquire();
-    let tail = tail_cons.load_acquire();
-    if head != tail {
+    let tail_val = tail_cons.load_acquire();
+    if head != tail_val {
         cons_armed.store_release(0u64);
         return false;
     }
@@ -804,8 +803,8 @@ pub fn arm_consumer_check_u64(
     spsc_store_release_u64(cons_armed, 1u64);
     barriers.dmb_ish();
     let head = spsc_load_acquire_u64(head_prod);
-    let tail = spsc_load_acquire_u64(tail_cons);
-    if head != tail {
+    let tail_val = spsc_load_acquire_u64(tail_cons);
+    if head != tail_val {
         spsc_store_release_u64(cons_armed, 0u64);
         return false;
     }

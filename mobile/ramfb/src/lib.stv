@@ -402,7 +402,7 @@ impl FwCfgBar {
         let access = make_fw_cfg_dma_access(
             select_key,
             FW_CFG_DMA_CTL_SELECT | FW_CFG_DMA_CTL_WRITE,
-            RAMFB_CFG_BYTES as u32,
+            RAMFB_CFG_BYTES as% u32,
             cfg_buf.iova(),
         );
         return self.submit_dma_region_blocking(desc, access, coherent, max_polls);

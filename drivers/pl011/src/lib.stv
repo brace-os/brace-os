@@ -1,6 +1,6 @@
 import hal.barriers;
 import hal.mmio;
-import std.bytes;
+import std.mem;
 
 pub const PL011_BASE_DEFAULT: usize = 0x0900_0000;
 pub const PL011_REG_SPAN: usize = 0x1000;
@@ -211,7 +211,7 @@ impl<const DOM: u32> Pl011<DOM> {
     }
 
     pub fn put_str(&self, s: &str) -> Result<(), UartError> {
-        let raw = bytes.of_str(s);
+        let raw = mem.str_bytes(s);
         return self.put_bytes(raw);
     }
 

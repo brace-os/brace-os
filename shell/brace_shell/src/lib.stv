@@ -298,8 +298,7 @@ fn backing_obj_owned_by_other_domain(ws: &ShellWorkspace, obj_id: u64, domain_id
     while i < MAX_SHELL_SURFACES {
         if ws.surfaces[i].active
             && ws.surfaces[i].backing_obj_id == obj_id
-            && ws.surfaces[i].domain_id != domain_id
-        {
+            && ws.surfaces[i].domain_id != domain_id {
             return true;
         }
         i = i + 1usize;

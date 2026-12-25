@@ -509,8 +509,7 @@ pub fn check_not_janus_polyglot(buf: &[u8]) -> Result<(), LocalSecError> {
     if buf[0usize] != 0x50u8
         || buf[1usize] != 0x4Bu8
         || buf[2usize] != 0x03u8
-        || buf[3usize] != 0x04u8
-    {
+        || buf[3usize] != 0x04u8 {
         return Result.Err(LocalSecError.JanusPolyglotDetected);
     }
     return Result.Ok(());
@@ -1046,8 +1045,7 @@ pub fn picker_table_revoke_app_gen(tbl: &mut PickerCapTable, app_id: u32, grant_
     while i < MAX_PICKER_CAPS {
         if tbl.caps[i].valid
             && tbl.caps[i].owner_app_id == app_id
-            && tbl.caps[i].grant_gen == grant_gen
-        {
+            && tbl.caps[i].grant_gen == grant_gen {
             tbl.caps[i] = empty_picker_cap();
             if tbl.count > 0usize {
                 tbl.count = tbl.count - 1usize;
@@ -1062,8 +1060,7 @@ pub fn picker_table_revoke_cap(tbl: &mut PickerCapTable, app_id: u32, cap_id: u6
     while i < MAX_PICKER_CAPS {
         if tbl.caps[i].valid
             && tbl.caps[i].owner_app_id == app_id
-            && tbl.caps[i].cap_id == cap_id
-        {
+            && tbl.caps[i].cap_id == cap_id {
             tbl.caps[i] = empty_picker_cap();
             if tbl.count > 0usize {
                 tbl.count = tbl.count - 1usize;
@@ -1184,8 +1181,7 @@ pub fn local_install_or_reinstall(
         }
         if old.data_dir_gen == MAX_GEN_U64
             || old.key_slot_gen == MAX_GEN_U64
-            || old.perm_epoch == MAX_GEN_U64
-        {
+            || old.perm_epoch == MAX_GEN_U64 {
             return Result.Err(LocalSecError.EpochOverflow);
         }
         let next_key_gen: u64 = old.key_slot_gen + 1u64;
@@ -1220,8 +1216,7 @@ pub fn local_install_or_reinstall(
     }
     if old.data_dir_gen == MAX_GEN_U64
         || old.key_slot_gen == MAX_GEN_U64
-        || old.perm_epoch == MAX_GEN_U64
-    {
+        || old.perm_epoch == MAX_GEN_U64 {
         return Result.Err(LocalSecError.EpochOverflow);
     }
     let next_key_gen: u64 = old.key_slot_gen + 1u64;
@@ -1654,8 +1649,7 @@ pub fn picker_table_insert(
             && existing.owner_app_id == owner_app_id
             && existing.inode_id == inode_id
             && existing.grant_gen == app.perm_epoch
-            && !existing.can_write
-        {
+            && !existing.can_write {
             return Result.Ok(existing);
         }
         dup_i = dup_i + 1usize;
@@ -1713,8 +1707,7 @@ pub fn authorize_picker_table_access(
             && entry.cap_id == cap.cap_id
             && entry.owner_app_id == caller_app_id
             && entry.grant_gen == app.perm_epoch
-            && entry.inode_id == req_inode
-        {
+            && entry.inode_id == req_inode {
             return true;
         }
         i = i + 1usize;
@@ -2000,7 +1993,8 @@ fn dsa_sponge_read_byte(s: &DsaSponge, byte_idx: usize) -> u8 {
 fn dsa_sponge_absorb(s: &mut DsaSponge, data: &[u8]) {
     let mut i: usize = 0usize;
     while i < data.len() {
-        dsa_sponge_xor_byte(s, s.pos, data[i]);
+        let pos: usize = s.pos;
+        dsa_sponge_xor_byte(s, pos, data[i]);
         s.pos = s.pos + 1usize;
         if s.pos == s.rate {
             dsa_keccak_f1600(&mut s.st);
@@ -2011,8 +2005,10 @@ fn dsa_sponge_absorb(s: &mut DsaSponge, data: &[u8]) {
 }
 
 fn dsa_sponge_finalize_shake(s: &mut DsaSponge) {
-    dsa_sponge_xor_byte(s, s.pos, 0x1Fu8);
-    dsa_sponge_xor_byte(s, s.rate - 1usize, 0x80u8);
+    let pos: usize = s.pos;
+    let last: usize = s.rate - 1usize;
+    dsa_sponge_xor_byte(s, pos, 0x1Fu8);
+    dsa_sponge_xor_byte(s, last, 0x80u8);
     dsa_keccak_f1600(&mut s.st);
     s.pos = 0usize;
 }
@@ -2144,7 +2140,7 @@ fn dsa_sample_in_ball(c_tilde: &[u8; 64], out: &mut [i64; 256]) {
             j = b[0usize] as usize;
         }
         out[idx] = out[j];
-        let sbit: i64 = (signs & 1u64) as i64;
+        let sbit: i64 = (signs & 1u64) as% i64;
         out[j] = if sbit == 0i64 then 1i64 else (ML_DSA_87_Q - 1i64);
         signs = signs >> 1u64;
         idx = idx + 1usize;

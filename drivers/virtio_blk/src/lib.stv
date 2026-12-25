@@ -174,8 +174,8 @@ impl<T: Flat, const DOM: u32> DmaBuf<T, DOM> {
         }
     }
 
-    pub fn region(&self) -> dma_ring.DmaRegion {
-        return self.region;
+    pub fn region(&self) -> &dma_ring.DmaRegion from self {
+        return &self.region;
     }
 
     pub fn slot_id(&self) -> u32 {
@@ -610,8 +610,7 @@ impl<const DOM: u32> VirtioBlk<DOM> {
         if !hw_state.slab_write_u32_checked(hdr_cpu_addr, hdr.req_kind)
             || !hw_state.slab_write_u32_checked(hdr_cpu_addr + 4usize, hdr.reserved)
             || !hw_state.slab_write_u64_checked(hdr_cpu_addr + 8usize, hdr.sector)
-            || !hw_state.slab_write_u8_checked(status_cpu_addr, 0xFFu8)
-        {
+            || !hw_state.slab_write_u8_checked(status_cpu_addr, 0xFFu8) {
             let _ = buf.release();
             return Result.Err(DriverFault.BadHandle);
         }

@@ -761,8 +761,7 @@ pub fn audit_local_app_ui_tree_strict(nodes: &[TreeNodeEntry]) -> Result<u32, Ui
         let node = nodes[i];
         if node.node_kind != NODE_KIND_TEXT
             && node.node_kind != NODE_KIND_LARGE_OR_UI
-            && node.node_kind != NODE_KIND_PERMISSION_PROMPT
-        {
+            && node.node_kind != NODE_KIND_PERMISSION_PROMPT {
             return Result.Err(UiAuditIssue.InvalidNodeKind);
         }
         if !node.has_parent {

@@ -161,18 +161,20 @@ pub fn encode_wl_header(out: &mut [u8], hdr: WlHeader) -> Result<(), WlWireError
     return write_u32_le(out, 4usize, word1);
 }
 
-pub fn encode_wl_callback_done(
+fn encode_wl_one_u32_event(
     out: &mut [u8],
-    callback_obj: u32,
-    callback_data: u32,
+    object_id: u32,
+    size_bytes: u16,
+    opcode: u16,
+    arg0: u32,
 ) -> Result<usize, WlWireError> {
-    if out.len() < (WL_CALLBACK_DONE_BYTES as usize) {
+    if out.len() < (size_bytes as usize) {
         return Result.Err(WlWireError.BufferTooSmall);
     }
     let hdr = WlHeader.{
-        object_id: callback_obj,
-        size_bytes: WL_CALLBACK_DONE_BYTES,
-        opcode: WL_CALLBACK_EVENT_DONE,
+        object_id: object_id,
+        size_bytes: size_bytes,
+        opcode: opcode,
     };
     match encode_wl_header(out, hdr) {
         Result.Ok(()) => {}
@@ -180,13 +182,27 @@ pub fn encode_wl_callback_done(
             return Result.Err(err);
         }
     }
-    match write_u32_le(out, 8usize, callback_data) {
+    match write_u32_le(out, 8usize, arg0) {
         Result.Ok(()) => {}
         Result.Err(err) => {
             return Result.Err(err);
         }
     }
-    return Result.Ok(WL_CALLBACK_DONE_BYTES as usize);
+    return Result.Ok(size_bytes as usize);
+}
+
+pub fn encode_wl_callback_done(
+    out: &mut [u8],
+    callback_obj: u32,
+    callback_data: u32,
+) -> Result<usize, WlWireError> {
+    return encode_wl_one_u32_event(
+        out,
+        callback_obj,
+        WL_CALLBACK_DONE_BYTES,
+        WL_CALLBACK_EVENT_DONE,
+        callback_data,
+    );
 }
 
 pub fn encode_wl_registry_global(
@@ -266,27 +282,13 @@ pub fn encode_xdg_surface_configure(
     xdg_surface_obj: u32,
     serial: u32,
 ) -> Result<usize, WlWireError> {
-    if out.len() < (XDG_SURFACE_CONFIGURE_BYTES as usize) {
-        return Result.Err(WlWireError.BufferTooSmall);
-    }
-    let hdr = WlHeader.{
-        object_id: xdg_surface_obj,
-        size_bytes: XDG_SURFACE_CONFIGURE_BYTES,
-        opcode: XDG_SURFACE_EVENT_CONFIGURE,
-    };
-    match encode_wl_header(out, hdr) {
-        Result.Ok(()) => {}
-        Result.Err(err) => {
-            return Result.Err(err);
-        }
-    }
-    match write_u32_le(out, 8usize, serial) {
-        Result.Ok(()) => {}
-        Result.Err(err) => {
-            return Result.Err(err);
-        }
-    }
-    return Result.Ok(XDG_SURFACE_CONFIGURE_BYTES as usize);
+    return encode_wl_one_u32_event(
+        out,
+        xdg_surface_obj,
+        XDG_SURFACE_CONFIGURE_BYTES,
+        XDG_SURFACE_EVENT_CONFIGURE,
+        serial,
+    );
 }
 
 pub fn encode_wl_touch_down(

@@ -150,19 +150,19 @@ pub fn is_valid_profile_state(state: u32) -> bool {
     return state == PROFILE_STATE_STOPPED_LOCKED || state == PROFILE_STATE_RUNNING_UNLOCKED;
 }
 
-pub fn is_profile_locked_zeroized(rec: ProfileRecord) -> bool {
-    return rec.active
-        && rec.state == PROFILE_STATE_STOPPED_LOCKED
-        && rec.fbe_root_key_word == 0u64
-        && !rec.notifications_visible
-        && rec.apps_frozen;
+pub fn is_profile_locked_zeroized(prof: ProfileRecord) -> bool {
+    return prof.active
+        && prof.state == PROFILE_STATE_STOPPED_LOCKED
+        && prof.fbe_root_key_word == 0u64
+        && !prof.notifications_visible
+        && prof.apps_frozen;
 }
 
-pub fn is_profile_unlocked_ready(rec: ProfileRecord) -> bool {
-    return rec.active
-        && rec.state == PROFILE_STATE_RUNNING_UNLOCKED
-        && rec.fbe_root_key_word != 0u64
-        && !rec.apps_frozen;
+pub fn is_profile_unlocked_ready(prof: ProfileRecord) -> bool {
+    return prof.active
+        && prof.state == PROFILE_STATE_RUNNING_UNLOCKED
+        && prof.fbe_root_key_word != 0u64
+        && !prof.apps_frozen;
 }
 
 pub fn profiles_are_disjoint(a: ProfileRecord, b: ProfileRecord) -> bool {
@@ -655,33 +655,33 @@ pub fn manager_invariants_hold(mgr: &ProfileManager) -> bool {
     while i < MAX_PROFILES {
         if mgr.profiles[i].active {
             active_count = active_count + 1usize;
-            let rec: ProfileRecord = mgr.profiles[i];
-            if !is_valid_profile_kind(rec.profile_kind) || !is_valid_profile_state(rec.state) {
+            let prof: ProfileRecord = mgr.profiles[i];
+            if !is_valid_profile_kind(prof.profile_kind) || !is_valid_profile_state(prof.state) {
                 return false;
             }
-            if rec.profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+            if prof.profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
                 return false;
             }
-            if rec.fbe_key_slot == 0u32
-                || rec.vfs_ns_id == 0u32
-                || rec.mvcc_db_id == 0u32
-                || rec.clipboard_id == 0u32
-                || rec.binder_table_id == 0u32 {
+            if prof.fbe_key_slot == 0u32
+                || prof.vfs_ns_id == 0u32
+                || prof.mvcc_db_id == 0u32
+                || prof.clipboard_id == 0u32
+                || prof.binder_table_id == 0u32 {
                 return false;
             }
-            if rec.state == PROFILE_STATE_STOPPED_LOCKED && !is_profile_locked_zeroized(rec) {
+            if prof.state == PROFILE_STATE_STOPPED_LOCKED && !is_profile_locked_zeroized(prof) {
                 return false;
             }
-            if rec.state == PROFILE_STATE_RUNNING_UNLOCKED && !is_profile_unlocked_ready(rec) {
+            if prof.state == PROFILE_STATE_RUNNING_UNLOCKED && !is_profile_unlocked_ready(prof) {
                 return false;
             }
             let mut j: usize = i + 1usize;
             while j < MAX_PROFILES {
                 if mgr.profiles[j].active {
-                    if mgr.profiles[j].profile_id == rec.profile_id {
+                    if mgr.profiles[j].profile_id == prof.profile_id {
                         return false;
                     }
-                    if !profiles_are_disjoint(rec, mgr.profiles[j]) {
+                    if !profiles_are_disjoint(prof, mgr.profiles[j]) {
                         return false;
                     }
                 }

@@ -279,8 +279,7 @@ pub fn push_local_frame(table: &mut JniHandleTable) -> Result<usize, JniError> {
 
 pub fn new_local_ref(table: &mut JniHandleTable, obj_handle: u64) -> Result<JniRef, JniError> {
     match validate_obj_handle(obj_handle) {
-        Result.Ok(_) => {
-        }
+        Result.Ok(_) => {}
         Result.Err(err) => {
             return Result.Err(err);
         }
@@ -414,8 +413,7 @@ pub fn pop_local_frame(table: &mut JniHandleTable) -> Result<usize, JniError> {
 
 pub fn new_global_ref(table: &mut JniHandleTable, obj_handle: u64) -> Result<JniRef, JniError> {
     match validate_obj_handle(obj_handle) {
-        Result.Ok(_) => {
-        }
+        Result.Ok(_) => {}
         Result.Err(err) => {
             return Result.Err(err);
         }
@@ -510,8 +508,7 @@ pub fn resolve_jni_ref(table: &JniHandleTable, jref: JniRef) -> Result<u64, JniE
             return Result.Err(JniError.StaleRef);
         }
         match validate_obj_handle(slot.obj_handle) {
-            Result.Ok(_) => {
-            }
+            Result.Ok(_) => {}
             Result.Err(err) => {
                 return Result.Err(err);
             }
@@ -529,8 +526,7 @@ pub fn resolve_jni_ref(table: &JniHandleTable, jref: JniRef) -> Result<u64, JniE
         return Result.Err(JniError.StaleRef);
     }
     match validate_obj_handle(slot.obj_handle) {
-        Result.Ok(_) => {
-        }
+        Result.Ok(_) => {}
         Result.Err(err) => {
             return Result.Err(err);
         }
@@ -738,48 +734,106 @@ pub fn bionic_sym_count(table: &BionicSymTable) -> usize {
 pub fn bionic_sym_table_init() -> BionicSymTable {
     let mut entries: [BionicSymEntry; 32] = [empty_sym_entry(); 32];
     let mut b0: [u8; 32] = [0u8; 32];
-    b0[0usize] = 109u8; b0[1usize] = 97u8; b0[2usize] = 108u8; b0[3usize] = 108u8; b0[4usize] = 111u8; b0[5usize] = 99u8;
+    b0[0usize] = 109u8;
+    b0[1usize] = 97u8;
+    b0[2usize] = 108u8;
+    b0[3usize] = 108u8;
+    b0[4usize] = 111u8;
+    b0[5usize] = 99u8;
     entries[0usize] = make_static_sym(HASH_SYM_MALLOC, BIONIC_STUB_MALLOC, 6usize, b0);
 
     let mut b1: [u8; 32] = [0u8; 32];
-    b1[0usize] = 102u8; b1[1usize] = 114u8; b1[2usize] = 101u8; b1[3usize] = 101u8;
+    b1[0usize] = 102u8;
+    b1[1usize] = 114u8;
+    b1[2usize] = 101u8;
+    b1[3usize] = 101u8;
     entries[1usize] = make_static_sym(HASH_SYM_FREE, BIONIC_STUB_FREE, 4usize, b1);
 
     let mut b2: [u8; 32] = [0u8; 32];
-    b2[0usize] = 109u8; b2[1usize] = 101u8; b2[2usize] = 109u8; b2[3usize] = 99u8; b2[4usize] = 112u8; b2[5usize] = 121u8;
+    b2[0usize] = 109u8;
+    b2[1usize] = 101u8;
+    b2[2usize] = 109u8;
+    b2[3usize] = 99u8;
+    b2[4usize] = 112u8;
+    b2[5usize] = 121u8;
     entries[2usize] = make_static_sym(HASH_SYM_MEMCPY, BIONIC_STUB_MEMCPY, 6usize, b2);
 
     let mut b3: [u8; 32] = [0u8; 32];
-    b3[0usize] = 109u8; b3[1usize] = 101u8; b3[2usize] = 109u8; b3[3usize] = 109u8; b3[4usize] = 111u8; b3[5usize] = 118u8; b3[6usize] = 101u8;
+    b3[0usize] = 109u8;
+    b3[1usize] = 101u8;
+    b3[2usize] = 109u8;
+    b3[3usize] = 109u8;
+    b3[4usize] = 111u8;
+    b3[5usize] = 118u8;
+    b3[6usize] = 101u8;
     entries[3usize] = make_static_sym(HASH_SYM_MEMMOVE, BIONIC_STUB_MEMMOVE, 7usize, b3);
 
     let mut b4: [u8; 32] = [0u8; 32];
-    b4[0usize] = 109u8; b4[1usize] = 101u8; b4[2usize] = 109u8; b4[3usize] = 115u8; b4[4usize] = 101u8; b4[5usize] = 116u8;
+    b4[0usize] = 109u8;
+    b4[1usize] = 101u8;
+    b4[2usize] = 109u8;
+    b4[3usize] = 115u8;
+    b4[4usize] = 101u8;
+    b4[5usize] = 116u8;
     entries[4usize] = make_static_sym(HASH_SYM_MEMSET, BIONIC_STUB_MEMSET, 6usize, b4);
 
     let mut b5: [u8; 32] = [0u8; 32];
-    b5[0usize] = 115u8; b5[1usize] = 116u8; b5[2usize] = 114u8; b5[3usize] = 108u8; b5[4usize] = 101u8; b5[5usize] = 110u8;
+    b5[0usize] = 115u8;
+    b5[1usize] = 116u8;
+    b5[2usize] = 114u8;
+    b5[3usize] = 108u8;
+    b5[4usize] = 101u8;
+    b5[5usize] = 110u8;
     entries[5usize] = make_static_sym(HASH_SYM_STRLEN, BIONIC_STUB_STRLEN, 6usize, b5);
 
     let mut b6: [u8; 32] = [0u8; 32];
-    b6[0usize] = 112u8; b6[1usize] = 116u8; b6[2usize] = 104u8; b6[3usize] = 114u8; b6[4usize] = 101u8; b6[5usize] = 97u8;
-    b6[6usize] = 100u8; b6[7usize] = 95u8; b6[8usize] = 115u8; b6[9usize] = 101u8; b6[10usize] = 108u8; b6[11usize] = 102u8;
+    b6[0usize] = 112u8;
+    b6[1usize] = 116u8;
+    b6[2usize] = 104u8;
+    b6[3usize] = 114u8;
+    b6[4usize] = 101u8;
+    b6[5usize] = 97u8;
+    b6[6usize] = 100u8;
+    b6[7usize] = 95u8;
+    b6[8usize] = 115u8;
+    b6[9usize] = 101u8;
+    b6[10usize] = 108u8;
+    b6[11usize] = 102u8;
     entries[6usize] = make_static_sym(HASH_SYM_PTHREAD_SELF, BIONIC_STUB_PTHREAD_SELF, 12usize, b6);
 
     let mut b7: [u8; 32] = [0u8; 32];
-    b7[0usize] = 100u8; b7[1usize] = 108u8; b7[2usize] = 111u8; b7[3usize] = 112u8; b7[4usize] = 101u8; b7[5usize] = 110u8;
+    b7[0usize] = 100u8;
+    b7[1usize] = 108u8;
+    b7[2usize] = 111u8;
+    b7[3usize] = 112u8;
+    b7[4usize] = 101u8;
+    b7[5usize] = 110u8;
     entries[7usize] = make_static_sym(HASH_SYM_DLOPEN, BIONIC_STUB_DLOPEN, 6usize, b7);
 
     let mut b8: [u8; 32] = [0u8; 32];
-    b8[0usize] = 100u8; b8[1usize] = 108u8; b8[2usize] = 115u8; b8[3usize] = 121u8; b8[4usize] = 109u8;
+    b8[0usize] = 100u8;
+    b8[1usize] = 108u8;
+    b8[2usize] = 115u8;
+    b8[3usize] = 121u8;
+    b8[4usize] = 109u8;
     entries[8usize] = make_static_sym(HASH_SYM_DLSYM, BIONIC_STUB_DLSYM, 5usize, b8);
 
     let mut b9: [u8; 32] = [0u8; 32];
-    b9[0usize] = 95u8; b9[1usize] = 95u8; b9[2usize] = 101u8; b9[3usize] = 114u8; b9[4usize] = 114u8; b9[5usize] = 110u8; b9[6usize] = 111u8;
+    b9[0usize] = 95u8;
+    b9[1usize] = 95u8;
+    b9[2usize] = 101u8;
+    b9[3usize] = 114u8;
+    b9[4usize] = 114u8;
+    b9[5usize] = 110u8;
+    b9[6usize] = 111u8;
     entries[9usize] = make_static_sym(HASH_SYM_ERRNO, BIONIC_STUB_ERRNO, 7usize, b9);
 
     let mut b10: [u8; 32] = [0u8; 32];
-    b10[0usize] = 97u8; b10[1usize] = 98u8; b10[2usize] = 111u8; b10[3usize] = 114u8; b10[4usize] = 116u8;
+    b10[0usize] = 97u8;
+    b10[1usize] = 98u8;
+    b10[2usize] = 111u8;
+    b10[3usize] = 114u8;
+    b10[4usize] = 116u8;
     entries[10usize] = make_static_sym(HASH_SYM_ABORT, BIONIC_STUB_ABORT, 5usize, b10);
 
     return BionicSymTable.{ entries: entries };

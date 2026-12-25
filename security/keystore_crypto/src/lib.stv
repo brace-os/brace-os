@@ -1146,8 +1146,7 @@ pub fn vault_seal_aead(
     }
     if ct_out.len() != pt.len()
         || (pt.len() as u64) > AES256_GCM_MAX_PT_LEN
-        || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN
-    {
+        || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN {
         return Result.Err(KeyError.BufferLengthMismatch);
     }
     let mut minted: AeadNonce96 = empty_aead_nonce_96();
@@ -1209,8 +1208,7 @@ pub fn vault_open_aead(
     }
     if pt_out.len() != ct.len()
         || (ct.len() as u64) > AES256_GCM_MAX_PT_LEN
-        || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN
-    {
+        || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN {
         zeroize_slice(pt_out);
         return Result.Err(KeyError.BufferLengthMismatch);
     }
