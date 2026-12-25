@@ -34,22 +34,22 @@ pub fn widgets_abi_version() -> u32 {
 pub fn default_dark_glass_palette() -> UiPalette {
     let tokens = layout_theme.build_accessible_theme(300u32, 850u32, 2200u32, 9500u32);
     return UiPalette.{
-        bg_top: gfx2d.rgb(9u8, 15u8, 30u8),
-        bg_mid: gfx2d.rgb(14u8, 28u8, 58u8),
-        bg_bot: gfx2d.rgb(7u8, 12u8, 24u8),
-        glow_primary: gfx2d.rgba(36u8, 116u8, 224u8, 120u8),
-        glow_secondary: gfx2d.rgba(16u8, 185u8, 129u8, 72u8),
-        glass_fill: gfx2d.rgba(18u8, 28u8, 48u8, 196u8),
-        glass_elevated: gfx2d.rgba(28u8, 42u8, 68u8, 220u8),
-        glass_border: gfx2d.rgba(255u8, 255u8, 255u8, 48u8),
-        ink_primary: gfx2d.rgb(244u8, 247u8, 255u8),
-        ink_secondary: gfx2d.rgb(186u8, 200u8, 224u8),
-        accent_blue: gfx2d.rgb(59u8, 130u8, 246u8),
-        accent_cyan: gfx2d.rgb(34u8, 211u8, 238u8),
-        privacy_green: gfx2d.rgb(34u8, 197u8, 94u8),
-        alert_amber: gfx2d.rgb(245u8, 158u8, 11u8),
-        danger_crimson: gfx2d.rgb(239u8, 68u8, 68u8),
-        on_accent_ink: gfx2d.rgb(255u8, 255u8, 255u8),
+        bg_top: gfx2d.rgb(46u8, 52u8, 64u8),
+        bg_mid: gfx2d.rgb(53u8, 60u8, 74u8),
+        bg_bot: gfx2d.rgb(36u8, 41u8, 51u8),
+        glow_primary: gfx2d.rgba(94u8, 129u8, 172u8, 32u8),
+        glow_secondary: gfx2d.rgba(129u8, 161u8, 193u8, 22u8),
+        glass_fill: gfx2d.rgba(59u8, 66u8, 82u8, 236u8),
+        glass_elevated: gfx2d.rgba(67u8, 76u8, 94u8, 244u8),
+        glass_border: gfx2d.rgba(216u8, 222u8, 233u8, 44u8),
+        ink_primary: gfx2d.rgb(236u8, 239u8, 244u8),
+        ink_secondary: gfx2d.rgb(216u8, 222u8, 233u8),
+        accent_blue: gfx2d.rgb(94u8, 129u8, 172u8),
+        accent_cyan: gfx2d.rgb(136u8, 192u8, 208u8),
+        privacy_green: gfx2d.rgb(163u8, 190u8, 140u8),
+        alert_amber: gfx2d.rgb(235u8, 203u8, 139u8),
+        danger_crimson: gfx2d.rgb(191u8, 97u8, 106u8),
+        on_accent_ink: gfx2d.rgb(236u8, 239u8, 244u8),
         theme_tokens: tokens,
     };
 }
@@ -136,7 +136,7 @@ fn draw_immutable_badge(
     r: gfx2d.RectI32,
 ) {
     let rad = r.h / 2i32;
-    gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.rgba(34u8, 197u8, 94u8, 34u8));
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.rgba(76u8, 86u8, 106u8, 140u8));
     gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(pal.alert_amber, 185u8));
     let icon_sz = dp_min(surf, 11i32, 8i32);
     let pad = dp_min(surf, 7i32, 4i32);
@@ -161,18 +161,18 @@ fn draw_toggle_switch(
     if enabled {
         let glow_r = gfx2d.rect_i32(r.x -| stroke_w, r.y -| stroke_w, r.w +| (stroke_w *| 2i32), r.h +| (stroke_w *| 2i32));
         gfx2d.fill_rrect_aa(fb, surf, glow_r, rad +| stroke_w, gfx2d.with_alpha(pal.privacy_green, 52u8));
-        gfx2d.fill_linear_gradient_v(fb, surf, r, pal.accent_blue, pal.privacy_green, rad);
-        gfx2d.stroke_rrect_aa(fb, surf, r, rad, stroke_w, gfx2d.rgba(255u8, 255u8, 255u8, 120u8));
+        gfx2d.fill_linear_gradient_v(fb, surf, r, pal.accent_blue, gfx2d.rgb(72u8, 102u8, 142u8), rad);
+        gfx2d.stroke_rrect_aa(fb, surf, r, rad, stroke_w, gfx2d.rgba(216u8, 222u8, 233u8, 110u8));
     } else {
-        gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.rgba(12u8, 18u8, 30u8, 200u8));
-        gfx2d.stroke_rrect_aa(fb, surf, r, rad, stroke_w, gfx2d.rgba(255u8, 255u8, 255u8, 64u8));
+        gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.rgba(46u8, 52u8, 64u8, 220u8));
+        gfx2d.stroke_rrect_aa(fb, surf, r, rad, stroke_w, gfx2d.rgba(216u8, 222u8, 233u8, 64u8));
     }
     let inset = dp_min(surf, 3i32, 2i32);
     let knob_d = r.h -| (inset *| 2i32);
     let knob_r = if knob_d > 2i32 then knob_d / 2i32 else 1i32;
     let cx = if enabled then (r.x +| r.w) -| inset -| knob_r else r.x +| inset +| knob_r;
     let cy = r.y +| (r.h / 2i32);
-    let knob_col = if enabled then pal.on_accent_ink else gfx2d.rgb(196u8, 208u8, 228u8);
+    let knob_col = if enabled then pal.on_accent_ink else gfx2d.rgb(216u8, 222u8, 233u8);
     gfx2d.fill_circle_aa(fb, surf, cx, cy +| dp_min(surf, 1i32, 1i32), knob_r, gfx2d.rgba(0u8, 0u8, 0u8, 84u8));
     gfx2d.fill_circle_aa(fb, surf, cx, cy, knob_r, knob_col);
 }
@@ -243,9 +243,9 @@ pub fn draw_pill_button(
             r,
             rad,
             pal.danger_crimson,
-            gfx2d.rgb(192u8, 32u8, 48u8),
-            gfx2d.rgba(255u8, 196u8, 196u8, 128u8),
-            84u8,
+            gfx2d.rgb(154u8, 68u8, 78u8),
+            gfx2d.rgba(236u8, 239u8, 244u8, 96u8),
+            72u8,
         );
         ink = pal.on_accent_ink;
     } else if active {
@@ -255,9 +255,9 @@ pub fn draw_pill_button(
             r,
             rad,
             pal.accent_blue,
-            gfx2d.rgb(14u8, 165u8, 233u8),
-            gfx2d.rgba(255u8, 255u8, 255u8, 118u8),
-            76u8,
+            gfx2d.rgb(72u8, 102u8, 142u8),
+            gfx2d.rgba(236u8, 239u8, 244u8, 96u8),
+            64u8,
         );
         ink = pal.on_accent_ink;
     } else {
@@ -349,14 +349,14 @@ pub fn draw_quick_tile_pill(
             r,
             rad,
             pal.danger_crimson,
-            gfx2d.rgb(178u8, 24u8, 42u8),
-            gfx2d.rgba(255u8, 186u8, 186u8, 170u8),
-            108u8,
+            gfx2d.rgb(154u8, 68u8, 78u8),
+            gfx2d.rgba(236u8, 239u8, 244u8, 112u8),
+            88u8,
         );
-        chip_bg = gfx2d.rgba(255u8, 255u8, 255u8, 56u8);
+        chip_bg = gfx2d.rgba(236u8, 239u8, 244u8, 44u8);
         ic_col = pal.on_accent_ink;
         title_col = pal.on_accent_ink;
-        sub_col = gfx2d.rgb(255u8, 224u8, 224u8);
+        sub_col = gfx2d.rgb(229u8, 233u8, 240u8);
     } else if active {
         draw_tinted_pill_fill(
             fb,
@@ -364,14 +364,14 @@ pub fn draw_quick_tile_pill(
             r,
             rad,
             pal.accent_blue,
-            gfx2d.rgb(14u8, 165u8, 233u8),
-            gfx2d.rgba(255u8, 255u8, 255u8, 118u8),
-            88u8,
+            gfx2d.rgb(72u8, 102u8, 142u8),
+            gfx2d.rgba(236u8, 239u8, 244u8, 96u8),
+            72u8,
         );
-        chip_bg = gfx2d.rgba(255u8, 255u8, 255u8, 52u8);
+        chip_bg = gfx2d.rgba(236u8, 239u8, 244u8, 44u8);
         ic_col = pal.on_accent_ink;
         title_col = pal.on_accent_ink;
-        sub_col = gfx2d.rgb(224u8, 246u8, 255u8);
+        sub_col = gfx2d.rgb(229u8, 233u8, 240u8);
     } else {
         gfx2d.draw_glass_panel(fb, surf, r, rad, pal.glass_fill, pal.glass_border, 56u8);
     }
@@ -668,10 +668,10 @@ pub fn draw_permission_dwell_sheet(
             surf,
             allow_r,
             allow_r.h / 2i32,
-            pal.privacy_green,
-            gfx2d.rgb(21u8, 128u8, 61u8),
-            gfx2d.rgba(255u8, 255u8, 255u8, 132u8),
-            88u8,
+            gfx2d.rgb(108u8, 138u8, 90u8),
+            gfx2d.rgb(78u8, 106u8, 64u8),
+            gfx2d.rgba(236u8, 239u8, 244u8, 110u8),
+            72u8,
         );
         let st_ok = typography.style_for_role(surf, typography.FontRole.LabelBold, pal.on_accent_ink);
         let _ = typography.draw_text_aligned(fb, surf, allow_r, "ALLOW (READY)", st_ok, typography.TextAlign.Center);

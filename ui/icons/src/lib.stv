@@ -118,17 +118,8 @@ fn draw_brace_pair(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, side_s
 fn draw_brace_shield(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
     draw_brace_pair(fb, surf, ctx, -1i32, primary);
     draw_brace_pair(fb, surf, ctx, 1i32, primary);
-    let thin = if (ctx.thick_q4 * 3i32) / 4i32 < 16i32 then 16i32 else (ctx.thick_q4 * 3i32) / 4i32;
-    seg_w(fb, surf, ctx, 50i32, 30i32, 65i32, 36i32, thin, accent);
-    seg_w(fb, surf, ctx, 65i32, 36i32, 65i32, 50i32, thin, accent);
-    seg_w(fb, surf, ctx, 65i32, 50i32, 59i32, 61i32, thin, accent);
-    seg_w(fb, surf, ctx, 59i32, 61i32, 50i32, 69i32, thin, accent);
-    seg_w(fb, surf, ctx, 50i32, 69i32, 41i32, 61i32, thin, accent);
-    seg_w(fb, surf, ctx, 41i32, 61i32, 35i32, 50i32, thin, accent);
-    seg_w(fb, surf, ctx, 35i32, 50i32, 35i32, 36i32, thin, accent);
-    seg_w(fb, surf, ctx, 35i32, 36i32, 50i32, 30i32, thin, accent);
-    let ridge_w = if thin / 2i32 < 12i32 then 12i32 else thin / 2i32;
-    seg_w(fb, surf, ctx, 50i32, 34i32, 50i32, 65i32, ridge_w, gfx2d.with_alpha(accent, (accent.a as u32 * 140u32 / 255u32) as% u8));
+    let qed = icon_rect(ctx, 41i32, 41i32, 18i32, 18i32);
+    gfx2d.fill_rrect_aa(fb, surf, qed, isz(ctx, 3i32), accent);
 }
 
 fn draw_camera(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
@@ -370,7 +361,7 @@ pub fn draw_squircle_app_icon(
     let rad = if (min_dim * 24i32) / 100i32 < 4i32 then 4i32 else (min_dim * 24i32) / 100i32;
     let sh_oy = if min_dim / 14i32 < 2i32 then 2i32 else min_dim / 14i32;
     let sh_sp = if min_dim / 10i32 < 4i32 then 4i32 else min_dim / 10i32;
-    gfx2d.draw_drop_shadow(fb, surf, sq, rad, sh_oy, sh_sp, gfx2d.rgba(2u8, 6u8, 18u8, 128u8));
+    gfx2d.draw_drop_shadow(fb, surf, sq, rad, sh_oy, sh_sp, gfx2d.rgba(22u8, 26u8, 34u8, 112u8));
     gfx2d.fill_linear_gradient_v(fb, surf, sq, bg_top, bg_bot, rad);
     gfx2d.fill_linear_gradient_v(fb, surf, sq, gfx2d.rgba(255u8, 255u8, 255u8, 42u8), gfx2d.rgba(255u8, 255u8, 255u8, 0u8), rad);
     let pad = (min_dim * 19i32) / 100i32;
@@ -414,7 +405,7 @@ pub fn draw_squircle_app_icon(
         let by = sy - bh / 4i32;
         let pill = gfx2d.rect_i32(bx, by, bw, bh);
         let pr = bh / 2i32;
-        gfx2d.fill_rrect_aa(fb, surf, pill, pr, gfx2d.rgb(239u8, 68u8, 68u8));
+        gfx2d.fill_rrect_aa(fb, surf, pill, pr, gfx2d.rgb(191u8, 97u8, 106u8));
         gfx2d.stroke_rrect_aa(fb, surf, pill, pr, 1i32, gfx2d.rgba(255u8, 255u8, 255u8, 170u8));
         let tx = bx + (bw - tw) / 2i32;
         let ty = by + (bh / 2i32) - ((t_sz * 13i32) / 30i32);

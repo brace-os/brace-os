@@ -176,7 +176,7 @@ pub fn render_status_bar_and_privacy_capsule_z1000(
     let shd_x = clk_x +| clk_w +| widgets.dp_min(surf, 5i32, 2i32);
     if shd_x +| shd_sz < cap_r.x -| widgets.dp_min(surf, 4i32, 2i32) {
         let shd_r = gfx2d.rect_i32(shd_x, cap_cy -| (shd_sz / 2i32), shd_sz, shd_sz);
-        icons.draw_icon(fb, surf, icons.IconId.BraceShield, shd_r, pal.accent_cyan, pal.privacy_green);
+        icons.draw_icon(fb, surf, icons.IconId.BraceShield, shd_r, pal.ink_primary, pal.accent_cyan);
     }
 
     let rad = cap_r.h / 2i32;
@@ -318,7 +318,7 @@ pub fn render_lock_screen(
     let shd_d = widgets.dp_min(surf, 40i32, 22i32);
     let shd_y = widgets.dp_min(surf, 58i32, 28i32);
     gfx2d.fill_circle_aa(fb, surf, cx, shd_y +| (shd_d / 2i32), widgets.dp_min(surf, 34i32, 18i32), gfx2d.with_alpha(pal.accent_cyan, 36u8));
-    icons.draw_icon(fb, surf, icons.IconId.BraceShield, gfx2d.rect_i32(cx -| (shd_d / 2i32), shd_y, shd_d, shd_d), pal.accent_cyan, pal.privacy_green);
+    icons.draw_icon(fb, surf, icons.IconId.BraceShield, gfx2d.rect_i32(cx -| (shd_d / 2i32), shd_y, shd_d, shd_d), pal.ink_primary, pal.accent_cyan);
 
     let mut clk: [u8; 5] = [48u8; 5];
     format_clock_5(status.hour, status.minute, &mut clk);
@@ -335,7 +335,7 @@ pub fn render_lock_screen(
     let badge_w = widgets.dp_min(surf, 248i32, 160i32);
     let badge_h = widgets.dp_min(surf, 28i32, 18i32);
     let badge_r = gfx2d.rect_i32((sw -| badge_w) / 2i32, widgets.dp_min(surf, 218i32, 118i32), badge_w, badge_h);
-    gfx2d.fill_rrect_aa(fb, surf, badge_r, badge_h / 2i32, gfx2d.rgba(14u8, 44u8, 36u8, 196u8));
+    gfx2d.fill_rrect_aa(fb, surf, badge_r, badge_h / 2i32, gfx2d.rgba(59u8, 66u8, 82u8, 224u8));
     gfx2d.stroke_rrect_aa(fb, surf, badge_r, badge_h / 2i32, widgets.dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(pal.privacy_green, 170u8));
     let st_pqc = typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.privacy_green);
     let _ = typography.draw_text_aligned(fb, surf, badge_r, "CNSA 2.0 · LMS + ML-DSA-87", st_pqc, typography.TextAlign.Center);
@@ -398,13 +398,13 @@ pub fn render_quick_settings_shade_z500(
     let sw = widgets.surf_dim_i32(surf.width);
     let sh = widgets.surf_dim_i32(surf.height);
     let dim_a = ((p * 212u32) / 1000u32) as% u8;
-    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, 0i32, sw, sh), 0i32, gfx2d.rgba(5u8, 9u8, 18u8, dim_a));
+    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, 0i32, sw, sh), 0i32, gfx2d.rgba(28u8, 32u8, 40u8, dim_a));
 
     let inv = 1000u32 - p;
     let y_off = -((((sh as i64) * (inv as i64)) / 1000i64) as% i32);
     let sheet_h = sh -| widgets.dp_min(surf, 18i32, 8i32);
     let sheet_r = gfx2d.rect_i32(0i32, y_off, sw, sheet_h);
-    gfx2d.draw_glass_panel(fb, surf, sheet_r, widgets.dp_min(surf, 32i32, 12i32), gfx2d.rgba(12u8, 19u8, 34u8, 232u8), pal.glass_border, 120u8);
+    gfx2d.draw_glass_panel(fb, surf, sheet_r, widgets.dp_min(surf, 32i32, 12i32), gfx2d.rgba(46u8, 52u8, 64u8, 244u8), pal.glass_border, 120u8);
 
     let gutter = widgets.dp_min(surf, 16i32, 6i32);
     let content_w = sw -| (gutter *| 2i32);
@@ -444,7 +444,7 @@ pub fn render_quick_settings_shade_z500(
     let sec_r = gfx2d.rect_i32(gutter, sec_y, content_w, sec_h);
     widgets.draw_frosted_card(fb, surf, pal, sec_r, 22i32, true);
     let shd_sz = widgets.dp_min(surf, 32i32, 18i32);
-    icons.draw_icon(fb, surf, icons.IconId.BraceShield, gfx2d.rect_i32(sec_r.x +| widgets.dp_min(surf, 14i32, 6i32), sec_r.y +| ((sec_h -| shd_sz) / 2i32), shd_sz, shd_sz), pal.privacy_green, pal.accent_cyan);
+    icons.draw_icon(fb, surf, icons.IconId.BraceShield, gfx2d.rect_i32(sec_r.x +| widgets.dp_min(surf, 14i32, 6i32), sec_r.y +| ((sec_h -| shd_sz) / 2i32), shd_sz, shd_sz), pal.ink_primary, pal.accent_cyan);
     let stx = sec_r.x +| widgets.dp_min(surf, 56i32, 28i32);
     let stw = (sec_r.x +| sec_r.w) -| stx -| widgets.dp_min(surf, 12i32, 4i32);
     let st_l1 = typography.style_for_role(surf, typography.FontRole.LabelBold, pal.ink_primary);
@@ -473,7 +473,7 @@ pub fn render_split_divider_z300(
     let bot = widgets.surf_dim_i32(panes.divider_bottom);
     let min_h = widgets.dp_min(surf, 8i32, 4i32);
     let h = if bot > top && (bot -| top) >= min_h then bot -| top else min_h;
-    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, top, sw, h), 0i32, gfx2d.rgb(8u8, 12u8, 22u8));
+    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, top, sw, h), 0i32, gfx2d.rgb(46u8, 52u8, 64u8));
     let edge_h = widgets.dp_min(surf, 1i32, 1i32);
     gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, top, sw, edge_h), 0i32, gfx2d.rgba(255u8, 255u8, 255u8, 48u8));
     gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, top +| h -| edge_h, sw, edge_h), 0i32, gfx2d.rgba(255u8, 255u8, 255u8, 48u8));
