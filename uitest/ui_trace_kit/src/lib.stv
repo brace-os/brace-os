@@ -1,0 +1,819 @@
+pub const UI_TRACE_KIT_ABI_VERSION: u32 = 1u32;
+
+pub const ONE_Q16: i64 = 65536i64;
+pub const MAX_POS_Q16: i64 = 268435456i64;
+pub const MAX_VEL_Q16: i64 = 536870912i64;
+pub const SPRING_MAX_STEPS: u32 = 240u32;
+pub const BACK_COMMIT_PROGRESS: u32 = 350u32;
+pub const FLING_VEL_THRESHOLD: i64 = 600i64;
+pub const BACK_CANCEL_VEL_THRESHOLD: i64 = -250i64;
+pub const MIN_TOUCH_TARGET_DP: u32 = 48u32;
+pub const SPLIT_DIVIDER_DP: u32 = 8u32;
+pub const SPLIT_MIN_PANE_DP: u32 = 220u32;
+pub const MIN_PROMPT_DWELL_MS: u32 = 250u32;
+pub const WCAG_BW_CROSSOVER: u32 = 1791u32;
+pub const Z_SPLIT_DIVIDER: u32 = 300u32;
+pub const Z_SYSTEM_HUD: u32 = 1000u32;
+pub const Z_HARDWARE_OVERLAY: u32 = 1100u32;
+pub const BUDGET_120HZ_US: u32 = 8333u32;
+
+pub const MAX_LUMINANCE: u32 = 10000u32;
+pub const WCAG_OFFSET: u64 = 500u64;
+pub const WCAG_AA_TEXT_NUM: u64 = 45u64;
+pub const WCAG_AA_UI_NUM: u64 = 30u64;
+pub const WCAG_RATIO_DEN: u64 = 10u64;
+pub const PERMILLE_MAX: u32 = 1000u32;
+pub const SPLIT_MIN_SCREEN_H: u32 = 448u32;
+pub const MAX_WIDGET_DEPTH: u32 = 16u32;
+pub const MAX_AUDIT_NODES: usize = 256usize;
+pub const LTPO_HOLDOFF_MS: u32 = 150u32;
+pub const LTPO_MIN_DWELL_MS: u32 = 100u32;
+pub const LTPO_IDLE_10HZ_MS: u32 = 500u32;
+pub const LTPO_IDLE_1HZ_MS: u32 = 1500u32;
+pub const NODE_KIND_TEXT: u32 = 0u32;
+pub const NODE_KIND_LARGE_OR_UI: u32 = 1u32;
+pub const NODE_KIND_PERMISSION_PROMPT: u32 = 2u32;
+const I64_MAX_VAL: i64 = 9223372036854775807i64;
+
+pub extern "C" fn brace_ui_trace_kit_abi_version() -> u32 {
+    return UI_TRACE_KIT_ABI_VERSION;
+}
+
+pub struct SpringState {
+    pub pos: i64,
+    pub vel: i64,
+    pub target: i64,
+}
+
+impl Copy for SpringState {}
+
+pub struct SpringResult {
+    pub final_pos: i64,
+    pub final_vel: i64,
+    pub target: i64,
+    pub steps: u32,
+    pub settled: bool,
+    pub handoff_pos: i64,
+    pub handoff_vel: i64,
+    pub handoff_c0_ok: bool,
+    pub handoff_c1_ok: bool,
+}
+
+impl Copy for SpringResult {}
+
+pub struct BackDecision {
+    pub commit: bool,
+    pub cancelled_by_veto: bool,
+    pub next_nav_depth: u32,
+    pub root_floored: bool,
+}
+
+impl Copy for BackDecision {}
+
+pub struct SplitPanes {
+    pub top_h: u32,
+    pub divider_h: u32,
+    pub bot_h: u32,
+    pub screen_h: u32,
+}
+
+impl Copy for SplitPanes {}
+
+pub struct ImeConsumeResult {
+    pub applied_h: u32,
+    pub remaining_h: u32,
+    pub consumed: bool,
+    pub apply_count: u32,
+}
+
+impl Copy for ImeConsumeResult {}
+
+pub struct WidgetNode {
+    pub width_dp: u32,
+    pub height_dp: u32,
+    pub fg_lum: u32,
+    pub bg_lum: u32,
+    pub is_large_or_ui: bool,
+    pub requested_z: u32,
+    pub depth: u32,
+    pub ime_applied_count: u32,
+    pub frame_time_us: u32,
+    pub is_permission_prompt: bool,
+    pub dwell_ms: u32,
+    pub obscured: bool,
+}
+
+impl Copy for WidgetNode {}
+
+pub enum SpringSpeedMode {
+    Instant0x,
+    Snappy05x,
+    Standard10x,
+}
+
+impl Copy for SpringSpeedMode {}
+
+pub struct TreeNodeEntry {
+    pub width_dp: u32,
+    pub height_dp: u32,
+    pub fg_lum: u32,
+    pub bg_lum: u32,
+    pub node_kind: u32,
+    pub requested_z: u32,
+    pub has_parent: bool,
+    pub parent_idx: usize,
+    pub depth: u32,
+    pub ime_applied_count: u32,
+    pub frame_time_us: u32,
+    pub occluding_overlay_count: u32,
+    pub dwell_ms: u32,
+    pub obscured: bool,
+    pub is_synthetic: bool,
+    pub tap_in_accept_btn: bool,
+}
+
+impl Copy for TreeNodeEntry {}
+
+pub enum UiAuditIssue {
+    TouchTargetTooSmall,
+    LowContrast,
+    UnauthorizedZLevel,
+    TreeDepthExceeded,
+    DoubleImeConsume,
+    FrameBudgetExceeded,
+    TapjackingUnsafe,
+    EmptyTree,
+    TreeTooLarge,
+    InvalidTreeStructure,
+    InvalidNodeKind,
+}
+
+impl Copy for UiAuditIssue {}
+
+pub enum UiTraceError {
+    ScreenTooSmall,
+    InvalidInterruptStep,
+    Overflow,
+    OutOfRangeLuminance,
+}
+
+impl Copy for UiTraceError {}
+
+pub fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64 without(unsafe, alloc, rec, block) {
+    if lo >= hi {
+        return lo;
+    }
+    if val < lo {
+        return lo;
+    }
+    if val > hi {
+        return hi;
+    }
+    return val;
+}
+
+pub fn abs_i64(val: i64) -> i64 without(unsafe, alloc, rec, block) {
+    let min_i64 = (0i64 - I64_MAX_VAL) -% 1i64;
+    if val < 0i64 {
+        if val == min_i64 {
+            return I64_MAX_VAL;
+        }
+        return 0i64 - val;
+    }
+    return val;
+}
+
+pub fn abs_i64_checked(val: i64) -> Result<i64, UiTraceError> without(unsafe, alloc, rec, block) {
+    let min_i64 = (0i64 - I64_MAX_VAL) -% 1i64;
+    if val == min_i64 {
+        return Result.Err(UiTraceError.Overflow);
+    }
+    if val < 0i64 {
+        return Result.Ok(0i64 - val);
+    }
+    return Result.Ok(val);
+}
+
+pub fn validate_spring_bounds(pos: i64, vel: i64, target: i64) -> Result<SpringState, UiTraceError> without(unsafe, alloc, rec, block) {
+    let neg_pos = 0i64 - MAX_POS_Q16;
+    let neg_vel = 0i64 - MAX_VEL_Q16;
+    if pos < neg_pos || pos > MAX_POS_Q16 {
+        return Result.Err(UiTraceError.Overflow);
+    }
+    if vel < neg_vel || vel > MAX_VEL_Q16 {
+        return Result.Err(UiTraceError.Overflow);
+    }
+    if target < neg_pos || target > MAX_POS_Q16 {
+        return Result.Err(UiTraceError.Overflow);
+    }
+    return Result.Ok(SpringState.{
+        pos: pos,
+        vel: vel,
+        target: target,
+    });
+}
+
+pub fn retarget_spring_c1(state: SpringState, new_target: i64) -> SpringState without(unsafe, alloc, rec, block) {
+    return SpringState.{
+        pos: state.pos,
+        vel: state.vel,
+        target: clamp_i64(new_target, 0i64 - MAX_POS_Q16, MAX_POS_Q16),
+    };
+}
+
+pub fn verify_spring_handoff_c1(pre: SpringState, post: SpringState) -> bool without(unsafe, alloc, rec, block) {
+    return post.pos == pre.pos && post.vel == pre.vel;
+}
+
+pub fn step_spring_q16_mode(
+    pos: i64,
+    vel: i64,
+    target: i64,
+    mode: SpringSpeedMode,
+    settle_eps: i64,
+) -> SpringState without(unsafe, alloc, rec, block) {
+    let cur_pos = clamp_i64(pos, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let cur_vel = clamp_i64(vel, 0i64 - MAX_VEL_Q16, MAX_VEL_Q16);
+    let clamped_target = clamp_i64(target, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let eps = clamp_i64(settle_eps, 0i64, MAX_POS_Q16);
+
+    let mut is_instant = false;
+    let mut is_snappy = false;
+    match mode {
+        SpringSpeedMode.Instant0x => {
+            is_instant = true;
+        }
+        SpringSpeedMode.Snappy05x => {
+            is_snappy = true;
+        }
+        SpringSpeedMode.Standard10x => {
+            is_instant = false;
+        }
+    }
+
+    if is_instant {
+        return SpringState.{
+            pos: clamped_target,
+            vel: 0i64,
+            target: clamped_target,
+        };
+    }
+
+    let disp = clamped_target - cur_pos;
+    if abs_i64(disp) <= eps && abs_i64(cur_vel) <= eps {
+        return SpringState.{
+            pos: clamped_target,
+            vel: 0i64,
+            target: clamped_target,
+        };
+    }
+
+    let mut raw_vel = if is_snappy then disp / 2i64 else (disp + cur_vel) / 4i64;
+    if raw_vel == 0i64 && disp != 0i64 && cur_vel == 0i64 {
+        raw_vel = if disp > 0i64 then 1i64 else -1i64;
+    }
+    let next_vel = clamp_i64(raw_vel, 0i64 - MAX_VEL_Q16, MAX_VEL_Q16);
+    let next_pos = clamp_i64(cur_pos + next_vel, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    return SpringState.{
+        pos: next_pos,
+        vel: next_vel,
+        target: clamped_target,
+    };
+}
+
+pub fn step_spring_q16(pos: i64, vel: i64, target: i64, instant: bool) -> SpringState without(unsafe, alloc, rec, block) {
+    let mode = if instant then SpringSpeedMode.Instant0x else SpringSpeedMode.Standard10x;
+    return step_spring_q16_mode(pos, vel, target, mode, 0i64);
+}
+
+pub fn run_spring_settle_trace(pos: i64, vel: i64, target: i64, instant: bool) -> SpringResult without(unsafe, alloc, rec, block) {
+    let mut cur_pos = clamp_i64(pos, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let mut cur_vel = clamp_i64(vel, 0i64 - MAX_VEL_Q16, MAX_VEL_Q16);
+    let clamped_target = clamp_i64(target, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let mut steps: u32 = 0u32;
+
+    while steps < SPRING_MAX_STEPS {
+        if cur_pos == clamped_target && cur_vel == 0i64 {
+            return SpringResult.{
+                final_pos: cur_pos,
+                final_vel: cur_vel,
+                target: clamped_target,
+                steps: steps,
+                settled: true,
+                handoff_pos: cur_pos,
+                handoff_vel: cur_vel,
+                handoff_c0_ok: cur_pos == clamped_target,
+                handoff_c1_ok: cur_vel == 0i64,
+            };
+        }
+        let next = step_spring_q16(cur_pos, cur_vel, clamped_target, instant);
+        cur_pos = next.pos;
+        cur_vel = next.vel;
+        steps = steps + 1u32;
+    }
+
+    let settled = cur_pos == clamped_target && cur_vel == 0i64;
+    return SpringResult.{
+        final_pos: cur_pos,
+        final_vel: cur_vel,
+        target: clamped_target,
+        steps: steps,
+        settled: settled,
+        handoff_pos: cur_pos,
+        handoff_vel: cur_vel,
+        handoff_c0_ok: cur_pos == clamped_target,
+        handoff_c1_ok: cur_vel == 0i64,
+    };
+}
+
+pub fn run_midflight_interrupt_with_handoff(
+    pos: i64,
+    vel: i64,
+    target1: i64,
+    interrupt_step: u32,
+    target2: i64,
+    handoff_pos: i64,
+    handoff_vel: i64,
+) -> Result<SpringResult, UiTraceError> without(unsafe, alloc, rec, block) {
+    if interrupt_step >= SPRING_MAX_STEPS {
+        return Result.Err(UiTraceError.InvalidInterruptStep);
+    }
+    let mut cur_pos = clamp_i64(pos, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let mut cur_vel = clamp_i64(vel, 0i64 - MAX_VEL_Q16, MAX_VEL_Q16);
+    let t1 = clamp_i64(target1, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let t2 = clamp_i64(target2, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let mut steps: u32 = 0u32;
+
+    while steps < interrupt_step {
+        if cur_pos == t1 && cur_vel == 0i64 {
+            break;
+        }
+        let next = step_spring_q16(cur_pos, cur_vel, t1, false);
+        cur_pos = next.pos;
+        cur_vel = next.vel;
+        steps = steps + 1u32;
+    }
+
+    let pre = SpringState.{
+        pos: cur_pos,
+        vel: cur_vel,
+        target: t1,
+    };
+    let post = SpringState.{
+        pos: clamp_i64(handoff_pos, 0i64 - MAX_POS_Q16, MAX_POS_Q16),
+        vel: clamp_i64(handoff_vel, 0i64 - MAX_VEL_Q16, MAX_VEL_Q16),
+        target: t2,
+    };
+    let c0_ok = post.pos == pre.pos;
+    let c1_ok = post.vel == pre.vel;
+    cur_pos = post.pos;
+    cur_vel = post.vel;
+
+    while steps < SPRING_MAX_STEPS {
+        if cur_pos == t2 && cur_vel == 0i64 {
+            return Result.Ok(SpringResult.{
+                final_pos: cur_pos,
+                final_vel: cur_vel,
+                target: t2,
+                steps: steps,
+                settled: true,
+                handoff_pos: post.pos,
+                handoff_vel: post.vel,
+                handoff_c0_ok: c0_ok,
+                handoff_c1_ok: c1_ok,
+            });
+        }
+        let next = step_spring_q16(cur_pos, cur_vel, t2, false);
+        cur_pos = next.pos;
+        cur_vel = next.vel;
+        steps = steps + 1u32;
+    }
+
+    let settled = cur_pos == t2 && cur_vel == 0i64;
+    return Result.Ok(SpringResult.{
+        final_pos: cur_pos,
+        final_vel: cur_vel,
+        target: t2,
+        steps: steps,
+        settled: settled,
+        handoff_pos: post.pos,
+        handoff_vel: post.vel,
+        handoff_c0_ok: c0_ok,
+        handoff_c1_ok: c1_ok,
+    });
+}
+
+pub fn run_midflight_interrupt_trace_checked(
+    pos: i64,
+    vel: i64,
+    target1: i64,
+    interrupt_step: u32,
+    target2: i64,
+) -> Result<SpringResult, UiTraceError> without(unsafe, alloc, rec, block) {
+    if interrupt_step >= SPRING_MAX_STEPS {
+        return Result.Err(UiTraceError.InvalidInterruptStep);
+    }
+    let mut cur_pos = clamp_i64(pos, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let mut cur_vel = clamp_i64(vel, 0i64 - MAX_VEL_Q16, MAX_VEL_Q16);
+    let t1 = clamp_i64(target1, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let t2 = clamp_i64(target2, 0i64 - MAX_POS_Q16, MAX_POS_Q16);
+    let mut steps: u32 = 0u32;
+
+    while steps < interrupt_step {
+        if cur_pos == t1 && cur_vel == 0i64 {
+            break;
+        }
+        let next = step_spring_q16(cur_pos, cur_vel, t1, false);
+        cur_pos = next.pos;
+        cur_vel = next.vel;
+        steps = steps + 1u32;
+    }
+
+    let pre = SpringState.{
+        pos: cur_pos,
+        vel: cur_vel,
+        target: t1,
+    };
+    let handoff = retarget_spring_c1(pre, t2);
+    let c0_ok = handoff.pos == pre.pos;
+    let c1_ok = handoff.vel == pre.vel;
+    cur_pos = handoff.pos;
+    cur_vel = handoff.vel;
+
+    while steps < SPRING_MAX_STEPS {
+        if cur_pos == t2 && cur_vel == 0i64 {
+            return Result.Ok(SpringResult.{
+                final_pos: cur_pos,
+                final_vel: cur_vel,
+                target: t2,
+                steps: steps,
+                settled: true,
+                handoff_pos: handoff.pos,
+                handoff_vel: handoff.vel,
+                handoff_c0_ok: c0_ok,
+                handoff_c1_ok: c1_ok,
+            });
+        }
+        let next = step_spring_q16(cur_pos, cur_vel, t2, false);
+        cur_pos = next.pos;
+        cur_vel = next.vel;
+        steps = steps + 1u32;
+    }
+
+    let settled = cur_pos == t2 && cur_vel == 0i64;
+    return Result.Ok(SpringResult.{
+        final_pos: cur_pos,
+        final_vel: cur_vel,
+        target: t2,
+        steps: steps,
+        settled: settled,
+        handoff_pos: handoff.pos,
+        handoff_vel: handoff.vel,
+        handoff_c0_ok: c0_ok,
+        handoff_c1_ok: c1_ok,
+    });
+}
+
+pub fn run_midflight_interrupt_trace(
+    pos: i64,
+    vel: i64,
+    target1: i64,
+    interrupt_step: u32,
+    target2: i64,
+) -> SpringResult without(unsafe, alloc, rec, block) {
+    let eff_interrupt = if interrupt_step >= SPRING_MAX_STEPS then SPRING_MAX_STEPS - 1u32 else interrupt_step;
+    let mut fallback = SpringResult.{
+        final_pos: clamp_i64(pos, 0i64 - MAX_POS_Q16, MAX_POS_Q16),
+        final_vel: clamp_i64(vel, 0i64 - MAX_VEL_Q16, MAX_VEL_Q16),
+        target: clamp_i64(target2, 0i64 - MAX_POS_Q16, MAX_POS_Q16),
+        steps: 0u32,
+        settled: false,
+        handoff_pos: 0i64,
+        handoff_vel: 0i64,
+        handoff_c0_ok: false,
+        handoff_c1_ok: false,
+    };
+    match run_midflight_interrupt_trace_checked(pos, vel, target1, eff_interrupt, target2) {
+        Result.Ok(r) => {
+            fallback = r;
+        }
+        Result.Err(_) => {}
+    }
+    return fallback;
+}
+
+pub fn decide_predictive_back(
+    progress_permille: u32,
+    vel_dp_s: i64,
+    nav_depth: u32,
+) -> BackDecision without(unsafe, alloc, rec, block) {
+    let eff_depth = if nav_depth == 0u32 then 1u32 else nav_depth;
+    let at_root = eff_depth <= 1u32;
+    let clamped_progress = if progress_permille > PERMILLE_MAX then PERMILLE_MAX else progress_permille;
+
+    if vel_dp_s <= BACK_CANCEL_VEL_THRESHOLD {
+        return BackDecision.{
+            commit: false,
+            cancelled_by_veto: true,
+            next_nav_depth: eff_depth,
+            root_floored: at_root,
+        };
+    }
+
+    let should_commit = clamped_progress >= BACK_COMMIT_PROGRESS || vel_dp_s >= FLING_VEL_THRESHOLD;
+    if should_commit {
+        if at_root {
+            return BackDecision.{
+                commit: false,
+                cancelled_by_veto: false,
+                next_nav_depth: 1u32,
+                root_floored: true,
+            };
+        }
+        return BackDecision.{
+            commit: true,
+            cancelled_by_veto: false,
+            next_nav_depth: eff_depth - 1u32,
+            root_floored: false,
+        };
+    }
+
+    return BackDecision.{
+        commit: false,
+        cancelled_by_veto: false,
+        next_nav_depth: eff_depth,
+        root_floored: at_root,
+    };
+}
+
+pub fn compute_split_panes(screen_h: u32, top_wanted: u32) -> Result<SplitPanes, UiTraceError> without(unsafe, alloc, rec, block) {
+    if screen_h < SPLIT_MIN_SCREEN_H {
+        return Result.Err(UiTraceError.ScreenTooSmall);
+    }
+    let content_h = screen_h - SPLIT_DIVIDER_DP;
+    let max_top = content_h - SPLIT_MIN_PANE_DP;
+    let clamped_low = if top_wanted < SPLIT_MIN_PANE_DP then SPLIT_MIN_PANE_DP else top_wanted;
+    let top_h = if clamped_low > max_top then max_top else clamped_low;
+    let bot_h = content_h - top_h;
+    return Result.Ok(SplitPanes.{
+        top_h: top_h,
+        divider_h: SPLIT_DIVIDER_DP,
+        bot_h: bot_h,
+        screen_h: screen_h,
+    });
+}
+
+pub fn consume_ime_inset_once(ime_h: u32, already_consumed: bool) -> ImeConsumeResult without(unsafe, alloc, rec, block) {
+    if already_consumed {
+        return ImeConsumeResult.{
+            applied_h: 0u32,
+            remaining_h: 0u32,
+            consumed: true,
+            apply_count: 0u32,
+        };
+    }
+    if ime_h == 0u32 {
+        return ImeConsumeResult.{
+            applied_h: 0u32,
+            remaining_h: 0u32,
+            consumed: true,
+            apply_count: 0u32,
+        };
+    }
+    return ImeConsumeResult.{
+        applied_h: ime_h,
+        remaining_h: 0u32,
+        consumed: true,
+        apply_count: 1u32,
+    };
+}
+
+pub fn wcag_pick_black_text(lum_0_to_10000: u32) -> bool without(unsafe, alloc, rec, block) {
+    return lum_0_to_10000 > WCAG_BW_CROSSOVER;
+}
+
+pub fn wcag_pick_black_text_checked(lum_0_to_10000: u32) -> Result<bool, UiTraceError> without(unsafe, alloc, rec, block) {
+    if lum_0_to_10000 > MAX_LUMINANCE {
+        return Result.Err(UiTraceError.OutOfRangeLuminance);
+    }
+    return Result.Ok(lum_0_to_10000 > WCAG_BW_CROSSOVER);
+}
+
+pub fn wcag_contrast_ok(fg_lum: u32, bg_lum: u32, is_large_or_ui: bool) -> bool without(unsafe, alloc, rec, block) {
+    if fg_lum > MAX_LUMINANCE || bg_lum > MAX_LUMINANCE {
+        return false;
+    }
+    let hi = (if fg_lum >= bg_lum then fg_lum else bg_lum) as u64;
+    let lo = (if fg_lum >= bg_lum then bg_lum else fg_lum) as u64;
+    let req_num = if is_large_or_ui then WCAG_AA_UI_NUM else WCAG_AA_TEXT_NUM;
+    return ((hi + WCAG_OFFSET) * WCAG_RATIO_DEN) >= (req_num * (lo + WCAG_OFFSET));
+}
+
+pub fn check_tapjacking_dwell(dwell_ms: u32, obscured: bool) -> bool without(unsafe, alloc, rec, block) {
+    if obscured {
+        return false;
+    }
+    return dwell_ms >= MIN_PROMPT_DWELL_MS;
+}
+
+pub fn check_tapjacking_tap_full(
+    occluding_overlay_count: u32,
+    dwell_ms: u32,
+    obscured: bool,
+    is_synthetic: bool,
+    tap_in_accept_btn: bool,
+) -> bool without(unsafe, alloc, rec, block) {
+    if occluding_overlay_count != 0u32 || obscured || is_synthetic || !tap_in_accept_btn {
+        return false;
+    }
+    return dwell_ms >= MIN_PROMPT_DWELL_MS;
+}
+
+pub fn select_ltpo_refresh_hz(
+    touch_down: bool,
+    spring_settled: bool,
+    video_playing: bool,
+    deep_idle: bool,
+    dirty_count: u32,
+) -> u32 without(unsafe, alloc, rec, block) {
+    if touch_down || !spring_settled {
+        return 120u32;
+    }
+    if video_playing {
+        return 60u32;
+    }
+    if dirty_count > 0u32 {
+        return 60u32;
+    }
+    if deep_idle {
+        return 1u32;
+    }
+    return 10u32;
+}
+
+pub fn select_ltpo_refresh_hz_hysteresis(
+    current_hz: u32,
+    touch_down: bool,
+    spring_settled: bool,
+    video_playing: bool,
+    dirty_count: u32,
+    idle_ms: u32,
+    since_last_drop_ms: u32,
+) -> u32 without(unsafe, alloc, rec, block) {
+    if touch_down || !spring_settled {
+        return 120u32;
+    }
+    let norm_hz = if current_hz == 1u32 || current_hz == 10u32 || current_hz == 60u32 || current_hz == 120u32
+        then current_hz
+        else 120u32;
+    if video_playing || dirty_count > 0u32 {
+        if norm_hz == 120u32 {
+            if idle_ms < LTPO_HOLDOFF_MS || since_last_drop_ms < LTPO_MIN_DWELL_MS {
+                return 120u32;
+            }
+            return 60u32;
+        }
+        return 60u32;
+    }
+    if since_last_drop_ms < LTPO_MIN_DWELL_MS {
+        return norm_hz;
+    }
+    if norm_hz == 120u32 {
+        if idle_ms >= LTPO_HOLDOFF_MS {
+            return 60u32;
+        }
+        return 120u32;
+    }
+    if norm_hz == 60u32 {
+        if idle_ms >= LTPO_IDLE_10HZ_MS {
+            return 10u32;
+        }
+        return 60u32;
+    }
+    if norm_hz == 10u32 {
+        if idle_ms >= LTPO_IDLE_1HZ_MS {
+            return 1u32;
+        }
+        return 10u32;
+    }
+    return 1u32;
+}
+
+pub fn audit_local_app_ui_tree(nodes: &[WidgetNode]) -> Result<u32, UiAuditIssue> without(unsafe, alloc, rec, block) {
+    let len = nodes.len();
+    if len == 0usize {
+        return Result.Err(UiAuditIssue.EmptyTree);
+    }
+    if len > MAX_AUDIT_NODES {
+        return Result.Err(UiAuditIssue.TreeTooLarge);
+    }
+    let mut i: usize = 0usize;
+    let mut checked: u32 = 0u32;
+    let mut total_ime_applied: u32 = 0u32;
+    let mut total_frame_us: u32 = 0u32;
+
+    while i < len {
+        let node = nodes[i];
+        if node.width_dp < MIN_TOUCH_TARGET_DP || node.height_dp < MIN_TOUCH_TARGET_DP {
+            return Result.Err(UiAuditIssue.TouchTargetTooSmall);
+        }
+        if !wcag_contrast_ok(node.fg_lum, node.bg_lum, node.is_large_or_ui) {
+            return Result.Err(UiAuditIssue.LowContrast);
+        }
+        if node.requested_z >= Z_SPLIT_DIVIDER {
+            return Result.Err(UiAuditIssue.UnauthorizedZLevel);
+        }
+        if node.depth > MAX_WIDGET_DEPTH {
+            return Result.Err(UiAuditIssue.TreeDepthExceeded);
+        }
+        total_ime_applied = total_ime_applied +| node.ime_applied_count;
+        if node.ime_applied_count > 1u32 || total_ime_applied > 1u32 {
+            return Result.Err(UiAuditIssue.DoubleImeConsume);
+        }
+        total_frame_us = total_frame_us +| node.frame_time_us;
+        if node.frame_time_us > BUDGET_120HZ_US || total_frame_us > BUDGET_120HZ_US {
+            return Result.Err(UiAuditIssue.FrameBudgetExceeded);
+        }
+        if node.is_permission_prompt && !check_tapjacking_dwell(node.dwell_ms, node.obscured) {
+            return Result.Err(UiAuditIssue.TapjackingUnsafe);
+        }
+        checked = checked +| 1u32;
+        i = i + 1usize;
+    }
+
+    return Result.Ok(checked);
+}
+
+pub fn audit_local_app_ui_tree_strict(nodes: &[TreeNodeEntry]) -> Result<u32, UiAuditIssue> without(unsafe, alloc, rec, block) {
+    let len = nodes.len();
+    if len == 0usize {
+        return Result.Err(UiAuditIssue.EmptyTree);
+    }
+    if len > MAX_AUDIT_NODES {
+        return Result.Err(UiAuditIssue.TreeTooLarge);
+    }
+    let mut i: usize = 0usize;
+    let mut checked: u32 = 0u32;
+    let mut total_ime_applied: u32 = 0u32;
+    let mut total_frame_us: u32 = 0u32;
+
+    while i < len {
+        let node = nodes[i];
+        if node.node_kind != NODE_KIND_TEXT
+            && node.node_kind != NODE_KIND_LARGE_OR_UI
+            && node.node_kind != NODE_KIND_PERMISSION_PROMPT
+        {
+            return Result.Err(UiAuditIssue.InvalidNodeKind);
+        }
+        if !node.has_parent {
+            if node.depth != 0u32 {
+                return Result.Err(UiAuditIssue.InvalidTreeStructure);
+            }
+        } else {
+            if node.parent_idx >= i {
+                return Result.Err(UiAuditIssue.InvalidTreeStructure);
+            }
+            let parent = nodes[node.parent_idx];
+            let expected_depth = parent.depth +| 1u32;
+            if node.depth != expected_depth {
+                return Result.Err(UiAuditIssue.InvalidTreeStructure);
+            }
+        }
+        if node.depth > MAX_WIDGET_DEPTH {
+            return Result.Err(UiAuditIssue.TreeDepthExceeded);
+        }
+        if node.width_dp < MIN_TOUCH_TARGET_DP || node.height_dp < MIN_TOUCH_TARGET_DP {
+            return Result.Err(UiAuditIssue.TouchTargetTooSmall);
+        }
+        let allow_ui_ratio = node.node_kind == NODE_KIND_LARGE_OR_UI;
+        if !wcag_contrast_ok(node.fg_lum, node.bg_lum, allow_ui_ratio) {
+            return Result.Err(UiAuditIssue.LowContrast);
+        }
+        if node.requested_z >= Z_SPLIT_DIVIDER {
+            return Result.Err(UiAuditIssue.UnauthorizedZLevel);
+        }
+        total_ime_applied = total_ime_applied +| node.ime_applied_count;
+        if node.ime_applied_count > 1u32 || total_ime_applied > 1u32 {
+            return Result.Err(UiAuditIssue.DoubleImeConsume);
+        }
+        total_frame_us = total_frame_us +| node.frame_time_us;
+        if node.frame_time_us > BUDGET_120HZ_US || total_frame_us > BUDGET_120HZ_US {
+            return Result.Err(UiAuditIssue.FrameBudgetExceeded);
+        }
+        if node.node_kind == NODE_KIND_PERMISSION_PROMPT {
+            if !check_tapjacking_tap_full(
+                node.occluding_overlay_count,
+                node.dwell_ms,
+                node.obscured,
+                node.is_synthetic,
+                node.tap_in_accept_btn,
+            ) {
+                return Result.Err(UiAuditIssue.TapjackingUnsafe);
+            }
+        }
+        checked = checked +| 1u32;
+        i = i + 1usize;
+    }
+
+    return Result.Ok(checked);
+}

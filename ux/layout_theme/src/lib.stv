@@ -1,0 +1,334 @@
+pub const LAYOUT_THEME_ABI_VERSION: u32 = 1u32;
+
+pub const MIN_TOUCH_TARGET_DP: u32 = 48u32;
+pub const MAX_LUMINANCE: u32 = 10000u32;
+pub const MAX_LAYOUT_ITEMS: usize = 16usize;
+pub const LAYOUT_MAX_PASSES_PER_NODE: u32 = 2u32;
+pub const LAYOUT_MAX_DEPTH: u32 = 16u32;
+
+pub const WCAG_OFFSET: u64 = 500u64;
+pub const WCAG_AA_TEXT_NUM: u64 = 45u64;
+pub const WCAG_AA_UI_NUM: u64 = 30u64;
+pub const WCAG_RATIO_DEN: u64 = 10u64;
+pub const WCAG_BW_CROSSOVER: u32 = 1791u32;
+pub const PRIVACY_HALO_MIN_RATIO_X10: u32 = 30u32;
+pub const U32_MAX_VAL: u32 = 0xffffffffu32;
+
+pub extern "C" fn brace_ux_layout_theme_abi_version() -> u32 {
+    return LAYOUT_THEME_ABI_VERSION;
+}
+
+pub struct RectPx {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Copy for RectPx {}
+
+pub struct FlexItemSpec {
+    pub main_size: u32,
+    pub cross_size: u32,
+    pub min_main: u32,
+}
+
+impl Copy for FlexItemSpec {}
+
+pub struct LayoutResult {
+    pub rects: [RectPx; 16],
+    pub count: usize,
+    pub overflowed: bool,
+}
+
+impl Copy for LayoutResult {}
+
+struct SpanPx {
+    start: u32,
+    len: u32,
+}
+
+impl Copy for SpanPx {}
+
+pub struct DynamicThemeTokens {
+    pub bg_lum: u32,
+    pub surface_lum: u32,
+    pub accent_lum: u32,
+    pub on_bg_ink_lum: u32,
+    pub on_surface_ink_lum: u32,
+    pub on_accent_ink_lum: u32,
+}
+
+impl Copy for DynamicThemeTokens {}
+
+fn empty_rect() -> RectPx {
+    return RectPx.{
+        x: 0u32,
+        y: 0u32,
+        w: 0u32,
+        h: 0u32,
+    };
+}
+
+pub fn rect_end_x(r: RectPx) -> u32 {
+    return r.x +| r.w;
+}
+
+pub fn rect_end_y(r: RectPx) -> u32 {
+    return r.y +| r.h;
+}
+
+pub fn rect_contains(outer: RectPx, inner: RectPx) -> bool {
+    let x_ok = inner.x >= outer.x && rect_end_x(inner) <= rect_end_x(outer);
+    let y_ok = inner.y >= outer.y && rect_end_y(inner) <= rect_end_y(outer);
+    return x_ok && y_ok;
+}
+
+pub fn rects_overlap(a: RectPx, b: RectPx) -> bool {
+    if a.w == 0u32 || a.h == 0u32 || b.w == 0u32 || b.h == 0u32 {
+        return false;
+    }
+    let sep_x = rect_end_x(a) <= b.x || rect_end_x(b) <= a.x;
+    let sep_y = rect_end_y(a) <= b.y || rect_end_y(b) <= a.y;
+    return !(sep_x || sep_y);
+}
+
+pub fn arrange_row_items(parent: RectPx, specs: &[FlexItemSpec], gap: u32) -> LayoutResult {
+    let mut rects: [RectPx; 16] = [empty_rect(); 16];
+    let mut count: usize = 0usize;
+    let parent_x_overflow = ((parent.x as u64) + (parent.w as u64)) > (U32_MAX_VAL as u64);
+    let parent_y_overflow = ((parent.y as u64) + (parent.h as u64)) > (U32_MAX_VAL as u64);
+    let mut overflowed = specs.len() > MAX_LAYOUT_ITEMS || parent_x_overflow || parent_y_overflow;
+    let limit = if specs.len() < MAX_LAYOUT_ITEMS then specs.len() else MAX_LAYOUT_ITEMS;
+
+    let parent_end_x = rect_end_x(parent);
+    let parent_end_y = rect_end_y(parent);
+    let avail_cross = parent_end_y -| parent.y;
+    let mut cursor_x: u32 = parent.x;
+
+    if specs.len() > 0usize && (parent.w == 0u32 || parent.h == 0u32) {
+        return LayoutResult.{
+            rects: rects,
+            count: 0usize,
+            overflowed: true,
+        };
+    }
+
+    let mut i: usize = 0usize;
+    while i < limit {
+        let mut rem_main = parent_end_x -| cursor_x;
+        if count > 0usize {
+            if gap > rem_main {
+                overflowed = true;
+                break;
+            }
+            cursor_x = cursor_x + gap;
+            rem_main = rem_main - gap;
+        }
+
+        let spec = specs[i];
+        let desired_main = if spec.main_size > spec.min_main then spec.main_size else spec.min_main;
+        let mut alloc_main: u32 = desired_main;
+        if desired_main > rem_main {
+            if spec.min_main <= rem_main && rem_main > 0u32 {
+                alloc_main = rem_main;
+                overflowed = true;
+            } else {
+                overflowed = true;
+                break;
+            }
+        }
+
+        let alloc_cross = if spec.cross_size <= avail_cross then spec.cross_size else avail_cross;
+        rects[count] = RectPx.{
+            x: cursor_x,
+            y: parent.y,
+            w: alloc_main,
+            h: alloc_cross,
+        };
+        cursor_x = cursor_x + alloc_main;
+        count = count + 1usize;
+        i = i + 1usize;
+    }
+
+    return LayoutResult.{
+        rects: rects,
+        count: count,
+        overflowed: overflowed,
+    };
+}
+
+pub fn arrange_col_items(parent: RectPx, specs: &[FlexItemSpec], gap: u32) -> LayoutResult {
+    let mut rects: [RectPx; 16] = [empty_rect(); 16];
+    let mut count: usize = 0usize;
+    let parent_x_overflow = ((parent.x as u64) + (parent.w as u64)) > (U32_MAX_VAL as u64);
+    let parent_y_overflow = ((parent.y as u64) + (parent.h as u64)) > (U32_MAX_VAL as u64);
+    let mut overflowed = specs.len() > MAX_LAYOUT_ITEMS || parent_x_overflow || parent_y_overflow;
+    let limit = if specs.len() < MAX_LAYOUT_ITEMS then specs.len() else MAX_LAYOUT_ITEMS;
+
+    let parent_end_x = rect_end_x(parent);
+    let parent_end_y = rect_end_y(parent);
+    let avail_cross = parent_end_x -| parent.x;
+    let mut cursor_y: u32 = parent.y;
+
+    if specs.len() > 0usize && (parent.w == 0u32 || parent.h == 0u32) {
+        return LayoutResult.{
+            rects: rects,
+            count: 0usize,
+            overflowed: true,
+        };
+    }
+
+    let mut i: usize = 0usize;
+    while i < limit {
+        let mut rem_main = parent_end_y -| cursor_y;
+        if count > 0usize {
+            if gap > rem_main {
+                overflowed = true;
+                break;
+            }
+            cursor_y = cursor_y + gap;
+            rem_main = rem_main - gap;
+        }
+
+        let spec = specs[i];
+        let desired_main = if spec.main_size > spec.min_main then spec.main_size else spec.min_main;
+        let mut alloc_main: u32 = desired_main;
+        if desired_main > rem_main {
+            if spec.min_main <= rem_main && rem_main > 0u32 {
+                alloc_main = rem_main;
+                overflowed = true;
+            } else {
+                overflowed = true;
+                break;
+            }
+        }
+
+        let alloc_cross = if spec.cross_size <= avail_cross then spec.cross_size else avail_cross;
+        rects[count] = RectPx.{
+            x: parent.x,
+            y: cursor_y,
+            w: alloc_cross,
+            h: alloc_main,
+        };
+        cursor_y = cursor_y + alloc_main;
+        count = count + 1usize;
+        i = i + 1usize;
+    }
+
+    return LayoutResult.{
+        rects: rects,
+        count: count,
+        overflowed: overflowed,
+    };
+}
+
+fn expand_span(origin: u32, size: u32, min_px: u32) -> SpanPx {
+    if size >= min_px {
+        return SpanPx.{
+            start: origin,
+            len: size,
+        };
+    }
+    let pad = min_px - size;
+    let left_pad = pad / 2u32;
+    let cand_start = origin -| left_pad;
+    let max_start = U32_MAX_VAL - min_px;
+    let new_start = if cand_start <= max_start then cand_start else max_start;
+    return SpanPx.{
+        start: new_start,
+        len: min_px,
+    };
+}
+
+pub fn expand_hit_target_48dp(rect: RectPx, dpi_scale: u32) -> RectPx {
+    let eff_scale = if dpi_scale == 0u32 then 1u32 else dpi_scale;
+    let min_px = MIN_TOUCH_TARGET_DP *| eff_scale;
+    let sx = expand_span(rect.x, rect.w, min_px);
+    let sy = expand_span(rect.y, rect.h, min_px);
+    return RectPx.{
+        x: sx.start,
+        y: sy.start,
+        w: sx.len,
+        h: sy.len,
+    };
+}
+
+pub fn expand_hit_target_48dp_checked(rect: RectPx, dpi_scale: u32) -> Option<RectPx> {
+    if dpi_scale == 0u32 {
+        return Option.None;
+    }
+    if dpi_scale > (U32_MAX_VAL / MIN_TOUCH_TARGET_DP) {
+        return Option.None;
+    }
+    return Option.Some(expand_hit_target_48dp(rect, dpi_scale));
+}
+
+pub fn clamp_luminance(l: u32) -> u32 {
+    return if l > MAX_LUMINANCE then MAX_LUMINANCE else l;
+}
+
+pub fn meets_wcag_aa_text(l1: u32, l2: u32) -> bool {
+    let c1 = clamp_luminance(l1);
+    let c2 = clamp_luminance(l2);
+    let hi = (if c1 >= c2 then c1 else c2) as u64;
+    let lo = (if c1 >= c2 then c2 else c1) as u64;
+    return ((hi + WCAG_OFFSET) * WCAG_RATIO_DEN) >= (WCAG_AA_TEXT_NUM * (lo + WCAG_OFFSET));
+}
+
+pub fn meets_wcag_aa_ui(l1: u32, l2: u32) -> bool {
+    let c1 = clamp_luminance(l1);
+    let c2 = clamp_luminance(l2);
+    let hi = (if c1 >= c2 then c1 else c2) as u64;
+    let lo = (if c1 >= c2 then c2 else c1) as u64;
+    return ((hi + WCAG_OFFSET) * WCAG_RATIO_DEN) >= (WCAG_AA_UI_NUM * (lo + WCAG_OFFSET));
+}
+
+pub fn resolve_accessible_ink(bg_l: u32, candidate_ink_l: u32) -> u32 {
+    let bg = clamp_luminance(bg_l);
+    let cand = clamp_luminance(candidate_ink_l);
+    if meets_wcag_aa_text(bg, cand) {
+        return cand;
+    }
+    if bg <= WCAG_BW_CROSSOVER {
+        return MAX_LUMINANCE;
+    }
+    return 0u32;
+}
+
+pub fn build_accessible_theme(
+    bg_l: u32,
+    surface_l: u32,
+    accent_l: u32,
+    pref_ink_l: u32,
+) -> DynamicThemeTokens {
+    let bg = clamp_luminance(bg_l);
+    let surface = clamp_luminance(surface_l);
+    let accent = clamp_luminance(accent_l);
+    return DynamicThemeTokens.{
+        bg_lum: bg,
+        surface_lum: surface,
+        accent_lum: accent,
+        on_bg_ink_lum: resolve_accessible_ink(bg, pref_ink_l),
+        on_surface_ink_lum: resolve_accessible_ink(surface, pref_ink_l),
+        on_accent_ink_lum: resolve_accessible_ink(accent, pref_ink_l),
+    };
+}
+
+pub fn theme_all_inks_pass_aa(tokens: DynamicThemeTokens) -> bool {
+    let bg_ok = meets_wcag_aa_text(tokens.bg_lum, tokens.on_bg_ink_lum);
+    let surface_ok = meets_wcag_aa_text(tokens.surface_lum, tokens.on_surface_ink_lum);
+    let accent_ok = meets_wcag_aa_text(tokens.accent_lum, tokens.on_accent_ink_lum);
+    return bg_ok && surface_ok && accent_ok;
+}
+
+pub fn theme_all_ui_pass_aa(tokens: DynamicThemeTokens) -> bool {
+    let bg_ok = meets_wcag_aa_ui(tokens.bg_lum, tokens.on_bg_ink_lum);
+    let surface_ok = meets_wcag_aa_ui(tokens.surface_lum, tokens.on_surface_ink_lum);
+    let accent_ok = meets_wcag_aa_ui(tokens.accent_lum, tokens.on_accent_ink_lum);
+    return bg_ok && surface_ok && accent_ok;
+}
+
+pub fn theme_surface_accent_ui_ok(tokens: DynamicThemeTokens) -> bool {
+    return meets_wcag_aa_ui(tokens.surface_lum, tokens.accent_lum);
+}

@@ -1,0 +1,324 @@
+pub const TOUCH_REPORT_MAGIC: u8 = 0x54u8;
+pub const TOUCH_HEADER_BYTES: usize = 6usize;
+pub const TOUCH_CONTACT_BYTES: usize = 8usize;
+pub const TOUCH_MAX_SLOTS: usize = 10usize;
+pub const TOUCH_MIN_EVENTS_PER_TICK: u32 = 11u32;
+pub const TOUCH_DEFAULT_MAX_EVENTS_PER_TICK: u32 = 16u32;
+
+pub const TOUCH_DOWN: u32 = 1u32;
+pub const TOUCH_UP: u32 = 2u32;
+pub const TOUCH_MOTION: u32 = 3u32;
+pub const TOUCH_FRAME: u32 = 4u32;
+
+pub const CONTACT_STATE_UP: u8 = 0u8;
+pub const CONTACT_STATE_DOWN: u8 = 1u8;
+pub const CONTACT_STATE_MOTION: u8 = 2u8;
+
+pub struct TouchEvent {
+    pub kind: u32,
+    pub slot: u32,
+    pub x_px: u32,
+    pub y_px: u32,
+    pub timestamp_ns: u64,
+}
+
+impl Copy for TouchEvent {}
+
+pub struct TouchSlotState {
+    pub active: bool,
+    pub x_px: u32,
+    pub y_px: u32,
+}
+
+impl Copy for TouchSlotState {}
+
+pub enum TouchError {
+    TruncatedReport,
+    BadMagic,
+    BadLength,
+    BadChecksum,
+    TooManyContacts,
+    InvalidSlot,
+    DuplicateSlot,
+    InvalidState,
+    InvalidScreenBounds,
+    InvalidFloodLimit,
+    IrqFloodDropped,
+    OutputBufferTooSmall,
+}
+
+impl Copy for TouchError {}
+
+pub struct TouchDecoder {
+    pub screen_w: u32,
+    pub screen_h: u32,
+    pub max_events_per_tick: u32,
+    pub events_this_tick: u32,
+    pub dropped_flood_events: u64,
+    pub slots: [TouchSlotState; 10],
+}
+
+fn empty_slot() -> TouchSlotState {
+    return TouchSlotState.{ active: false, x_px: 0u32, y_px: 0u32 };
+}
+
+fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, TouchError> {
+    if off > buf.len() || 2usize > buf.len() - off {
+        return Result.Err(TouchError.TruncatedReport);
+    }
+    let lo = buf[off] as u16;
+    let hi = (buf[off + 1usize] as u16) << 8;
+    return Result.Ok(lo | hi);
+}
+
+pub fn clamp_coord(val: u32, limit: u32) -> u32 {
+    if limit == 0u32 {
+        return 0u32;
+    }
+    return if val >= limit then limit - 1u32 else val;
+}
+
+pub fn compute_report_checksum(report: &[u8], total_len: usize) -> u16 {
+    let mut sum: u16 = 0u16;
+    let mut i: usize = 0usize;
+    while i < 4usize && i < report.len() {
+        sum = sum +% (report[i] as u16);
+        i = i + 1usize;
+    }
+    let mut j: usize = TOUCH_HEADER_BYTES;
+    while j < total_len && j < report.len() {
+        sum = sum +% (report[j] as u16);
+        j = j + 1usize;
+    }
+    return sum;
+}
+
+fn crc16_ccitt_byte(crc_in: u16, byte: u8) -> u16 {
+    let mut crc = crc_in ^ ((byte as u16) <<% 8u16);
+    let mut bit: u32 = 0u32;
+    while bit < 8u32 {
+        if (crc & 0x8000u16) != 0u16 {
+            crc = (crc <<% 1u16) ^ 0x1021u16;
+        } else {
+            crc = crc <<% 1u16;
+        }
+        bit = bit + 1u32;
+    }
+    return crc;
+}
+
+pub fn compute_report_crc16(report: &[u8], total_len: usize) -> u16 {
+    let mut crc: u16 = 0xFFFFu16;
+    let mut i: usize = 0usize;
+    while i < 4usize && i < report.len() {
+        crc = crc16_ccitt_byte(crc, report[i]);
+        i = i + 1usize;
+    }
+    let mut j: usize = TOUCH_HEADER_BYTES;
+    while j < total_len && j < report.len() {
+        crc = crc16_ccitt_byte(crc, report[j]);
+        j = j + 1usize;
+    }
+    return crc;
+}
+
+pub fn decoder_init(
+    screen_w: u32,
+    screen_h: u32,
+    max_events_per_tick: u32,
+) -> Result<TouchDecoder, TouchError> {
+    if screen_w == 0u32 || screen_h == 0u32 {
+        return Result.Err(TouchError.InvalidScreenBounds);
+    }
+    if max_events_per_tick < TOUCH_MIN_EVENTS_PER_TICK {
+        return Result.Err(TouchError.InvalidFloodLimit);
+    }
+    return Result.Ok(TouchDecoder.{
+        screen_w: screen_w,
+        screen_h: screen_h,
+        max_events_per_tick: max_events_per_tick,
+        events_this_tick: 0u32,
+        dropped_flood_events: 0u64,
+        slots: [empty_slot(); 10],
+    });
+}
+
+pub fn begin_tick(dec: &mut TouchDecoder) {
+    dec.events_this_tick = 0u32;
+}
+
+pub fn active_contact_count(dec: &TouchDecoder) -> u32 {
+    let mut count: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < TOUCH_MAX_SLOTS {
+        if dec.slots[i].active {
+            count = count +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+fn decode_report_inner(
+    dec: &mut TouchDecoder,
+    report: &[u8],
+    timestamp_ns: u64,
+    use_crc16: bool,
+    out: &mut [TouchEvent],
+) -> Result<usize, TouchError> {
+    if dec.screen_w == 0u32 || dec.screen_h == 0u32 {
+        return Result.Err(TouchError.InvalidScreenBounds);
+    }
+    if report.len() < TOUCH_HEADER_BYTES {
+        return Result.Err(TouchError.TruncatedReport);
+    }
+    if report[0] != TOUCH_REPORT_MAGIC {
+        return Result.Err(TouchError.BadMagic);
+    }
+    let contact_count = report[1] as usize;
+    if contact_count == 0usize {
+        return Result.Err(TouchError.BadLength);
+    }
+    if contact_count > TOUCH_MAX_SLOTS {
+        return Result.Err(TouchError.TooManyContacts);
+    }
+    let mut total_len_u16: u16 = 0u16;
+    match read_u16_le(report, 2usize) {
+        Result.Ok(v) => {
+            total_len_u16 = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let total_len = total_len_u16 as usize;
+    let expected_len = TOUCH_HEADER_BYTES + (contact_count * TOUCH_CONTACT_BYTES);
+    if total_len != expected_len || total_len > report.len() {
+        return Result.Err(TouchError.BadLength);
+    }
+    let mut wire_csum: u16 = 0u16;
+    match read_u16_le(report, 4usize) {
+        Result.Ok(v) => {
+            wire_csum = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let calc_csum = if use_crc16 then compute_report_crc16(report, total_len) else compute_report_checksum(report, total_len);
+    if calc_csum != wire_csum {
+        return Result.Err(TouchError.BadChecksum);
+    }
+
+    let mut seen_slots: u32 = 0u32;
+    let mut k: usize = 0usize;
+    while k < contact_count {
+        let base = TOUCH_HEADER_BYTES + (k * TOUCH_CONTACT_BYTES);
+        let slot_id = report[base] as usize;
+        let state = report[base + 1usize];
+        if slot_id >= TOUCH_MAX_SLOTS {
+            return Result.Err(TouchError.InvalidSlot);
+        }
+        let slot_bit = 1u32 << (slot_id as% u32);
+        if (seen_slots & slot_bit) != 0u32 {
+            return Result.Err(TouchError.DuplicateSlot);
+        }
+        seen_slots = seen_slots | slot_bit;
+        if state != CONTACT_STATE_UP && state != CONTACT_STATE_DOWN && state != CONTACT_STATE_MOTION {
+            return Result.Err(TouchError.InvalidState);
+        }
+        let was_active = dec.slots[slot_id].active;
+        if state == CONTACT_STATE_DOWN && was_active {
+            return Result.Err(TouchError.InvalidState);
+        }
+        if (state == CONTACT_STATE_UP || state == CONTACT_STATE_MOTION) && !was_active {
+            return Result.Err(TouchError.InvalidState);
+        }
+        k = k + 1usize;
+    }
+
+    let needed_events = (contact_count as u32) + 1u32;
+    if dec.events_this_tick >= dec.max_events_per_tick {
+        dec.dropped_flood_events = dec.dropped_flood_events +% (needed_events as u64);
+        return Result.Err(TouchError.IrqFloodDropped);
+    }
+    let remaining = dec.max_events_per_tick - dec.events_this_tick;
+    if needed_events > remaining {
+        dec.dropped_flood_events = dec.dropped_flood_events +% (needed_events as u64);
+        return Result.Err(TouchError.IrqFloodDropped);
+    }
+    if out.len() < (needed_events as usize) {
+        return Result.Err(TouchError.OutputBufferTooSmall);
+    }
+
+    let mut emitted: usize = 0usize;
+    let mut idx: usize = 0usize;
+    while idx < contact_count {
+        let base = TOUCH_HEADER_BYTES + (idx * TOUCH_CONTACT_BYTES);
+        let slot_id = report[base] as usize;
+        let state = report[base + 1usize];
+        let mut x_raw: u16 = 0u16;
+        match read_u16_le(report, base + 2usize) {
+            Result.Ok(v) => {
+                x_raw = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let mut y_raw: u16 = 0u16;
+        match read_u16_le(report, base + 4usize) {
+            Result.Ok(v) => {
+                y_raw = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let x_px = clamp_coord(x_raw as u32, dec.screen_w);
+        let y_px = clamp_coord(y_raw as u32, dec.screen_h);
+        let kind: u32 = if state == CONTACT_STATE_UP then TOUCH_UP else if state == CONTACT_STATE_DOWN then TOUCH_DOWN else TOUCH_MOTION;
+        if state == CONTACT_STATE_UP {
+            dec.slots[slot_id] = TouchSlotState.{ active: false, x_px: x_px, y_px: y_px };
+        } else {
+            dec.slots[slot_id] = TouchSlotState.{ active: true, x_px: x_px, y_px: y_px };
+        }
+        out[emitted] = TouchEvent.{
+            kind: kind,
+            slot: slot_id as% u32,
+            x_px: x_px,
+            y_px: y_px,
+            timestamp_ns: timestamp_ns,
+        };
+        emitted = emitted + 1usize;
+        idx = idx + 1usize;
+    }
+    out[emitted] = TouchEvent.{
+        kind: TOUCH_FRAME,
+        slot: 0u32,
+        x_px: 0u32,
+        y_px: 0u32,
+        timestamp_ns: timestamp_ns,
+    };
+    emitted = emitted + 1usize;
+    dec.events_this_tick = dec.events_this_tick +% needed_events;
+    return Result.Ok(emitted);
+}
+
+pub fn decode_report(
+    dec: &mut TouchDecoder,
+    report: &[u8],
+    timestamp_ns: u64,
+    out: &mut [TouchEvent],
+) -> Result<usize, TouchError> {
+    return decode_report_inner(dec, report, timestamp_ns, false, out);
+}
+
+pub fn decode_report_crc16(
+    dec: &mut TouchDecoder,
+    report: &[u8],
+    timestamp_ns: u64,
+    out: &mut [TouchEvent],
+) -> Result<usize, TouchError> {
+    return decode_report_inner(dec, report, timestamp_ns, true, out);
+}

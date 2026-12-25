@@ -1,0 +1,927 @@
+import hal.barriers;
+
+pub const BRACE_SHELL_ABI_VERSION: u32 = 1u32;
+
+pub const MAX_DOMAINS: usize = 16usize;
+pub const MAX_SHELL_SURFACES: usize = 32usize;
+pub const MAX_NAV_DEPTH: usize = 32usize;
+
+pub const Z_WALLPAPER: u32 = 0u32;
+pub const Z_APP_SURFACE: u32 = 100u32;
+pub const Z_APP_POPOVER: u32 = 200u32;
+pub const Z_SPLIT_DIVIDER: u32 = 300u32;
+pub const Z_IME_KEYBOARD: u32 = 400u32;
+pub const Z_QUICK_SETTINGS: u32 = 500u32;
+pub const Z_SYSTEM_PERMISSION: u32 = 600u32;
+pub const Z_SYSTEM_HUD: u32 = 1000u32;
+pub const Z_HARDWARE_OVERLAY: u32 = 1100u32;
+
+pub const BUDGET_120HZ_US: u32 = 8333u32;
+pub const SLICE_TOUCH_IRQ_US: u32 = 400u32;
+pub const SLICE_GESTURE_US: u32 = 300u32;
+pub const SLICE_SPRING_US: u32 = 200u32;
+pub const SLICE_LAYOUT_US: u32 = 1100u32;
+pub const SLICE_GPU_ENC_US: u32 = 1400u32;
+pub const SLICE_GPU_RASTER_US: u32 = 4133u32;
+pub const SLICE_JITTER_GUARD_US: u32 = 800u32;
+
+pub const ONE_Q16: i64 = 65536i64;
+pub const MAX_POS_Q16: i64 = 268435456i64;
+pub const MAX_VEL_Q16: i64 = 536870912i64;
+
+pub const FLING_VEL_THRESHOLD: i64 = 600i64;
+pub const BACK_CANCEL_VEL_THRESHOLD: i64 = -250i64;
+pub const COMMIT_THRESHOLD_PERMILLE: u32 = 350u32;
+pub const PREVIEW_MAX_SCALE_PERMILLE: u32 = 1000u32;
+
+pub const MAX_NOMINAL_TOUCH_EVENTS: u32 = 16u32;
+pub const MAX_NOMINAL_SURFACES: u32 = 32u32;
+pub const MAX_NOMINAL_NOTIFS: u32 = 4u32;
+pub const TOUCH_EVENT_US: u32 = 25u32;
+pub const EXTRA_TOUCH_EVENT_US: u32 = 25u32;
+pub const EXTRA_GESTURE_EVENT_US: u32 = 20u32;
+pub const SURFACE_LAYOUT_US: u32 = 30u32;
+pub const NOTIF_LAYOUT_US: u32 = 35u32;
+pub const EXTRA_SURFACE_LAYOUT_US: u32 = 40u32;
+pub const EXTRA_NOTIF_LAYOUT_US: u32 = 50u32;
+pub const EXTRA_GPU_ENC_US: u32 = 50u32;
+pub const EXTRA_GPU_RASTER_US: u32 = 150u32;
+pub const MIN_BYTES_PER_PIXEL: u32 = 4u32;
+
+pub extern "C" fn brace_shell_abi_version() -> u32 {
+    return BRACE_SHELL_ABI_VERSION;
+}
+
+pub enum ShellError {
+    UnauthorizedZLevel,
+    DomainTableFull,
+    DomainNotFound,
+    DomainAlreadyExists,
+    SurfaceTableFull,
+    SurfaceNotFound,
+    SurfaceAlreadyExists,
+    SurfaceDomainMismatch,
+    BackingObjectAliased,
+    NavStackFull,
+    InvalidGeometry,
+}
+
+impl Copy for ShellError {}
+
+pub struct SensorFlags {
+    pub camera: bool,
+    pub mic: bool,
+    pub location: bool,
+    pub raw_net_sandbox: bool,
+}
+
+impl Copy for SensorFlags {}
+
+pub struct ShellSurface {
+    pub active: bool,
+    pub surface_id: u32,
+    pub domain_id: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride_bytes: u32,
+    pub z_order: u32,
+    pub opaque: bool,
+    pub dirty: bool,
+    pub backing_obj_id: u64,
+}
+
+impl Copy for ShellSurface {}
+
+pub struct DomainSlot {
+    pub active: bool,
+    pub domain_id: u32,
+    pub frame_cap_id: u64,
+    pub nav_root: u32,
+    pub nav_depth: usize,
+    pub nav_stack: [u32; 32],
+}
+
+impl Copy for DomainSlot {}
+
+pub struct ShellWorkspace {
+    screen_w: u32,
+    screen_h: u32,
+    screen_stride: u32,
+    domains: [DomainSlot; 16],
+    surfaces: [ShellSurface; 32],
+    direct_scanout_obj: u64,
+    frames_presented: u64,
+    prev_privacy: bool,
+    damage_all: bool,
+}
+
+pub enum ShellScanoutMode {
+    DirectZeroCopyApp(u32),
+    HwOverlayWithDirectApp(u32),
+    BlitComposite(u32),
+    IdleNoDamage,
+}
+
+impl Copy for ShellScanoutMode {}
+
+pub enum ShellRefreshHz {
+    Hz1,
+    Hz10,
+    Hz60,
+    Hz120,
+}
+
+impl Copy for ShellRefreshHz {}
+
+pub struct ShellFrameInput {
+    pub sensors: SensorFlags,
+    pub hw_overlay_active: bool,
+    pub touch_down: bool,
+    pub spring_settled: bool,
+    pub video_playing: bool,
+    pub deep_idle: bool,
+    pub touch_events: u32,
+    pub admitted_notifs: u32,
+    pub spring_pos_q16: i64,
+    pub spring_vel_q16: i64,
+    pub spring_target_q16: i64,
+}
+
+impl Copy for ShellFrameInput {}
+
+pub struct ShellFrameOutput {
+    pub scanout_mode: ShellScanoutMode,
+    pub hud_privacy_visible: bool,
+    pub hud_z: u32,
+    pub hud_opaque: bool,
+    pub refresh_hz: ShellRefreshHz,
+    pub frame_time_us: u32,
+    pub budget_ok: bool,
+    pub next_spring_pos_q16: i64,
+    pub next_spring_vel_q16: i64,
+}
+
+impl Copy for ShellFrameOutput {}
+
+struct SpringStepPair {
+    pos: i64,
+    vel: i64,
+}
+
+impl Copy for SpringStepPair {}
+
+fn empty_domain_slot() -> DomainSlot {
+    return DomainSlot.{
+        active: false,
+        domain_id: 0u32,
+        frame_cap_id: 0u64,
+        nav_root: 0u32,
+        nav_depth: 0usize,
+        nav_stack: [0u32; 32],
+    };
+}
+
+fn empty_shell_surface() -> ShellSurface {
+    return ShellSurface.{
+        active: false,
+        surface_id: 0u32,
+        domain_id: 0u32,
+        x: 0u32,
+        y: 0u32,
+        width: 0u32,
+        height: 0u32,
+        stride_bytes: 0u32,
+        z_order: 0u32,
+        opaque: false,
+        dirty: false,
+        backing_obj_id: 0u64,
+    };
+}
+
+fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64 {
+    if lo >= hi {
+        return lo;
+    }
+    if val < lo {
+        return lo;
+    }
+    if val > hi {
+        return hi;
+    }
+    return val;
+}
+
+fn clamp_permille(val: u32) -> u32 {
+    return if val > PREVIEW_MAX_SCALE_PERMILLE then PREVIEW_MAX_SCALE_PERMILLE else val;
+}
+
+fn step_spring_standard_q16(pos_in: i64, vel_in: i64, target_in: i64) -> SpringStepPair {
+    let pos = clamp_i64(pos_in, -MAX_POS_Q16, MAX_POS_Q16);
+    let vel = clamp_i64(vel_in, -MAX_VEL_Q16, MAX_VEL_Q16);
+    let target = clamp_i64(target_in, -MAX_POS_Q16, MAX_POS_Q16);
+    if pos == target && vel == 0i64 {
+        return SpringStepPair.{
+            pos: target,
+            vel: 0i64,
+        };
+    }
+    let disp = target - pos;
+    let mut raw_vel = (disp + vel) / 4i64;
+    if raw_vel == 0i64 && disp != 0i64 && vel == 0i64 {
+        raw_vel = if disp > 0i64 then 1i64 else -1i64;
+    }
+    let next_vel = clamp_i64(raw_vel, -MAX_VEL_Q16, MAX_VEL_Q16);
+    let next_pos = clamp_i64(pos + next_vel, -MAX_POS_Q16, MAX_POS_Q16);
+    return SpringStepPair.{
+        pos: next_pos,
+        vel: next_vel,
+    };
+}
+
+fn find_domain_slot(ws: &ShellWorkspace, domain_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_DOMAINS {
+        if ws.domains[i].active && ws.domains[i].domain_id == domain_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn is_domain_active(ws: &ShellWorkspace, domain_id: u32) -> bool {
+    let found = find_domain_slot(ws, domain_id);
+    let mut ok = false;
+    match found {
+        Option.Some(_) => {
+            ok = true;
+        }
+        Option.None => {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+fn find_surface_slot(ws: &ShellWorkspace, surface_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_SHELL_SURFACES {
+        if ws.surfaces[i].active && ws.surfaces[i].surface_id == surface_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn backing_obj_in_use(ws: &ShellWorkspace, obj_id: u64) -> bool {
+    if obj_id == 0u64 {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_SHELL_SURFACES {
+        if ws.surfaces[i].active && ws.surfaces[i].backing_obj_id == obj_id {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn backing_obj_owned_by_other_domain(ws: &ShellWorkspace, obj_id: u64, domain_id: u32) -> bool {
+    if obj_id == 0u64 {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_SHELL_SURFACES {
+        if ws.surfaces[i].active
+            && ws.surfaces[i].backing_obj_id == obj_id
+            && ws.surfaces[i].domain_id != domain_id
+        {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+pub fn shell_init(screen_w: u32, screen_h: u32, screen_stride: u32) -> ShellWorkspace {
+    return ShellWorkspace.{
+        screen_w: screen_w,
+        screen_h: screen_h,
+        screen_stride: screen_stride,
+        domains: [empty_domain_slot(); 16],
+        surfaces: [empty_shell_surface(); 32],
+        direct_scanout_obj: 0u64,
+        frames_presented: 0u64,
+        prev_privacy: false,
+        damage_all: false,
+    };
+}
+
+pub fn shell_screen_w(ws: &ShellWorkspace) -> u32 {
+    return ws.screen_w;
+}
+
+pub fn shell_screen_h(ws: &ShellWorkspace) -> u32 {
+    return ws.screen_h;
+}
+
+pub fn shell_screen_stride(ws: &ShellWorkspace) -> u32 {
+    return ws.screen_stride;
+}
+
+pub fn shell_direct_scanout_obj(ws: &ShellWorkspace) -> u64 {
+    return ws.direct_scanout_obj;
+}
+
+pub fn shell_frames_presented(ws: &ShellWorkspace) -> u64 {
+    return ws.frames_presented;
+}
+
+pub fn shell_prev_privacy(ws: &ShellWorkspace) -> bool {
+    return ws.prev_privacy;
+}
+
+pub fn shell_damage_pending(ws: &ShellWorkspace) -> bool {
+    return ws.damage_all;
+}
+
+pub fn domain_nav_depth(ws: &ShellWorkspace, domain_id: u32) -> Option<usize> {
+    let found = find_domain_slot(ws, domain_id);
+    let Option.Some(dom_idx) = found else {
+        return Option.None;
+    };
+    return Option.Some(ws.domains[dom_idx].nav_depth);
+}
+
+pub fn domain_nav_top(ws: &ShellWorkspace, domain_id: u32) -> Option<u32> {
+    let found = find_domain_slot(ws, domain_id);
+    let Option.Some(dom_idx) = found else {
+        return Option.None;
+    };
+    let depth = ws.domains[dom_idx].nav_depth;
+    if depth <= 1usize {
+        return Option.Some(ws.domains[dom_idx].nav_root);
+    }
+    let idx = if depth > MAX_NAV_DEPTH then MAX_NAV_DEPTH - 1usize else depth - 1usize;
+    return Option.Some(ws.domains[dom_idx].nav_stack[idx]);
+}
+
+pub fn surface_dirty(ws: &ShellWorkspace, surface_id: u32) -> Option<bool> {
+    let found = find_surface_slot(ws, surface_id);
+    let Option.Some(idx) = found else {
+        return Option.None;
+    };
+    return Option.Some(ws.surfaces[idx].dirty);
+}
+
+pub fn surface_z_order(ws: &ShellWorkspace, surface_id: u32) -> Option<u32> {
+    let found = find_surface_slot(ws, surface_id);
+    let Option.Some(idx) = found else {
+        return Option.None;
+    };
+    return Option.Some(ws.surfaces[idx].z_order);
+}
+
+pub fn surface_backing_obj(ws: &ShellWorkspace, surface_id: u32) -> Option<u64> {
+    let found = find_surface_slot(ws, surface_id);
+    let Option.Some(idx) = found else {
+        return Option.None;
+    };
+    return Option.Some(ws.surfaces[idx].backing_obj_id);
+}
+
+pub fn active_domain_count(ws: &ShellWorkspace) -> usize {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_DOMAINS {
+        if ws.domains[i].active {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn active_surface_count(ws: &ShellWorkspace) -> usize {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_SHELL_SURFACES {
+        if ws.surfaces[i].active {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn register_domain(
+    ws: &mut ShellWorkspace,
+    domain_id: u32,
+    frame_cap_id: u64,
+    nav_root: u32,
+) -> Result<usize, ShellError> {
+    if is_domain_active(ws, domain_id) {
+        return Result.Err(ShellError.DomainAlreadyExists);
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_DOMAINS {
+        if !ws.domains[i].active {
+            let mut init_stack: [u32; 32] = [0u32; 32];
+            init_stack[0usize] = nav_root;
+            ws.domains[i] = DomainSlot.{
+                active: true,
+                domain_id: domain_id,
+                frame_cap_id: frame_cap_id,
+                nav_root: nav_root,
+                nav_depth: 1usize,
+                nav_stack: init_stack,
+            };
+            return Result.Ok(i);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(ShellError.DomainTableFull);
+}
+
+pub fn push_nav_dest(
+    ws: &mut ShellWorkspace,
+    domain_id: u32,
+    dest_id: u32,
+) -> Result<usize, ShellError> {
+    let found = find_domain_slot(ws, domain_id);
+    let Option.Some(dom_idx) = found else {
+        return Result.Err(ShellError.DomainNotFound);
+    };
+    let depth = ws.domains[dom_idx].nav_depth;
+    if depth >= MAX_NAV_DEPTH {
+        return Result.Err(ShellError.NavStackFull);
+    }
+    ws.domains[dom_idx].nav_stack[depth] = dest_id;
+    let next_depth = depth + 1usize;
+    ws.domains[dom_idx].nav_depth = next_depth;
+    return Result.Ok(next_depth);
+}
+
+pub fn register_app_surface(
+    ws: &mut ShellWorkspace,
+    surface_id: u32,
+    domain_id: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    requested_z: u32,
+    opaque: bool,
+    backing_obj_id: u64,
+) -> Result<usize, ShellError> {
+    if requested_z >= Z_SPLIT_DIVIDER {
+        return Result.Err(ShellError.UnauthorizedZLevel);
+    }
+    if !is_domain_active(ws, domain_id) {
+        return Result.Err(ShellError.DomainNotFound);
+    }
+    if width == 0u32 || height == 0u32 || stride_bytes == 0u32 {
+        return Result.Err(ShellError.InvalidGeometry);
+    }
+    if (stride_bytes / MIN_BYTES_PER_PIXEL) < width {
+        return Result.Err(ShellError.InvalidGeometry);
+    }
+    if x > ws.screen_w || y > ws.screen_h {
+        return Result.Err(ShellError.InvalidGeometry);
+    }
+    if width > ws.screen_w - x || height > ws.screen_h - y {
+        return Result.Err(ShellError.InvalidGeometry);
+    }
+    let existing = find_surface_slot(ws, surface_id);
+    let mut already_exists = false;
+    match existing {
+        Option.Some(_) => {
+            already_exists = true;
+        }
+        Option.None => {
+            already_exists = false;
+        }
+    }
+    if already_exists {
+        return Result.Err(ShellError.SurfaceAlreadyExists);
+    }
+    if backing_obj_owned_by_other_domain(ws, backing_obj_id, domain_id) {
+        return Result.Err(ShellError.BackingObjectAliased);
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_SHELL_SURFACES {
+        if !ws.surfaces[i].active {
+            ws.surfaces[i] = ShellSurface.{
+                active: true,
+                surface_id: surface_id,
+                domain_id: domain_id,
+                x: x,
+                y: y,
+                width: width,
+                height: height,
+                stride_bytes: stride_bytes,
+                z_order: requested_z,
+                opaque: opaque,
+                dirty: true,
+                backing_obj_id: backing_obj_id,
+            };
+            return Result.Ok(i);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(ShellError.SurfaceTableFull);
+}
+
+pub fn mark_surface_commit(
+    ws: &mut ShellWorkspace,
+    domain_id: u32,
+    surface_id: u32,
+    backing_obj_id: u64,
+) -> Result<(), ShellError> {
+    if !is_domain_active(ws, domain_id) {
+        return Result.Err(ShellError.DomainNotFound);
+    }
+    let found = find_surface_slot(ws, surface_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(ShellError.SurfaceNotFound);
+    };
+    if ws.surfaces[idx].domain_id != domain_id {
+        return Result.Err(ShellError.SurfaceDomainMismatch);
+    }
+    if backing_obj_owned_by_other_domain(ws, backing_obj_id, domain_id) {
+        return Result.Err(ShellError.BackingObjectAliased);
+    }
+    ws.surfaces[idx].backing_obj_id = backing_obj_id;
+    ws.surfaces[idx].dirty = true;
+    return Result.Ok(());
+}
+
+pub fn teardown_domain_isolated(ws: &mut ShellWorkspace, domain_id: u32) -> Result<u32, ShellError> {
+    let found = find_domain_slot(ws, domain_id);
+    let mut had_domain = false;
+    match found {
+        Option.Some(dom_idx) => {
+            ws.domains[dom_idx] = empty_domain_slot();
+            had_domain = true;
+        }
+        Option.None => {
+            had_domain = false;
+        }
+    }
+    let mut removed: u32 = 0u32;
+    let mut cleared_direct_obj = false;
+    let mut i: usize = 0usize;
+    while i < MAX_SHELL_SURFACES {
+        if ws.surfaces[i].active && ws.surfaces[i].domain_id == domain_id {
+            if ws.direct_scanout_obj != 0u64 && ws.surfaces[i].backing_obj_id == ws.direct_scanout_obj {
+                cleared_direct_obj = true;
+            }
+            ws.surfaces[i] = empty_shell_surface();
+            removed = removed +| 1u32;
+        }
+        i = i + 1usize;
+    }
+    if !had_domain && removed == 0u32 {
+        return Result.Ok(0u32);
+    }
+    if cleared_direct_obj || (ws.direct_scanout_obj != 0u64 && !backing_obj_in_use(ws, ws.direct_scanout_obj)) {
+        ws.direct_scanout_obj = 0u64;
+    }
+    if removed > 0u32 {
+        ws.damage_all = true;
+        let mut j: usize = 0usize;
+        while j < MAX_SHELL_SURFACES {
+            if ws.surfaces[j].active {
+                ws.surfaces[j].dirty = true;
+            }
+            j = j + 1usize;
+        }
+    }
+    return Result.Ok(removed);
+}
+
+pub fn predictive_back_commit_domain(
+    ws: &mut ShellWorkspace,
+    domain_id: u32,
+    progress_permille: u32,
+    fling_vel: i64,
+) -> Result<bool, ShellError> {
+    let found = find_domain_slot(ws, domain_id);
+    let Option.Some(dom_idx) = found else {
+        return Result.Err(ShellError.DomainNotFound);
+    };
+    let p = clamp_permille(progress_permille);
+    if fling_vel <= BACK_CANCEL_VEL_THRESHOLD {
+        return Result.Ok(false);
+    }
+    let should_commit = p >= COMMIT_THRESHOLD_PERMILLE || fling_vel >= FLING_VEL_THRESHOLD;
+    if !should_commit {
+        return Result.Ok(false);
+    }
+    if ws.domains[dom_idx].nav_depth <= 1usize {
+        ws.domains[dom_idx].nav_depth = 1usize;
+        return Result.Ok(false);
+    }
+    let next_depth = ws.domains[dom_idx].nav_depth - 1usize;
+    if next_depth < MAX_NAV_DEPTH {
+        ws.domains[dom_idx].nav_stack[next_depth] = 0u32;
+    }
+    ws.domains[dom_idx].nav_depth = next_depth;
+    return Result.Ok(true);
+}
+
+pub fn any_privacy_active(sensors: SensorFlags) -> bool {
+    return sensors.camera
+        || sensors.mic
+        || sensors.location
+        || sensors.raw_net_sandbox;
+}
+
+pub fn slice_touch_cost_us(touch_events: u32) -> u32 {
+    if touch_events <= MAX_NOMINAL_TOUCH_EVENTS {
+        return touch_events *| TOUCH_EVENT_US;
+    }
+    return SLICE_TOUCH_IRQ_US +| ((touch_events - MAX_NOMINAL_TOUCH_EVENTS) *| EXTRA_TOUCH_EVENT_US);
+}
+
+pub fn slice_gesture_cost_us(touch_events: u32) -> u32 {
+    if touch_events == 0u32 {
+        return 0u32;
+    }
+    if touch_events <= MAX_NOMINAL_TOUCH_EVENTS {
+        return SLICE_GESTURE_US;
+    }
+    return SLICE_GESTURE_US +| ((touch_events - MAX_NOMINAL_TOUCH_EVENTS) *| EXTRA_GESTURE_EVENT_US);
+}
+
+pub fn slice_spring_cost_us(spring_settled: bool) -> u32 {
+    return if spring_settled then 0u32 else SLICE_SPRING_US;
+}
+
+pub fn slice_layout_cost_us(surface_count: u32, admitted_notifs: u32) -> u32 {
+    if surface_count <= MAX_NOMINAL_SURFACES && admitted_notifs <= MAX_NOMINAL_NOTIFS {
+        return (surface_count *| SURFACE_LAYOUT_US) +| (admitted_notifs *| NOTIF_LAYOUT_US);
+    }
+    let extra_s = if surface_count > MAX_NOMINAL_SURFACES then surface_count - MAX_NOMINAL_SURFACES else 0u32;
+    let extra_n = if admitted_notifs > MAX_NOMINAL_NOTIFS then admitted_notifs - MAX_NOMINAL_NOTIFS else 0u32;
+    return SLICE_LAYOUT_US +| (extra_s *| EXTRA_SURFACE_LAYOUT_US) +| (extra_n *| EXTRA_NOTIF_LAYOUT_US) +| 1u32;
+}
+
+pub fn slice_gpu_enc_cost_us(dirty_count: u32) -> u32 {
+    if dirty_count == 0u32 {
+        return 0u32;
+    }
+    if dirty_count <= MAX_NOMINAL_SURFACES {
+        return SLICE_GPU_ENC_US;
+    }
+    return SLICE_GPU_ENC_US +| ((dirty_count - MAX_NOMINAL_SURFACES) *| EXTRA_GPU_ENC_US);
+}
+
+pub fn slice_gpu_raster_cost_us(dirty_count: u32) -> u32 {
+    if dirty_count == 0u32 {
+        return 0u32;
+    }
+    if dirty_count <= MAX_NOMINAL_SURFACES {
+        return SLICE_GPU_RASTER_US;
+    }
+    return SLICE_GPU_RASTER_US +| ((dirty_count - MAX_NOMINAL_SURFACES) *| EXTRA_GPU_RASTER_US);
+}
+
+pub fn frame_slice_total_us(
+    touch_irq_us: u32,
+    gesture_us: u32,
+    spring_us: u32,
+    layout_us: u32,
+    gpu_enc_us: u32,
+    gpu_raster_us: u32,
+    jitter_guard_us: u32,
+) -> u32 {
+    let s1 = touch_irq_us +| gesture_us;
+    let s2 = s1 +| spring_us;
+    let s3 = s2 +| layout_us;
+    let s4 = s3 +| gpu_enc_us;
+    let s5 = s4 +| gpu_raster_us;
+    return s5 +| jitter_guard_us;
+}
+
+pub fn frame_budget_ok(total_us: u32) -> bool {
+    return total_us <= BUDGET_120HZ_US;
+}
+
+pub fn select_shell_refresh_hz(
+    touch_down: bool,
+    spring_settled: bool,
+    video_playing: bool,
+    deep_idle: bool,
+) -> ShellRefreshHz {
+    if touch_down || !spring_settled {
+        return ShellRefreshHz.Hz120;
+    }
+    if video_playing {
+        return ShellRefreshHz.Hz60;
+    }
+    if deep_idle {
+        return ShellRefreshHz.Hz1;
+    }
+    return ShellRefreshHz.Hz10;
+}
+
+pub fn run_shell_frame_tick(ws: &mut ShellWorkspace, inp: ShellFrameInput) -> ShellFrameOutput {
+    let privacy = any_privacy_active(inp.sensors);
+    let hud_privacy_visible = privacy;
+    let mut hud_z = Z_SYSTEM_HUD;
+    let hud_opaque = true;
+
+    let refresh_hz = select_shell_refresh_hz(
+        inp.touch_down,
+        inp.spring_settled,
+        inp.video_playing,
+        inp.deep_idle,
+    );
+
+    let mut spring_next = SpringStepPair.{
+        pos: clamp_i64(inp.spring_pos_q16, -MAX_POS_Q16, MAX_POS_Q16),
+        vel: clamp_i64(inp.spring_vel_q16, -MAX_VEL_Q16, MAX_VEL_Q16),
+    };
+    if !inp.spring_settled {
+        spring_next = step_spring_standard_q16(
+            inp.spring_pos_q16,
+            inp.spring_vel_q16,
+            inp.spring_target_q16,
+        );
+    }
+
+    let mut active_count: usize = 0usize;
+    let mut active_count_u32: u32 = 0u32;
+    let mut dirty_count: u32 = 0u32;
+    let mut any_dirty = false;
+    let mut has_top = false;
+    let mut top_idx: usize = 0usize;
+    let mut top_z: u32 = 0u32;
+    let mut top_id: u32 = 0u32;
+    let mut top_tie = false;
+
+    let mut i: usize = 0usize;
+    while i < MAX_SHELL_SURFACES {
+        let s = ws.surfaces[i];
+        if s.active && is_domain_active(ws, s.domain_id) && s.z_order < Z_SPLIT_DIVIDER {
+            active_count = active_count + 1usize;
+            active_count_u32 = active_count_u32 +| 1u32;
+            if s.dirty {
+                any_dirty = true;
+                dirty_count = dirty_count +| 1u32;
+            }
+            if !has_top || s.z_order > top_z {
+                has_top = true;
+                top_idx = i;
+                top_z = s.z_order;
+                top_id = s.surface_id;
+                top_tie = false;
+            } else if s.z_order == top_z {
+                top_tie = true;
+            }
+        }
+        i = i + 1usize;
+    }
+
+    let mut direct_candidate_ok = false;
+    let mut direct_obj: u64 = 0u64;
+    if has_top && !top_tie {
+        let top = ws.surfaces[top_idx];
+        let full_screen = ws.screen_w > 0u32
+            && ws.screen_h > 0u32
+            && top.x == 0u32
+            && top.y == 0u32
+            && top.width == ws.screen_w
+            && top.height == ws.screen_h;
+        let stride_matched = ws.screen_stride > 0u32
+            && (ws.screen_stride / MIN_BYTES_PER_PIXEL) >= ws.screen_w
+            && top.stride_bytes == ws.screen_stride;
+        if full_screen && stride_matched && top.opaque && top.backing_obj_id != 0u64 {
+            direct_candidate_ok = true;
+            direct_obj = top.backing_obj_id;
+        }
+    }
+
+    let privacy_edge = privacy != ws.prev_privacy;
+    let forced_refresh = ws.damage_all || privacy_edge;
+    let expected_direct_obj = if direct_candidate_ok then direct_obj else 0u64;
+    let direct_mismatch = ws.direct_scanout_obj != expected_direct_obj;
+
+    let mut scanout_mode = ShellScanoutMode.IdleNoDamage;
+    let mut is_idle = true;
+    if active_count == 0usize {
+        ws.direct_scanout_obj = 0u64;
+        if forced_refresh {
+            scanout_mode = ShellScanoutMode.BlitComposite(0u32);
+            is_idle = false;
+        } else {
+            scanout_mode = ShellScanoutMode.IdleNoDamage;
+            is_idle = true;
+        }
+    } else if !any_dirty && !forced_refresh {
+        if privacy {
+            if inp.hw_overlay_active && direct_candidate_ok {
+                scanout_mode = ShellScanoutMode.HwOverlayWithDirectApp(top_id);
+                hud_z = Z_HARDWARE_OVERLAY;
+                ws.direct_scanout_obj = direct_obj;
+                is_idle = false;
+            } else {
+                scanout_mode = ShellScanoutMode.BlitComposite(dirty_count);
+                ws.direct_scanout_obj = 0u64;
+                is_idle = false;
+            }
+        } else if direct_mismatch {
+            if direct_candidate_ok {
+                scanout_mode = ShellScanoutMode.DirectZeroCopyApp(top_id);
+                ws.direct_scanout_obj = direct_obj;
+                is_idle = false;
+            } else {
+                scanout_mode = ShellScanoutMode.BlitComposite(dirty_count);
+                ws.direct_scanout_obj = 0u64;
+                is_idle = false;
+            }
+        } else {
+            scanout_mode = ShellScanoutMode.IdleNoDamage;
+            is_idle = true;
+        }
+    } else if direct_candidate_ok {
+        if privacy {
+            if inp.hw_overlay_active {
+                scanout_mode = ShellScanoutMode.HwOverlayWithDirectApp(top_id);
+                hud_z = Z_HARDWARE_OVERLAY;
+                ws.direct_scanout_obj = direct_obj;
+            } else {
+                scanout_mode = ShellScanoutMode.BlitComposite(dirty_count);
+                ws.direct_scanout_obj = 0u64;
+            }
+        } else {
+            scanout_mode = ShellScanoutMode.DirectZeroCopyApp(top_id);
+            ws.direct_scanout_obj = direct_obj;
+        }
+        is_idle = false;
+    } else {
+        scanout_mode = ShellScanoutMode.BlitComposite(dirty_count);
+        ws.direct_scanout_obj = 0u64;
+        is_idle = false;
+    }
+
+    if !is_idle {
+        let mut j: usize = 0usize;
+        while j < MAX_SHELL_SURFACES {
+            if ws.surfaces[j].active {
+                ws.surfaces[j].dirty = false;
+            }
+            j = j + 1usize;
+        }
+        ws.damage_all = false;
+    }
+
+    let touch_irq_us = slice_touch_cost_us(inp.touch_events);
+    let gesture_us = slice_gesture_cost_us(inp.touch_events);
+    let spring_us = slice_spring_cost_us(inp.spring_settled);
+    let layout_us = slice_layout_cost_us(active_count_u32, inp.admitted_notifs);
+    let mut gpu_dirty_for_cost: u32 = 0u32;
+    if is_idle {
+        gpu_dirty_for_cost = 0u32;
+    } else if dirty_count > 0u32 {
+        gpu_dirty_for_cost = dirty_count;
+    } else {
+        gpu_dirty_for_cost = 1u32;
+    }
+    let gpu_enc_us = slice_gpu_enc_cost_us(gpu_dirty_for_cost);
+    let gpu_raster_us = slice_gpu_raster_cost_us(gpu_dirty_for_cost);
+    let frame_time_us = frame_slice_total_us(
+        touch_irq_us,
+        gesture_us,
+        spring_us,
+        layout_us,
+        gpu_enc_us,
+        gpu_raster_us,
+        SLICE_JITTER_GUARD_US,
+    );
+    let budget_ok = frame_budget_ok(frame_time_us);
+
+    ws.prev_privacy = privacy;
+    barriers.dmb_ishst();
+    if !is_idle {
+        ws.frames_presented = ws.frames_presented +% 1u64;
+    }
+
+    return ShellFrameOutput.{
+        scanout_mode: scanout_mode,
+        hud_privacy_visible: hud_privacy_visible,
+        hud_z: hud_z,
+        hud_opaque: hud_opaque,
+        refresh_hz: refresh_hz,
+        frame_time_us: frame_time_us,
+        budget_ok: budget_ok,
+        next_spring_pos_q16: spring_next.pos,
+        next_spring_vel_q16: spring_next.vel,
+    };
+}

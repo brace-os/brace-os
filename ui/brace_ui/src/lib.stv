@@ -1,0 +1,9 @@
+import ring_proto;
+import wayland_wire;
+import compositor;
+
+pub const BRACE_UI_ABI_VERSION: u32 = 2u32;
+
+pub fn brace_ui_abi_version() -> u32 {
+    return BRACE_UI_ABI_VERSION;
+}

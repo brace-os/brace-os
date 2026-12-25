@@ -1,0 +1,901 @@
+import nr;
+
+pub const PAGE_SIZE: u64 = 4096u64;
+pub const PAGE_MASK: u64 = 0xFFFF_FFFF_FFFF_F000u64;
+pub const EL0_USER_LIMIT: u64 = 0x0001_0000_0000_0000u64;
+pub const BOUNCE_SLAB_MAX: usize = 16384;
+
+pub const PROT_NONE: u32 = 0u32;
+pub const PROT_READ: u32 = 1u32;
+pub const PROT_WRITE: u32 = 2u32;
+pub const PROT_EXEC: u32 = 4u32;
+pub const PROT_ALL: u32 = PROT_READ | PROT_WRITE | PROT_EXEC;
+
+pub fn is_valid_wx_prot(prot: u32) -> bool {
+    return (prot & (~PROT_ALL)) == 0u32 && !((prot & PROT_WRITE) != 0u32 && (prot & PROT_EXEC) != 0u32);
+}
+
+pub const MAP_SHARED: u32 = 1u32;
+pub const MAP_PRIVATE: u32 = 2u32;
+pub const MAP_FIXED: u32 = 16u32;
+pub const MAP_ANONYMOUS: u32 = 32u32;
+pub const MAP_NORESERVE: u32 = 16384u32;
+pub const MAP_STACK: u32 = 131072u32;
+pub const MAP_FIXED_NOREPLACE: u32 = 1048576u32;
+
+pub const MREMAP_MAYMOVE: u32 = 1u32;
+pub const MREMAP_FIXED: u32 = 2u32;
+
+pub const MADV_NORMAL: u32 = 0u32;
+pub const MADV_DONTNEED: u32 = 4u32;
+pub const MADV_DONTFORK: u32 = 10u32;
+pub const MADV_DOFORK: u32 = 11u32;
+
+pub const FUTEX_WAIT: u32 = 0u32;
+pub const FUTEX_WAKE: u32 = 1u32;
+pub const FUTEX_PRIVATE_FLAG: u32 = 128u32;
+pub const FUTEX_CLOCK_REALTIME: u32 = 256u32;
+
+pub const CLONE_VM: u64 = 0x0000_0100u64;
+pub const CLONE_FS: u64 = 0x0000_0200u64;
+pub const CLONE_FILES: u64 = 0x0000_0400u64;
+pub const CLONE_SIGHAND: u64 = 0x0000_0800u64;
+pub const CLONE_VFORK: u64 = 0x0000_4000u64;
+pub const CLONE_THREAD: u64 = 0x0001_0000u64;
+pub const CLONE_SYSVSEM: u64 = 0x0004_0000u64;
+pub const CLONE_SETTLS: u64 = 0x0008_0000u64;
+pub const CLONE_PARENT_SETTID: u64 = 0x0010_0000u64;
+pub const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000u64;
+pub const CLONE_CHILD_SETTID: u64 = 0x0100_0000u64;
+
+pub const MAX_VMAS: usize = 256;
+pub const MAX_FUTEX_WAITERS: usize = 64;
+pub const MAX_BROKER_REQS: usize = 32;
+
+pub enum VmaKind {
+    Anonymous,
+    FileBacked,
+    DmaPool,
+    Vdso,
+}
+
+impl Copy for VmaKind {}
+
+pub enum ForkPolicy {
+    CowShare,
+    EagerCopyOrBounce,
+    DontForkSkip,
+    SharedInherit,
+}
+
+impl Copy for ForkPolicy {}
+
+pub enum BrokerOp {
+    SharedFutexWait,
+    SharedFutexWake,
+    ScmRightsTransfer,
+    CrossDomainPipe,
+    CrossDomainKill,
+    CrossDomainWait4,
+}
+
+impl Copy for BrokerOp {}
+
+pub struct Vma {
+    pub active: bool,
+    pub start: u64,
+    pub len: u64,
+    pub prot: u32,
+    pub max_prot: u32,
+    pub map_flags: u32,
+    pub kind: VmaKind,
+    pub backing_obj_id: u64,
+    pub backing_offset: u64,
+    pub registered_dma_pool: bool,
+    pub has_odirect_anon: bool,
+    pub noreserve: bool,
+    pub dontfork: bool,
+    pub cow_shared: bool,
+}
+
+impl Copy for Vma {}
+
+pub struct FutexWaiter {
+    pub active: bool,
+    pub is_private: bool,
+    pub aspace_id: u64,
+    pub va: u64,
+    pub backing_obj_id: u64,
+    pub byte_offset: u64,
+    pub tid: i32,
+}
+
+impl Copy for FutexWaiter {}
+
+pub struct CloneArgs {
+    pub flags: u64,
+    pub pidfd: u64,
+    pub child_tid: u64,
+    pub parent_tid: u64,
+    pub exit_signal: u64,
+    pub stack_base: u64,
+    pub stack_size: u64,
+    pub tls: u64,
+    pub saved_x5: u64,
+}
+
+impl Copy for CloneArgs {}
+
+pub struct CloneResult {
+    pub child_tid: i32,
+    pub child_sp: u64,
+    pub child_tls: u64,
+    pub child_x5: u64,
+    pub parent_settid_done: bool,
+    pub child_cleartid_va: u64,
+    pub suspend_parent_vfork: bool,
+}
+
+impl Copy for CloneResult {}
+
+pub struct BrokerMsg {
+    pub op: BrokerOp,
+    pub src_domain: u32,
+    pub dst_domain: u32,
+    pub obj_id: u64,
+    pub offset: u64,
+    pub arg0: u64,
+    pub arg1: u64,
+}
+
+impl Copy for BrokerMsg {}
+
+pub struct VmaSpace {
+    pub aspace_id: u64,
+    pub domain_id: u32,
+    pub next_hint_va: u64,
+    pub vmas: [Vma; 256],
+    pub waiters: [FutexWaiter; 64],
+}
+
+pub fn init_vma_space(aspace_id: u64, domain_id: u32) -> VmaSpace {
+    let empty_vma = Vma.{
+        active: false,
+        start: 0u64,
+        len: 0u64,
+        prot: PROT_NONE,
+        max_prot: 0u32,
+        map_flags: 0u32,
+        kind: VmaKind.Anonymous,
+        backing_obj_id: 0u64,
+        backing_offset: 0u64,
+        registered_dma_pool: false,
+        has_odirect_anon: false,
+        noreserve: false,
+        dontfork: false,
+        cow_shared: false,
+    };
+    let empty_w = FutexWaiter.{
+        active: false,
+        is_private: true,
+        aspace_id: 0u64,
+        va: 0u64,
+        backing_obj_id: 0u64,
+        byte_offset: 0u64,
+        tid: 0i32,
+    };
+    return VmaSpace.{
+        aspace_id: aspace_id,
+        domain_id: domain_id,
+        next_hint_va: 0x0000_0001_0000_0000u64,
+        vmas: [empty_vma; 256],
+        waiters: [empty_w; 64],
+    };
+}
+
+fn page_align_up(len: u64) -> Option<u64> {
+    if len == 0u64 {
+        return Option.None;
+    }
+    let mask = PAGE_SIZE - 1u64;
+    if len > 0xFFFF_FFFF_FFFF_FFFFu64 - mask {
+        return Option.None;
+    }
+    return Option.Some((len + mask) & (~mask));
+}
+
+pub fn fork_policy_for(v: &Vma) -> ForkPolicy {
+    if v.dontfork {
+        return ForkPolicy.DontForkSkip;
+    }
+    if (v.map_flags & MAP_SHARED) != 0u32 {
+        return ForkPolicy.SharedInherit;
+    }
+    if v.has_odirect_anon {
+        return ForkPolicy.EagerCopyOrBounce;
+    }
+    return ForkPolicy.CowShare;
+}
+
+impl VmaSpace {
+    fn overlaps(&self, start: u64, len: u64, ignore_idx: usize) -> bool {
+        if len == 0u64 {
+            return false;
+        }
+        if start > 0xFFFF_FFFF_FFFF_FFFFu64 - len {
+            return true;
+        }
+        let end = start + len;
+        for i in 0usize..MAX_VMAS {
+            if i != ignore_idx && self.vmas[i].active {
+                let v = self.vmas[i];
+                if v.len != 0u64 {
+                    if v.start > 0xFFFF_FFFF_FFFF_FFFFu64 - v.len {
+                        return true;
+                    }
+                    let v_end = v.start + v.len;
+                    if start < v_end && v.start < end {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    fn alloc_slot(&self) -> Option<usize> {
+        for i in 0usize..MAX_VMAS {
+            if !self.vmas[i].active {
+                return Option.Some(i);
+            }
+        }
+        return Option.None;
+    }
+
+    pub fn overlaps_range(&self, start: u64, len: u64) -> bool {
+        return self.overlaps(start, len, MAX_VMAS);
+    }
+
+    pub fn mmap(
+        &mut self,
+        hint: u64,
+        raw_len: u64,
+        prot: u32,
+        flags: u32,
+        kind: VmaKind,
+        backing_obj_id: u64,
+        backing_offset: u64,
+    ) -> isize {
+        if !is_valid_wx_prot(prot) {
+            return -nr.EINVAL;
+        }
+        let Option.Some(len) = page_align_up(raw_len) else {
+            return -nr.EINVAL;
+        };
+        if (flags & (MAP_PRIVATE | MAP_SHARED)) == 0u32 {
+            return -nr.EINVAL;
+        }
+        if (flags & MAP_PRIVATE) != 0u32 && (flags & MAP_SHARED) != 0u32 {
+            return -nr.EINVAL;
+        }
+        let is_fixed = (flags & MAP_FIXED) != 0u32 || (flags & MAP_FIXED_NOREPLACE) != 0u32;
+        let mut chosen: u64 = 0u64;
+        if is_fixed {
+            if (hint & (PAGE_SIZE - 1u64)) != 0u64 || hint == 0u64 {
+                return -nr.EINVAL;
+            }
+            if hint > EL0_USER_LIMIT || EL0_USER_LIMIT - hint < len {
+                return -nr.ENOMEM;
+            }
+            if (flags & MAP_FIXED_NOREPLACE) != 0u32 && self.overlaps(hint, len, MAX_VMAS) {
+                return -nr.EEXIST;
+            }
+            if (flags & MAP_FIXED) != 0u32 && (flags & MAP_FIXED_NOREPLACE) == 0u32 {
+                if hint > 0xFFFF_FFFF_FFFF_FFFFu64 - len {
+                    return -nr.EINVAL;
+                }
+                let f_end = hint + len;
+                let mut free_slots: usize = 0usize;
+                let mut freed_slots: usize = 0usize;
+                let mut splits_needed: usize = 0usize;
+                for i in 0usize..MAX_VMAS {
+                    if !self.vmas[i].active {
+                        free_slots = free_slots + 1usize;
+                    } else if self.vmas[i].len != 0u64 {
+                        let v = self.vmas[i];
+                        if v.start > 0xFFFF_FFFF_FFFF_FFFFu64 - v.len {
+                            return -nr.ENOMEM;
+                        }
+                        let v_end = v.start + v.len;
+                        if hint <= v.start && v_end <= f_end {
+                            freed_slots = freed_slots + 1usize;
+                        } else if hint > v.start && f_end < v_end {
+                            splits_needed = splits_needed + 1usize;
+                        }
+                    }
+                }
+                if free_slots + freed_slots < splits_needed + 1usize {
+                    return -nr.ENOMEM;
+                }
+                let unmap_rc = self.munmap(hint, len);
+                if unmap_rc != 0isize {
+                    return unmap_rc;
+                }
+            }
+            chosen = hint;
+        } else {
+            let start = if hint != 0u64 && (hint & (PAGE_SIZE - 1u64)) == 0u64 then hint else self.next_hint_va;
+            if start > EL0_USER_LIMIT || EL0_USER_LIMIT - start < len {
+                return -nr.ENOMEM;
+            }
+            if self.overlaps(start, len, MAX_VMAS) {
+                let fallback = self.next_hint_va;
+                if fallback > EL0_USER_LIMIT || EL0_USER_LIMIT - fallback < len || self.overlaps(fallback, len, MAX_VMAS) {
+                    return -nr.ENOMEM;
+                }
+                chosen = fallback;
+            } else {
+                chosen = start;
+            }
+            if chosen + len > self.next_hint_va {
+                self.next_hint_va = chosen + len;
+            }
+        }
+        let Option.Some(slot) = self.alloc_slot() else {
+            return -nr.ENOMEM;
+        };
+        let is_dma = match kind {
+            VmaKind.DmaPool => true,
+            _ => false,
+        };
+        self.vmas[slot] = Vma.{
+            active: true,
+            start: chosen,
+            len: len,
+            prot: prot,
+            max_prot: prot,
+            map_flags: flags,
+            kind: kind,
+            backing_obj_id: backing_obj_id,
+            backing_offset: backing_offset,
+            registered_dma_pool: is_dma,
+            has_odirect_anon: false,
+            noreserve: (flags & MAP_NORESERVE) != 0u32,
+            dontfork: is_dma,
+            cow_shared: false,
+        };
+        return chosen as% isize;
+    }
+
+    pub fn munmap(&mut self, addr: u64, raw_len: u64) -> isize {
+        if (addr & (PAGE_SIZE - 1u64)) != 0u64 {
+            return -nr.EINVAL;
+        }
+        let Option.Some(len) = page_align_up(raw_len) else {
+            return -nr.EINVAL;
+        };
+        if addr > 0xFFFF_FFFF_FFFF_FFFFu64 - len {
+            return -nr.EINVAL;
+        }
+        let end = addr + len;
+        let mut splits_needed: usize = 0usize;
+        for i in 0usize..MAX_VMAS {
+            if self.vmas[i].active {
+                let v = self.vmas[i];
+                if v.start > 0xFFFF_FFFF_FFFF_FFFFu64 - v.len {
+                    return -nr.ENOMEM;
+                }
+                let v_end = v.start + v.len;
+                if addr > v.start && end < v_end {
+                    splits_needed = splits_needed + 1usize;
+                }
+            }
+        }
+        if splits_needed > 0usize {
+            let mut free_slots: usize = 0usize;
+            for i in 0usize..MAX_VMAS {
+                if !self.vmas[i].active {
+                    free_slots = free_slots + 1usize;
+                }
+            }
+            if free_slots < splits_needed {
+                return -nr.ENOMEM;
+            }
+        }
+        for i in 0usize..MAX_VMAS {
+            if self.vmas[i].active {
+                let v = self.vmas[i];
+                let v_end = v.start + v.len;
+                if addr <= v.start && v_end <= end {
+                    self.vmas[i].active = false;
+                } else if addr <= v.start && end > v.start && end < v_end {
+                    let delta = end - v.start;
+                    self.vmas[i].start = end;
+                    self.vmas[i].len = v.len - delta;
+                    self.vmas[i].backing_offset = v.backing_offset +% delta;
+                } else if addr > v.start && addr < v_end && end >= v_end {
+                    self.vmas[i].len = addr - v.start;
+                } else if addr > v.start && end < v_end {
+                    let Option.Some(tail_slot) = self.alloc_slot() else {
+                        return -nr.ENOMEM;
+                    };
+                    let right_len = v_end - end;
+                    let right_off = v.backing_offset +% (end - v.start);
+                    self.vmas[i].len = addr - v.start;
+                    self.vmas[tail_slot] = Vma.{
+                        active: true,
+                        start: end,
+                        len: right_len,
+                        prot: v.prot,
+                        max_prot: v.max_prot,
+                        map_flags: v.map_flags,
+                        kind: v.kind,
+                        backing_obj_id: v.backing_obj_id,
+                        backing_offset: right_off,
+                        registered_dma_pool: v.registered_dma_pool,
+                        has_odirect_anon: v.has_odirect_anon,
+                        noreserve: v.noreserve,
+                        dontfork: v.dontfork,
+                        cow_shared: v.cow_shared,
+                    };
+                }
+            }
+        }
+        return 0isize;
+    }
+
+    pub fn mprotect(&mut self, addr: u64, raw_len: u64, new_prot: u32) -> isize {
+        if (addr & (PAGE_SIZE - 1u64)) != 0u64 {
+            return -nr.EINVAL;
+        }
+        if !is_valid_wx_prot(new_prot) {
+            return -nr.EINVAL;
+        }
+        let Option.Some(len) = page_align_up(raw_len) else {
+            return -nr.EINVAL;
+        };
+        if addr > 0xFFFF_FFFF_FFFF_FFFFu64 - len {
+            return -nr.EINVAL;
+        }
+        let end = addr + len;
+        let mut matched: bool = false;
+        let mut splits_needed: usize = 0usize;
+        for i in 0usize..MAX_VMAS {
+            if self.vmas[i].active && self.vmas[i].len != 0u64 {
+                let v = self.vmas[i];
+                if v.start > 0xFFFF_FFFF_FFFF_FFFFu64 - v.len {
+                    return -nr.ENOMEM;
+                }
+                let v_end = v.start + v.len;
+                if addr < v_end && v.start < end {
+                    matched = true;
+                    if (new_prot & (~v.max_prot)) != 0u32 {
+                        return -nr.EACCES;
+                    }
+                    if addr > v.start && end < v_end {
+                        splits_needed = splits_needed + 2usize;
+                    } else if addr <= v.start && end < v_end {
+                        splits_needed = splits_needed + 1usize;
+                    } else if addr > v.start && end >= v_end {
+                        splits_needed = splits_needed + 1usize;
+                    }
+                }
+            }
+        }
+        if !matched {
+            return -nr.ENOMEM;
+        }
+        if splits_needed > 0usize {
+            let mut free_slots: usize = 0usize;
+            for i in 0usize..MAX_VMAS {
+                if !self.vmas[i].active {
+                    free_slots = free_slots + 1usize;
+                }
+            }
+            if splits_needed > free_slots {
+                return -nr.ENOMEM;
+            }
+        }
+        for i in 0usize..MAX_VMAS {
+            if self.vmas[i].active {
+                let v = self.vmas[i];
+                let v_end = v.start + v.len;
+                if addr < v_end && v.start < end {
+                    if addr <= v.start && end >= v_end {
+                        self.vmas[i].prot = new_prot;
+                    } else if addr > v.start && end < v_end {
+                        let Option.Some(mid_slot) = self.alloc_slot() else {
+                            return -nr.ENOMEM;
+                        };
+                        self.vmas[mid_slot] = Vma.{
+                            active: true,
+                            start: addr,
+                            len: len,
+                            prot: new_prot,
+                            max_prot: v.max_prot,
+                            map_flags: v.map_flags,
+                            kind: v.kind,
+                            backing_obj_id: v.backing_obj_id,
+                            backing_offset: v.backing_offset +% (addr - v.start),
+                            registered_dma_pool: v.registered_dma_pool,
+                            has_odirect_anon: v.has_odirect_anon,
+                            noreserve: v.noreserve,
+                            dontfork: v.dontfork,
+                            cow_shared: v.cow_shared,
+                        };
+                        let Option.Some(right_slot) = self.alloc_slot() else {
+                            self.vmas[mid_slot].active = false;
+                            return -nr.ENOMEM;
+                        };
+                        self.vmas[i].len = addr - v.start;
+                        self.vmas[right_slot] = Vma.{
+                            active: true,
+                            start: end,
+                            len: v_end - end,
+                            prot: v.prot,
+                            max_prot: v.max_prot,
+                            map_flags: v.map_flags,
+                            kind: v.kind,
+                            backing_obj_id: v.backing_obj_id,
+                            backing_offset: v.backing_offset +% (end - v.start),
+                            registered_dma_pool: v.registered_dma_pool,
+                            has_odirect_anon: v.has_odirect_anon,
+                            noreserve: v.noreserve,
+                            dontfork: v.dontfork,
+                            cow_shared: v.cow_shared,
+                        };
+                    } else if addr <= v.start && end < v_end {
+                        let Option.Some(tail_slot) = self.alloc_slot() else {
+                            return -nr.ENOMEM;
+                        };
+                        let delta = end - v.start;
+                        self.vmas[i].len = delta;
+                        self.vmas[i].prot = new_prot;
+                        self.vmas[tail_slot] = Vma.{
+                            active: true,
+                            start: end,
+                            len: v_end - end,
+                            prot: v.prot,
+                            max_prot: v.max_prot,
+                            map_flags: v.map_flags,
+                            kind: v.kind,
+                            backing_obj_id: v.backing_obj_id,
+                            backing_offset: v.backing_offset +% delta,
+                            registered_dma_pool: v.registered_dma_pool,
+                            has_odirect_anon: v.has_odirect_anon,
+                            noreserve: v.noreserve,
+                            dontfork: v.dontfork,
+                            cow_shared: v.cow_shared,
+                        };
+                    } else {
+                        let Option.Some(head_slot) = self.alloc_slot() else {
+                            return -nr.ENOMEM;
+                        };
+                        let delta = addr - v.start;
+                        self.vmas[i].len = delta;
+                        self.vmas[head_slot] = Vma.{
+                            active: true,
+                            start: addr,
+                            len: v_end - addr,
+                            prot: new_prot,
+                            max_prot: v.max_prot,
+                            map_flags: v.map_flags,
+                            kind: v.kind,
+                            backing_obj_id: v.backing_obj_id,
+                            backing_offset: v.backing_offset +% delta,
+                            registered_dma_pool: v.registered_dma_pool,
+                            has_odirect_anon: v.has_odirect_anon,
+                            noreserve: v.noreserve,
+                            dontfork: v.dontfork,
+                            cow_shared: v.cow_shared,
+                        };
+                    }
+                }
+            }
+        }
+        return 0isize;
+    }
+
+    pub fn resolve_cow_write_fault(&mut self, fault_va: u64, fresh_private_obj_id: u64) -> isize {
+        if fresh_private_obj_id == 0u64 {
+            return -nr.EINVAL;
+        }
+        for i in 0usize..MAX_VMAS {
+            if self.vmas[i].active && self.vmas[i].len != 0u64 {
+                let v = self.vmas[i];
+                if v.start > 0xFFFF_FFFF_FFFF_FFFFu64 - v.len {
+                    return -nr.EFAULT;
+                }
+                let v_end = v.start + v.len;
+                if fault_va >= v.start && fault_va < v_end {
+                    if (v.max_prot & PROT_WRITE) == 0u32 || (v.prot & PROT_WRITE) == 0u32 {
+                        return -nr.EACCES;
+                    }
+                    if fresh_private_obj_id == v.backing_obj_id {
+                        return -nr.EINVAL;
+                    }
+                    if (v.map_flags & MAP_SHARED) != 0u32 {
+                        return -nr.EACCES;
+                    }
+                    self.vmas[i].backing_obj_id = fresh_private_obj_id;
+                    self.vmas[i].cow_shared = false;
+                    return 0isize;
+                }
+            }
+        }
+        return -nr.EFAULT;
+    }
+
+    pub fn mremap(&mut self, old_addr: u64, raw_old_len: u64, raw_new_len: u64, flags: u32) -> isize {
+        if (old_addr & (PAGE_SIZE - 1u64)) != 0u64 {
+            return -nr.EINVAL;
+        }
+        let Option.Some(old_len) = page_align_up(raw_old_len) else {
+            return -nr.EINVAL;
+        };
+        let Option.Some(new_len) = page_align_up(raw_new_len) else {
+            return -nr.EINVAL;
+        };
+        let mut idx: usize = MAX_VMAS;
+        for i in 0usize..MAX_VMAS {
+            if self.vmas[i].active && self.vmas[i].start == old_addr && self.vmas[i].len == old_len {
+                idx = i;
+            }
+        }
+        if idx == MAX_VMAS {
+            return -nr.EFAULT;
+        }
+        if new_len <= old_len {
+            self.vmas[idx].len = new_len;
+            return old_addr as% isize;
+        }
+        if old_addr <= EL0_USER_LIMIT && EL0_USER_LIMIT - old_addr >= new_len && !self.overlaps(old_addr, new_len, idx) {
+            self.vmas[idx].len = new_len;
+            return old_addr as% isize;
+        }
+        if (flags & MREMAP_MAYMOVE) == 0u32 {
+            return -nr.ENOMEM;
+        }
+        let new_addr = self.next_hint_va;
+        if new_addr > EL0_USER_LIMIT || EL0_USER_LIMIT - new_addr < new_len {
+            return -nr.ENOMEM;
+        }
+        if self.overlaps(new_addr, new_len, idx) {
+            return -nr.ENOMEM;
+        }
+        self.vmas[idx].start = new_addr;
+        self.vmas[idx].len = new_len;
+        self.next_hint_va = new_addr + new_len;
+        return new_addr as% isize;
+    }
+
+    pub fn madvise(&mut self, addr: u64, raw_len: u64, advice: u32) -> isize {
+        if (addr & (PAGE_SIZE - 1u64)) != 0u64 {
+            return -nr.EINVAL;
+        }
+        let Option.Some(len) = page_align_up(raw_len) else {
+            return -nr.EINVAL;
+        };
+        if addr > 0xFFFF_FFFF_FFFF_FFFFu64 - len {
+            return -nr.EINVAL;
+        }
+        let end = addr + len;
+        if advice == MADV_DONTFORK {
+            for i in 0usize..MAX_VMAS {
+                if self.vmas[i].active {
+                    let v = self.vmas[i];
+                    if v.start > 0xFFFF_FFFF_FFFF_FFFFu64 - v.len {
+                        return -nr.ENOMEM;
+                    }
+                    if v.start < end && addr < v.start + v.len {
+                        self.vmas[i].dontfork = true;
+                    }
+                }
+            }
+            return 0isize;
+        }
+        if advice == MADV_DOFORK {
+            for i in 0usize..MAX_VMAS {
+                if self.vmas[i].active {
+                    let v = self.vmas[i];
+                    if v.start > 0xFFFF_FFFF_FFFF_FFFFu64 - v.len {
+                        return -nr.ENOMEM;
+                    }
+                    if v.start < end && addr < v.start + v.len && v.registered_dma_pool {
+                        return -nr.EINVAL;
+                    }
+                }
+            }
+            for i in 0usize..MAX_VMAS {
+                if self.vmas[i].active {
+                    let v = self.vmas[i];
+                    if v.start < end && addr < v.start + v.len {
+                        self.vmas[i].dontfork = false;
+                    }
+                }
+            }
+            return 0isize;
+        }
+        if advice == MADV_DONTNEED || advice == MADV_NORMAL {
+            return 0isize;
+        }
+        return -nr.EINVAL;
+    }
+
+    pub fn fork_into(&mut self, child_aspace_id: u64) -> VmaSpace {
+        let mut child = init_vma_space(child_aspace_id, self.domain_id);
+        child.next_hint_va = self.next_hint_va;
+        let mut dst: usize = 0usize;
+        for i in 0usize..MAX_VMAS {
+            if self.vmas[i].active && dst < MAX_VMAS {
+                let policy = fork_policy_for(&self.vmas[i]);
+                match policy {
+                    ForkPolicy.DontForkSkip => {}
+                    ForkPolicy.CowShare => {
+                        self.vmas[i].cow_shared = true;
+                        let mut c = self.vmas[i];
+                        c.cow_shared = true;
+                        child.vmas[dst] = c;
+                        dst = dst + 1usize;
+                    }
+                    ForkPolicy.EagerCopyOrBounce => {
+                        let mut c = self.vmas[i];
+                        c.cow_shared = false;
+                        child.vmas[dst] = c;
+                        dst = dst + 1usize;
+                    }
+                    ForkPolicy.SharedInherit => {
+                        child.vmas[dst] = self.vmas[i];
+                        dst = dst + 1usize;
+                    }
+                }
+            }
+        }
+        return child;
+    }
+
+    pub fn prepare_clone(
+        &self,
+        args: CloneArgs,
+        new_child_tid: i32,
+        parent_tid_slot: &mut i32,
+    ) -> Result<CloneResult, isize> {
+        if (args.flags & CLONE_THREAD) != 0u64 && (args.flags & CLONE_SIGHAND) == 0u64 {
+            return Result.Err(-nr.EINVAL);
+        }
+        if (args.flags & CLONE_SIGHAND) != 0u64 && (args.flags & CLONE_VM) == 0u64 {
+            return Result.Err(-nr.EINVAL);
+        }
+        if (args.flags & CLONE_PARENT_SETTID) != 0u64 && (args.parent_tid & 3u64) != 0u64 {
+            return Result.Err(-nr.EINVAL);
+        }
+        if (args.flags & CLONE_CHILD_CLEARTID) != 0u64 && (args.child_tid & 3u64) != 0u64 {
+            return Result.Err(-nr.EINVAL);
+        }
+        let is_vfork = (args.flags & CLONE_VFORK) != 0u64;
+        let has_stack = args.stack_base != 0u64;
+        if has_stack && args.stack_size != 0u64 {
+            if args.stack_base > EL0_USER_LIMIT || EL0_USER_LIMIT - args.stack_base < args.stack_size {
+                return Result.Err(-nr.EINVAL);
+            }
+        }
+        let child_sp = if has_stack then ((args.stack_base +% args.stack_size) & (~15u64)) else 0u64;
+        let mut set_done = false;
+        if (args.flags & CLONE_PARENT_SETTID) != 0u64 {
+            *parent_tid_slot = new_child_tid;
+            set_done = true;
+        }
+        let cleartid_va = if (args.flags & CLONE_CHILD_CLEARTID) != 0u64 then args.child_tid else 0u64;
+        let child_tls = if (args.flags & CLONE_SETTLS) != 0u64 then args.tls else 0u64;
+        return Result.Ok(CloneResult.{
+            child_tid: new_child_tid,
+            child_sp: child_sp,
+            child_tls: child_tls,
+            child_x5: args.saved_x5,
+            parent_settid_done: set_done,
+            child_cleartid_va: cleartid_va,
+            suspend_parent_vfork: is_vfork,
+        });
+    }
+
+    pub fn futex_wait(
+        &mut self,
+        va: u64,
+        op_flags: u32,
+        tid: i32,
+        expected: u32,
+        current: u32,
+    ) -> Result<Option<BrokerMsg>, isize> {
+        if (va & 3u64) != 0u64 {
+            return Result.Err(-nr.EINVAL);
+        }
+        if current != expected {
+            return Result.Err(-nr.EAGAIN);
+        }
+        let is_priv = (op_flags & FUTEX_PRIVATE_FLAG) != 0u32;
+        if !is_priv {
+            for i in 0usize..MAX_VMAS {
+                if self.vmas[i].active && self.vmas[i].start <= 0xFFFF_FFFF_FFFF_FFFFu64 - self.vmas[i].len && va >= self.vmas[i].start && va < self.vmas[i].start + self.vmas[i].len {
+                    let v = self.vmas[i];
+                    if (v.map_flags & MAP_SHARED) != 0u32 {
+                        let off = v.backing_offset +% (va - v.start);
+                        return Result.Ok(Option.Some(BrokerMsg.{
+                            op: BrokerOp.SharedFutexWait,
+                            src_domain: self.domain_id,
+                            dst_domain: 0u32,
+                            obj_id: v.backing_obj_id,
+                            offset: off,
+                            arg0: expected as u64,
+                            arg1: tid as% u64,
+                        }));
+                    }
+                }
+            }
+        }
+        for i in 0usize..MAX_FUTEX_WAITERS {
+            if !self.waiters[i].active {
+                self.waiters[i] = FutexWaiter.{
+                    active: true,
+                    is_private: is_priv,
+                    aspace_id: self.aspace_id,
+                    va: va,
+                    backing_obj_id: 0u64,
+                    byte_offset: 0u64,
+                    tid: tid,
+                };
+                return Result.Ok(Option.None);
+            }
+        }
+        return Result.Err(-nr.ENOMEM);
+    }
+
+    pub fn futex_wake(&mut self, va: u64, op_flags: u32, max_wake: u32) -> (u32, Option<BrokerMsg>) {
+        let is_priv = (op_flags & FUTEX_PRIVATE_FLAG) != 0u32;
+        if !is_priv {
+            for i in 0usize..MAX_VMAS {
+                if self.vmas[i].active && self.vmas[i].start <= 0xFFFF_FFFF_FFFF_FFFFu64 - self.vmas[i].len && va >= self.vmas[i].start && va < self.vmas[i].start + self.vmas[i].len {
+                    let v = self.vmas[i];
+                    if (v.map_flags & MAP_SHARED) != 0u32 {
+                        let off = v.backing_offset +% (va - v.start);
+                        return (0u32, Option.Some(BrokerMsg.{
+                            op: BrokerOp.SharedFutexWake,
+                            src_domain: self.domain_id,
+                            dst_domain: 0u32,
+                            obj_id: v.backing_obj_id,
+                            offset: off,
+                            arg0: max_wake as u64,
+                            arg1: 0u64,
+                        }));
+                    }
+                }
+            }
+        }
+        let mut woken: u32 = 0u32;
+        for i in 0usize..MAX_FUTEX_WAITERS {
+            if woken < max_wake && self.waiters[i].active && self.waiters[i].aspace_id == self.aspace_id && self.waiters[i].va == va {
+                self.waiters[i].active = false;
+                woken = woken +% 1u32;
+            }
+        }
+        return (woken, Option.None);
+    }
+
+    pub fn broker_handoff(
+        &self,
+        op: BrokerOp,
+        dst_domain: u32,
+        obj_id: u64,
+        arg0: u64,
+        arg1: u64,
+    ) -> BrokerMsg {
+        return BrokerMsg.{
+            op: op,
+            src_domain: self.domain_id,
+            dst_domain: dst_domain,
+            obj_id: obj_id,
+            offset: 0u64,
+            arg0: arg0,
+            arg1: arg1,
+        };
+    }
+}

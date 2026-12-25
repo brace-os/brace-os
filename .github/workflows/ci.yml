@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Repo hygiene, PII, secret, CNSA 2.0, B3 unsafe, boot-budget, and zero-comment gate
+        run: python3 tools/ci/check_repo_hygiene.py
+      - name: Stave v0.7 static linter
+        run: python3 tools/lint_stave.py kernel drivers linuxd mobile ui ux fs net shell dex android_shim security uitest app_stack platform pocket capstone
+      - name: Weak-memory litmus suite
+        run: python3 litmus/check_litmus.py
+      - name: DEX to stave.ir 4 EBNF verifier
+        run: python3 tools/dex/verify_dex2ir_ebnf.py
+      - name: App stack mutant verifier
+        run: python3 tools/appstack/verify_app_stack_mutants.py
+      - name: Platform mutant verifier
+        run: python3 tools/platform/verify_platform_mutants.py
+      - name: Pocket mutant verifier
+        run: python3 tools/pocket/verify_pocket_mutants.py
+      - name: Capstone mutant verifier
+        run: python3 tools/capstone/verify_capstone_mutants.py
+      - name: CNSA 2.0 security and post-quantum crypto mutant verifier
+        run: python3 tools/security/verify_security_crypto_mutants.py
+      - name: Cross-OS CVE immunity mutant verifier
+        run: python3 tools/cve/verify_cve_immunity_mutants.py
+      - name: Whole-OS security coverage and mutant verifier
+        run: python3 tools/wholeos/verify_wholeos_security_coverage.py
+
+  qemu-aarch64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang, LLD, LLVM, and QEMU AArch64
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld llvm qemu-system-arm ipxe-qemu
+      - name: Boot and EL1/EL2/EL3/SMP4 QEMU test suite
+        run: python3 tools/qemu/run_boot_test.py
+      - name: Boot and vector assembly machine-code verifier
+        run: python3 tools/qemu/verify_boot_asm_lean.py
+      - name: Virtual Phone EL1/EL2 QEMU and boot.img test suite
+        run: python3 vphone/run_vphone_test.py
+
+  lean-proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - arm64-and-kernel
+          - mobile-ux-sys
+          - dex-security-uitest
+          - app-platform-pocket-capstone
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('formal-kernel/lean-toolchain') }}
+      - name: Install Lean 4.37.1 via elan
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build kernel proofs and verify boot assembly against upstream stavecore Arm64
+        if: matrix.shard == 'arm64-and-kernel'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+          lake --dir formal-kernel build
+          lake --dir formal-kernel exe arm64oracle selftest
+          python3 tools/qemu/verify_boot_asm_lean.py --require-lean-oracle
+      - name: Build mobile, UX, sys, and CVE proofs
+        if: matrix.shard == 'mobile-ux-sys'
+        run: |
+          lake --dir formal-mobile build
+          lake --dir formal-ux build
+          lake --dir formal-sys build
+          lake --dir formal-cve build
+      - name: Build DEX, security, and UI test proofs
+        if: matrix.shard == 'dex-security-uitest'
+        run: |
+          lake --dir formal-dex build
+          lake --dir formal-security build
+          lake --dir formal-uitest build
+          lake --dir formal-uitest exe braceuioracle selftest
+          python3 tools/uitest/run_ui_fullstack_tests.py --require-lean-oracle
+      - name: Build app, platform, pocket, capstone, and whole-OS proofs
+        if: matrix.shard == 'app-platform-pocket-capstone'
+        run: |
+          lake --dir formal-app build
+          lake --dir formal-platform build
+          lake --dir formal-pocket build
+          lake --dir formal-capstone build
+          lake --dir formal-wholeos build

@@ -1,0 +1,773 @@
+import hal.barriers;
+
+pub const TRUSTED_IME_PASSKEY_ABI_VERSION: u32 = 1u32;
+
+pub const IME_FIELD_NORMAL: u32 = 0u32;
+pub const IME_FIELD_PASSWORD_PIN: u32 = 1u32;
+pub const IME_FIELD_PRIVATE_INCOGNITO: u32 = 2u32;
+pub const MAX_IME_BUFFER_CHARS: usize = 128usize;
+pub const IME_ALLOWED_NET_CAPS: u32 = 0u32;
+pub const AUTOFILL_MIN_DWELL_MS: u32 = 250u32;
+pub const PASSKEY_COSE_ALG_ML_DSA_87: i32 = -50i32;
+
+pub const MAX_DICT_ENTRIES: usize = 64usize;
+pub const MAX_PASSKEY_RECORDS: usize = 16usize;
+const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+pub extern "C" fn brace_trusted_ime_passkey_abi_version() -> u32 {
+    return TRUSTED_IME_PASSKEY_ABI_VERSION;
+}
+
+pub enum ImeError {
+    NetworkCapForbidden,
+    CrossAppIpcEscape,
+    UntrustedSurface,
+    ClipboardSnoopingForbidden,
+    AccessibilityLeakForbidden,
+    SandboxNotIsolated,
+    InvalidFieldKind,
+    InvalidTargetDomain,
+    InvalidSessionId,
+    NotFocused,
+    BufferOverflow,
+    DictionaryLearningForbidden,
+    DictionaryFull,
+    InvalidWordHash,
+    ZeroizationRequired,
+}
+
+impl Copy for ImeError {}
+
+pub enum PasskeyError {
+    ClassicalCryptoForbidden,
+    InvalidCredentialId,
+    InvalidOrigin,
+    InvalidSigner,
+    SandboxViolation,
+    OriginMismatch,
+    SignerMismatch,
+    WindowUnfocused,
+    TapjackDwellTooShort,
+    OverlayObscured,
+    UserGestureMissing,
+    UserVerificationRequired,
+    CredentialRevoked,
+    RecordNotFound,
+    SlotAlreadyOccupied,
+    StoreFull,
+}
+
+impl Copy for PasskeyError {}
+
+pub struct ImeSandboxPolicy {
+    pub net_caps: u32,
+    pub ipc_escape_allowed: bool,
+    pub trusted_surface: bool,
+    pub clipboard_snooping_allowed: bool,
+    pub accessibility_leak_allowed: bool,
+    pub isolated_uid: bool,
+}
+
+impl Copy for ImeSandboxPolicy {}
+
+pub struct ImeFocusContext {
+    pub focused: bool,
+    pub target_domain: u32,
+    pub field_kind: u32,
+    pub session_id: u64,
+    pub dict_learning_enabled: bool,
+}
+
+impl Copy for ImeFocusContext {}
+
+pub struct ImeDictEntry {
+    pub word_hash: u64,
+    pub domain_id: u32,
+    pub valid: bool,
+}
+
+impl Copy for ImeDictEntry {}
+
+pub struct PasskeyCredential {
+    pub cred_id: u64,
+    pub rp_id_hash: u64,
+    pub app_signer_hash: u64,
+    pub user_verified: bool,
+    pub revoked: bool,
+    pub valid: bool,
+}
+
+impl Copy for PasskeyCredential {}
+
+pub struct AutofillRequest {
+    pub target_rp_id_hash: u64,
+    pub caller_signer_hash: u64,
+    pub dwell_ms: u32,
+    pub user_gesture_confirmed: bool,
+    pub overlay_obscured: bool,
+    pub window_focused: bool,
+    pub sandbox: ImeSandboxPolicy,
+}
+
+impl Copy for AutofillRequest {}
+
+pub struct TrustedImeState {
+    sandbox: ImeSandboxPolicy,
+    focus: ImeFocusContext,
+    buffer: [u32; 128],
+    buffer_len: usize,
+    dict_entries: [ImeDictEntry; 64],
+    dict_count: usize,
+    zeroize_count: u64,
+    blocked_net_attempts: u64,
+    blocked_ipc_attempts: u64,
+    blocked_clipboard_attempts: u64,
+    blocked_surface_attempts: u64,
+    blocked_accessibility_attempts: u64,
+    blocked_isolation_attempts: u64,
+    blocked_learn_attempts: u64,
+}
+
+pub struct PasskeyStore {
+    records: [PasskeyCredential; 16],
+    count: usize,
+    blocked_origin_attempts: u64,
+    blocked_dwell_attempts: u64,
+    blocked_unfocused_attempts: u64,
+    blocked_sandbox_attempts: u64,
+    blocked_auth_attempts: u64,
+    blocked_revoked_attempts: u64,
+    blocked_missing_attempts: u64,
+    successful_fills: u64,
+}
+
+fn sat_inc_u64(v: u64) -> u64 {
+    if v < MAX_U64_VAL {
+        return v + 1u64;
+    }
+    return v;
+}
+
+pub fn ime_sandbox(state: &TrustedImeState) -> ImeSandboxPolicy {
+    return state.sandbox;
+}
+
+pub fn ime_focus(state: &TrustedImeState) -> ImeFocusContext {
+    return state.focus;
+}
+
+pub fn ime_buffer_len(state: &TrustedImeState) -> usize {
+    return state.buffer_len;
+}
+
+pub fn ime_dict_count(state: &TrustedImeState) -> usize {
+    return state.dict_count;
+}
+
+pub fn ime_zeroize_count(state: &TrustedImeState) -> u64 {
+    return state.zeroize_count;
+}
+
+pub fn ime_blocked_net_attempts(state: &TrustedImeState) -> u64 {
+    return state.blocked_net_attempts;
+}
+
+pub fn ime_blocked_ipc_attempts(state: &TrustedImeState) -> u64 {
+    return state.blocked_ipc_attempts;
+}
+
+pub fn ime_blocked_clipboard_attempts(state: &TrustedImeState) -> u64 {
+    return state.blocked_clipboard_attempts;
+}
+
+pub fn ime_blocked_surface_attempts(state: &TrustedImeState) -> u64 {
+    return state.blocked_surface_attempts;
+}
+
+pub fn ime_blocked_accessibility_attempts(state: &TrustedImeState) -> u64 {
+    return state.blocked_accessibility_attempts;
+}
+
+pub fn ime_blocked_isolation_attempts(state: &TrustedImeState) -> u64 {
+    return state.blocked_isolation_attempts;
+}
+
+pub fn ime_blocked_learn_attempts(state: &TrustedImeState) -> u64 {
+    return state.blocked_learn_attempts;
+}
+
+pub fn passkey_count(store: &PasskeyStore) -> usize {
+    return store.count;
+}
+
+pub fn passkey_blocked_origin_attempts(store: &PasskeyStore) -> u64 {
+    return store.blocked_origin_attempts;
+}
+
+pub fn passkey_blocked_dwell_attempts(store: &PasskeyStore) -> u64 {
+    return store.blocked_dwell_attempts;
+}
+
+pub fn passkey_blocked_unfocused_attempts(store: &PasskeyStore) -> u64 {
+    return store.blocked_unfocused_attempts;
+}
+
+pub fn passkey_blocked_sandbox_attempts(store: &PasskeyStore) -> u64 {
+    return store.blocked_sandbox_attempts;
+}
+
+pub fn passkey_blocked_auth_attempts(store: &PasskeyStore) -> u64 {
+    return store.blocked_auth_attempts;
+}
+
+pub fn passkey_blocked_revoked_attempts(store: &PasskeyStore) -> u64 {
+    return store.blocked_revoked_attempts;
+}
+
+pub fn passkey_blocked_missing_attempts(store: &PasskeyStore) -> u64 {
+    return store.blocked_missing_attempts;
+}
+
+pub fn passkey_successful_fills(store: &PasskeyStore) -> u64 {
+    return store.successful_fills;
+}
+
+pub fn default_ime_sandbox_policy() -> ImeSandboxPolicy {
+    return ImeSandboxPolicy.{
+        net_caps: IME_ALLOWED_NET_CAPS,
+        ipc_escape_allowed: false,
+        trusted_surface: true,
+        clipboard_snooping_allowed: false,
+        accessibility_leak_allowed: false,
+        isolated_uid: true,
+    };
+}
+
+pub fn empty_ime_focus() -> ImeFocusContext {
+    return ImeFocusContext.{
+        focused: false,
+        target_domain: 0u32,
+        field_kind: IME_FIELD_PRIVATE_INCOGNITO,
+        session_id: 0u64,
+        dict_learning_enabled: false,
+    };
+}
+
+pub fn empty_dict_entry() -> ImeDictEntry {
+    return ImeDictEntry.{
+        word_hash: 0u64,
+        domain_id: 0u32,
+        valid: false,
+    };
+}
+
+pub fn empty_passkey_credential() -> PasskeyCredential {
+    return PasskeyCredential.{
+        cred_id: 0u64,
+        rp_id_hash: 0u64,
+        app_signer_hash: 0u64,
+        user_verified: false,
+        revoked: true,
+        valid: false,
+    };
+}
+
+pub fn is_valid_field_kind(field_kind: u32) -> bool {
+    return field_kind == IME_FIELD_NORMAL || field_kind == IME_FIELD_PASSWORD_PIN || field_kind == IME_FIELD_PRIVATE_INCOGNITO;
+}
+
+pub fn ime_allows_dictionary_learning(field_kind: u32) -> bool {
+    return field_kind == IME_FIELD_NORMAL;
+}
+
+pub fn validate_ime_sandbox(policy: ImeSandboxPolicy) -> Result<(), ImeError> {
+    if policy.net_caps != IME_ALLOWED_NET_CAPS {
+        return Result.Err(ImeError.NetworkCapForbidden);
+    }
+    if policy.ipc_escape_allowed {
+        return Result.Err(ImeError.CrossAppIpcEscape);
+    }
+    if policy.clipboard_snooping_allowed {
+        return Result.Err(ImeError.ClipboardSnoopingForbidden);
+    }
+    if policy.accessibility_leak_allowed {
+        return Result.Err(ImeError.AccessibilityLeakForbidden);
+    }
+    if !policy.isolated_uid {
+        return Result.Err(ImeError.SandboxNotIsolated);
+    }
+    if !policy.trusted_surface {
+        return Result.Err(ImeError.UntrustedSurface);
+    }
+    return Result.Ok(());
+}
+
+pub fn ime_can_learn_with_policy(field_kind: u32, user_opt_in: bool, policy: ImeSandboxPolicy) -> bool {
+    if field_kind != IME_FIELD_NORMAL || !user_opt_in {
+        return false;
+    }
+    match validate_ime_sandbox(policy) {
+        Result.Ok(_) => {
+            return true;
+        }
+        Result.Err(_) => {
+            return false;
+        }
+    }
+}
+
+pub fn ime_is_buffer_zeroized(state: &TrustedImeState) -> bool {
+    if state.buffer_len != 0usize {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_IME_BUFFER_CHARS {
+        if state.buffer[i] != 0u32 {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn zeroize_ime_buffer(state: &mut TrustedImeState) {
+    let was_dirty: bool = !ime_is_buffer_zeroized(state);
+    let mut i: usize = 0usize;
+    while i < MAX_IME_BUFFER_CHARS {
+        state.buffer[i] = 0u32;
+        i = i + 1usize;
+    }
+    state.buffer_len = 0usize;
+    if was_dirty {
+        state.zeroize_count = sat_inc_u64(state.zeroize_count);
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn ime_init(state: &mut TrustedImeState) {
+    state.sandbox = default_ime_sandbox_policy();
+    state.focus = empty_ime_focus();
+    let mut i: usize = 0usize;
+    while i < MAX_IME_BUFFER_CHARS {
+        state.buffer[i] = 0u32;
+        i = i + 1usize;
+    }
+    state.buffer_len = 0usize;
+    let mut j: usize = 0usize;
+    while j < MAX_DICT_ENTRIES {
+        state.dict_entries[j] = empty_dict_entry();
+        j = j + 1usize;
+    }
+    state.dict_count = 0usize;
+    state.zeroize_count = 0u64;
+    state.blocked_net_attempts = 0u64;
+    state.blocked_ipc_attempts = 0u64;
+    state.blocked_clipboard_attempts = 0u64;
+    state.blocked_surface_attempts = 0u64;
+    state.blocked_accessibility_attempts = 0u64;
+    state.blocked_isolation_attempts = 0u64;
+    state.blocked_learn_attempts = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn ime_lose_focus(state: &mut TrustedImeState) {
+    state.focus = empty_ime_focus();
+    zeroize_ime_buffer(state);
+}
+
+fn record_sandbox_denial(state: &mut TrustedImeState, err: ImeError) {
+    match err {
+        ImeError.NetworkCapForbidden => {
+            state.blocked_net_attempts = sat_inc_u64(state.blocked_net_attempts);
+        }
+        ImeError.CrossAppIpcEscape => {
+            state.blocked_ipc_attempts = sat_inc_u64(state.blocked_ipc_attempts);
+        }
+        ImeError.ClipboardSnoopingForbidden => {
+            state.blocked_clipboard_attempts = sat_inc_u64(state.blocked_clipboard_attempts);
+        }
+        ImeError.UntrustedSurface => {
+            state.blocked_surface_attempts = sat_inc_u64(state.blocked_surface_attempts);
+        }
+        ImeError.AccessibilityLeakForbidden => {
+            state.blocked_accessibility_attempts = sat_inc_u64(state.blocked_accessibility_attempts);
+        }
+        ImeError.SandboxNotIsolated => {
+            state.blocked_isolation_attempts = sat_inc_u64(state.blocked_isolation_attempts);
+        }
+        _ => {}
+    }
+}
+
+pub fn ime_attach_focus_with_opt_in(
+    state: &mut TrustedImeState,
+    policy: ImeSandboxPolicy,
+    target_domain: u32,
+    field_kind: u32,
+    session_id: u64,
+    user_opt_in: bool
+) -> Result<(), ImeError> {
+    ime_lose_focus(state);
+    match validate_ime_sandbox(policy) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            record_sandbox_denial(state, err);
+            return Result.Err(err);
+        }
+    }
+    if target_domain == 0u32 {
+        return Result.Err(ImeError.InvalidTargetDomain);
+    }
+    if session_id == 0u64 {
+        return Result.Err(ImeError.InvalidSessionId);
+    }
+    if !is_valid_field_kind(field_kind) {
+        return Result.Err(ImeError.InvalidFieldKind);
+    }
+    state.sandbox = policy;
+    state.focus = ImeFocusContext.{
+        focused: true,
+        target_domain: target_domain,
+        field_kind: field_kind,
+        session_id: session_id,
+        dict_learning_enabled: ime_can_learn_with_policy(field_kind, user_opt_in, policy),
+    };
+    return Result.Ok(());
+}
+
+pub fn ime_attach_focus(state: &mut TrustedImeState, policy: ImeSandboxPolicy, target_domain: u32, field_kind: u32, session_id: u64) -> Result<(), ImeError> {
+    return ime_attach_focus_with_opt_in(state, policy, target_domain, field_kind, session_id, true);
+}
+
+pub fn ime_push_char(state: &mut TrustedImeState, codepoint: u32) -> Result<usize, ImeError> {
+    match validate_ime_sandbox(state.sandbox) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            record_sandbox_denial(state, err);
+            return Result.Err(err);
+        }
+    }
+    if !state.focus.focused {
+        return Result.Err(ImeError.NotFocused);
+    }
+    if state.focus.target_domain == 0u32 {
+        return Result.Err(ImeError.InvalidTargetDomain);
+    }
+    if !is_valid_field_kind(state.focus.field_kind) {
+        return Result.Err(ImeError.InvalidFieldKind);
+    }
+    if state.buffer_len >= MAX_IME_BUFFER_CHARS {
+        return Result.Err(ImeError.BufferOverflow);
+    }
+    let idx: usize = state.buffer_len;
+    state.buffer[idx] = codepoint;
+    let next_len: usize = idx + 1usize;
+    state.buffer_len = next_len;
+    barriers.compiler_fence();
+    return Result.Ok(next_len);
+}
+
+pub fn ime_record_dictionary_word(state: &mut TrustedImeState, word_hash: u64) -> Result<(), ImeError> {
+    match validate_ime_sandbox(state.sandbox) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            record_sandbox_denial(state, err);
+            return Result.Err(err);
+        }
+    }
+    if !state.focus.focused {
+        return Result.Err(ImeError.NotFocused);
+    }
+    if state.focus.target_domain == 0u32 {
+        return Result.Err(ImeError.InvalidTargetDomain);
+    }
+    if word_hash == 0u64 {
+        return Result.Err(ImeError.InvalidWordHash);
+    }
+    if state.focus.field_kind == IME_FIELD_PASSWORD_PIN || state.focus.field_kind == IME_FIELD_PRIVATE_INCOGNITO {
+        state.blocked_learn_attempts = sat_inc_u64(state.blocked_learn_attempts);
+        return Result.Err(ImeError.DictionaryLearningForbidden);
+    }
+    if !ime_allows_dictionary_learning(state.focus.field_kind) || !state.focus.dict_learning_enabled {
+        state.blocked_learn_attempts = sat_inc_u64(state.blocked_learn_attempts);
+        return Result.Err(ImeError.DictionaryLearningForbidden);
+    }
+    if !ime_can_learn_with_policy(state.focus.field_kind, state.focus.dict_learning_enabled, state.sandbox) {
+        state.blocked_learn_attempts = sat_inc_u64(state.blocked_learn_attempts);
+        return Result.Err(ImeError.DictionaryLearningForbidden);
+    }
+    if state.dict_count >= MAX_DICT_ENTRIES {
+        return Result.Err(ImeError.DictionaryFull);
+    }
+    let slot: usize = state.dict_count;
+    state.dict_entries[slot] = ImeDictEntry.{
+        word_hash: word_hash,
+        domain_id: state.focus.target_domain,
+        valid: true,
+    };
+    state.dict_count = slot + 1usize;
+    return Result.Ok(());
+}
+
+pub fn ime_send_ipc_to_app(state: &mut TrustedImeState, dest_domain: u32) -> Result<(), ImeError> {
+    match validate_ime_sandbox(state.sandbox) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            record_sandbox_denial(state, err);
+            return Result.Err(err);
+        }
+    }
+    if !state.focus.focused {
+        return Result.Err(ImeError.NotFocused);
+    }
+    if dest_domain == 0u32 || dest_domain != state.focus.target_domain {
+        state.blocked_ipc_attempts = sat_inc_u64(state.blocked_ipc_attempts);
+        return Result.Err(ImeError.CrossAppIpcEscape);
+    }
+    return Result.Ok(());
+}
+
+pub fn ime_commit_and_clear(state: &mut TrustedImeState, dest_domain: u32) -> Result<usize, ImeError> {
+    match ime_send_ipc_to_app(state, dest_domain) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            zeroize_ime_buffer(state);
+            return Result.Err(err);
+        }
+    }
+    if state.buffer_len > MAX_IME_BUFFER_CHARS {
+        zeroize_ime_buffer(state);
+        return Result.Err(ImeError.BufferOverflow);
+    }
+    let committed_len: usize = state.buffer_len;
+    zeroize_ime_buffer(state);
+    if !ime_is_buffer_zeroized(state) {
+        return Result.Err(ImeError.ZeroizationRequired);
+    }
+    return Result.Ok(committed_len);
+}
+
+pub fn passkey_store_init(store: &mut PasskeyStore) {
+    let mut i: usize = 0usize;
+    while i < MAX_PASSKEY_RECORDS {
+        store.records[i] = empty_passkey_credential();
+        i = i + 1usize;
+    }
+    store.count = 0usize;
+    store.blocked_origin_attempts = 0u64;
+    store.blocked_dwell_attempts = 0u64;
+    store.blocked_unfocused_attempts = 0u64;
+    store.blocked_sandbox_attempts = 0u64;
+    store.blocked_auth_attempts = 0u64;
+    store.blocked_revoked_attempts = 0u64;
+    store.blocked_missing_attempts = 0u64;
+    store.successful_fills = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn passkey_register(store: &mut PasskeyStore, cred_id: u64, rp_id_hash: u64, app_signer_hash: u64, user_verified: bool) -> Result<usize, PasskeyError> {
+    if cred_id == 0u64 {
+        return Result.Err(PasskeyError.InvalidCredentialId);
+    }
+    if rp_id_hash == 0u64 {
+        return Result.Err(PasskeyError.InvalidOrigin);
+    }
+    if app_signer_hash == 0u64 {
+        return Result.Err(PasskeyError.InvalidSigner);
+    }
+    if !user_verified {
+        return Result.Err(PasskeyError.UserVerificationRequired);
+    }
+    let mut duplicate: bool = false;
+    let mut free_idx: usize = MAX_PASSKEY_RECORDS;
+    let mut i: usize = 0usize;
+    while i < MAX_PASSKEY_RECORDS {
+        if store.records[i].valid && store.records[i].cred_id == cred_id {
+            duplicate = true;
+        }
+        if !store.records[i].valid && free_idx == MAX_PASSKEY_RECORDS {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if duplicate {
+        return Result.Err(PasskeyError.SlotAlreadyOccupied);
+    }
+    if free_idx >= MAX_PASSKEY_RECORDS {
+        return Result.Err(PasskeyError.StoreFull);
+    }
+    store.records[free_idx] = PasskeyCredential.{
+        cred_id: cred_id,
+        rp_id_hash: rp_id_hash,
+        app_signer_hash: app_signer_hash,
+        user_verified: true,
+        revoked: false,
+        valid: true,
+    };
+    store.count = store.count + 1usize;
+    barriers.compiler_fence();
+    return Result.Ok(free_idx);
+}
+
+pub fn passkey_revoke(store: &mut PasskeyStore, cred_id: u64) -> Result<(), PasskeyError> {
+    let mut found_idx: usize = MAX_PASSKEY_RECORDS;
+    let mut i: usize = 0usize;
+    while i < MAX_PASSKEY_RECORDS {
+        if store.records[i].valid && store.records[i].cred_id == cred_id {
+            found_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if found_idx >= MAX_PASSKEY_RECORDS {
+        return Result.Err(PasskeyError.RecordNotFound);
+    }
+    store.records[found_idx].revoked = true;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn passkey_remove(store: &mut PasskeyStore, cred_id: u64, user_verified: bool) -> Result<(), PasskeyError> {
+    if cred_id == 0u64 {
+        return Result.Err(PasskeyError.InvalidCredentialId);
+    }
+    if !user_verified {
+        return Result.Err(PasskeyError.UserVerificationRequired);
+    }
+    let mut found_idx: usize = MAX_PASSKEY_RECORDS;
+    let mut i: usize = 0usize;
+    while i < MAX_PASSKEY_RECORDS {
+        if store.records[i].valid && store.records[i].cred_id == cred_id {
+            found_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if found_idx >= MAX_PASSKEY_RECORDS {
+        return Result.Err(PasskeyError.RecordNotFound);
+    }
+    store.records[found_idx] = empty_passkey_credential();
+    if store.count > 0usize {
+        store.count = store.count - 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn verify_passkey_cose_alg_cnsa2(alg_id: i32) -> Result<(), PasskeyError> {
+    if alg_id != PASSKEY_COSE_ALG_ML_DSA_87 {
+        return Result.Err(PasskeyError.ClassicalCryptoForbidden);
+    }
+    return Result.Ok(());
+}
+
+pub fn verify_autofill_gate(cred: PasskeyCredential, req: AutofillRequest) -> Result<(), PasskeyError> {
+    match validate_ime_sandbox(req.sandbox) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            return Result.Err(PasskeyError.SandboxViolation);
+        }
+    }
+    if !cred.valid {
+        return Result.Err(PasskeyError.RecordNotFound);
+    }
+    if cred.revoked {
+        return Result.Err(PasskeyError.CredentialRevoked);
+    }
+    if cred.rp_id_hash == 0u64 || req.target_rp_id_hash == 0u64 {
+        return Result.Err(PasskeyError.InvalidOrigin);
+    }
+    if cred.app_signer_hash == 0u64 || req.caller_signer_hash == 0u64 {
+        return Result.Err(PasskeyError.InvalidSigner);
+    }
+    if req.target_rp_id_hash != cred.rp_id_hash {
+        return Result.Err(PasskeyError.OriginMismatch);
+    }
+    if req.caller_signer_hash != cred.app_signer_hash {
+        return Result.Err(PasskeyError.SignerMismatch);
+    }
+    if !cred.user_verified {
+        return Result.Err(PasskeyError.UserVerificationRequired);
+    }
+    if !req.window_focused {
+        return Result.Err(PasskeyError.WindowUnfocused);
+    }
+    if req.overlay_obscured {
+        return Result.Err(PasskeyError.OverlayObscured);
+    }
+    if !req.user_gesture_confirmed {
+        return Result.Err(PasskeyError.UserGestureMissing);
+    }
+    if req.dwell_ms < AUTOFILL_MIN_DWELL_MS {
+        return Result.Err(PasskeyError.TapjackDwellTooShort);
+    }
+    return Result.Ok(());
+}
+
+pub fn passkey_authorize_autofill(store: &mut PasskeyStore, cred_id: u64, req: AutofillRequest) -> Result<u64, PasskeyError> {
+    let mut found_idx: usize = MAX_PASSKEY_RECORDS;
+    let mut i: usize = 0usize;
+    while i < MAX_PASSKEY_RECORDS {
+        if store.records[i].valid && store.records[i].cred_id == cred_id {
+            found_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if found_idx >= MAX_PASSKEY_RECORDS {
+        store.blocked_missing_attempts = sat_inc_u64(store.blocked_missing_attempts);
+        return Result.Err(PasskeyError.RecordNotFound);
+    }
+    let cred: PasskeyCredential = store.records[found_idx];
+    match verify_autofill_gate(cred, req) {
+        Result.Ok(_) => {
+            store.successful_fills = sat_inc_u64(store.successful_fills);
+            barriers.compiler_fence();
+            return Result.Ok(cred.cred_id);
+        }
+        Result.Err(err) => {
+            match err {
+                PasskeyError.OriginMismatch => {
+                    store.blocked_origin_attempts = sat_inc_u64(store.blocked_origin_attempts);
+                }
+                PasskeyError.SignerMismatch => {
+                    store.blocked_origin_attempts = sat_inc_u64(store.blocked_origin_attempts);
+                }
+                PasskeyError.InvalidOrigin => {
+                    store.blocked_origin_attempts = sat_inc_u64(store.blocked_origin_attempts);
+                }
+                PasskeyError.InvalidSigner => {
+                    store.blocked_origin_attempts = sat_inc_u64(store.blocked_origin_attempts);
+                }
+                PasskeyError.TapjackDwellTooShort => {
+                    store.blocked_dwell_attempts = sat_inc_u64(store.blocked_dwell_attempts);
+                }
+                PasskeyError.OverlayObscured => {
+                    store.blocked_dwell_attempts = sat_inc_u64(store.blocked_dwell_attempts);
+                }
+                PasskeyError.WindowUnfocused => {
+                    store.blocked_unfocused_attempts = sat_inc_u64(store.blocked_unfocused_attempts);
+                }
+                PasskeyError.SandboxViolation => {
+                    store.blocked_sandbox_attempts = sat_inc_u64(store.blocked_sandbox_attempts);
+                }
+                PasskeyError.UserVerificationRequired => {
+                    store.blocked_auth_attempts = sat_inc_u64(store.blocked_auth_attempts);
+                }
+                PasskeyError.UserGestureMissing => {
+                    store.blocked_auth_attempts = sat_inc_u64(store.blocked_auth_attempts);
+                }
+                PasskeyError.CredentialRevoked => {
+                    store.blocked_revoked_attempts = sat_inc_u64(store.blocked_revoked_attempts);
+                }
+                PasskeyError.RecordNotFound => {
+                    store.blocked_missing_attempts = sat_inc_u64(store.blocked_missing_attempts);
+                }
+                _ => {}
+            }
+            return Result.Err(err);
+        }
+    }
+}

@@ -1,0 +1,1145 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.hw_state;
+import hal.mmio;
+
+pub const PCI_VENDOR_QEMU_SDHCI: u16 = 0x1B36u16;
+pub const PCI_DEVICE_QEMU_SDHCI: u16 = 0x0007u16;
+
+pub const REG_SDMASA: usize = 0x00;
+pub const REG_BLOCK_SIZE: usize = 0x04;
+pub const REG_BLOCK_COUNT: usize = 0x06;
+pub const REG_ARGUMENT: usize = 0x08;
+pub const REG_TRANSFER_MODE: usize = 0x0C;
+pub const REG_COMMAND: usize = 0x0E;
+pub const REG_RESPONSE0: usize = 0x10;
+pub const REG_PRESENT_STATE: usize = 0x24;
+pub const REG_HOST_CTRL1: usize = 0x28;
+pub const REG_POWER_CTRL: usize = 0x29;
+pub const REG_CLOCK_CTRL: usize = 0x2C;
+pub const REG_TIMEOUT_CTRL: usize = 0x2E;
+pub const REG_SW_RESET: usize = 0x2F;
+pub const REG_NORMAL_INT_STATUS: usize = 0x30;
+pub const REG_ERROR_INT_STATUS: usize = 0x32;
+pub const REG_HOST_CTRL2: usize = 0x3E;
+pub const REG_CAPABILITIES: usize = 0x40;
+pub const REG_CAPABILITIES1: usize = 0x44;
+pub const REG_ADMA_ERROR: usize = 0x54;
+pub const REG_ADMA_ADDR_LO: usize = 0x58;
+pub const REG_ADMA_ADDR_HI: usize = 0x5C;
+pub const REG_HOST_VERSION: usize = 0xFE;
+
+pub const HOST_VERSION_V4_MIN: u16 = 3u16;
+pub const CAP_64BIT_V4: u32 = 1u32 << 28;
+
+pub const SW_RESET_ALL: u8 = 0x01u8;
+pub const SW_RESET_CMD: u8 = 0x02u8;
+pub const SW_RESET_DAT: u8 = 0x04u8;
+
+pub const CLOCK_INT_EN: u16 = 0x01u16;
+pub const CLOCK_INT_STABLE: u16 = 0x02u16;
+pub const CLOCK_SD_EN: u16 = 0x04u16;
+
+pub const POWER_BUS_3V3: u8 = 0x0Fu8;
+pub const TIMEOUT_MAX: u8 = 0x0Eu8;
+
+pub const HOST_CTRL1_DMA_ADMA2_V4: u8 = 0x10u8;
+pub const HOST_CTRL2_V4_MODE: u16 = 0x1000u16;
+pub const HOST_CTRL2_64BIT_ADDR: u16 = 0x2000u16;
+
+pub const PSTATE_CMD_INHIBIT: u32 = 0x0001u32;
+pub const PSTATE_DAT_INHIBIT: u32 = 0x0002u32;
+
+pub const INT_CMD_COMPLETE: u16 = 0x0001u16;
+pub const INT_XFER_COMPLETE: u16 = 0x0002u16;
+pub const INT_ERROR: u16 = 0x8000u16;
+
+pub const TMODE_DMA_EN: u16 = 0x0001u16;
+pub const TMODE_BLK_CNT_EN: u16 = 0x0002u16;
+pub const TMODE_AUTO_CMD12: u16 = 0x0004u16;
+pub const TMODE_DATA_READ: u16 = 0x0010u16;
+pub const TMODE_MULTI_BLOCK: u16 = 0x0020u16;
+
+pub const CMD_RESP_48: u16 = 0x0002u16;
+pub const CMD_CRC_CHECK: u16 = 0x0008u16;
+pub const CMD_INDEX_CHECK: u16 = 0x0010u16;
+pub const CMD_DATA_PRESENT: u16 = 0x0020u16;
+
+pub const CMD18_READ_MULTIPLE_BLOCK: u16 = 18u16;
+pub const CMD25_WRITE_MULTIPLE_BLOCK: u16 = 25u16;
+
+pub const ATTR_VALID: u16 = 0x01u16;
+pub const ATTR_END: u16 = 0x02u16;
+pub const ATTR_INT: u16 = 0x04u16;
+pub const ATTR_ACT_NOP: u16 = 0x00u16;
+pub const ATTR_ACT_RSV: u16 = 0x10u16;
+pub const ATTR_ACT_TRAN: u16 = 0x20u16;
+pub const ATTR_ACT_LINK: u16 = 0x30u16;
+pub const ATTR_ACT_MASK: u16 = 0x30u16;
+
+pub const SD_BLOCK_BYTES: u32 = 512u32;
+pub const ADMA2_MAX_SEG_BYTES: u32 = 65536u32;
+pub const ADMA2_DESC_BYTES: usize = 16usize;
+pub const ADMA2_MAX_STEPS: usize = 256usize;
+pub const MAX_POLL_ITERS: u32 = 100000u32;
+pub const MAX_QUARANTINE: usize = 32usize;
+
+pub enum SdhciFault {
+    OffsetOutOfRange,
+    UnsupportedHostVersion,
+    Unsupported64Bit,
+    ResetTimeout,
+    ClockStableTimeout,
+    BusBusyTimeout,
+    InvalidDescriptor,
+    DescriptorCycle,
+    TableTooLong,
+    OverlappingSegment,
+    LinkOutOfBounds,
+    MissingEndDescriptor,
+    TableTooSmall,
+    ZeroLengthTransfer,
+    InvalidRange,
+    UnalignedAddress,
+    AddressMismatch,
+    BlockCountOverflow,
+    TransferActive,
+    NeedsReset,
+    QuarantineFull,
+    CommandMmioFault,
+    TransferError,
+    AdmaError,
+    AbortMmioFault,
+}
+
+impl Copy for SdhciFault {}
+
+pub struct MmioBar<const DOM: u32> {
+    inner: mmio.MmioRegion,
+}
+
+impl<const DOM: u32> MmioBar<DOM> {
+    pub fn from_region(inner: mmio.MmioRegion) -> MmioBar<DOM> {
+        return MmioBar::<DOM>.{ inner: inner };
+    }
+
+    pub fn new(base: usize, size: usize) -> Option<MmioBar<DOM>> {
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(inner) => {
+                return Option.Some(MmioBar::<DOM>.from_region(inner));
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn base(&self) -> usize {
+        return self.inner.base();
+    }
+
+    pub fn size(&self) -> usize {
+        return self.inner.size();
+    }
+
+    pub fn read_u8(&self, off: usize) -> Result<u8, SdhciFault> {
+        match self.inner.read_u8(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(_) => {
+                return Result.Err(SdhciFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn read_u16(&self, off: usize) -> Result<u16, SdhciFault> {
+        match self.inner.read_u16(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(_) => {
+                return Result.Err(SdhciFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn read_u32(&self, off: usize) -> Result<u32, SdhciFault> {
+        match self.inner.read_u32(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(_) => {
+                return Result.Err(SdhciFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn write_u8(&self, off: usize, val: u8) -> Result<(), SdhciFault> {
+        match self.inner.write_u8(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(_) => {
+                return Result.Err(SdhciFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn write_u16(&self, off: usize, val: u16) -> Result<(), SdhciFault> {
+        match self.inner.write_u16(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(_) => {
+                return Result.Err(SdhciFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn write_u32(&self, off: usize, val: u32) -> Result<(), SdhciFault> {
+        match self.inner.write_u32(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(_) => {
+                return Result.Err(SdhciFault.OffsetOutOfRange);
+            }
+        }
+    }
+}
+
+pub struct DmaBuf<T: Flat, const DOM: u32> {
+    slot_id: u32,
+    len_bytes: u32,
+    epoch: u64,
+    iova: u64,
+}
+
+impl<T: Flat, const DOM: u32> DmaBuf<T, DOM> {
+    pub fn from_dma_region(region: dma_ring.DmaRegion) -> Option<DmaBuf<T, DOM>> {
+        if region.size() > (0xFFFF_FFFFu32 as usize) {
+            return Option.None;
+        }
+        return Option.Some(DmaBuf::<T, DOM>.{
+            slot_id: region.slot_id(),
+            len_bytes: region.size() as% u32,
+            epoch: region.epoch(),
+            iova: region.iova(),
+        });
+    }
+
+    pub fn new(slot_id: u32, len_bytes: u32, epoch: u64, iova: u64) -> DmaBuf<T, DOM> {
+        return DmaBuf::<T, DOM>.{ slot_id: slot_id, len_bytes: len_bytes, epoch: epoch, iova: iova };
+    }
+
+    pub fn slot_id(&self) -> u32 {
+        return self.slot_id;
+    }
+
+    pub fn len_bytes(&self) -> u32 {
+        return self.len_bytes;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.epoch;
+    }
+
+    pub fn iova(&self) -> u64 {
+        return self.iova;
+    }
+
+    pub fn release(self) -> u32 {
+        return self.slot_id;
+    }
+}
+
+pub struct DmaTicket<const DOM: u32> {
+    slot_id: u32,
+    epoch: u64,
+    gen: u32,
+    cmd_index: u16,
+    total_bytes: u32,
+}
+
+impl<const DOM: u32> Copy for DmaTicket<DOM> {}
+
+impl<const DOM: u32> DmaTicket<DOM> {
+    pub fn slot_id(&self) -> u32 {
+        return self.slot_id;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.epoch;
+    }
+
+    pub fn gen(&self) -> u32 {
+        return self.gen;
+    }
+
+    pub fn cmd_index(&self) -> u16 {
+        return self.cmd_index;
+    }
+
+    pub fn total_bytes(&self) -> u32 {
+        return self.total_bytes;
+    }
+}
+
+pub struct QuarantineEntry {
+    pub slot_id: u32,
+    pub epoch: u64,
+    pub gen: u32,
+}
+
+impl Copy for QuarantineEntry {}
+
+pub struct Adma2Desc64 {
+    pub attr: u16,
+    pub len: u16,
+    pub addr_lo: u32,
+    pub addr_hi: u32,
+    pub reserved: u32,
+}
+
+impl Copy for Adma2Desc64 {}
+
+pub struct SdhciCompletion {
+    pub response0: u32,
+    pub normal_status: u16,
+    pub gen: u32,
+}
+
+impl Copy for SdhciCompletion {}
+
+pub struct SdhciHost<const DOM: u32> {
+    bar: MmioBar<DOM>,
+    coherent: bool,
+    host_version: u16,
+    caps_lo: u32,
+    caps_hi: u32,
+    dev_gen: u32,
+    needs_reset: bool,
+    in_flight: bool,
+    active_slot_id: u32,
+    active_epoch: u64,
+    active_is_read: bool,
+    active_buf_cpu_addr: usize,
+    active_seg_count: usize,
+    active_seg_offs: [u32; 256],
+    active_seg_lens: [u32; 256],
+    quarantine_count: usize,
+    quarantine: [QuarantineEntry; 32],
+}
+
+fn read_adma2_desc_once(desc: &Adma2Desc64) -> Result<Adma2Desc64, SdhciFault> {
+    let addr = (desc as *const Adma2Desc64) as usize;
+    if (addr & 3usize) != 0usize {
+        return Result.Err(SdhciFault.UnalignedAddress);
+    }
+    let zero_desc = Adma2Desc64.{
+        attr: 0u16,
+        len: 0u16,
+        addr_lo: 0u32,
+        addr_hi: 0u32,
+        reserved: 0u32,
+    };
+    return Result.Ok(mmio.read_once_flat::<Adma2Desc64>(desc, zero_desc));
+}
+
+pub fn read_adma2_desc_dma(table: &dma_ring.DmaRegion, idx: usize) -> Result<Adma2Desc64, SdhciFault> {
+    let max_usize: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
+    if idx > max_usize / ADMA2_DESC_BYTES {
+        return Result.Err(SdhciFault.InvalidRange);
+    }
+    let off = idx * ADMA2_DESC_BYTES;
+    if off > table.size() || table.size() - off < ADMA2_DESC_BYTES {
+        return Result.Err(SdhciFault.InvalidRange);
+    }
+    let mut attr: u16 = 0u16;
+    match table.read_once_u16(off) {
+        Result.Ok(v) => { attr = v; }
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    let mut len: u16 = 0u16;
+    match table.read_once_u16(off + 2usize) {
+        Result.Ok(v) => { len = v; }
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    let mut addr_lo: u32 = 0u32;
+    match table.read_once_u32(off + 4usize) {
+        Result.Ok(v) => { addr_lo = v; }
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    let mut addr_hi: u32 = 0u32;
+    match table.read_once_u32(off + 8usize) {
+        Result.Ok(v) => { addr_hi = v; }
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    let mut reserved: u32 = 0u32;
+    match table.read_once_u32(off + 12usize) {
+        Result.Ok(v) => { reserved = v; }
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    return Result.Ok(Adma2Desc64.{
+        attr: attr,
+        len: len,
+        addr_lo: addr_lo,
+        addr_hi: addr_hi,
+        reserved: reserved,
+    });
+}
+
+pub fn write_adma2_desc_dma(table: &dma_ring.DmaRegion, idx: usize, desc: &Adma2Desc64) -> Result<(), SdhciFault> {
+    let max_usize: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
+    if idx > max_usize / ADMA2_DESC_BYTES {
+        return Result.Err(SdhciFault.InvalidRange);
+    }
+    let off = idx * ADMA2_DESC_BYTES;
+    if off > table.size() || table.size() - off < ADMA2_DESC_BYTES {
+        return Result.Err(SdhciFault.InvalidRange);
+    }
+    match table.write_once_u16(off, desc.attr) {
+        Result.Ok(()) => {}
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    match table.write_once_u16(off + 2usize, desc.len) {
+        Result.Ok(()) => {}
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    match table.write_once_u32(off + 4usize, desc.addr_lo) {
+        Result.Ok(()) => {}
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    match table.write_once_u32(off + 8usize, desc.addr_hi) {
+        Result.Ok(()) => {}
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    match table.write_once_u32(off + 12usize, desc.reserved) {
+        Result.Ok(()) => {}
+        Result.Err(mmio.MmioError.Unaligned) => { return Result.Err(SdhciFault.UnalignedAddress); }
+        Result.Err(mmio.MmioError.OutOfBounds) => { return Result.Err(SdhciFault.InvalidRange); }
+    }
+    return Result.Ok(());
+}
+
+fn check_addr_range(base: usize, len: usize) -> bool {
+    let max_usize: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
+    return len <= max_usize - base;
+}
+
+pub fn decode_adma2_len(raw_len: u16) -> u32 {
+    if raw_len == 0u16 {
+        return ADMA2_MAX_SEG_BYTES;
+    }
+    return raw_len as u32;
+}
+
+pub fn encode_adma2_len(seg_len: u32) -> Result<u16, SdhciFault> {
+    if seg_len == 0u32 {
+        return Result.Err(SdhciFault.ZeroLengthTransfer);
+    }
+    if seg_len > ADMA2_MAX_SEG_BYTES {
+        return Result.Err(SdhciFault.InvalidDescriptor);
+    }
+    if seg_len == ADMA2_MAX_SEG_BYTES {
+        return Result.Ok(0u16);
+    }
+    return Result.Ok(seg_len as% u16);
+}
+
+pub fn build_adma2_table<const DOM: u32>(
+    buf: &DmaBuf<u8, DOM>,
+    offset: u32,
+    total_len: u32,
+    out_descs: &mut [Adma2Desc64],
+) -> Result<usize, SdhciFault> {
+    if total_len == 0u32 {
+        return Result.Err(SdhciFault.ZeroLengthTransfer);
+    }
+    let buf_len = buf.len_bytes();
+    if offset > buf_len || total_len > buf_len - offset {
+        return Result.Err(SdhciFault.InvalidRange);
+    }
+    let base_iova = buf.iova();
+    let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+    let off_u64 = offset as u64;
+    if off_u64 > max_u64 - base_iova {
+        return Result.Err(SdhciFault.InvalidRange);
+    }
+    let start_iova = base_iova + off_u64;
+    if (start_iova & 3u64) != 0u64 || (total_len & 3u32) != 0u32 {
+        return Result.Err(SdhciFault.UnalignedAddress);
+    }
+
+    let max_descs = out_descs.len();
+    let mut rem: u32 = total_len;
+    let mut cur_iova: u64 = start_iova;
+    let mut count: usize = 0usize;
+
+    while rem > 0u32 {
+        if count >= max_descs {
+            return Result.Err(SdhciFault.TableTooSmall);
+        }
+        let seg_len = if rem > ADMA2_MAX_SEG_BYTES then ADMA2_MAX_SEG_BYTES else rem;
+        let enc_len = encode_adma2_len(seg_len)?;
+        let is_last = rem == seg_len;
+        let attr = if is_last then (ATTR_VALID | ATTR_ACT_TRAN | ATTR_END | ATTR_INT) else (ATTR_VALID | ATTR_ACT_TRAN);
+        out_descs[count] = Adma2Desc64.{
+            attr: attr,
+            len: enc_len,
+            addr_lo: cur_iova as% u32,
+            addr_hi: (cur_iova >>% 32u64) as% u32,
+            reserved: 0u32,
+        };
+        count = count +% 1usize;
+        rem = rem - seg_len;
+        cur_iova = cur_iova +% (seg_len as u64);
+    }
+
+    return Result.Ok(count);
+}
+
+fn validate_adma2_table_collect<const DOM: u32>(
+    descs: &[Adma2Desc64],
+    table_base_iova: u64,
+    buf: &DmaBuf<u8, DOM>,
+    out_offs: &mut [u32; 256],
+    out_lens: &mut [u32; 256],
+    out_count: &mut usize,
+) -> Result<u32, SdhciFault> {
+    let table_len = descs.len();
+    if table_len == 0usize {
+        return Result.Err(SdhciFault.ZeroLengthTransfer);
+    }
+    if (table_base_iova & 7u64) != 0u64 {
+        return Result.Err(SdhciFault.UnalignedAddress);
+    }
+    let step_cap = if table_len < ADMA2_MAX_STEPS then table_len else ADMA2_MAX_STEPS;
+    let mut visited: [bool; 256] = [false; 256];
+    let mut seg_starts: [u64; 256] = [0u64; 256];
+    let mut seg_ends: [u64; 256] = [0u64; 256];
+    let mut seg_count: usize = 0usize;
+    let buf_iova = buf.iova();
+    let buf_len = buf.len_bytes();
+    let buf_len_u64 = buf_len as u64;
+
+    let mut idx: usize = 0usize;
+    let mut steps: usize = 0usize;
+    let mut total_bytes: u32 = 0u32;
+    let mut saw_end: bool = false;
+
+    while steps < step_cap {
+        if idx >= table_len {
+            return Result.Err(SdhciFault.LinkOutOfBounds);
+        }
+        if idx >= ADMA2_MAX_STEPS {
+            return Result.Err(SdhciFault.TableTooLong);
+        }
+        if visited[idx] {
+            return Result.Err(SdhciFault.DescriptorCycle);
+        }
+        visited[idx] = true;
+        steps = steps +% 1usize;
+
+        let d = read_adma2_desc_once(&descs[idx])?;
+        if (d.attr & ATTR_VALID) == 0u16 {
+            return Result.Err(SdhciFault.InvalidDescriptor);
+        }
+        let act = d.attr & ATTR_ACT_MASK;
+        let is_end = (d.attr & ATTR_END) != 0u16;
+
+        if act == ATTR_ACT_NOP {
+            if is_end {
+                saw_end = true;
+                break;
+            }
+            idx = idx +% 1usize;
+        } else if act == ATTR_ACT_RSV {
+            return Result.Err(SdhciFault.InvalidDescriptor);
+        } else if act == ATTR_ACT_TRAN {
+            let seg_len = decode_adma2_len(d.len);
+            let seg_iova = (d.addr_lo as u64) | ((d.addr_hi as u64) <<% 32u64);
+            if (seg_iova & 3u64) != 0u64 {
+                return Result.Err(SdhciFault.UnalignedAddress);
+            }
+            if seg_iova < buf_iova {
+                return Result.Err(SdhciFault.InvalidRange);
+            }
+            let off_u64 = seg_iova - buf_iova;
+            if off_u64 > buf_len_u64 || (seg_len as u64) > buf_len_u64 - off_u64 {
+                return Result.Err(SdhciFault.InvalidRange);
+            }
+            let seg_end = seg_iova + (seg_len as u64);
+            let mut k: usize = 0usize;
+            while k < seg_count {
+                if seg_iova < seg_ends[k] && seg_starts[k] < seg_end {
+                    return Result.Err(SdhciFault.OverlappingSegment);
+                }
+                k = k + 1usize;
+            }
+            if seg_len > buf_len - total_bytes {
+                return Result.Err(SdhciFault.InvalidRange);
+            }
+            seg_starts[seg_count] = seg_iova;
+            seg_ends[seg_count] = seg_end;
+            out_offs[seg_count] = off_u64 as% u32;
+            out_lens[seg_count] = seg_len;
+            seg_count = seg_count + 1usize;
+            total_bytes = total_bytes + seg_len;
+            if is_end {
+                saw_end = true;
+                break;
+            }
+            idx = idx +% 1usize;
+        } else if act == ATTR_ACT_LINK {
+            if is_end || d.len != 0u16 {
+                return Result.Err(SdhciFault.InvalidDescriptor);
+            }
+            let link_iova = (d.addr_lo as u64) | ((d.addr_hi as u64) <<% 32u64);
+            if (link_iova & 7u64) != 0u64 || link_iova < table_base_iova {
+                return Result.Err(SdhciFault.LinkOutOfBounds);
+            }
+            let link_off = link_iova - table_base_iova;
+            if (link_off & 15u64) != 0u64 {
+                return Result.Err(SdhciFault.UnalignedAddress);
+            }
+            let next_idx = (link_off / (ADMA2_DESC_BYTES as u64)) as usize;
+            if next_idx >= table_len {
+                return Result.Err(SdhciFault.LinkOutOfBounds);
+            }
+            if next_idx >= ADMA2_MAX_STEPS {
+                return Result.Err(SdhciFault.TableTooLong);
+            }
+            if visited[next_idx] {
+                return Result.Err(SdhciFault.DescriptorCycle);
+            }
+            idx = next_idx;
+        } else {
+            return Result.Err(SdhciFault.InvalidDescriptor);
+        }
+    }
+
+    if !saw_end {
+        if steps >= ADMA2_MAX_STEPS {
+            return Result.Err(SdhciFault.TableTooLong);
+        }
+        return Result.Err(SdhciFault.MissingEndDescriptor);
+    }
+    if total_bytes == 0u32 {
+        return Result.Err(SdhciFault.ZeroLengthTransfer);
+    }
+    *out_count = seg_count;
+    return Result.Ok(total_bytes);
+}
+
+pub fn validate_adma2_table<const DOM: u32>(
+    descs: &[Adma2Desc64],
+    table_base_iova: u64,
+    buf: &DmaBuf<u8, DOM>,
+) -> Result<u32, SdhciFault> {
+    let mut tmp_offs: [u32; 256] = [0u32; 256];
+    let mut tmp_lens: [u32; 256] = [0u32; 256];
+    let mut tmp_count: usize = 0usize;
+    return validate_adma2_table_collect::<DOM>(descs, table_base_iova, buf, &mut tmp_offs, &mut tmp_lens, &mut tmp_count);
+}
+
+fn encode_command_reg(cmd_idx: u16, has_data: bool) -> u16 {
+    let base = (cmd_idx <<% 8u16) | CMD_RESP_48 | CMD_CRC_CHECK | CMD_INDEX_CHECK;
+    if has_data {
+        return base | CMD_DATA_PRESENT;
+    }
+    return base;
+}
+
+impl<const DOM: u32> SdhciHost<DOM> {
+    pub fn probe_and_init(bar: MmioBar<DOM>, coherent: bool) -> Result<SdhciHost<DOM>, SdhciFault> {
+        let ver = bar.read_u16(REG_HOST_VERSION)?;
+        let spec_ver = ver & 0xFFu16;
+        if spec_ver < HOST_VERSION_V4_MIN {
+            return Result.Err(SdhciFault.UnsupportedHostVersion);
+        }
+        let caps_lo = bar.read_u32(REG_CAPABILITIES)?;
+        let caps_hi = bar.read_u32(REG_CAPABILITIES1)?;
+        if (caps_lo & CAP_64BIT_V4) == 0u32 {
+            return Result.Err(SdhciFault.Unsupported64Bit);
+        }
+
+        bar.write_u8(REG_SW_RESET, SW_RESET_ALL)?;
+        barriers.dsb_oshst();
+        let mut rst_polls: u32 = 0u32;
+        while rst_polls < MAX_POLL_ITERS {
+            let rv = bar.read_u8(REG_SW_RESET)?;
+            if (rv & SW_RESET_ALL) == 0u8 {
+                break;
+            }
+            barriers.pause_spin();
+            rst_polls = rst_polls +% 1u32;
+        }
+        if rst_polls >= MAX_POLL_ITERS {
+            return Result.Err(SdhciFault.ResetTimeout);
+        }
+
+        bar.write_u8(REG_POWER_CTRL, POWER_BUS_3V3)?;
+        bar.write_u8(REG_TIMEOUT_CTRL, TIMEOUT_MAX)?;
+        bar.write_u16(REG_HOST_CTRL2, HOST_CTRL2_V4_MODE | HOST_CTRL2_64BIT_ADDR)?;
+        bar.write_u8(REG_HOST_CTRL1, HOST_CTRL1_DMA_ADMA2_V4)?;
+
+        bar.write_u16(REG_CLOCK_CTRL, CLOCK_INT_EN)?;
+        barriers.dsb_oshst();
+        let mut clk_polls: u32 = 0u32;
+        while clk_polls < MAX_POLL_ITERS {
+            let cv = bar.read_u16(REG_CLOCK_CTRL)?;
+            if (cv & CLOCK_INT_STABLE) != 0u16 {
+                break;
+            }
+            barriers.pause_spin();
+            clk_polls = clk_polls +% 1u32;
+        }
+        if clk_polls >= MAX_POLL_ITERS {
+            return Result.Err(SdhciFault.ClockStableTimeout);
+        }
+
+        bar.write_u16(REG_CLOCK_CTRL, CLOCK_INT_EN | CLOCK_SD_EN)?;
+        bar.write_u16(REG_NORMAL_INT_STATUS, 0x7FFFu16)?;
+        bar.write_u16(REG_ERROR_INT_STATUS, 0xFFFFu16)?;
+
+        let empty_q = QuarantineEntry.{ slot_id: 0u32, epoch: 0u64, gen: 0u32 };
+        return Result.Ok(SdhciHost::<DOM>.{
+            bar: bar,
+            coherent: coherent,
+            host_version: ver,
+            caps_lo: caps_lo,
+            caps_hi: caps_hi,
+            dev_gen: 1u32,
+            needs_reset: false,
+            in_flight: false,
+            active_slot_id: 0u32,
+            active_epoch: 0u64,
+            active_is_read: false,
+            active_buf_cpu_addr: 0usize,
+            active_seg_count: 0usize,
+            active_seg_offs: [0u32; 256],
+            active_seg_lens: [0u32; 256],
+            quarantine_count: 0usize,
+            quarantine: [empty_q; 32],
+        });
+    }
+
+    pub fn host_version(&self) -> u16 {
+        return self.host_version;
+    }
+
+    pub fn caps_lo(&self) -> u32 {
+        return self.caps_lo;
+    }
+
+    pub fn caps_hi(&self) -> u32 {
+        return self.caps_hi;
+    }
+
+    pub fn dev_gen(&self) -> u32 {
+        return self.dev_gen;
+    }
+
+    pub fn needs_reset(&self) -> bool {
+        return self.needs_reset;
+    }
+
+    pub fn in_flight(&self) -> bool {
+        return self.in_flight;
+    }
+
+    pub fn quarantine_count(&self) -> usize {
+        return self.quarantine_count;
+    }
+
+    pub fn quarantine_at(&self, idx: usize) -> Option<QuarantineEntry> {
+        if idx >= self.quarantine_count {
+            return Option.None;
+        }
+        return Option.Some(self.quarantine[idx]);
+    }
+
+    pub fn pop_quarantine(&mut self) -> Option<QuarantineEntry> {
+        if self.quarantine_count == 0usize {
+            return Option.None;
+        }
+        self.quarantine_count = self.quarantine_count - 1usize;
+        return Option.Some(self.quarantine[self.quarantine_count]);
+    }
+
+    fn record_quarantine(&mut self, slot_id: u32, epoch: u64) -> bool {
+        if self.quarantine_count >= MAX_QUARANTINE {
+            self.needs_reset = true;
+            return false;
+        }
+        self.quarantine[self.quarantine_count] = QuarantineEntry.{
+            slot_id: slot_id,
+            epoch: epoch,
+            gen: self.dev_gen,
+        };
+        self.quarantine_count = self.quarantine_count +% 1usize;
+        return true;
+    }
+
+    fn wait_bus_ready(&self) -> Result<(), SdhciFault> {
+        let mut polls: u32 = 0u32;
+        while polls < MAX_POLL_ITERS {
+            let ps = self.bar.read_u32(REG_PRESENT_STATE)?;
+            if (ps & (PSTATE_CMD_INHIBIT | PSTATE_DAT_INHIBIT)) == 0u32 {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            polls = polls +% 1u32;
+        }
+        return Result.Err(SdhciFault.BusBusyTimeout);
+    }
+
+    fn reset_cmd_dat(&self) -> Result<(), SdhciFault> {
+        let mask = SW_RESET_CMD | SW_RESET_DAT;
+        self.bar.write_u8(REG_SW_RESET, mask)?;
+        barriers.dsb_oshst();
+        let mut polls: u32 = 0u32;
+        while polls < MAX_POLL_ITERS {
+            let rv = self.bar.read_u8(REG_SW_RESET)?;
+            if (rv & mask) == 0u8 {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            polls = polls +% 1u32;
+        }
+        return Result.Err(SdhciFault.ResetTimeout);
+    }
+
+    fn fail_setup(&mut self, slot_id: u32, epoch: u64) -> SdhciFault {
+        let _ = self.reset_cmd_dat();
+        let _ = self.record_quarantine(slot_id, epoch);
+        self.dev_gen = self.dev_gen +% 1u32;
+        return SdhciFault.CommandMmioFault;
+    }
+
+    fn submit_multi_block_dma(
+        &mut self,
+        is_write: bool,
+        lba: u32,
+        buf: DmaBuf<u8, DOM>,
+        buf_cpu_addr: usize,
+        desc_table: &[Adma2Desc64],
+        desc_table_cpu_addr: usize,
+        desc_table_iova: u64,
+    ) -> Result<DmaTicket<DOM>, SdhciFault> {
+        if self.needs_reset {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.NeedsReset);
+        }
+        if self.in_flight {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.TransferActive);
+        }
+        if self.quarantine_count >= MAX_QUARANTINE {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.QuarantineFull);
+        }
+        let max_usize: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
+        if desc_table.len() == 0usize {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.ZeroLengthTransfer);
+        }
+        if desc_table.len() > (max_usize / ADMA2_DESC_BYTES) {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.InvalidRange);
+        }
+        let actual_desc_ptr = (&desc_table[0] as *const Adma2Desc64) as usize;
+        if desc_table_cpu_addr != actual_desc_ptr {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.AddressMismatch);
+        }
+        let desc_bytes = desc_table.len() * ADMA2_DESC_BYTES;
+        if !check_addr_range(desc_table_cpu_addr, desc_bytes) {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.InvalidRange);
+        }
+
+        let mut seg_offs: [u32; 256] = [0u32; 256];
+        let mut seg_lens: [u32; 256] = [0u32; 256];
+        let mut seg_count: usize = 0usize;
+        let val_res = validate_adma2_table_collect::<DOM>(desc_table, desc_table_iova, &buf, &mut seg_offs, &mut seg_lens, &mut seg_count);
+        let mut total_bytes: u32 = 0u32;
+        match val_res {
+            Result.Ok(n) => {
+                total_bytes = n;
+            }
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+        if total_bytes == 0u32 || (total_bytes % SD_BLOCK_BYTES) != 0u32 {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.InvalidRange);
+        }
+        let blk_cnt = total_bytes / SD_BLOCK_BYTES;
+        if blk_cnt > 65535u32 {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.BlockCountOverflow);
+        }
+        let mut chk_idx: usize = 0usize;
+        while chk_idx < seg_count {
+            let soff = seg_offs[chk_idx] as usize;
+            let slen = seg_lens[chk_idx] as usize;
+            if !check_addr_range(buf_cpu_addr, soff) || !check_addr_range(buf_cpu_addr + soff, slen) {
+                let _ = buf.release();
+                return Result.Err(SdhciFault.InvalidRange);
+            }
+            chk_idx = chk_idx + 1usize;
+        }
+
+        let ready_res = self.wait_bus_ready();
+        match ready_res {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+
+        let slot_id = buf.slot_id();
+        let epoch = buf.epoch();
+
+        match self.bar.write_u16(REG_NORMAL_INT_STATUS, 0x7FFFu16) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+        match self.bar.write_u16(REG_ERROR_INT_STATUS, 0xFFFFu16) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+
+        let base_tmode = TMODE_DMA_EN | TMODE_BLK_CNT_EN | TMODE_AUTO_CMD12 | TMODE_MULTI_BLOCK;
+        let tmode = if is_write then base_tmode else (base_tmode | TMODE_DATA_READ);
+
+        match self.bar.write_u32(REG_ADMA_ADDR_LO, desc_table_iova as% u32) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+        match self.bar.write_u32(REG_ADMA_ADDR_HI, (desc_table_iova >>% 32u64) as% u32) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+        match self.bar.write_u16(REG_BLOCK_SIZE, SD_BLOCK_BYTES as% u16) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+        match self.bar.write_u16(REG_BLOCK_COUNT, blk_cnt as% u16) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+        match self.bar.write_u32(REG_ARGUMENT, lba) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+        match self.bar.write_u16(REG_TRANSFER_MODE, tmode) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+
+        if self.coherent {
+            barriers.dmb_ishst();
+        } else {
+            if !hw_state.dma_clean_range_checked(desc_table_cpu_addr, desc_bytes, barriers.DEFAULT_CACHE_LINE) {
+                let _ = buf.release();
+                return Result.Err(SdhciFault.InvalidRange);
+            }
+            if is_write {
+                let mut c_idx: usize = 0usize;
+                while c_idx < seg_count {
+                    let seg_va = buf_cpu_addr + (seg_offs[c_idx] as usize);
+                    if !hw_state.dma_clean_range_checked(seg_va, seg_lens[c_idx] as usize, barriers.DEFAULT_CACHE_LINE) {
+                        let _ = buf.release();
+                        return Result.Err(SdhciFault.InvalidRange);
+                    }
+                    c_idx = c_idx + 1usize;
+                }
+            }
+            barriers.dsb_oshst();
+        }
+
+        let cmd_idx = if is_write then CMD25_WRITE_MULTIPLE_BLOCK else CMD18_READ_MULTIPLE_BLOCK;
+        let cmd_val = encode_command_reg(cmd_idx, true);
+        let cmd_res = self.bar.write_u16(REG_COMMAND, cmd_val);
+        match cmd_res {
+            Result.Ok(()) => {
+                self.in_flight = true;
+                self.active_slot_id = slot_id;
+                self.active_epoch = epoch;
+                self.active_is_read = !is_write;
+                self.active_buf_cpu_addr = buf_cpu_addr;
+                self.active_seg_count = seg_count;
+                let mut s_idx: usize = 0usize;
+                while s_idx < seg_count {
+                    self.active_seg_offs[s_idx] = seg_offs[s_idx];
+                    self.active_seg_lens[s_idx] = seg_lens[s_idx];
+                    s_idx = s_idx + 1usize;
+                }
+                let ticket = DmaTicket::<DOM>.{
+                    slot_id: slot_id,
+                    epoch: epoch,
+                    gen: self.dev_gen,
+                    cmd_index: cmd_idx,
+                    total_bytes: total_bytes,
+                };
+                let _ = buf.release();
+                return Result.Ok(ticket);
+            }
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(self.fail_setup(slot_id, epoch));
+            }
+        }
+    }
+
+    pub fn submit_cmd18_read(
+        &mut self,
+        lba: u32,
+        buf: DmaBuf<u8, DOM>,
+        buf_cpu_addr: usize,
+        desc_table: &[Adma2Desc64],
+        desc_table_cpu_addr: usize,
+        desc_table_iova: u64,
+    ) -> Result<DmaTicket<DOM>, SdhciFault> {
+        return self.submit_multi_block_dma(false, lba, buf, buf_cpu_addr, desc_table, desc_table_cpu_addr, desc_table_iova);
+    }
+
+    pub fn submit_cmd25_write(
+        &mut self,
+        lba: u32,
+        buf: DmaBuf<u8, DOM>,
+        buf_cpu_addr: usize,
+        desc_table: &[Adma2Desc64],
+        desc_table_cpu_addr: usize,
+        desc_table_iova: u64,
+    ) -> Result<DmaTicket<DOM>, SdhciFault> {
+        return self.submit_multi_block_dma(true, lba, buf, buf_cpu_addr, desc_table, desc_table_cpu_addr, desc_table_iova);
+    }
+
+    pub fn poll_completion(
+        &mut self,
+        is_read: bool,
+        buf_cpu_addr: usize,
+        total_bytes: u32,
+    ) -> Result<Option<SdhciCompletion>, SdhciFault> {
+        let nis = self.bar.read_u16(REG_NORMAL_INT_STATUS)?;
+        if (nis & INT_ERROR) != 0u16 {
+            let eis = self.bar.read_u16(REG_ERROR_INT_STATUS)?;
+            let adma_err = self.bar.read_u8(REG_ADMA_ERROR)?;
+            let _ = self.bar.write_u16(REG_ERROR_INT_STATUS, eis);
+            let rst_res = self.reset_cmd_dat();
+            if self.in_flight {
+                let _ = self.record_quarantine(self.active_slot_id, self.active_epoch);
+                self.in_flight = false;
+                self.active_seg_count = 0usize;
+            }
+            match rst_res {
+                Result.Ok(()) => {}
+                Result.Err(_) => {
+                    self.needs_reset = true;
+                }
+            }
+            self.dev_gen = self.dev_gen +% 1u32;
+            if adma_err != 0u8 {
+                return Result.Err(SdhciFault.AdmaError);
+            }
+            return Result.Err(SdhciFault.TransferError);
+        }
+        if (nis & INT_XFER_COMPLETE) == 0u16 {
+            return Result.Ok(Option.None);
+        }
+
+        self.bar.write_u16(REG_NORMAL_INT_STATUS, INT_CMD_COMPLETE | INT_XFER_COMPLETE)?;
+        if is_read && !self.coherent {
+            if self.in_flight && self.active_seg_count > 0usize && buf_cpu_addr == self.active_buf_cpu_addr {
+                let mut i_idx: usize = 0usize;
+                while i_idx < self.active_seg_count {
+                    let seg_va = self.active_buf_cpu_addr + (self.active_seg_offs[i_idx] as usize);
+                    if !hw_state.dma_clean_inval_range_checked(seg_va, self.active_seg_lens[i_idx] as usize, barriers.DEFAULT_CACHE_LINE) {
+                        self.in_flight = false;
+                        self.active_seg_count = 0usize;
+                        return Result.Err(SdhciFault.InvalidRange);
+                    }
+                    i_idx = i_idx + 1usize;
+                }
+                barriers.dsb_osh();
+            } else if total_bytes > 0u32 {
+                if !hw_state.dma_clean_inval_range_checked(buf_cpu_addr, total_bytes as usize, barriers.DEFAULT_CACHE_LINE) {
+                    self.in_flight = false;
+                    self.active_seg_count = 0usize;
+                    return Result.Err(SdhciFault.InvalidRange);
+                }
+                barriers.dsb_osh();
+            }
+        }
+        self.in_flight = false;
+        self.active_seg_count = 0usize;
+        let resp0 = self.bar.read_u32(REG_RESPONSE0)?;
+        return Result.Ok(Option.Some(SdhciCompletion.{
+            response0: resp0,
+            normal_status: nis,
+            gen: self.dev_gen,
+        }));
+    }
+
+    pub fn abort_and_quarantine(&mut self, buf: DmaBuf<u8, DOM>) -> Result<u32, SdhciFault> {
+        let rst_res = self.reset_cmd_dat();
+        let q_ok = self.record_quarantine(buf.slot_id(), buf.epoch());
+        self.in_flight = false;
+        self.active_seg_count = 0usize;
+        self.dev_gen = self.dev_gen +% 1u32;
+        let _ = buf.release();
+        match rst_res {
+            Result.Ok(()) => {
+                if !q_ok {
+                    return Result.Err(SdhciFault.QuarantineFull);
+                }
+                return Result.Ok(self.dev_gen);
+            }
+            Result.Err(_) => {
+                self.needs_reset = true;
+                return Result.Err(SdhciFault.AbortMmioFault);
+            }
+        }
+    }
+}

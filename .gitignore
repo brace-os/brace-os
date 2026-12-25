@@ -1,0 +1,14 @@
+.DS_Store
+.lake/
+__pycache__/
+*.pyc
+*.pyo
+build/
+*.elf
+*.bin
+*.img
+*.o
+.env
+.env.*
+.tmp/
+tmp/

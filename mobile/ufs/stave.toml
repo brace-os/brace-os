@@ -1,0 +1,5 @@
+name = "ufs"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

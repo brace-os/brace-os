@@ -1,0 +1,303 @@
+import elf_loader;
+
+pub const R_AARCH64_NONE: u32 = 0u32;
+pub const R_AARCH64_GLOB_DAT: u32 = 1025u32;
+pub const R_AARCH64_JUMP_SLOT: u32 = 1026u32;
+pub const R_AARCH64_RELATIVE: u32 = 1027u32;
+pub const R_AARCH64_TLS_TPREL64: u32 = 1030u32;
+pub const R_AARCH64_IRELATIVE: u32 = 1032u32;
+
+pub const DEFAULT_INTERP_BASE: u64 = 0x0000_7FFF_F400_0000u64;
+
+pub enum DynRelocError {
+    CodeSiteOrderViolation,
+    AddressOutOfEl0Range,
+    RelroUnaligned,
+    RelroOverlapWritable,
+    RelroAlreadyFrozen,
+    UnsupportedReloc,
+    TlsAlignmentViolation,
+    RelocOverflow,
+    RelocTargetOutOfBounds,
+    ElfPlanFailed,
+}
+
+impl Copy for DynRelocError {}
+
+pub struct DualElfPlan {
+    pub main_image: elf_loader.LoadedImage,
+    pub interp_image: elf_loader.LoadedImage,
+    pub interp_load_bias: u64,
+    pub interp_entry_pc: u64,
+    pub at_base: u64,
+    pub entry_pc: u64,
+    pub auxv: elf_loader.AuxvTable,
+}
+
+pub struct RelroRegion {
+    pub start: u64,
+    pub end: u64,
+    pub frozen: bool,
+}
+
+impl Copy for RelroRegion {}
+
+pub struct Rela64 {
+    pub r_offset: u64,
+    pub r_info: u64,
+    pub r_addend: i64,
+}
+
+impl Copy for Rela64 {}
+
+pub struct AppliedReloc {
+    pub target_va: u64,
+    pub value: u64,
+    pub r_kind: u32,
+}
+
+impl Copy for AppliedReloc {}
+
+pub fn check_dual_code_site_order(
+    text_end: u64,
+    data_end: u64,
+    state_va: u64,
+    shared_lib_va: u64,
+    interp_start: u64,
+    interp_base: u64,
+    interp_end: u64,
+    vdso_va: u64,
+) -> Result<(), DynRelocError> {
+    if text_end == 0u64 || state_va == 0u64 || interp_base == 0u64 || interp_end <= interp_base {
+        return Result.Err(DynRelocError.CodeSiteOrderViolation);
+    }
+    if text_end > state_va {
+        return Result.Err(DynRelocError.CodeSiteOrderViolation);
+    }
+    if data_end > shared_lib_va {
+        return Result.Err(DynRelocError.CodeSiteOrderViolation);
+    }
+    if state_va >= shared_lib_va {
+        return Result.Err(DynRelocError.CodeSiteOrderViolation);
+    }
+    if shared_lib_va >= interp_base {
+        return Result.Err(DynRelocError.CodeSiteOrderViolation);
+    }
+    if interp_start < interp_base {
+        return Result.Err(DynRelocError.CodeSiteOrderViolation);
+    }
+    if interp_end > vdso_va {
+        return Result.Err(DynRelocError.CodeSiteOrderViolation);
+    }
+    if vdso_va >= elf_loader.EL0_USER_LIMIT {
+        return Result.Err(DynRelocError.AddressOutOfEl0Range);
+    }
+    return Result.Ok(());
+}
+
+pub fn plan_dual_elf(
+    main_buf: &[u8],
+    interp_buf: &[u8],
+    pie_base: u64,
+    state_va_override: u64,
+    shared_lib_va: u64,
+    interp_base: u64,
+    vdso_va: u64,
+    tls_block_base: u64,
+    hwcap: u64,
+    hwcap2: u64,
+    random_va: u64,
+    execfn_va: u64,
+    min_sigstk_sz: u64,
+) -> Result<DualElfPlan, DynRelocError> {
+    let eff_lib = if shared_lib_va == 0u64 then elf_loader.DEFAULT_SHARED_LIB_BASE else shared_lib_va;
+    let eff_interp = if interp_base == 0u64 then DEFAULT_INTERP_BASE else interp_base;
+    let eff_vdso = if vdso_va == 0u64 then elf_loader.DEFAULT_VDSO_BASE else vdso_va;
+    let Result.Ok(main_img) = elf_loader.plan_image_ex(main_buf, pie_base, state_va_override, eff_vdso, eff_lib, tls_block_base, true) else {
+        return Result.Err(DynRelocError.ElfPlanFailed);
+    };
+    if !main_img.has_interp {
+        return Result.Err(DynRelocError.ElfPlanFailed);
+    }
+    let Result.Ok(interp_img) = elf_loader.plan_image_ex(interp_buf, eff_interp, eff_vdso - elf_loader.PAGE_SIZE, eff_vdso, 0u64, tls_block_base, false) else {
+        return Result.Err(DynRelocError.ElfPlanFailed);
+    };
+    let interp_end = if interp_img.data_end > interp_img.text_end then interp_img.data_end else interp_img.text_end;
+    check_dual_code_site_order(
+        main_img.text_end,
+        main_img.data_end,
+        main_img.state_va,
+        main_img.shared_lib_va,
+        interp_img.text_start,
+        eff_interp,
+        interp_end,
+        eff_vdso,
+    )?;
+    let Result.Ok(auxv) = elf_loader.build_auxv(
+        &main_img,
+        hwcap,
+        hwcap2,
+        random_va,
+        execfn_va,
+        interp_img.load_bias,
+        min_sigstk_sz,
+    ) else {
+        return Result.Err(DynRelocError.ElfPlanFailed);
+    };
+    return Result.Ok(DualElfPlan.{
+        main_image: main_img,
+        interp_image: interp_img,
+        interp_load_bias: interp_img.load_bias,
+        interp_entry_pc: interp_img.entry_pc,
+        at_base: interp_img.load_bias,
+        entry_pc: interp_img.entry_pc,
+        auxv: auxv,
+    });
+}
+
+pub fn validate_and_freeze_relro(
+    start: u64,
+    end: u64,
+    rw_writable_start: u64,
+    rw_writable_end: u64,
+) -> Result<RelroRegion, DynRelocError> {
+    if start >= end {
+        return Result.Err(DynRelocError.RelroUnaligned);
+    }
+    if (start & (elf_loader.PAGE_SIZE - 1u64)) != 0u64 {
+        return Result.Err(DynRelocError.RelroUnaligned);
+    }
+    if (end & (elf_loader.PAGE_SIZE - 1u64)) != 0u64 {
+        return Result.Err(DynRelocError.RelroUnaligned);
+    }
+    if end > elf_loader.EL0_USER_LIMIT {
+        return Result.Err(DynRelocError.AddressOutOfEl0Range);
+    }
+    if rw_writable_start < rw_writable_end && start < rw_writable_end && rw_writable_start < end {
+        return Result.Err(DynRelocError.RelroOverlapWritable);
+    }
+    return Result.Ok(RelroRegion.{
+        start: start,
+        end: end,
+        frozen: true,
+    });
+}
+
+pub fn reloc_type(r_info: u64) -> u32 {
+    return (r_info & 0xFFFF_FFFFu64) as% u32;
+}
+
+pub fn reloc_sym(r_info: u64) -> u32 {
+    return (r_info >> 32) as% u32;
+}
+
+fn checked_tls_tprel(
+    tcb_offset: u64,
+    sym_addr: u64,
+    r_addend: i64,
+    tls_total_alloc: u64,
+) -> Result<u64, DynRelocError> {
+    if tcb_offset < elf_loader.TCB_HEADER_VARIANT_I || (tcb_offset & 15u64) != 0u64 {
+        return Result.Err(DynRelocError.TlsAlignmentViolation);
+    }
+    if 0xFFFF_FFFF_FFFF_FFFFu64 - tcb_offset < sym_addr {
+        return Result.Err(DynRelocError.RelocOverflow);
+    }
+    let base_off = tcb_offset + sym_addr;
+    let mut final_val: u64 = 0u64;
+    if r_addend >= 0i64 {
+        let pos = r_addend as u64;
+        if 0xFFFF_FFFF_FFFF_FFFFu64 - base_off < pos {
+            return Result.Err(DynRelocError.RelocOverflow);
+        }
+        final_val = base_off + pos;
+    } else {
+        let mag = 0u64 -% (r_addend as% u64);
+        if mag > base_off {
+            return Result.Err(DynRelocError.TlsAlignmentViolation);
+        }
+        final_val = base_off - mag;
+    }
+    if final_val < elf_loader.TCB_HEADER_VARIANT_I {
+        return Result.Err(DynRelocError.TlsAlignmentViolation);
+    }
+    if tls_total_alloc > 0u64 && final_val >= tls_total_alloc {
+        return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+    }
+    return Result.Ok(final_val);
+}
+
+pub fn apply_aarch64_rela(
+    load_bias: u64,
+    img_end: u64,
+    rela: Rela64,
+    sym_addr: u64,
+    tcb_offset: u64,
+    ifunc_resolved: u64,
+    relro: Option<RelroRegion>,
+) -> Result<AppliedReloc, DynRelocError> {
+    return apply_aarch64_rela_with_tls(load_bias, img_end, rela, sym_addr, tcb_offset, 0u64, ifunc_resolved, relro);
+}
+
+pub fn apply_aarch64_rela_with_tls(
+    load_bias: u64,
+    img_end: u64,
+    rela: Rela64,
+    sym_addr: u64,
+    tcb_offset: u64,
+    tls_total_alloc: u64,
+    ifunc_resolved: u64,
+    relro: Option<RelroRegion>,
+) -> Result<AppliedReloc, DynRelocError> {
+    if load_bias > elf_loader.EL0_USER_LIMIT || elf_loader.EL0_USER_LIMIT - load_bias < rela.r_offset {
+        return Result.Err(DynRelocError.RelocOverflow);
+    }
+    let target_va = load_bias + rela.r_offset;
+    if target_va >= img_end || img_end - target_va < 8u64 {
+        return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+    }
+    match relro {
+        Option.Some(r) => {
+            if r.frozen && target_va >= r.start && target_va < r.end {
+                return Result.Err(DynRelocError.RelroAlreadyFrozen);
+            }
+        }
+        Option.None => {}
+    }
+    let kind = reloc_type(rela.r_info);
+    let addend_u = rela.r_addend as% u64;
+    if kind == R_AARCH64_RELATIVE {
+        return Result.Ok(AppliedReloc.{
+            target_va: target_va,
+            value: load_bias +% addend_u,
+            r_kind: kind,
+        });
+    } else if kind == R_AARCH64_GLOB_DAT {
+        return Result.Ok(AppliedReloc.{
+            target_va: target_va,
+            value: sym_addr +% addend_u,
+            r_kind: kind,
+        });
+    } else if kind == R_AARCH64_JUMP_SLOT {
+        return Result.Ok(AppliedReloc.{
+            target_va: target_va,
+            value: sym_addr +% addend_u,
+            r_kind: kind,
+        });
+    } else if kind == R_AARCH64_TLS_TPREL64 {
+        let value = checked_tls_tprel(tcb_offset, sym_addr, rela.r_addend, tls_total_alloc)?;
+        return Result.Ok(AppliedReloc.{
+            target_va: target_va,
+            value: value,
+            r_kind: kind,
+        });
+    } else if kind == R_AARCH64_IRELATIVE {
+        return Result.Ok(AppliedReloc.{
+            target_va: target_va,
+            value: ifunc_resolved,
+            r_kind: kind,
+        });
+    } else {
+        return Result.Err(DynRelocError.UnsupportedReloc);
+    }
+}

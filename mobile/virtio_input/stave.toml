@@ -1,0 +1,5 @@
+name = "virtio_input"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

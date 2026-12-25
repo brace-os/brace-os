@@ -1,0 +1,391 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.mmio;
+
+pub const VIRTIO_PCI_VENDOR: u16 = 0x1AF4u16;
+pub const VIRTIO_PCI_DEVICE_INPUT: u16 = 0x1052u16;
+pub const VIRTIO_DEV_INPUT: u32 = 18u32;
+
+pub const EV_SYN: u16 = 0x00u16;
+pub const EV_KEY: u16 = 0x01u16;
+pub const EV_ABS: u16 = 0x03u16;
+
+pub const SYN_REPORT: u16 = 0x00u16;
+pub const BTN_TOUCH: u16 = 0x14Au16;
+
+pub const ABS_X: u16 = 0x00u16;
+pub const ABS_Y: u16 = 0x01u16;
+pub const ABS_MT_SLOT: u16 = 0x2Fu16;
+pub const ABS_MT_POSITION_X: u16 = 0x35u16;
+pub const ABS_MT_POSITION_Y: u16 = 0x36u16;
+pub const ABS_MT_TRACKING_ID: u16 = 0x39u16;
+
+pub const ABS_COORD_MAX: u32 = 32767u32;
+pub const ABS_COORD_SPAN: u64 = 32768u64;
+
+pub const TOUCH_DOWN: u32 = 1u32;
+pub const TOUCH_UP: u32 = 2u32;
+pub const TOUCH_MOTION: u32 = 3u32;
+pub const TOUCH_FRAME: u32 = 4u32;
+
+pub const MAX_TOUCH_SLOTS: usize = 16usize;
+pub const VIRTIO_INPUT_EVENT_BYTES: usize = 8usize;
+
+pub struct TouchEvent {
+    pub kind: u32,
+    pub slot: u32,
+    pub x_px: u32,
+    pub y_px: u32,
+    pub timestamp_ns: u64,
+}
+
+impl Copy for TouchEvent {}
+
+pub struct VirtioInputEvent {
+    pub ev_type: u16,
+    pub code: u16,
+    pub value: u32,
+}
+
+impl Copy for VirtioInputEvent {}
+
+pub fn is_virtio_tablet_pci(vendor: u16, device: u16) -> bool {
+    return vendor == VIRTIO_PCI_VENDOR && device == VIRTIO_PCI_DEVICE_INPUT;
+}
+
+pub fn decode_event_le(raw: &[u8; 8]) -> VirtioInputEvent {
+    let ev_type = (raw[0] as u16) | ((raw[1] as u16) << 8u16);
+    let code = (raw[2] as u16) | ((raw[3] as u16) << 8u16);
+    let value = (raw[4] as u32)
+        | ((raw[5] as u32) << 8u32)
+        | ((raw[6] as u32) << 16u32)
+        | ((raw[7] as u32) << 24u32);
+    return VirtioInputEvent.{
+        ev_type: ev_type,
+        code: code,
+        value: value,
+    };
+}
+
+pub fn decode_event_slice_le(raw: &[u8]) -> Option<VirtioInputEvent> {
+    if raw.len() < VIRTIO_INPUT_EVENT_BYTES {
+        return Option.None;
+    }
+    let ev_type = (raw[0] as u16) | ((raw[1] as u16) << 8u16);
+    let code = (raw[2] as u16) | ((raw[3] as u16) << 8u16);
+    let value = (raw[4] as u32)
+        | ((raw[5] as u32) << 8u32)
+        | ((raw[6] as u32) << 16u32)
+        | ((raw[7] as u32) << 24u32);
+    return Option.Some(VirtioInputEvent.{
+        ev_type: ev_type,
+        code: code,
+        value: value,
+    });
+}
+
+pub fn read_event_once(ev: &VirtioInputEvent) -> VirtioInputEvent {
+    let zero_ev = VirtioInputEvent.{
+        ev_type: 0u16,
+        code: 0u16,
+        value: 0u32,
+    };
+    return mmio.read_once_flat::<VirtioInputEvent>(ev, zero_ev);
+}
+
+pub fn read_event_dma(ring: &dma_ring.DmaRegion, off: usize) -> Result<VirtioInputEvent, mmio.MmioError> {
+    let ev_type = ring.read_once_u16(off)?;
+    let code = ring.read_once_u16(off +% 2usize)?;
+    let value = ring.read_once_u32(off +% 4usize)?;
+    return Result.Ok(VirtioInputEvent.{
+        ev_type: ev_type,
+        code: code,
+        value: value,
+    });
+}
+
+pub fn scale_abs_coord(raw: u32, screen_dim: u32) -> u32 {
+    if screen_dim == 0u32 {
+        return 0u32;
+    }
+    let clamped = if raw > ABS_COORD_MAX then ABS_COORD_MAX else raw;
+    let scaled = ((clamped as u64) * (screen_dim as u64)) / ABS_COORD_SPAN;
+    if scaled >= (screen_dim as u64) {
+        return screen_dim - 1u32;
+    }
+    return scaled as% u32;
+}
+
+pub struct TouchSlotState {
+    pub active: bool,
+    pub pending_down: bool,
+    pub pending_up: bool,
+    pub dirty_pos: bool,
+    pub x_raw: u32,
+    pub y_raw: u32,
+    pub tracking_id: i32,
+}
+
+impl Copy for TouchSlotState {}
+
+pub fn empty_slot_state() -> TouchSlotState {
+    return TouchSlotState.{
+        active: false,
+        pending_down: false,
+        pending_up: false,
+        dirty_pos: false,
+        x_raw: 0u32,
+        y_raw: 0u32,
+        tracking_id: -1i32,
+    };
+}
+
+pub struct TouchStateMachine {
+    screen_w: u32,
+    screen_h: u32,
+    active_slot: u32,
+    slot_valid: bool,
+    mt_seen: bool,
+    pending_frame: bool,
+    slots: [TouchSlotState; 16],
+}
+
+impl TouchStateMachine {
+    pub fn new(screen_w: u32, screen_h: u32) -> TouchStateMachine {
+        return TouchStateMachine.{
+            screen_w: screen_w,
+            screen_h: screen_h,
+            active_slot: 0u32,
+            slot_valid: true,
+            mt_seen: false,
+            pending_frame: false,
+            slots: [empty_slot_state(); 16],
+        };
+    }
+
+    pub fn set_screen_dims(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+    }
+
+    pub fn active_slot(&self) -> u32 {
+        return self.active_slot;
+    }
+
+    pub fn mt_mode(&self) -> bool {
+        return self.mt_seen;
+    }
+
+    pub fn has_pending_frame(&self) -> bool {
+        return self.pending_frame;
+    }
+
+    pub fn slot_active(&self, slot: u32) -> bool {
+        if (slot as usize) >= MAX_TOUCH_SLOTS {
+            return false;
+        }
+        return self.slots[slot as usize].active;
+    }
+
+    pub fn apply_event(&mut self, ev: VirtioInputEvent) {
+        if ev.ev_type == EV_ABS {
+            if ev.code == ABS_MT_SLOT {
+                self.mt_seen = true;
+                if (ev.value as usize) < MAX_TOUCH_SLOTS {
+                    self.active_slot = ev.value;
+                    self.slot_valid = true;
+                } else {
+                    self.slot_valid = false;
+                }
+            } else if ev.code == ABS_MT_TRACKING_ID {
+                self.mt_seen = true;
+                if self.slot_valid {
+                    let s = self.active_slot as usize;
+                    let tid = ev.value as% i32;
+                    self.slots[s].tracking_id = tid;
+                    if tid >= 0i32 {
+                        if !self.slots[s].active {
+                            self.slots[s].pending_down = true;
+                        }
+                        self.slots[s].pending_up = false;
+                    } else if self.slots[s].active || self.slots[s].pending_down {
+                        self.slots[s].pending_down = false;
+                        self.slots[s].pending_up = true;
+                    }
+                }
+            } else if ev.code == ABS_MT_POSITION_X {
+                self.mt_seen = true;
+                if self.slot_valid {
+                    let s = self.active_slot as usize;
+                    self.slots[s].x_raw = ev.value;
+                    self.slots[s].dirty_pos = true;
+                }
+            } else if ev.code == ABS_MT_POSITION_Y {
+                self.mt_seen = true;
+                if self.slot_valid {
+                    let s = self.active_slot as usize;
+                    self.slots[s].y_raw = ev.value;
+                    self.slots[s].dirty_pos = true;
+                }
+            } else if ev.code == ABS_X {
+                if !self.mt_seen {
+                    self.slots[0].x_raw = ev.value;
+                    self.slots[0].dirty_pos = true;
+                }
+            } else if ev.code == ABS_Y {
+                if !self.mt_seen {
+                    self.slots[0].y_raw = ev.value;
+                    self.slots[0].dirty_pos = true;
+                }
+            }
+        } else if ev.ev_type == EV_KEY {
+            if ev.code == BTN_TOUCH && !self.mt_seen {
+                if ev.value != 0u32 {
+                    if !self.slots[0].active {
+                        self.slots[0].pending_down = true;
+                    }
+                    self.slots[0].pending_up = false;
+                } else if self.slots[0].active || self.slots[0].pending_down {
+                    self.slots[0].pending_down = false;
+                    self.slots[0].pending_up = true;
+                }
+            }
+        }
+    }
+
+    pub fn flush_frame(&mut self, timestamp_ns: u64, out: &mut [TouchEvent]) -> u32 {
+        let cap = out.len();
+        let mut emitted: usize = 0usize;
+        let mut deferred_slot: bool = false;
+        let mut s: usize = 0usize;
+        while s < MAX_TOUCH_SLOTS {
+            if self.slots[s].pending_down {
+                if emitted < cap {
+                    let x_px = scale_abs_coord(self.slots[s].x_raw, self.screen_w);
+                    let y_px = scale_abs_coord(self.slots[s].y_raw, self.screen_h);
+                    out[emitted] = TouchEvent.{
+                        kind: TOUCH_DOWN,
+                        slot: s as% u32,
+                        x_px: x_px,
+                        y_px: y_px,
+                        timestamp_ns: timestamp_ns,
+                    };
+                    emitted = emitted + 1usize;
+                    self.slots[s].active = true;
+                    self.slots[s].pending_down = false;
+                    self.slots[s].pending_up = false;
+                    self.slots[s].dirty_pos = false;
+                    self.pending_frame = true;
+                } else {
+                    deferred_slot = true;
+                }
+            } else if self.slots[s].pending_up {
+                if emitted < cap {
+                    let x_px = scale_abs_coord(self.slots[s].x_raw, self.screen_w);
+                    let y_px = scale_abs_coord(self.slots[s].y_raw, self.screen_h);
+                    out[emitted] = TouchEvent.{
+                        kind: TOUCH_UP,
+                        slot: s as% u32,
+                        x_px: x_px,
+                        y_px: y_px,
+                        timestamp_ns: timestamp_ns,
+                    };
+                    emitted = emitted + 1usize;
+                    self.slots[s].active = false;
+                    self.slots[s].pending_down = false;
+                    self.slots[s].pending_up = false;
+                    self.slots[s].dirty_pos = false;
+                    self.slots[s].tracking_id = -1i32;
+                    self.pending_frame = true;
+                } else {
+                    deferred_slot = true;
+                }
+            } else if self.slots[s].active && self.slots[s].dirty_pos {
+                if emitted < cap {
+                    let x_px = scale_abs_coord(self.slots[s].x_raw, self.screen_w);
+                    let y_px = scale_abs_coord(self.slots[s].y_raw, self.screen_h);
+                    out[emitted] = TouchEvent.{
+                        kind: TOUCH_MOTION,
+                        slot: s as% u32,
+                        x_px: x_px,
+                        y_px: y_px,
+                        timestamp_ns: timestamp_ns,
+                    };
+                    emitted = emitted + 1usize;
+                    self.slots[s].dirty_pos = false;
+                    self.pending_frame = true;
+                } else {
+                    deferred_slot = true;
+                }
+            }
+            s = s + 1usize;
+        }
+        if self.pending_frame && !deferred_slot && emitted < cap {
+            out[emitted] = TouchEvent.{
+                kind: TOUCH_FRAME,
+                slot: 0u32,
+                x_px: 0u32,
+                y_px: 0u32,
+                timestamp_ns: timestamp_ns,
+            };
+            emitted = emitted + 1usize;
+            self.pending_frame = false;
+        }
+        return emitted as% u32;
+    }
+
+    pub fn ingest_event(&mut self, ev: VirtioInputEvent, timestamp_ns: u64, out: &mut [TouchEvent]) -> u32 {
+        if ev.ev_type == EV_SYN && ev.code == SYN_REPORT {
+            return self.flush_frame(timestamp_ns, out);
+        }
+        self.apply_event(ev);
+        return 0u32;
+    }
+}
+
+pub fn tier_b_event_drain(
+    events: &[VirtioInputEvent],
+    out_raw: &mut [VirtioInputEvent],
+    head: u32,
+    n: u32,
+    cap: u32,
+) -> u32
+    without(alloc, rec, block)
+    requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
+    requires(n <= cap && events.len() >= (cap as usize))
+    requires(out_raw.len() >= (n as usize))
+{
+    let mask = cap - 1u32;
+    let mut i: u32 = 0u32;
+    while i < n {
+        let raw_slot = (head +% i) & mask;
+        let slot = barriers.spec_index_mask_u32(raw_slot, mask);
+        out_raw[i as usize] = read_event_once(&events[slot as usize]);
+        i = i +% 1u32;
+    }
+    return i;
+}
+
+pub fn tier_b_event_drain_dma(
+    events: &dma_ring.DmaRegion,
+    out_raw: &mut [VirtioInputEvent],
+    head: u32,
+    n: u32,
+    cap: u32,
+) -> Result<u32, mmio.MmioError>
+    without(alloc, rec, block)
+    requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
+    requires(n <= cap)
+    requires(out_raw.len() >= (n as usize))
+{
+    let mask = cap - 1u32;
+    let mut i: u32 = 0u32;
+    while i < n {
+        let raw_slot = (head +% i) & mask;
+        let slot = barriers.spec_index_mask_u32(raw_slot, mask);
+        let off = (slot as usize) * VIRTIO_INPUT_EVENT_BYTES;
+        out_raw[i as usize] = read_event_dma(events, off)?;
+        i = i +% 1u32;
+    }
+    return Result.Ok(i);
+}

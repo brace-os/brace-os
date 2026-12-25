@@ -1,0 +1,11 @@
+name = "bracecve"
+defaultTargets = ["BraceCve", "Axioms"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "BraceCve"
+
+[[lean_lib]]
+name = "Axioms"

@@ -1,0 +1,1186 @@
+import hal.barriers;
+
+pub const VERIFIED_BOOT_AUTH_ABI_VERSION: u32 = 1u32;
+
+pub const AVB_MAGIC: u32 = 0x4156_4230u32;
+pub const BOOT_ROOT_ALG_CNSA2_LMS_SHA384: u32 = 0x4C4D_5333u32;
+pub const VERITY_BLOCK_BYTES: usize = 4096usize;
+pub const MAX_AB_BOOT_TRIES: u32 = 3u32;
+pub const SLOT_A: u32 = 0u32;
+pub const SLOT_B: u32 = 1u32;
+
+pub const AUTH_MAX_BIO_FAILS: u32 = 3u32;
+pub const AUTH_BIO_TIMEOUT_HOURS: u32 = 48u32;
+pub const AUTH_PIN_BACKOFF_5_SEC: u32 = 30u32;
+pub const AUTH_PIN_BACKOFF_10_SEC: u32 = 3600u32;
+pub const AUTH_PIN_AUTO_WIPE_TRIES: u32 = 15u32;
+
+pub const AUTH_STATE_BFU: u32 = 0u32;
+pub const AUTH_STATE_UNLOCKED: u32 = 1u32;
+pub const AUTH_STATE_SCREEN_LOCKED: u32 = 2u32;
+pub const AUTH_STATE_WIPED: u32 = 3u32;
+
+const MAX_U32: u32 = 0xFFFF_FFFFu32;
+const VERITY_DIGEST_BYTES: usize = 48usize;
+const MAX_LMS_OTS_STEPS: u32 = 255u32;
+const LMS_D_PBLC: u16 = 0x8080u16;
+const LMS_D_MESG: u16 = 0x8181u16;
+const LMS_D_LEAF: u16 = 0x8282u16;
+const LMS_D_INTR: u16 = 0x8383u16;
+pub const LMS_TYPE_SHA384_N48_H5: u32 = 0x4252_0105u32;
+pub const LMS_TYPE_SHA384_N48_H10: u32 = 0x4252_010Au32;
+pub const LMS_TYPE_SHA384_N48_H15: u32 = 0x4252_010Fu32;
+pub const LMS_TYPE_SHA384_N48_H20: u32 = 0x4252_0114u32;
+pub const LMS_TYPE_SHA384_N48_H25: u32 = 0x4252_0119u32;
+pub const LMOTS_TYPE_SHA384_N48_W1: u32 = 0x4252_0201u32;
+pub const LMOTS_TYPE_SHA384_N48_W2: u32 = 0x4252_0202u32;
+pub const LMOTS_TYPE_SHA384_N48_W4: u32 = 0x4252_0204u32;
+pub const LMOTS_TYPE_SHA384_N48_W8: u32 = 0x4252_0208u32;
+const LMS_W8_U: usize = 48usize;
+const LMS_W8_V: usize = 2usize;
+const LMS_W8_P: usize = 50usize;
+const PIN_BACKOFF_TIER1_FAILS: u32 = 5u32;
+const PIN_BACKOFF_TIER2_FAILS: u32 = 10u32;
+const SECONDS_PER_HOUR: u32 = 3600u32;
+
+const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
+    0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
+    0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
+    0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64,
+    0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64,
+    0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64,
+    0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64,
+    0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64,
+    0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64,
+    0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64,
+    0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64,
+    0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64,
+    0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64,
+    0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64,
+    0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64,
+    0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64,
+    0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64,
+    0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64,
+    0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64,
+    0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64,
+];
+
+pub extern "C" fn brace_verified_boot_auth_abi_version() -> u32 {
+    return VERIFIED_BOOT_AUTH_ABI_VERSION;
+}
+
+pub enum BootAuthError {
+    BadAvbMagic,
+    ClassicalCryptoForbidden,
+    RootSignatureInvalid,
+    VerityBlockSizeMismatch,
+    InvalidProofPath,
+    VerityHashMismatch,
+    InvalidSlot,
+    RollbackRejected,
+    SlotNotBootable,
+    NoBootableSlot,
+    InvalidAuthState,
+    DeviceWiped,
+    BfuRequiresPin,
+    BioTimeoutExpired,
+    BioLockoutExceeded,
+    BackoffActive,
+    AutoWipeTriggered,
+}
+
+impl Copy for BootAuthError {}
+
+pub struct SlotMeta {
+    avb_magic: u32,
+    bootable: bool,
+    verified: bool,
+    successful: bool,
+    tries_remaining: u32,
+    rollback_idx: u32,
+}
+
+impl Copy for SlotMeta {}
+
+pub struct AbBootState {
+    active_slot: u32,
+    hw_fuse_idx: u32,
+    slot_a: SlotMeta,
+    slot_b: SlotMeta,
+}
+
+pub struct AuthState {
+    lock_state: u32,
+    bio_fails: u32,
+    pin_fails: u32,
+    hours_since_pin: u32,
+    timer_residual_sec: u32,
+    backoff_remaining_sec: u32,
+    auto_wipe_enabled: bool,
+    wiped: bool,
+}
+
+pub fn slot_avb_magic(meta: &SlotMeta) -> u32 {
+    return meta.avb_magic;
+}
+
+pub fn slot_bootable(meta: &SlotMeta) -> bool {
+    return meta.bootable;
+}
+
+pub fn slot_verified(meta: &SlotMeta) -> bool {
+    return meta.verified;
+}
+
+pub fn slot_successful(meta: &SlotMeta) -> bool {
+    return meta.successful;
+}
+
+pub fn slot_tries_remaining(meta: &SlotMeta) -> u32 {
+    return meta.tries_remaining;
+}
+
+pub fn slot_rollback_idx(meta: &SlotMeta) -> u32 {
+    return meta.rollback_idx;
+}
+
+pub fn ab_active_slot(state: &AbBootState) -> u32 {
+    return state.active_slot;
+}
+
+pub fn ab_hw_fuse_idx(state: &AbBootState) -> u32 {
+    return state.hw_fuse_idx;
+}
+
+pub fn ab_slot_meta(state: &AbBootState, slot: u32) -> Option<SlotMeta> {
+    if slot == SLOT_A {
+        return Option.Some(state.slot_a);
+    }
+    if slot == SLOT_B {
+        return Option.Some(state.slot_b);
+    }
+    return Option.None;
+}
+
+pub fn auth_lock_state(state: &AuthState) -> u32 {
+    return state.lock_state;
+}
+
+pub fn auth_bio_fails(state: &AuthState) -> u32 {
+    return state.bio_fails;
+}
+
+pub fn auth_pin_fails(state: &AuthState) -> u32 {
+    return state.pin_fails;
+}
+
+pub fn auth_hours_since_pin(state: &AuthState) -> u32 {
+    return state.hours_since_pin;
+}
+
+pub fn auth_timer_residual_sec(state: &AuthState) -> u32 {
+    return state.timer_residual_sec;
+}
+
+pub fn auth_backoff_remaining_sec(state: &AuthState) -> u32 {
+    return state.backoff_remaining_sec;
+}
+
+pub fn auth_auto_wipe_enabled(state: &AuthState) -> bool {
+    return state.auto_wipe_enabled;
+}
+
+pub fn auth_is_wiped(state: &AuthState) -> bool {
+    return state.wiped;
+}
+
+pub fn is_valid_slot(slot: u32) -> bool {
+    return slot == SLOT_A || slot == SLOT_B;
+}
+
+pub fn alternate_slot(slot: u32) -> Option<u32> {
+    if slot == SLOT_A {
+        return Option.Some(SLOT_B);
+    }
+    if slot == SLOT_B {
+        return Option.Some(SLOT_A);
+    }
+    return Option.None;
+}
+
+pub fn is_valid_auth_state(lock_state: u32) -> bool {
+    return lock_state == AUTH_STATE_BFU
+        || lock_state == AUTH_STATE_UNLOCKED
+        || lock_state == AUTH_STATE_SCREEN_LOCKED
+        || lock_state == AUTH_STATE_WIPED;
+}
+
+pub fn verify_boot_root_alg_cnsa2(alg_id: u32) -> Result<(), BootAuthError> {
+    if alg_id != BOOT_ROOT_ALG_CNSA2_LMS_SHA384 {
+        return Result.Err(BootAuthError.ClassicalCryptoForbidden);
+    }
+    return Result.Ok(());
+}
+
+fn rotr_u64(x: u64, n: u64) -> u64 {
+    return (x >> n) | (x << (64u64 - n));
+}
+
+fn write_be_u64_48(out: &mut [u8; 48], off: usize, v: u64) {
+    out[off] = (v >> 56u64) as% u8;
+    out[off + 1usize] = (v >> 48u64) as% u8;
+    out[off + 2usize] = (v >> 40u64) as% u8;
+    out[off + 3usize] = (v >> 32u64) as% u8;
+    out[off + 4usize] = (v >> 24u64) as% u8;
+    out[off + 5usize] = (v >> 16u64) as% u8;
+    out[off + 6usize] = (v >> 8u64) as% u8;
+    out[off + 7usize] = v as% u8;
+}
+
+fn sha384_compress(state: &mut [u64; 8], block: &[u8; 128]) {
+    let mut w: [u64; 80] = [0u64; 80];
+    let mut i: usize = 0usize;
+    while i < 16usize {
+        let j: usize = i * 8usize;
+        let b0: u64 = (block[j] as u64) << 56u64;
+        let b1: u64 = (block[j + 1usize] as u64) << 48u64;
+        let b2: u64 = (block[j + 2usize] as u64) << 40u64;
+        let b3: u64 = (block[j + 3usize] as u64) << 32u64;
+        let b4: u64 = (block[j + 4usize] as u64) << 24u64;
+        let b5: u64 = (block[j + 5usize] as u64) << 16u64;
+        let b6: u64 = (block[j + 6usize] as u64) << 8u64;
+        let b7: u64 = block[j + 7usize] as u64;
+        w[i] = b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7;
+        i = i + 1usize;
+    }
+    while i < 80usize {
+        let s0: u64 = rotr_u64(w[i - 15usize], 1u64) ^ rotr_u64(w[i - 15usize], 8u64) ^ (w[i - 15usize] >> 7u64);
+        let s1: u64 = rotr_u64(w[i - 2usize], 19u64) ^ rotr_u64(w[i - 2usize], 61u64) ^ (w[i - 2usize] >> 6u64);
+        w[i] = w[i - 16usize] +% s0 +% w[i - 7usize] +% s1;
+        i = i + 1usize;
+    }
+    let mut a: u64 = state[0usize];
+    let mut b: u64 = state[1usize];
+    let mut c: u64 = state[2usize];
+    let mut d: u64 = state[3usize];
+    let mut e: u64 = state[4usize];
+    let mut f: u64 = state[5usize];
+    let mut g: u64 = state[6usize];
+    let mut h: u64 = state[7usize];
+    let mut t: usize = 0usize;
+    while t < 80usize {
+        let big_s1: u64 = rotr_u64(e, 14u64) ^ rotr_u64(e, 18u64) ^ rotr_u64(e, 41u64);
+        let ch: u64 = (e & f) ^ ((~e) & g);
+        let temp1: u64 = h +% big_s1 +% ch +% SHA512_K[t] +% w[t];
+        let big_s0: u64 = rotr_u64(a, 28u64) ^ rotr_u64(a, 34u64) ^ rotr_u64(a, 39u64);
+        let maj: u64 = (a & b) ^ (a & c) ^ (b & c);
+        let temp2: u64 = big_s0 +% maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d +% temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 +% temp2;
+        t = t + 1usize;
+    }
+    state[0usize] = state[0usize] +% a;
+    state[1usize] = state[1usize] +% b;
+    state[2usize] = state[2usize] +% c;
+    state[3usize] = state[3usize] +% d;
+    state[4usize] = state[4usize] +% e;
+    state[5usize] = state[5usize] +% f;
+    state[6usize] = state[6usize] +% g;
+    state[7usize] = state[7usize] +% h;
+}
+
+pub fn sha384_bytes(data: &[u8]) -> [u8; 48] {
+    let mut state: [u64; 8] = [
+        0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64,
+        0x9159015a3070dd17u64, 0x152fecd8f70e5939u64,
+        0x67332667ffc00b31u64, 0x8eb44a8768581511u64,
+        0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64,
+    ];
+    let mut block: [u8; 128] = [0u8; 128];
+    let mut block_len: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < data.len() {
+        block[block_len] = data[i];
+        block_len = block_len + 1usize;
+        if block_len == 128usize {
+            sha384_compress(&mut state, &block);
+            block_len = 0usize;
+        }
+        i = i + 1usize;
+    }
+    block[block_len] = 0x80u8;
+    block_len = block_len + 1usize;
+    if block_len > 112usize {
+        while block_len < 128usize {
+            block[block_len] = 0u8;
+            block_len = block_len + 1usize;
+        }
+        sha384_compress(&mut state, &block);
+        block_len = 0usize;
+    }
+    while block_len < 112usize {
+        block[block_len] = 0u8;
+        block_len = block_len + 1usize;
+    }
+    let total_len: u64 = data.len() as u64;
+    let len_hi: u64 = total_len >> 61u64;
+    let len_lo: u64 = total_len << 3u64;
+    block[112usize] = (len_hi >> 56u64) as% u8;
+    block[113usize] = (len_hi >> 48u64) as% u8;
+    block[114usize] = (len_hi >> 40u64) as% u8;
+    block[115usize] = (len_hi >> 32u64) as% u8;
+    block[116usize] = (len_hi >> 24u64) as% u8;
+    block[117usize] = (len_hi >> 16u64) as% u8;
+    block[118usize] = (len_hi >> 8u64) as% u8;
+    block[119usize] = len_hi as% u8;
+    block[120usize] = (len_lo >> 56u64) as% u8;
+    block[121usize] = (len_lo >> 48u64) as% u8;
+    block[122usize] = (len_lo >> 40u64) as% u8;
+    block[123usize] = (len_lo >> 32u64) as% u8;
+    block[124usize] = (len_lo >> 24u64) as% u8;
+    block[125usize] = (len_lo >> 16u64) as% u8;
+    block[126usize] = (len_lo >> 8u64) as% u8;
+    block[127usize] = len_lo as% u8;
+    sha384_compress(&mut state, &block);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+pub fn ct_digest_eq_48(a: &[u8; 48], b: &[u8; 48]) -> bool {
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < VERITY_DIGEST_BYTES {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    return diff == 0u8;
+}
+
+pub struct LmsLeafReplayState {
+    next_q: u32,
+    max_leaves: u32,
+}
+
+impl Copy for LmsLeafReplayState {}
+
+pub fn lms_tree_height(lmtype: u32) -> Option<u32> {
+    if lmtype == LMS_TYPE_SHA384_N48_H5 {
+        return Option.Some(5u32);
+    }
+    if lmtype == LMS_TYPE_SHA384_N48_H10 {
+        return Option.Some(10u32);
+    }
+    if lmtype == LMS_TYPE_SHA384_N48_H15 {
+        return Option.Some(15u32);
+    }
+    if lmtype == LMS_TYPE_SHA384_N48_H20 {
+        return Option.Some(20u32);
+    }
+    if lmtype == LMS_TYPE_SHA384_N48_H25 {
+        return Option.Some(25u32);
+    }
+    return Option.None;
+}
+
+pub fn is_allowed_lmots_sha384_type(otstype: u32) -> bool {
+    return otstype == LMOTS_TYPE_SHA384_N48_W1
+        || otstype == LMOTS_TYPE_SHA384_N48_W2
+        || otstype == LMOTS_TYPE_SHA384_N48_W4
+        || otstype == LMOTS_TYPE_SHA384_N48_W8;
+}
+
+pub fn lms_replay_state_new(lmtype: u32) -> Option<LmsLeafReplayState> {
+    let Option.Some(h) = lms_tree_height(lmtype) else {
+        return Option.None;
+    };
+    return Option.Some(LmsLeafReplayState.{
+        next_q: 0u32,
+        max_leaves: 1u32 << h,
+    });
+}
+
+pub fn lms_consume_leaf_index(state: &mut LmsLeafReplayState, q: u32) -> bool {
+    if q >= state.max_leaves || q < state.next_q {
+        return false;
+    }
+    if q == MAX_U32 {
+        state.next_q = MAX_U32;
+        return false;
+    }
+    state.next_q = q + 1u32;
+    return true;
+}
+
+pub fn lms_ots_sha384_w8_checksum(msg_digest: &[u8; 48]) -> u16 {
+    let mut sum: u16 = 0u16;
+    let mut i: usize = 0usize;
+    while i < LMS_W8_U {
+        sum = sum + ((255u16) - (msg_digest[i] as u16));
+        i = i + 1usize;
+    }
+    return sum;
+}
+
+fn lms_ots_sha384_chain_advance(
+    tree_id: &[u8; 16],
+    leaf_q: u32,
+    chain_i: u16,
+    start_digit: u8,
+    sig_y: &[u8; 48],
+) -> [u8; 48] {
+    let mut cur: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < VERITY_DIGEST_BYTES {
+        cur[k] = sig_y[k];
+        k = k + 1usize;
+    }
+    let mut step: u32 = start_digit as u32;
+    while step < MAX_LMS_OTS_STEPS {
+        let mut buf: [u8; 71] = [0u8; 71];
+        let mut t: usize = 0usize;
+        while t < 16usize {
+            buf[t] = tree_id[t];
+            t = t + 1usize;
+        }
+        buf[16usize] = (leaf_q >> 24u32) as% u8;
+        buf[17usize] = (leaf_q >> 16u32) as% u8;
+        buf[18usize] = (leaf_q >> 8u32) as% u8;
+        buf[19usize] = leaf_q as% u8;
+        buf[20usize] = (chain_i >> 8u16) as% u8;
+        buf[21usize] = chain_i as% u8;
+        buf[22usize] = step as% u8;
+        let mut m: usize = 0usize;
+        while m < VERITY_DIGEST_BYTES {
+            buf[23usize + m] = cur[m];
+            m = m + 1usize;
+        }
+        cur = sha384_bytes(&buf);
+        step = step + 1u32;
+    }
+    return cur;
+}
+
+pub fn lms_ots_sha384_chain_verify_sp800_208(
+    tree_id: &[u8; 16],
+    leaf_q: u32,
+    chain_i: u16,
+    start_digit: u8,
+    sig_y: &[u8; 48],
+    expected: &[u8; 48],
+) -> bool {
+    let derived = lms_ots_sha384_chain_advance(tree_id, leaf_q, chain_i, start_digit, sig_y);
+    return ct_digest_eq_48(&derived, expected);
+}
+
+pub fn lms_sha384_d_mesg(
+    tree_id: &[u8; 16],
+    leaf_q: u32,
+    nonce_c: &[u8; 48],
+    msg: &[u8; 48],
+) -> [u8; 48] {
+    let mut buf: [u8; 118] = [0u8; 118];
+    let mut i: usize = 0usize;
+    while i < 16usize {
+        buf[i] = tree_id[i];
+        i = i + 1usize;
+    }
+    buf[16usize] = (leaf_q >> 24u32) as% u8;
+    buf[17usize] = (leaf_q >> 16u32) as% u8;
+    buf[18usize] = (leaf_q >> 8u32) as% u8;
+    buf[19usize] = leaf_q as% u8;
+    buf[20usize] = (LMS_D_MESG >> 8u16) as% u8;
+    buf[21usize] = LMS_D_MESG as% u8;
+    let mut k: usize = 0usize;
+    while k < VERITY_DIGEST_BYTES {
+        buf[22usize + k] = nonce_c[k];
+        buf[70usize + k] = msg[k];
+        k = k + 1usize;
+    }
+    return sha384_bytes(&buf);
+}
+
+pub fn lms_sha384_d_leaf(
+    tree_id: &[u8; 16],
+    node_r: u32,
+    ots_pub_k: &[u8; 48],
+) -> [u8; 48] {
+    let mut buf: [u8; 70] = [0u8; 70];
+    let mut i: usize = 0usize;
+    while i < 16usize {
+        buf[i] = tree_id[i];
+        i = i + 1usize;
+    }
+    buf[16usize] = (node_r >> 24u32) as% u8;
+    buf[17usize] = (node_r >> 16u32) as% u8;
+    buf[18usize] = (node_r >> 8u32) as% u8;
+    buf[19usize] = node_r as% u8;
+    buf[20usize] = (LMS_D_LEAF >> 8u16) as% u8;
+    buf[21usize] = LMS_D_LEAF as% u8;
+    let mut k: usize = 0usize;
+    while k < VERITY_DIGEST_BYTES {
+        buf[22usize + k] = ots_pub_k[k];
+        k = k + 1usize;
+    }
+    return sha384_bytes(&buf);
+}
+
+pub fn lms_sha384_d_intr(
+    tree_id: &[u8; 16],
+    node_r: u32,
+    left: &[u8; 48],
+    right: &[u8; 48],
+) -> [u8; 48] {
+    let mut buf: [u8; 118] = [0u8; 118];
+    let mut i: usize = 0usize;
+    while i < 16usize {
+        buf[i] = tree_id[i];
+        i = i + 1usize;
+    }
+    buf[16usize] = (node_r >> 24u32) as% u8;
+    buf[17usize] = (node_r >> 16u32) as% u8;
+    buf[18usize] = (node_r >> 8u32) as% u8;
+    buf[19usize] = node_r as% u8;
+    buf[20usize] = (LMS_D_INTR >> 8u16) as% u8;
+    buf[21usize] = LMS_D_INTR as% u8;
+    let mut k: usize = 0usize;
+    while k < VERITY_DIGEST_BYTES {
+        buf[22usize + k] = left[k];
+        buf[70usize + k] = right[k];
+        k = k + 1usize;
+    }
+    return sha384_bytes(&buf);
+}
+
+pub fn lms_ots_sha384_w8_derive_pub(
+    otstype: u32,
+    tree_id: &[u8; 16],
+    leaf_q: u32,
+    nonce_c: &[u8; 48],
+    msg_digest: &[u8; 48],
+    sig_ys: &[u8; 2400],
+) -> Option<[u8; 48]> {
+    if otstype != LMOTS_TYPE_SHA384_N48_W8 {
+        return Option.None;
+    }
+    let q_hash = lms_sha384_d_mesg(tree_id, leaf_q, nonce_c, msg_digest);
+    let csum = lms_ots_sha384_w8_checksum(&q_hash);
+    let mut pblc_buf: [u8; 2422] = [0u8; 2422];
+    let mut t: usize = 0usize;
+    while t < 16usize {
+        pblc_buf[t] = tree_id[t];
+        t = t + 1usize;
+    }
+    pblc_buf[16usize] = (leaf_q >> 24u32) as% u8;
+    pblc_buf[17usize] = (leaf_q >> 16u32) as% u8;
+    pblc_buf[18usize] = (leaf_q >> 8u32) as% u8;
+    pblc_buf[19usize] = leaf_q as% u8;
+    pblc_buf[20usize] = (LMS_D_PBLC >> 8u16) as% u8;
+    pblc_buf[21usize] = LMS_D_PBLC as% u8;
+    let mut i: usize = 0usize;
+    while i < LMS_W8_P {
+        let digit: u8 = if i < LMS_W8_U then
+            q_hash[i]
+        else if i == LMS_W8_U then
+            (csum >> 8u16) as% u8
+        else
+            csum as% u8;
+        let mut y_i: [u8; 48] = [0u8; 48];
+        let base_off = i * VERITY_DIGEST_BYTES;
+        let mut m: usize = 0usize;
+        while m < VERITY_DIGEST_BYTES {
+            y_i[m] = sig_ys[base_off + m];
+            m = m + 1usize;
+        }
+        let z_i = lms_ots_sha384_chain_advance(tree_id, leaf_q, i as% u16, digit, &y_i);
+        let out_off = 22usize + base_off;
+        let mut n: usize = 0usize;
+        while n < VERITY_DIGEST_BYTES {
+            pblc_buf[out_off + n] = z_i[n];
+            n = n + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return Option.Some(sha384_bytes(&pblc_buf));
+}
+
+pub fn lms_sha384_verify_merkle_root(
+    lmtype: u32,
+    tree_id: &[u8; 16],
+    leaf_q: u32,
+    ots_pub_k: &[u8; 48],
+    auth_path: &[u8],
+    expected_root: &[u8; 48],
+) -> bool {
+    let Option.Some(h) = lms_tree_height(lmtype) else {
+        return false;
+    };
+    let num_leaves = 1u32 << h;
+    if leaf_q >= num_leaves {
+        return false;
+    }
+    if auth_path.len() != (h as usize) * VERITY_DIGEST_BYTES {
+        return false;
+    }
+    let mut node_num: u32 = num_leaves + leaf_q;
+    let mut tmp = lms_sha384_d_leaf(tree_id, node_num, ots_pub_k);
+    let mut level: u32 = 0u32;
+    while level < h {
+        let mut sib: [u8; 48] = [0u8; 48];
+        let base_off = (level as usize) * VERITY_DIGEST_BYTES;
+        let mut k: usize = 0usize;
+        while k < VERITY_DIGEST_BYTES {
+            sib[k] = auth_path[base_off + k];
+            k = k + 1usize;
+        }
+        let parent = node_num >> 1u32;
+        if (node_num & 1u32) == 1u32 {
+            tmp = lms_sha384_d_intr(tree_id, parent, &sib, &tmp);
+        } else {
+            tmp = lms_sha384_d_intr(tree_id, parent, &tmp, &sib);
+        }
+        node_num = parent;
+        level = level + 1u32;
+    }
+    return ct_digest_eq_48(&tmp, expected_root);
+}
+
+pub fn lms_ots_sha384_chain_verify(seed: &[u8; 48], steps: u32, expected: &[u8; 48]) -> bool {
+    if steps > MAX_LMS_OTS_STEPS {
+        return false;
+    }
+    let tree_id: [u8; 16] = [0u8; 16];
+    let start_digit: u8 = (MAX_LMS_OTS_STEPS - steps) as% u8;
+    return lms_ots_sha384_chain_verify_sp800_208(&tree_id, 0u32, 0u16, start_digit, seed, expected);
+}
+
+pub fn verify_avb_header_cnsa2(
+    magic: u32,
+    alg_id: u32,
+    root_signed_ok: bool,
+    rollback_idx: u32,
+    hw_fuse_idx: u32,
+) -> Result<(), BootAuthError> {
+    match verify_boot_root_alg_cnsa2(alg_id) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if magic != AVB_MAGIC {
+        return Result.Err(BootAuthError.BadAvbMagic);
+    }
+    if !root_signed_ok {
+        return Result.Err(BootAuthError.RootSignatureInvalid);
+    }
+    if rollback_idx < hw_fuse_idx {
+        return Result.Err(BootAuthError.RollbackRejected);
+    }
+    return Result.Ok(());
+}
+
+pub fn verify_avb_header(
+    magic: u32,
+    root_signed_ok: bool,
+    rollback_idx: u32,
+    hw_fuse_idx: u32
+) -> Result<(), BootAuthError> {
+    return verify_avb_header_cnsa2(
+        magic,
+        BOOT_ROOT_ALG_CNSA2_LMS_SHA384,
+        root_signed_ok,
+        rollback_idx,
+        hw_fuse_idx,
+    );
+}
+
+pub fn verify_verity_block_digest_full(
+    magic: u32,
+    root_signed_ok: bool,
+    rollback_idx: u32,
+    hw_fuse_idx: u32,
+    block_len: usize,
+    proof_path_valid: bool,
+    block_hash: &[u8; 48],
+    expected_leaf: &[u8; 48]
+) -> Result<(), BootAuthError> {
+    match verify_avb_header(magic, root_signed_ok, rollback_idx, hw_fuse_idx) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if block_len != VERITY_BLOCK_BYTES {
+        return Result.Err(BootAuthError.VerityBlockSizeMismatch);
+    }
+    if !proof_path_valid {
+        return Result.Err(BootAuthError.InvalidProofPath);
+    }
+    if !ct_digest_eq_48(block_hash, expected_leaf) {
+        return Result.Err(BootAuthError.VerityHashMismatch);
+    }
+    return Result.Ok(());
+}
+
+pub fn verify_verity_block_digest(
+    magic: u32,
+    root_signed_ok: bool,
+    rollback_idx: u32,
+    hw_fuse_idx: u32,
+    proof_path_valid: bool,
+    block_hash: &[u8; 48],
+    expected_leaf: &[u8; 48],
+    block_len: usize
+) -> Result<(), BootAuthError> {
+    if !root_signed_ok {
+        return Result.Err(BootAuthError.RootSignatureInvalid);
+    }
+    match verify_avb_header(magic, root_signed_ok, rollback_idx, hw_fuse_idx) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if block_len != VERITY_BLOCK_BYTES {
+        return Result.Err(BootAuthError.VerityBlockSizeMismatch);
+    }
+    if !proof_path_valid {
+        return Result.Err(BootAuthError.InvalidProofPath);
+    }
+    if !ct_digest_eq_48(block_hash, expected_leaf) {
+        return Result.Err(BootAuthError.VerityHashMismatch);
+    }
+    return Result.Ok(());
+}
+
+pub fn slot_meta_known_good(rollback_idx: u32) -> SlotMeta {
+    return SlotMeta.{
+        avb_magic: AVB_MAGIC,
+        bootable: true,
+        verified: true,
+        successful: true,
+        tries_remaining: MAX_AB_BOOT_TRIES,
+        rollback_idx: rollback_idx,
+    };
+}
+
+pub fn slot_meta_pending(rollback_idx: u32, verified: bool) -> SlotMeta {
+    return SlotMeta.{
+        avb_magic: AVB_MAGIC,
+        bootable: verified,
+        verified: verified,
+        successful: false,
+        tries_remaining: MAX_AB_BOOT_TRIES,
+        rollback_idx: rollback_idx,
+    };
+}
+
+pub fn slot_meta_unbootable() -> SlotMeta {
+    return SlotMeta.{
+        avb_magic: 0u32,
+        bootable: false,
+        verified: false,
+        successful: false,
+        tries_remaining: 0u32,
+        rollback_idx: 0u32,
+    };
+}
+
+pub fn ab_state_new(initial_fuse: u32, a_rollback: u32, b_rollback: u32) -> AbBootState {
+    let a_ok = a_rollback >= initial_fuse;
+    let b_ok = b_rollback >= initial_fuse;
+    let slot_a = if a_ok then slot_meta_known_good(a_rollback) else slot_meta_unbootable();
+    let slot_b = if b_ok then slot_meta_known_good(b_rollback) else slot_meta_unbootable();
+    let initial_active = if a_ok then SLOT_A else if b_ok then SLOT_B else SLOT_A;
+    return AbBootState.{
+        active_slot: initial_active,
+        hw_fuse_idx: initial_fuse,
+        slot_a: slot_a,
+        slot_b: slot_b,
+    };
+}
+
+pub fn can_boot_slot(meta: &SlotMeta, hw_fuse_idx: u32) -> bool {
+    if meta.avb_magic != AVB_MAGIC {
+        return false;
+    }
+    if !meta.bootable || !meta.verified {
+        return false;
+    }
+    if meta.rollback_idx < hw_fuse_idx {
+        return false;
+    }
+    if meta.successful {
+        return true;
+    }
+    return meta.tries_remaining > 0u32;
+}
+
+fn try_read_slot_meta(state: &AbBootState, slot: u32) -> Option<SlotMeta> {
+    if slot == SLOT_A {
+        return Option.Some(state.slot_a);
+    }
+    if slot == SLOT_B {
+        return Option.Some(state.slot_b);
+    }
+    return Option.None;
+}
+
+fn try_write_slot_meta(state: &mut AbBootState, slot: u32, meta: SlotMeta) -> bool {
+    if slot == SLOT_A {
+        state.slot_a = meta;
+        return true;
+    }
+    if slot == SLOT_B {
+        state.slot_b = meta;
+        return true;
+    }
+    return false;
+}
+
+pub fn ab_stage_slot(
+    state: &mut AbBootState,
+    target_slot: u32,
+    avb_magic: u32,
+    root_signed_ok: bool,
+    rollback_idx: u32
+) -> Result<(), BootAuthError> {
+    if !is_valid_slot(state.active_slot) {
+        return Result.Err(BootAuthError.InvalidSlot);
+    }
+    if !is_valid_slot(target_slot) {
+        return Result.Err(BootAuthError.InvalidSlot);
+    }
+    if target_slot == state.active_slot {
+        return Result.Err(BootAuthError.InvalidSlot);
+    }
+    match verify_avb_header(avb_magic, root_signed_ok, rollback_idx, state.hw_fuse_idx) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if !try_write_slot_meta(state, target_slot, slot_meta_pending(rollback_idx, root_signed_ok)) {
+        return Result.Err(BootAuthError.InvalidSlot);
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    state.active_slot = target_slot;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn ab_stage_alternate_slot(
+    state: &mut AbBootState,
+    avb_magic: u32,
+    root_signed_ok: bool,
+    rollback_idx: u32
+) -> Result<u32, BootAuthError> {
+    let Option.Some(target_slot) = alternate_slot(state.active_slot) else {
+        return Result.Err(BootAuthError.InvalidSlot);
+    };
+    match ab_stage_slot(state, target_slot, avb_magic, root_signed_ok, rollback_idx) {
+        Result.Ok(_) => {
+            return Result.Ok(target_slot);
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+}
+
+fn try_consume_slot_boot(meta: &mut SlotMeta, hw_fuse_idx: u32) -> bool {
+    if !can_boot_slot(meta, hw_fuse_idx) {
+        return false;
+    }
+    if meta.successful {
+        return true;
+    }
+    if meta.tries_remaining > 0u32 {
+        meta.tries_remaining = meta.tries_remaining - 1u32;
+        return true;
+    }
+    return false;
+}
+
+pub fn select_boot_slot(state: &mut AbBootState) -> Result<u32, BootAuthError> {
+    if !is_valid_slot(state.active_slot) {
+        return Result.Err(BootAuthError.InvalidSlot);
+    }
+    let primary_slot = state.active_slot;
+    let Option.Some(fallback_slot) = alternate_slot(primary_slot) else {
+        return Result.Err(BootAuthError.InvalidSlot);
+    };
+    let Option.Some(primary_val) = try_read_slot_meta(state, primary_slot) else {
+        return Result.Err(BootAuthError.InvalidSlot);
+    };
+    let mut primary = primary_val;
+    if try_consume_slot_boot(&mut primary, state.hw_fuse_idx) {
+        if !try_write_slot_meta(state, primary_slot, primary) {
+            return Result.Err(BootAuthError.InvalidSlot);
+        }
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Ok(primary_slot);
+    }
+    let Option.Some(fallback_val) = try_read_slot_meta(state, fallback_slot) else {
+        return Result.Err(BootAuthError.InvalidSlot);
+    };
+    let mut fallback = fallback_val;
+    if try_consume_slot_boot(&mut fallback, state.hw_fuse_idx) {
+        if !try_write_slot_meta(state, fallback_slot, fallback) {
+            return Result.Err(BootAuthError.InvalidSlot);
+        }
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        state.active_slot = fallback_slot;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Ok(fallback_slot);
+    }
+    return Result.Err(BootAuthError.NoBootableSlot);
+}
+
+pub fn advance_hw_fuse(state: &mut AbBootState, new_fuse_idx: u32) -> Result<u32, BootAuthError> {
+    if new_fuse_idx < state.hw_fuse_idx {
+        return Result.Err(BootAuthError.RollbackRejected);
+    }
+    state.hw_fuse_idx = new_fuse_idx;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(state.hw_fuse_idx);
+}
+
+pub fn mark_boot_successful(state: &mut AbBootState) -> Result<u32, BootAuthError> {
+    if !is_valid_slot(state.active_slot) {
+        return Result.Err(BootAuthError.InvalidSlot);
+    }
+    let slot_id = state.active_slot;
+    let Option.Some(meta_val) = try_read_slot_meta(state, slot_id) else {
+        return Result.Err(BootAuthError.InvalidSlot);
+    };
+    let mut meta = meta_val;
+    if meta.avb_magic != AVB_MAGIC {
+        return Result.Err(BootAuthError.BadAvbMagic);
+    }
+    if !meta.bootable {
+        return Result.Err(BootAuthError.SlotNotBootable);
+    }
+    if !meta.verified {
+        return Result.Err(BootAuthError.RootSignatureInvalid);
+    }
+    if meta.rollback_idx < state.hw_fuse_idx {
+        return Result.Err(BootAuthError.RollbackRejected);
+    }
+    meta.successful = true;
+    meta.tries_remaining = MAX_AB_BOOT_TRIES;
+    if !try_write_slot_meta(state, slot_id, meta) {
+        return Result.Err(BootAuthError.InvalidSlot);
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    if meta.rollback_idx > state.hw_fuse_idx {
+        state.hw_fuse_idx = meta.rollback_idx;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+    }
+    return Result.Ok(state.hw_fuse_idx);
+}
+
+pub fn auth_state_new(auto_wipe_enabled: bool) -> AuthState {
+    return AuthState.{
+        lock_state: AUTH_STATE_BFU,
+        bio_fails: 0u32,
+        pin_fails: 0u32,
+        hours_since_pin: 0u32,
+        timer_residual_sec: 0u32,
+        backoff_remaining_sec: 0u32,
+        auto_wipe_enabled: auto_wipe_enabled,
+        wiped: false,
+    };
+}
+
+pub fn pin_backoff_seconds(pin_fails: u32) -> u32 {
+    if pin_fails < PIN_BACKOFF_TIER1_FAILS {
+        return 0u32;
+    }
+    if pin_fails >= PIN_BACKOFF_TIER2_FAILS {
+        return AUTH_PIN_BACKOFF_10_SEC;
+    }
+    let exp = pin_fails - PIN_BACKOFF_TIER1_FAILS;
+    let scaled = AUTH_PIN_BACKOFF_5_SEC << exp;
+    return if scaled > AUTH_PIN_BACKOFF_10_SEC then AUTH_PIN_BACKOFF_10_SEC else scaled;
+}
+
+pub fn should_auto_wipe(pin_fails: u32, auto_wipe_enabled: bool) -> bool {
+    return auto_wipe_enabled && pin_fails >= AUTH_PIN_AUTO_WIPE_TRIES;
+}
+
+fn trigger_wipe(state: &mut AuthState) {
+    state.wiped = true;
+    state.lock_state = AUTH_STATE_WIPED;
+    state.backoff_remaining_sec = AUTH_PIN_BACKOFF_10_SEC;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn set_auto_wipe_enabled(state: &mut AuthState, enabled: bool) -> Result<(), BootAuthError> {
+    if state.wiped || state.lock_state == AUTH_STATE_WIPED {
+        return Result.Err(BootAuthError.DeviceWiped);
+    }
+    if !is_valid_auth_state(state.lock_state) {
+        return Result.Err(BootAuthError.InvalidAuthState);
+    }
+    state.auto_wipe_enabled = enabled;
+    if should_auto_wipe(state.pin_fails, state.auto_wipe_enabled) {
+        trigger_wipe(state);
+        return Result.Err(BootAuthError.AutoWipeTriggered);
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn can_use_biometric(state: &AuthState) -> Result<(), BootAuthError> {
+    if state.wiped || state.lock_state == AUTH_STATE_WIPED {
+        return Result.Err(BootAuthError.DeviceWiped);
+    }
+    if !is_valid_auth_state(state.lock_state) {
+        return Result.Err(BootAuthError.InvalidAuthState);
+    }
+    if state.lock_state == AUTH_STATE_BFU {
+        return Result.Err(BootAuthError.BfuRequiresPin);
+    }
+    if state.lock_state == AUTH_STATE_UNLOCKED {
+        return Result.Err(BootAuthError.InvalidAuthState);
+    }
+    if state.hours_since_pin >= AUTH_BIO_TIMEOUT_HOURS {
+        return Result.Err(BootAuthError.BioTimeoutExpired);
+    }
+    if state.bio_fails >= AUTH_MAX_BIO_FAILS {
+        return Result.Err(BootAuthError.BioLockoutExceeded);
+    }
+    if state.backoff_remaining_sec > 0u32 {
+        return Result.Err(BootAuthError.BackoffActive);
+    }
+    return Result.Ok(());
+}
+
+pub fn attempt_biometric_unlock(state: &mut AuthState, bio_matched: bool) -> Result<bool, BootAuthError> {
+    match can_use_biometric(state) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if bio_matched {
+        state.bio_fails = 0u32;
+        state.lock_state = AUTH_STATE_UNLOCKED;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Ok(true);
+    }
+    if state.bio_fails < MAX_U32 {
+        state.bio_fails = state.bio_fails + 1u32;
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(false);
+}
+
+pub fn attempt_pin_unlock(state: &mut AuthState, pin_ok: bool) -> Result<u32, BootAuthError> {
+    if state.wiped || state.lock_state == AUTH_STATE_WIPED {
+        return Result.Err(BootAuthError.DeviceWiped);
+    }
+    if !is_valid_auth_state(state.lock_state) {
+        return Result.Err(BootAuthError.InvalidAuthState);
+    }
+    if should_auto_wipe(state.pin_fails, state.auto_wipe_enabled) {
+        trigger_wipe(state);
+        return Result.Err(BootAuthError.AutoWipeTriggered);
+    }
+    if state.backoff_remaining_sec > 0u32 {
+        return Result.Err(BootAuthError.BackoffActive);
+    }
+    if pin_ok {
+        state.pin_fails = 0u32;
+        state.bio_fails = 0u32;
+        state.hours_since_pin = 0u32;
+        state.timer_residual_sec = 0u32;
+        state.backoff_remaining_sec = 0u32;
+        state.lock_state = AUTH_STATE_UNLOCKED;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Ok(0u32);
+    }
+    if state.pin_fails < MAX_U32 {
+        state.pin_fails = state.pin_fails + 1u32;
+    }
+    if should_auto_wipe(state.pin_fails, state.auto_wipe_enabled) {
+        trigger_wipe(state);
+        return Result.Err(BootAuthError.AutoWipeTriggered);
+    }
+    let wait_sec = pin_backoff_seconds(state.pin_fails);
+    state.backoff_remaining_sec = wait_sec;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(wait_sec);
+}
+
+pub fn tick_auth_timers(state: &mut AuthState, elapsed_sec: u32) {
+    if state.wiped || state.lock_state == AUTH_STATE_WIPED || !is_valid_auth_state(state.lock_state) {
+        return;
+    }
+    if state.backoff_remaining_sec <= elapsed_sec {
+        state.backoff_remaining_sec = 0u32;
+    } else {
+        state.backoff_remaining_sec = state.backoff_remaining_sec - elapsed_sec;
+    }
+    let whole_hours: u32 = elapsed_sec / SECONDS_PER_HOUR;
+    let rem_sec: u32 = elapsed_sec % SECONDS_PER_HOUR;
+    let mut total_hours: u32 = whole_hours;
+    let cur_res: u32 = state.timer_residual_sec % SECONDS_PER_HOUR;
+    if cur_res >= SECONDS_PER_HOUR - rem_sec {
+        state.timer_residual_sec = cur_res - (SECONDS_PER_HOUR - rem_sec);
+        if total_hours < MAX_U32 {
+            total_hours = total_hours + 1u32;
+        }
+    } else {
+        state.timer_residual_sec = cur_res + rem_sec;
+    }
+    if MAX_U32 - state.hours_since_pin < total_hours {
+        state.hours_since_pin = MAX_U32;
+    } else {
+        state.hours_since_pin = state.hours_since_pin + total_hours;
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn lock_screen(state: &mut AuthState) -> Result<(), BootAuthError> {
+    if state.wiped || state.lock_state == AUTH_STATE_WIPED {
+        return Result.Err(BootAuthError.DeviceWiped);
+    }
+    if !is_valid_auth_state(state.lock_state) {
+        return Result.Err(BootAuthError.InvalidAuthState);
+    }
+    if state.lock_state != AUTH_STATE_BFU {
+        state.lock_state = AUTH_STATE_SCREEN_LOCKED;
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}

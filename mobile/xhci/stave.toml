@@ -1,0 +1,5 @@
+name = "xhci"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

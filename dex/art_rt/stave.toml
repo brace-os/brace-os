@@ -1,0 +1,5 @@
+name = "art_rt"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

@@ -1,0 +1,284 @@
+import nr;
+
+pub const SIGINFO_SIZE: usize = 128;
+pub const SIGINFO_CODE_OFF: usize = 8;
+pub const SIGINFO_ADDR_OFF: usize = 16;
+
+pub const UCONTEXT_SIGMASK_OFF: usize = 40;
+pub const UCONTEXT_MCONTEXT_OFF: usize = 176;
+pub const UCONTEXT_FAULT_ADDR_OFF: usize = 176;
+pub const UCONTEXT_REGS_OFF: usize = 184;
+pub const UCONTEXT_SP_OFF: usize = 432;
+pub const UCONTEXT_PC_OFF: usize = 440;
+pub const UCONTEXT_PSTATE_OFF: usize = 448;
+pub const UCONTEXT_RESERVED_OFF: usize = 464;
+pub const UCONTEXT_RESERVED_SIZE: usize = 4096;
+
+pub const MAGIC_TERMINATOR: u32 = 0x0000_0000u32;
+pub const MAGIC_FPSIMD: u32 = 0x4650_8001u32;
+pub const MAGIC_ESR: u32 = 0x4553_5201u32;
+pub const MAGIC_SVE: u32 = 0x5356_4501u32;
+pub const MAGIC_EXTRA: u32 = 0x4558_5401u32;
+
+pub const FPSIMD_SIZE: u32 = 528u32;
+pub const ESR_SIZE: u32 = 16u32;
+pub const EXTRA_SIZE: u32 = 32u32;
+pub const SVE_HDR_SIZE: u32 = 16u32;
+pub const SVE_VL_MIN: u32 = 16u32;
+pub const SVE_VL_MAX: u32 = 256u32;
+pub const SVE_MAX_FRAME_BYTES: usize = 8736;
+
+pub const EL0_USER_LIMIT: u64 = 0x0001_0000_0000_0000u64;
+pub const PSTATE_EL_MASK: u64 = 0x0000_000F_0000_03DFu64;
+pub const PSTATE_ALLOWED_USER: u64 = 0xF000_0000u64;
+
+pub enum SigError {
+    UnalignedFrame,
+    TruncatedRecord,
+    UnknownMagic,
+    BadRecordSize,
+    DuplicateRecord,
+    MissingTerminator,
+    ExtraContextOverflow,
+    BadSveVl,
+    NonCanonicalPc,
+}
+
+impl Copy for SigError {}
+
+pub struct SigInfo {
+    pub signo: i32,
+    pub errno_val: i32,
+    pub si_code: i32,
+    pub si_addr: u64,
+}
+
+impl Copy for SigInfo {}
+
+pub struct SavedRegs {
+    pub x0: u64,
+    pub x8: u64,
+    pub sp: u64,
+    pub pc: u64,
+    pub pstate: u64,
+}
+
+impl Copy for SavedRegs {}
+
+pub struct ValidatedFrame {
+    pub has_fpsimd: bool,
+    pub has_esr: bool,
+    pub has_sve: bool,
+    pub has_extra: bool,
+    pub sve_vl: u32,
+    pub records_seen: usize,
+    pub sanitized_pc: u64,
+    pub sanitized_pstate: u64,
+}
+
+impl Copy for ValidatedFrame {}
+
+fn read_le_u32(buf: &[u8], off: usize) -> Result<u32, SigError> {
+    if off > buf.len() || buf.len() - off < 4usize {
+        return Result.Err(SigError.TruncatedRecord);
+    }
+    let b0 = buf[off] as u32;
+    let b1 = buf[off + 1usize] as u32;
+    let b2 = buf[off + 2usize] as u32;
+    let b3 = buf[off + 3usize] as u32;
+    return Result.Ok(b0 | (b1 <<% 8u32) | (b2 <<% 16u32) | (b3 <<% 24u32));
+}
+
+fn read_le_u16(buf: &[u8], off: usize) -> Result<u16, SigError> {
+    if off > buf.len() || buf.len() - off < 2usize {
+        return Result.Err(SigError.TruncatedRecord);
+    }
+    let b0 = buf[off] as u16;
+    let b1 = buf[off + 1usize] as u16;
+    return Result.Ok(b0 | (b1 <<% 8u16));
+}
+
+fn read_le_u64(buf: &[u8], off: usize) -> Result<u64, SigError> {
+    let lo = read_le_u32(buf, off)? as u64;
+    let hi = read_le_u32(buf, off + 4usize)? as u64;
+    return Result.Ok(lo | (hi <<% 32u64));
+}
+
+pub fn untag_user_addr(addr: u64) -> u64 {
+    return addr & 0x00FF_FFFF_FFFF_FFFFu64;
+}
+
+pub fn sanitize_el0_pc(pc: u64) -> Result<u64, SigError> {
+    let clean = untag_user_addr(pc);
+    if (clean & 3u64) != 0u64 {
+        return Result.Err(SigError.NonCanonicalPc);
+    }
+    if clean >= EL0_USER_LIMIT {
+        return Result.Err(SigError.NonCanonicalPc);
+    }
+    return Result.Ok(clean);
+}
+
+pub fn sanitize_el0_pstate(raw_pstate: u64) -> u64 {
+    let keep = raw_pstate & PSTATE_ALLOWED_USER;
+    return keep & (~PSTATE_EL_MASK);
+}
+
+pub fn build_siginfo_bytes(info: SigInfo, out: &mut [u8]) -> Result<(), SigError> {
+    if out.len() < SIGINFO_SIZE {
+        return Result.Err(SigError.TruncatedRecord);
+    }
+    for i in 0usize..SIGINFO_SIZE {
+        out[i] = 0u8;
+    }
+    let s0 = info.signo as% u32;
+    let e0 = info.errno_val as% u32;
+    let c0 = info.si_code as% u32;
+    let addr = untag_user_addr(info.si_addr);
+    for b in 0usize..4usize {
+        let sh = (b as% u32) * 8u32;
+        out[b] = (s0 >>% sh) as% u8;
+        out[4usize + b] = (e0 >>% sh) as% u8;
+        out[SIGINFO_CODE_OFF + b] = (c0 >>% sh) as% u8;
+    }
+    for b in 0usize..8usize {
+        let sh = (b as% u64) * 8u64;
+        out[SIGINFO_ADDR_OFF + b] = (addr >>% sh) as% u8;
+    }
+    return Result.Ok(());
+}
+
+fn validate_sve_header(buf: &[u8], off: usize, rec_size: u32) -> Result<u32, SigError> {
+    if rec_size < SVE_HDR_SIZE || (rec_size as usize) > SVE_MAX_FRAME_BYTES {
+        return Result.Err(SigError.BadRecordSize);
+    }
+    let vl = read_le_u16(buf, off + 8usize)? as u32;
+    if vl < SVE_VL_MIN || vl > SVE_VL_MAX || (vl & 15u32) != 0u32 {
+        return Result.Err(SigError.BadSveVl);
+    }
+    return Result.Ok(vl);
+}
+
+pub fn validate_reserved_tlvs(
+    buf: &[u8],
+    frame_pc: u64,
+    frame_pstate: u64,
+    extra_buf: &[u8],
+) -> Result<ValidatedFrame, SigError> {
+    if (buf.len() & 15usize) != 0usize {
+        return Result.Err(SigError.UnalignedFrame);
+    }
+    let clean_pc = sanitize_el0_pc(frame_pc)?;
+    let clean_pstate = sanitize_el0_pstate(frame_pstate);
+
+    let mut has_fpsimd = false;
+    let mut has_esr = false;
+    let mut has_sve = false;
+    let mut has_extra = false;
+    let mut sve_vl: u32 = 0u32;
+    let mut seen: usize = 0usize;
+    let mut pos: usize = 0usize;
+    let mut terminated = false;
+
+    while pos < buf.len() {
+        if buf.len() - pos < 8usize {
+            return Result.Err(SigError.TruncatedRecord);
+        }
+        let magic = read_le_u32(buf, pos)?;
+        let size = read_le_u32(buf, pos + 4usize)?;
+        if magic == MAGIC_TERMINATOR {
+            if size != 0u32 {
+                return Result.Err(SigError.BadRecordSize);
+            }
+            terminated = true;
+            break;
+        }
+        if size < 8u32 || (size & 15u32) != 0u32 || (size as usize) > buf.len() - pos {
+            return Result.Err(SigError.BadRecordSize);
+        }
+        if magic == MAGIC_FPSIMD {
+            if has_fpsimd {
+                return Result.Err(SigError.DuplicateRecord);
+            }
+            if size != FPSIMD_SIZE {
+                return Result.Err(SigError.BadRecordSize);
+            }
+            has_fpsimd = true;
+        } else if magic == MAGIC_ESR {
+            if has_esr {
+                return Result.Err(SigError.DuplicateRecord);
+            }
+            if size != ESR_SIZE {
+                return Result.Err(SigError.BadRecordSize);
+            }
+            has_esr = true;
+        } else if magic == MAGIC_SVE {
+            if has_sve {
+                return Result.Err(SigError.DuplicateRecord);
+            }
+            sve_vl = validate_sve_header(buf, pos, size)?;
+            has_sve = true;
+        } else if magic == MAGIC_EXTRA {
+            if has_extra {
+                return Result.Err(SigError.DuplicateRecord);
+            }
+            if size != EXTRA_SIZE {
+                return Result.Err(SigError.BadRecordSize);
+            }
+            let extra_size = read_le_u32(buf, pos + 16usize)?;
+            if (extra_size as usize) > SVE_MAX_FRAME_BYTES || (extra_size as usize) > extra_buf.len() {
+                return Result.Err(SigError.ExtraContextOverflow);
+            }
+            if (extra_size & 15u32) != 0u32 {
+                return Result.Err(SigError.UnalignedFrame);
+            }
+            has_extra = true;
+        } else {
+            return Result.Err(SigError.UnknownMagic);
+        }
+        seen = seen + 1usize;
+        pos = pos + (size as usize);
+    }
+
+    if !terminated {
+        return Result.Err(SigError.MissingTerminator);
+    }
+    return Result.Ok(ValidatedFrame.{
+        has_fpsimd: has_fpsimd,
+        has_esr: has_esr,
+        has_sve: has_sve,
+        has_extra: has_extra,
+        sve_vl: sve_vl,
+        records_seen: seen,
+        sanitized_pc: clean_pc,
+        sanitized_pstate: clean_pstate,
+    });
+}
+
+pub fn apply_syscall_restart(
+    ret: isize,
+    sa_flags: u64,
+    saved_x0: u64,
+    saved_x8: u64,
+    regs: &mut SavedRegs,
+) -> isize {
+    if !nr.is_restart_code(ret) {
+        return ret;
+    }
+    let restart_allowed =
+        ret == -nr.ERESTARTNOINTR
+        || (ret == -nr.ERESTARTSYS && (sa_flags & nr.SA_RESTART) != 0u64);
+    if restart_allowed {
+        regs.x0 = saved_x0;
+        regs.x8 = saved_x8;
+        if regs.pc >= 4u64 {
+            regs.pc = regs.pc - 4u64;
+        }
+        return saved_x0 as% isize;
+    }
+    return -nr.EINTR;
+}
+
+pub fn read_ucontext_pc(ucontext: &[u8]) -> Result<u64, SigError> {
+    return read_le_u64(ucontext, UCONTEXT_PC_OFF);
+}

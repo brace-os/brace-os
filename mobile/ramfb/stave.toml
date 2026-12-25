@@ -1,0 +1,5 @@
+name = "ramfb"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

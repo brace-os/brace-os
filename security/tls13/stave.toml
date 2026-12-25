@@ -1,0 +1,5 @@
+name = "tls13"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

@@ -1,0 +1,196 @@
+import hal.intrinsics;
+import hal.mmio;
+import hal.sysreg;
+
+pub const INTID_SPURIOUS_1022: u32 = 1022u32;
+pub const INTID_SPURIOUS_1023: u32 = 1023u32;
+pub const GICD_CTLR_OFF: usize = 0x0000usize;
+pub const GICD_CTLR_RWP: u32 = 1u32 << 31;
+pub const GICD_CTLR_ENABLE_GRP1NS: u32 = 1u32 << 1;
+pub const GICD_CTLR_ARE_NS: u32 = 1u32 << 4;
+pub const GICD_ISENABLER_OFF: usize = 0x0100usize;
+pub const GICD_ICENABLER_OFF: usize = 0x0180usize;
+pub const GICD_ICPENDR_OFF: usize = 0x0280usize;
+pub const GICD_IPRIORITYR_OFF: usize = 0x0400usize;
+pub const GICD_IROUTER_OFF: usize = 0x6000usize;
+pub const RWP_MAX_POLLS: u32 = 1000000u32;
+
+pub enum GicError {
+    MmioFail,
+    RwpTimeout,
+    InvalidIntid,
+}
+
+impl Copy for GicError {}
+
+pub struct Gicv3 {
+    gicd: mmio.MmioRegion,
+    gicr_base: usize,
+}
+
+impl Copy for Gicv3 {}
+
+pub fn is_spurious_intid(intid: u32) -> bool {
+    return intid == INTID_SPURIOUS_1022 || intid == INTID_SPURIOUS_1023;
+}
+
+pub struct AckedIrq {
+    intid: u32,
+}
+
+impl AckedIrq {
+    pub fn intid(&self) -> u32 {
+        return self.intid;
+    }
+}
+
+pub fn is_valid_ack_intid(intid: u32) -> bool {
+    return intid < 1020u32;
+}
+
+impl Gicv3 {
+    pub unsafe("caller guarantees gicd_base and gicr_base are valid GICv3 MMIO mappings") fn new(gicd_base: usize, gicr_base: usize) -> Gicv3 {
+        let gicd = unsafe("forwarded GICD Device-nGnRnE mapping") mmio.MmioRegion.new(gicd_base, 0x10000usize);
+        return Gicv3.{ gicd: gicd, gicr_base: gicr_base };
+    }
+
+    pub fn from_regions(gicd: mmio.MmioRegion, gicr: mmio.MmioRegion) -> Option<Gicv3> {
+        if gicd.size() < 0x10000usize || gicr.size() < 0x20000usize {
+            return Option.None;
+        }
+        return Option.Some(Gicv3.{ gicd: gicd, gicr_base: gicr.base() });
+    }
+
+    pub fn init_cpu_iface(&self) {
+        unsafe("enabling GICv3 system register interface in EL1") {
+            intrinsics.raw_msr_sys::<{ sysreg.ICC_SRE_EL1 }>(1u64);
+            intrinsics.raw_isb();
+            intrinsics.raw_msr_sys::<{ sysreg.ICC_PMR_EL1 }>(0xffu64);
+            intrinsics.raw_msr_sys::<{ sysreg.ICC_BPR1_EL1 }>(0u64);
+            intrinsics.raw_msr_sys::<{ sysreg.ICC_IGRPEN1_EL1 }>(1u64);
+            intrinsics.raw_isb();
+        }
+    }
+
+    pub fn enable_distributor(&self) -> Result<(), GicError> {
+        let ctlr = GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_GRP1NS;
+        match self.gicd.write_u32(GICD_CTLR_OFF, ctlr) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GicError.MmioFail);
+            }
+        }
+        return self.poll_rwp_clear(RWP_MAX_POLLS);
+    }
+
+    pub fn poll_rwp_clear(&self, max_polls: u32) -> Result<(), GicError> {
+        let mut tries: u32 = 0u32;
+        while tries < max_polls {
+            let mut val: u32 = 0u32;
+            match self.gicd.read_u32(GICD_CTLR_OFF) {
+                Result.Ok(v) => {
+                    val = v;
+                }
+                Result.Err(_) => {
+                    return Result.Err(GicError.MmioFail);
+                }
+            }
+            if (val & GICD_CTLR_RWP) == 0u32 {
+                return Result.Ok(());
+            }
+            intrinsics.raw_yield_hint();
+            tries = tries +% 1u32;
+        }
+        return Result.Err(GicError.RwpTimeout);
+    }
+
+    pub fn enable_spi(&self, intid: u32) -> Result<(), GicError> {
+        if intid < 32u32 || intid >= 1020u32 {
+            return Result.Err(GicError.InvalidIntid);
+        }
+        let reg_idx = (intid >> 5) as usize;
+        let bit = 1u32 << (intid & 31u32);
+        let off = GICD_ISENABLER_OFF + (reg_idx << 2);
+        match self.gicd.write_u32(off, bit) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GicError.MmioFail);
+            }
+        }
+        intrinsics.raw_dsb_sy();
+        return Result.Ok(());
+    }
+
+    pub fn mask_spi_and_wait_rwp(&self, intid: u32) -> Result<(), GicError> {
+        if intid < 32u32 || intid >= 1020u32 {
+            return Result.Err(GicError.InvalidIntid);
+        }
+        let reg_idx = (intid >> 5) as usize;
+        let bit = 1u32 << (intid & 31u32);
+        let off = GICD_ICENABLER_OFF + (reg_idx << 2);
+        match self.gicd.write_u32(off, bit) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GicError.MmioFail);
+            }
+        }
+        intrinsics.raw_dsb_sy();
+        return self.poll_rwp_clear(RWP_MAX_POLLS);
+    }
+
+    pub fn ack_irq(&self) -> Option<u32> {
+        let raw = unsafe("EL1 read of ICC_IAR1_EL1 acknowledges active IRQ") intrinsics.raw_mrs_sys::<{ sysreg.ICC_IAR1_EL1 }>();
+        let intid = (raw & 0xffffffu64) as% u32;
+        if is_spurious_intid(intid) || !is_valid_ack_intid(intid) {
+            return Option.None;
+        }
+        return Option.Some(intid);
+    }
+
+    pub fn ack_irq_token(&self) -> Option<AckedIrq> {
+        match self.ack_irq() {
+            Option.Some(intid) => {
+                return Option.Some(AckedIrq.{ intid: intid });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn eoi_irq(&self, intid: u32) {
+        if is_spurious_intid(intid) || !is_valid_ack_intid(intid) {
+            return;
+        }
+        unsafe("EL1 EOI only emitted for non-spurious valid INTID < 1020") {
+            intrinsics.raw_msr_sys::<{ sysreg.ICC_EOIR1_EL1 }>(intid as u64);
+            intrinsics.raw_isb();
+        }
+    }
+
+    pub fn eoi_irq_token(&self, tok: AckedIrq) {
+        self.eoi_irq(tok.intid);
+    }
+
+    pub fn deactivate_irq(&self, intid: u32) {
+        if is_spurious_intid(intid) || !is_valid_ack_intid(intid) {
+            return;
+        }
+        unsafe("EL1 DIR only emitted for non-spurious valid INTID < 1020") {
+            intrinsics.raw_msr_sys::<{ sysreg.ICC_DIR_EL1 }>(intid as u64);
+            intrinsics.raw_isb();
+        }
+    }
+
+    pub fn deactivate_irq_token(&self, tok: AckedIrq) {
+        self.deactivate_irq(tok.intid);
+    }
+
+    pub fn send_sgi(&self, sgi_val: u64) {
+        intrinsics.raw_dsb_sy();
+        unsafe("EL1 sends SGI after full dsb sy ordering") {
+            intrinsics.raw_msr_sys::<{ sysreg.ICC_SGI1R_EL1 }>(sgi_val);
+            intrinsics.raw_isb();
+        }
+    }
+}

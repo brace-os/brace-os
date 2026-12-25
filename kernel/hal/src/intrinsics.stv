@@ -1,0 +1,641 @@
+extern "C" {
+    fn mmio_read_u8(addr: usize) -> u8;
+    fn mmio_read_u16(addr: usize) -> u16;
+    fn mmio_read_u32(addr: usize) -> u32;
+    fn mmio_read_u64(addr: usize) -> u64;
+    fn mmio_write_u8(addr: usize, val: u8);
+    fn mmio_write_u16(addr: usize, val: u16);
+    fn mmio_write_u32(addr: usize, val: u32);
+    fn mmio_write_u64(addr: usize, val: u64);
+    fn read_once_u8(p: *const u8) -> u8;
+    fn read_once_u16(p: *const u16) -> u16;
+    fn read_once_u32(p: *const u32) -> u32;
+    fn read_once_u64(p: *const u64) -> u64;
+    fn write_once_u8(p: *mut u8, val: u8);
+    fn write_once_u16(p: *mut u16, val: u16);
+    fn write_once_u32(p: *mut u32, val: u32);
+    fn write_once_u64(p: *mut u64, val: u64);
+    fn ldar_u8(p: usize) -> u8;
+    fn ldar_u16(p: usize) -> u16;
+    fn ldar_u32(p: usize) -> u32;
+    fn ldar_u64(p: usize) -> u64;
+    fn stlr_u8(p: usize, v: u8);
+    fn stlr_u16(p: usize, v: u16);
+    fn stlr_u32(p: usize, v: u32);
+    fn stlr_u64(p: usize, v: u64);
+    fn atomic_load_relaxed_u32(p: usize) -> u32;
+    fn atomic_load_relaxed_u64(p: usize) -> u64;
+    fn atomic_store_relaxed_u32(p: usize, v: u32);
+    fn atomic_store_relaxed_u64(p: usize, v: u64);
+    fn lse_add_relaxed_u32(p: usize, v: u32) -> u32;
+    fn lse_add_relaxed_u64(p: usize, v: u64) -> u64;
+    fn lse_add_acq_u64(p: usize, v: u64) -> u64;
+    fn lse_add_rel_u64(p: usize, v: u64) -> u64;
+    fn lse_add_acqrel_u64(p: usize, v: u64) -> u64;
+    fn lse_clr_acqrel_u64(p: usize, v: u64) -> u64;
+    fn lse_set_acqrel_u64(p: usize, v: u64) -> u64;
+    fn lse_eor_acqrel_u64(p: usize, v: u64) -> u64;
+    fn lse_swp_acqrel_u32(p: usize, v: u32) -> u32;
+    fn lse_swp_acqrel_u64(p: usize, v: u64) -> u64;
+    fn lse_cas_relaxed_u64(p: usize, expected: u64, desired: u64) -> u64;
+    fn lse_cas_acq_u64(p: usize, expected: u64, desired: u64) -> u64;
+    fn lse_cas_rel_u64(p: usize, expected: u64, desired: u64) -> u64;
+    fn lse_cas_acqrel_u32(p: usize, expected: u32, desired: u32) -> u32;
+    fn lse_cas_acqrel_u64(p: usize, expected: u64, desired: u64) -> u64;
+    fn compiler_fence();
+    fn dmb_ish();
+    fn dmb_ishld();
+    fn dmb_ishst();
+    fn dmb_osh();
+    fn dmb_oshld();
+    fn dmb_oshst();
+    fn dmb_sy();
+    fn dsb_ish();
+    fn dsb_ishld();
+    fn dsb_ishst();
+    fn dsb_osh();
+    fn dsb_oshld();
+    fn dsb_oshst();
+    fn dsb_sy();
+    fn isb();
+    fn csdb();
+    fn sb();
+    fn ssbb();
+    fn pssbb();
+    fn clrbhb();
+    fn spec_index_mask_u32(idx: u32, cap_pow2_mask: u32) -> u32;
+    fn spec_index_mask_u64(idx: u64, cap_pow2_mask: u64) -> u64;
+    fn mrs_sys_reg(reg: u32) -> u64;
+    fn msr_sys_reg(reg: u32, val: u64);
+    fn daif_get() -> u64;
+    fn daif_set_mask(mask: u32);
+    fn daif_clr_mask(mask: u32);
+    fn set_pan_val(b: u32);
+    fn set_spsel_val(b: u32);
+    fn tlbi_vmalle1();
+    fn tlbi_vmalle1is();
+    fn tlbi_vae1(arg: u64);
+    fn tlbi_vae1is(arg: u64);
+    fn tlbi_vale1(arg: u64);
+    fn tlbi_vale1is(arg: u64);
+    fn tlbi_vaae1is(arg: u64);
+    fn tlbi_aside1(arg: u64);
+    fn tlbi_aside1is(arg: u64);
+    fn dc_cvac(va: usize);
+    fn dc_cvau(va: usize);
+    fn dc_civac(va: usize);
+    fn dc_ivac(va: usize);
+    fn dc_zva(va: usize);
+    fn ic_ivau(va: usize);
+    fn ic_iallu();
+    fn ic_ialluis();
+    fn eret_trap();
+    fn svc_imm(imm: u16);
+    fn hvc_imm(imm: u16);
+    fn smc_imm(imm: u16);
+    fn brk_imm(imm: u16);
+    fn wfi();
+    fn wfe();
+    fn sev();
+    fn sevl();
+    fn yield_hint();
+    fn xpaci(ptr: usize) -> usize;
+}
+
+pub unsafe("caller ensures valid mapped Device-nGnRnE MMIO address") fn raw_mmio_read_u8(addr: usize) -> u8 {
+    return unsafe("forwarded MMIO read u8 obligation") mmio_read_u8(addr);
+}
+
+pub unsafe("caller ensures valid mapped Device-nGnRnE MMIO address") fn raw_mmio_read_u16(addr: usize) -> u16 {
+    return unsafe("forwarded MMIO read u16 obligation") mmio_read_u16(addr);
+}
+
+pub unsafe("caller ensures valid mapped Device-nGnRnE MMIO address") fn raw_mmio_read_u32(addr: usize) -> u32 {
+    return unsafe("forwarded MMIO read u32 obligation") mmio_read_u32(addr);
+}
+
+pub unsafe("caller ensures valid mapped Device-nGnRnE MMIO address") fn raw_mmio_read_u64(addr: usize) -> u64 {
+    return unsafe("forwarded MMIO read u64 obligation") mmio_read_u64(addr);
+}
+
+pub unsafe("caller ensures valid mapped Device-nGnRnE MMIO address") fn raw_mmio_write_u8(addr: usize, val: u8) {
+    unsafe("forwarded MMIO write u8 obligation") {
+        mmio_write_u8(addr, val);
+    }
+}
+
+pub unsafe("caller ensures valid mapped Device-nGnRnE MMIO address") fn raw_mmio_write_u16(addr: usize, val: u16) {
+    unsafe("forwarded MMIO write u16 obligation") {
+        mmio_write_u16(addr, val);
+    }
+}
+
+pub unsafe("caller ensures valid mapped Device-nGnRnE MMIO address") fn raw_mmio_write_u32(addr: usize, val: u32) {
+    unsafe("forwarded MMIO write u32 obligation") {
+        mmio_write_u32(addr, val);
+    }
+}
+
+pub unsafe("caller ensures valid mapped Device-nGnRnE MMIO address") fn raw_mmio_write_u64(addr: usize, val: u64) {
+    unsafe("forwarded MMIO write u64 obligation") {
+        mmio_write_u64(addr, val);
+    }
+}
+
+pub unsafe("caller ensures valid aligned readable pointer") fn raw_read_once_u8(p: *const u8) -> u8 {
+    return unsafe("forwarded read_once_u8 obligation") read_once_u8(p);
+}
+
+pub unsafe("caller ensures valid aligned readable pointer") fn raw_read_once_u16(p: *const u16) -> u16 {
+    return unsafe("forwarded read_once_u16 obligation") read_once_u16(p);
+}
+
+pub unsafe("caller ensures valid aligned readable pointer") fn raw_read_once_u32(p: *const u32) -> u32 {
+    return unsafe("forwarded read_once_u32 obligation") read_once_u32(p);
+}
+
+pub unsafe("caller ensures valid aligned readable pointer") fn raw_read_once_u64(p: *const u64) -> u64 {
+    return unsafe("forwarded read_once_u64 obligation") read_once_u64(p);
+}
+
+pub unsafe("caller ensures valid aligned writable pointer") fn raw_write_once_u8(p: *mut u8, val: u8) {
+    unsafe("forwarded write_once_u8 obligation") {
+        write_once_u8(p, val);
+    }
+}
+
+pub unsafe("caller ensures valid aligned writable pointer") fn raw_write_once_u16(p: *mut u16, val: u16) {
+    unsafe("forwarded write_once_u16 obligation") {
+        write_once_u16(p, val);
+    }
+}
+
+pub unsafe("caller ensures valid aligned writable pointer") fn raw_write_once_u32(p: *mut u32, val: u32) {
+    unsafe("forwarded write_once_u32 obligation") {
+        write_once_u32(p, val);
+    }
+}
+
+pub unsafe("caller ensures valid aligned writable pointer") fn raw_write_once_u64(p: *mut u64, val: u64) {
+    unsafe("forwarded write_once_u64 obligation") {
+        write_once_u64(p, val);
+    }
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_ldar_u8(p: usize) -> u8 {
+    return unsafe("forwarded ldar_u8 obligation") ldar_u8(p);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_ldar_u16(p: usize) -> u16 {
+    return unsafe("forwarded ldar_u16 obligation") ldar_u16(p);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_ldar_u32(p: usize) -> u32 {
+    return unsafe("forwarded ldar_u32 obligation") ldar_u32(p);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_ldar_u64(p: usize) -> u64 {
+    return unsafe("forwarded ldar_u64 obligation") ldar_u64(p);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_stlr_u8(p: usize, v: u8) {
+    unsafe("forwarded stlr_u8 obligation") {
+        stlr_u8(p, v);
+    }
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_stlr_u16(p: usize, v: u16) {
+    unsafe("forwarded stlr_u16 obligation") {
+        stlr_u16(p, v);
+    }
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_stlr_u32(p: usize, v: u32) {
+    unsafe("forwarded stlr_u32 obligation") {
+        stlr_u32(p, v);
+    }
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_stlr_u64(p: usize, v: u64) {
+    unsafe("forwarded stlr_u64 obligation") {
+        stlr_u64(p, v);
+    }
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_atomic_load_relaxed_u32(p: usize) -> u32 {
+    return unsafe("forwarded atomic_load_relaxed_u32 obligation") atomic_load_relaxed_u32(p);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_atomic_load_relaxed_u64(p: usize) -> u64 {
+    return unsafe("forwarded atomic_load_relaxed_u64 obligation") atomic_load_relaxed_u64(p);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_atomic_store_relaxed_u32(p: usize, v: u32) {
+    unsafe("forwarded atomic_store_relaxed_u32 obligation") {
+        atomic_store_relaxed_u32(p, v);
+    }
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_atomic_store_relaxed_u64(p: usize, v: u64) {
+    unsafe("forwarded atomic_store_relaxed_u64 obligation") {
+        atomic_store_relaxed_u64(p, v);
+    }
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_add_relaxed_u32(p: usize, v: u32) -> u32 {
+    return unsafe("forwarded lse_add_relaxed_u32 obligation") lse_add_relaxed_u32(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_add_relaxed_u64(p: usize, v: u64) -> u64 {
+    return unsafe("forwarded lse_add_relaxed_u64 obligation") lse_add_relaxed_u64(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_add_acq_u64(p: usize, v: u64) -> u64 {
+    return unsafe("forwarded lse_add_acq_u64 obligation") lse_add_acq_u64(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_add_rel_u64(p: usize, v: u64) -> u64 {
+    return unsafe("forwarded lse_add_rel_u64 obligation") lse_add_rel_u64(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_add_acqrel_u64(p: usize, v: u64) -> u64 {
+    return unsafe("forwarded lse_add_acqrel_u64 obligation") lse_add_acqrel_u64(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_clr_acqrel_u64(p: usize, v: u64) -> u64 {
+    return unsafe("forwarded lse_clr_acqrel_u64 obligation") lse_clr_acqrel_u64(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_set_acqrel_u64(p: usize, v: u64) -> u64 {
+    return unsafe("forwarded lse_set_acqrel_u64 obligation") lse_set_acqrel_u64(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_eor_acqrel_u64(p: usize, v: u64) -> u64 {
+    return unsafe("forwarded lse_eor_acqrel_u64 obligation") lse_eor_acqrel_u64(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_swp_acqrel_u32(p: usize, v: u32) -> u32 {
+    return unsafe("forwarded lse_swp_acqrel_u32 obligation") lse_swp_acqrel_u32(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_swp_acqrel_u64(p: usize, v: u64) -> u64 {
+    return unsafe("forwarded lse_swp_acqrel_u64 obligation") lse_swp_acqrel_u64(p, v);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_cas_relaxed_u64(p: usize, expected: u64, desired: u64) -> u64 {
+    return unsafe("forwarded lse_cas_relaxed_u64 obligation") lse_cas_relaxed_u64(p, expected, desired);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_cas_acq_u64(p: usize, expected: u64, desired: u64) -> u64 {
+    return unsafe("forwarded lse_cas_acq_u64 obligation") lse_cas_acq_u64(p, expected, desired);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_cas_rel_u64(p: usize, expected: u64, desired: u64) -> u64 {
+    return unsafe("forwarded lse_cas_rel_u64 obligation") lse_cas_rel_u64(p, expected, desired);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_cas_acqrel_u32(p: usize, expected: u32, desired: u32) -> u32 {
+    return unsafe("forwarded lse_cas_acqrel_u32 obligation") lse_cas_acqrel_u32(p, expected, desired);
+}
+
+pub unsafe("caller ensures aligned valid atomic address") fn raw_lse_cas_acqrel_u64(p: usize, expected: u64, desired: u64) -> u64 {
+    return unsafe("forwarded lse_cas_acqrel_u64 obligation") lse_cas_acqrel_u64(p, expected, desired);
+}
+
+pub fn raw_compiler_fence() {
+    unsafe("compiler fence has no memory safety precondition") {
+        compiler_fence();
+    }
+}
+
+pub fn raw_dmb_ish() {
+    unsafe("dmb ish is architecturally safe") {
+        dmb_ish();
+    }
+}
+
+pub fn raw_dmb_ishld() {
+    unsafe("dmb ishld is architecturally safe") {
+        dmb_ishld();
+    }
+}
+
+pub fn raw_dmb_ishst() {
+    unsafe("dmb ishst is architecturally safe") {
+        dmb_ishst();
+    }
+}
+
+pub fn raw_dmb_osh() {
+    unsafe("dmb osh is architecturally safe") {
+        dmb_osh();
+    }
+}
+
+pub fn raw_dmb_oshld() {
+    unsafe("dmb oshld is architecturally safe") {
+        dmb_oshld();
+    }
+}
+
+pub fn raw_dmb_oshst() {
+    unsafe("dmb oshst is architecturally safe") {
+        dmb_oshst();
+    }
+}
+
+pub fn raw_dmb_sy() {
+    unsafe("dmb sy is architecturally safe") {
+        dmb_sy();
+    }
+}
+
+pub fn raw_dsb_ish() {
+    unsafe("dsb ish is architecturally safe") {
+        dsb_ish();
+    }
+}
+
+pub fn raw_dsb_ishld() {
+    unsafe("dsb ishld is architecturally safe") {
+        dsb_ishld();
+    }
+}
+
+pub fn raw_dsb_ishst() {
+    unsafe("dsb ishst is architecturally safe") {
+        dsb_ishst();
+    }
+}
+
+pub fn raw_dsb_osh() {
+    unsafe("dsb osh is architecturally safe") {
+        dsb_osh();
+    }
+}
+
+pub fn raw_dsb_oshld() {
+    unsafe("dsb oshld is architecturally safe") {
+        dsb_oshld();
+    }
+}
+
+pub fn raw_dsb_oshst() {
+    unsafe("dsb oshst is architecturally safe") {
+        dsb_oshst();
+    }
+}
+
+pub fn raw_dsb_sy() {
+    unsafe("dsb sy is architecturally safe") {
+        dsb_sy();
+    }
+}
+
+pub fn raw_isb() {
+    unsafe("isb is architecturally safe") {
+        isb();
+    }
+}
+
+pub fn raw_csdb() {
+    unsafe("csdb is architecturally safe") {
+        csdb();
+    }
+}
+
+pub fn raw_sb() {
+    unsafe("sb is architecturally safe") {
+        sb();
+    }
+}
+
+pub fn raw_ssbb() {
+    unsafe("ssbb is architecturally safe") {
+        ssbb();
+    }
+}
+
+pub fn raw_pssbb() {
+    unsafe("pssbb is architecturally safe") {
+        pssbb();
+    }
+}
+
+pub fn raw_clrbhb() {
+    unsafe("clrbhb is architecturally safe") {
+        clrbhb();
+    }
+}
+
+pub fn raw_spec_index_mask_u32(idx: u32, cap_pow2_mask: u32) -> u32 {
+    return unsafe("branchless csdb mask is pure") spec_index_mask_u32(idx, cap_pow2_mask);
+}
+
+pub fn raw_spec_index_mask_u64(idx: u64, cap_pow2_mask: u64) -> u64 {
+    return unsafe("branchless csdb mask is pure") spec_index_mask_u64(idx, cap_pow2_mask);
+}
+
+pub unsafe("caller ensures privileged read of valid sysreg") fn raw_mrs_sys<const REG: u32>() -> u64 {
+    return unsafe("forwarded mrs_sys obligation") mrs_sys_reg(REG);
+}
+
+pub unsafe("caller ensures privileged write preserving EL1 invariants") fn raw_msr_sys<const REG: u32>(val: u64) {
+    unsafe("forwarded msr_sys obligation") {
+        msr_sys_reg(REG, val);
+    }
+}
+
+pub fn raw_daif_get() -> u64 {
+    return unsafe("reading DAIF in EL1 is safe") daif_get();
+}
+
+pub unsafe("caller ensures mask matches intended interrupt masking") fn raw_daif_set<const MASK: u32>() {
+    unsafe("forwarded daif_set obligation") {
+        daif_set_mask(MASK);
+    }
+}
+
+pub unsafe("caller ensures interrupts are safe to unmask") fn raw_daif_clr<const MASK: u32>() {
+    unsafe("forwarded daif_clr obligation") {
+        daif_clr_mask(MASK);
+    }
+}
+
+pub unsafe("caller ensures PAN transition preserves isolation") fn raw_set_pan<const B: u32>() {
+    unsafe("forwarded set_pan obligation") {
+        set_pan_val(B);
+    }
+}
+
+pub unsafe("caller ensures active stack pointer is valid") fn raw_set_spsel<const B: u32>() {
+    unsafe("forwarded set_spsel obligation") {
+        set_spsel_val(B);
+    }
+}
+
+pub unsafe("caller ensures BBM and barrier sequence for tlbi") fn raw_tlbi_vmalle1() {
+    unsafe("forwarded tlbi_vmalle1 obligation") {
+        tlbi_vmalle1();
+    }
+}
+
+pub unsafe("caller ensures BBM and barrier sequence for tlbi") fn raw_tlbi_vmalle1is() {
+    unsafe("forwarded tlbi_vmalle1is obligation") {
+        tlbi_vmalle1is();
+    }
+}
+
+pub unsafe("caller ensures formatted VA/ASID operand for tlbi") fn raw_tlbi_vae1(arg: u64) {
+    unsafe("forwarded tlbi_vae1 obligation") {
+        tlbi_vae1(arg);
+    }
+}
+
+pub unsafe("caller ensures formatted VA/ASID operand for tlbi") fn raw_tlbi_vae1is(arg: u64) {
+    unsafe("forwarded tlbi_vae1is obligation") {
+        tlbi_vae1is(arg);
+    }
+}
+
+pub unsafe("caller ensures formatted VA/ASID operand for tlbi") fn raw_tlbi_vale1(arg: u64) {
+    unsafe("forwarded tlbi_vale1 obligation") {
+        tlbi_vale1(arg);
+    }
+}
+
+pub unsafe("caller ensures formatted VA/ASID operand for tlbi") fn raw_tlbi_vale1is(arg: u64) {
+    unsafe("forwarded tlbi_vale1is obligation") {
+        tlbi_vale1is(arg);
+    }
+}
+
+pub unsafe("caller ensures formatted VA operand for tlbi") fn raw_tlbi_vaae1is(arg: u64) {
+    unsafe("forwarded tlbi_vaae1is obligation") {
+        tlbi_vaae1is(arg);
+    }
+}
+
+pub unsafe("caller ensures formatted ASID operand for tlbi") fn raw_tlbi_aside1(arg: u64) {
+    unsafe("forwarded tlbi_aside1 obligation") {
+        tlbi_aside1(arg);
+    }
+}
+
+pub unsafe("caller ensures formatted ASID operand for tlbi") fn raw_tlbi_aside1is(arg: u64) {
+    unsafe("forwarded tlbi_aside1is obligation") {
+        tlbi_aside1is(arg);
+    }
+}
+
+pub unsafe("caller ensures mapped cacheable virtual address") fn raw_dc_cvac(va: usize) {
+    unsafe("forwarded dc_cvac obligation") {
+        dc_cvac(va);
+    }
+}
+
+pub unsafe("caller ensures mapped cacheable virtual address") fn raw_dc_cvau(va: usize) {
+    unsafe("forwarded dc_cvau obligation") {
+        dc_cvau(va);
+    }
+}
+
+pub unsafe("caller ensures mapped cacheable virtual address") fn raw_dc_civac(va: usize) {
+    unsafe("forwarded dc_civac obligation") {
+        dc_civac(va);
+    }
+}
+
+pub unsafe("caller ensures exclusive ownership of cache line") fn raw_dc_ivac(va: usize) {
+    unsafe("forwarded dc_ivac obligation") {
+        dc_ivac(va);
+    }
+}
+
+pub unsafe("caller ensures mapped normal writable zeroable line") fn raw_dc_zva(va: usize) {
+    unsafe("forwarded dc_zva obligation") {
+        dc_zva(va);
+    }
+}
+
+pub unsafe("caller ensures mapped executable virtual address") fn raw_ic_ivau(va: usize) {
+    unsafe("forwarded ic_ivau obligation") {
+        ic_ivau(va);
+    }
+}
+
+pub unsafe("caller ensures EL1 icache invalidation is synchronized") fn raw_ic_iallu() {
+    unsafe("forwarded ic_iallu obligation") {
+        ic_iallu();
+    }
+}
+
+pub unsafe("caller ensures EL1 inner-shareable icache invalidation is synchronized") fn raw_ic_ialluis() {
+    unsafe("forwarded ic_ialluis obligation") {
+        ic_ialluis();
+    }
+}
+
+pub unsafe("caller ensures valid ELR_EL1 and SPSR_EL1 frame") fn raw_eret() {
+    unsafe("forwarded eret obligation") {
+        eret_trap();
+    }
+}
+
+pub unsafe("caller ensures valid svc immediate ABI") fn raw_svc<const IMM: u16>() {
+    unsafe("forwarded svc obligation") {
+        svc_imm(IMM);
+    }
+}
+
+pub unsafe("caller ensures valid hvc hypervisor call ABI") fn raw_hvc<const IMM: u16>() {
+    unsafe("forwarded hvc obligation") {
+        hvc_imm(IMM);
+    }
+}
+
+pub unsafe("caller ensures valid smc monitor call ABI") fn raw_smc<const IMM: u16>() {
+    unsafe("forwarded smc obligation") {
+        smc_imm(IMM);
+    }
+}
+
+pub fn raw_brk<const IMM: u16>() {
+    unsafe("intentional trap via brk") {
+        brk_imm(IMM);
+    }
+}
+
+pub fn raw_wfi() {
+    unsafe("wfi power hint is safe in EL1") {
+        wfi();
+    }
+}
+
+pub fn raw_wfe() {
+    unsafe("wfe power hint is safe") {
+        wfe();
+    }
+}
+
+pub fn raw_sev() {
+    unsafe("sev wake hint is safe") {
+        sev();
+    }
+}
+
+pub fn raw_sevl() {
+    unsafe("sevl local event hint is safe") {
+        sevl();
+    }
+}
+
+pub fn raw_yield_hint() {
+    unsafe("yield spin hint is safe") {
+        yield_hint();
+    }
+}
+
+pub fn raw_xpaci(ptr: usize) -> usize {
+    return unsafe("xpaci strips pointer auth bits purely") xpaci(ptr);
+}

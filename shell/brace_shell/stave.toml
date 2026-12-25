@@ -1,0 +1,5 @@
+name = "brace_shell"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

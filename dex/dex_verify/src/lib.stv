@@ -1,0 +1,785 @@
+pub const DEX_MAGIC_039: u32 = 0x6465_780Au32;
+pub const DEX_ENDIAN_CONSTANT: u32 = 0x1234_5678u32;
+pub const MAX_DEX_REGS: usize = 64usize;
+pub const MAX_BASIC_BLOCKS: usize = 64usize;
+pub const MAX_TRY_ITEMS: usize = 16usize;
+
+pub const DEX_HEADER_SIZE: u64 = 112u64;
+pub const DEX_VER_B0: u8 = 0x30u8;
+pub const DEX_VER_B1: u8 = 0x33u8;
+pub const DEX_VER_MIN_B2: u8 = 0x35u8;
+pub const DEX_VER_MAX_B2: u8 = 0x39u8;
+pub const DEX_VER_B3: u8 = 0x00u8;
+
+pub const PROTO_ID_BYTES: u64 = 12u64;
+pub const FIELD_ID_BYTES: u64 = 8u64;
+pub const METHOD_ID_BYTES: u64 = 8u64;
+pub const CLASS_DEF_BYTES: u64 = 32u64;
+pub const TRY_ITEM_BYTES: u64 = 8u64;
+pub const WORD_BYTES: u64 = 4u64;
+const ADLER_MOD: u32 = 65521u32;
+
+pub extern "C" fn brace_dex_verify_abi_version() -> u32 {
+    return 1u32;
+}
+
+pub enum VerifyError {
+    FileTooSmall,
+    BadMagic,
+    BadVersion,
+    BadEndian,
+    BadHeaderSize,
+    BadChecksum,
+    BadAlignment,
+    BadOffset,
+    SectionOverlap,
+    RangeOverflow,
+    TooManyRegs,
+    TooManyBlocks,
+    TooManyTries,
+    InvalidRegIndex,
+    InvalidWidePair,
+    MoveResultNotAdjacent,
+    MoveExceptionNotFirst,
+    BadBranchTarget,
+    TypeConflict,
+    EmptyCode,
+}
+
+impl Copy for VerifyError {}
+
+pub struct DexHeader {
+    pub magic: u32,
+    pub version_tag: u32,
+    pub checksum: u32,
+    pub file_size: u64,
+    pub header_size: u32,
+    pub endian_tag: u32,
+    pub link_size: u32,
+    pub link_off: u32,
+    pub map_off: u32,
+    pub string_ids_size: u32,
+    pub string_ids_off: u32,
+    pub type_ids_size: u32,
+    pub type_ids_off: u32,
+    pub proto_ids_size: u32,
+    pub proto_ids_off: u32,
+    pub field_ids_size: u32,
+    pub field_ids_off: u32,
+    pub method_ids_size: u32,
+    pub method_ids_off: u32,
+    pub class_defs_size: u32,
+    pub class_defs_off: u32,
+    pub data_size: u32,
+    pub data_off: u32,
+}
+
+impl Copy for DexHeader {}
+
+pub struct CodeItem {
+    pub registers_size: u16,
+    pub ins_size: u16,
+    pub outs_size: u16,
+    pub tries_size: u16,
+    pub debug_info_off: u32,
+    pub insns_size: u32,
+}
+
+impl Copy for CodeItem {}
+
+pub enum DexType {
+    Uninit,
+    Int32,
+    Float32,
+    WideLo64,
+    WideHi64,
+    ObjRef,
+    NullRef,
+    Conflict,
+}
+
+impl Copy for DexType {}
+
+pub struct RegFrame {
+    pub regs: [DexType; 64],
+    pub count: usize,
+}
+
+impl Copy for RegFrame {}
+
+pub enum SsaType {
+    I32,
+    F32,
+    I64,
+    ObjHandle,
+}
+
+impl Copy for SsaType {}
+
+pub struct SsaBlockParams {
+    pub types: [SsaType; 64],
+    pub src_regs: [u16; 64],
+    pub len: usize,
+}
+
+impl Copy for SsaBlockParams {}
+
+pub fn validate_section_range(file_size: u64, off: u64, len: u64) -> bool {
+    if off > file_size {
+        return false;
+    }
+    return len <= file_size - off;
+}
+
+pub fn compute_adler32_dex(bytes: &[u8], start: usize, end: usize) -> u32 {
+    if start >= end || end > bytes.len() {
+        return 1u32;
+    }
+    let mut s1: u32 = 1u32;
+    let mut s2: u32 = 0u32;
+    let mut i: usize = start;
+    while i < end {
+        s1 = (s1 +% (bytes[i] as u32)) % ADLER_MOD;
+        s2 = (s2 +% s1) % ADLER_MOD;
+        i = i +% 1usize;
+    }
+    return (s2 << 16u32) | s1;
+}
+
+fn ranges_overlap(off_a: u64, len_a: u64, off_b: u64, len_b: u64) -> bool {
+    if len_a == 0u64 || len_b == 0u64 {
+        return false;
+    }
+    if off_a <= off_b {
+        return off_b - off_a < len_a;
+    }
+    return off_a - off_b < len_b;
+}
+
+fn validate_table_range(file_size: u64, count: u32, entry_bytes: u64, off: u32) -> Result<(u64, u64), VerifyError> {
+    if count == 0u32 {
+        if off != 0u32 {
+            return Result.Err(VerifyError.BadOffset);
+        }
+        return Result.Ok((0u64, 0u64));
+    }
+    if entry_bytes == 0u64 {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
+    let off64 = off as u64;
+    if off64 < DEX_HEADER_SIZE {
+        return Result.Err(VerifyError.BadOffset);
+    }
+    if (off & 3u32) != 0u32 {
+        return Result.Err(VerifyError.BadAlignment);
+    }
+    if (count as u64) > file_size / entry_bytes {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
+    let total = (count as u64) * entry_bytes;
+    if !validate_section_range(file_size, off64, total) {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
+    return Result.Ok((off64, total));
+}
+
+fn check_sections_disjoint(offs: &[u64], lens: &[u64], count: usize) -> bool {
+    let mut i: usize = 0usize;
+    while i < count {
+        let mut j: usize = i +% 1usize;
+        while j < count {
+            if ranges_overlap(offs[i], lens[i], offs[j], lens[j]) {
+                return false;
+            }
+            j = j +% 1usize;
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    if off > bytes.len() {
+        return Option.None;
+    }
+    if bytes.len() - off < 4usize {
+        return Option.None;
+    }
+    let b0 = bytes[off] as u32;
+    let b1 = (bytes[off + 1usize] as u32) << 8u32;
+    let b2 = (bytes[off + 2usize] as u32) << 16u32;
+    let b3 = (bytes[off + 3usize] as u32) << 24u32;
+    return Option.Some(b0 | b1 | b2 | b3);
+}
+
+fn read_u32_be(bytes: &[u8], off: usize) -> Option<u32> {
+    if off > bytes.len() {
+        return Option.None;
+    }
+    if bytes.len() - off < 4usize {
+        return Option.None;
+    }
+    let b0 = (bytes[off] as u32) << 24u32;
+    let b1 = (bytes[off + 1usize] as u32) << 16u32;
+    let b2 = (bytes[off + 2usize] as u32) << 8u32;
+    let b3 = bytes[off + 3usize] as u32;
+    return Option.Some(b0 | b1 | b2 | b3);
+}
+
+pub fn parse_dex_header(bytes: &[u8]) -> Result<DexHeader, VerifyError> {
+    let total_len = bytes.len() as u64;
+    if total_len < DEX_HEADER_SIZE {
+        return Result.Err(VerifyError.FileTooSmall);
+    }
+    let Option.Some(magic) = read_u32_be(bytes, 0usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    if magic != DEX_MAGIC_039 {
+        return Result.Err(VerifyError.BadMagic);
+    }
+    if bytes[4usize] != DEX_VER_B0
+        || bytes[5usize] != DEX_VER_B1
+        || bytes[6usize] < DEX_VER_MIN_B2
+        || bytes[6usize] > DEX_VER_MAX_B2
+        || bytes[7usize] != DEX_VER_B3
+    {
+        return Result.Err(VerifyError.BadVersion);
+    }
+    let Option.Some(version_tag) = read_u32_be(bytes, 4usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(checksum) = read_u32_le(bytes, 8usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(file_size_u32) = read_u32_le(bytes, 32usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let file_size = file_size_u32 as u64;
+    if file_size < DEX_HEADER_SIZE || file_size > total_len {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
+    let expected_adler = compute_adler32_dex(bytes, 12usize, file_size_u32 as usize);
+    if checksum != expected_adler {
+        return Result.Err(VerifyError.BadChecksum);
+    }
+    let Option.Some(header_size) = read_u32_le(bytes, 36usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    if header_size as u64 != DEX_HEADER_SIZE {
+        return Result.Err(VerifyError.BadHeaderSize);
+    }
+    let Option.Some(endian_tag) = read_u32_le(bytes, 40usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    if endian_tag != DEX_ENDIAN_CONSTANT {
+        return Result.Err(VerifyError.BadEndian);
+    }
+    let Option.Some(link_size) = read_u32_le(bytes, 44usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(link_off) = read_u32_le(bytes, 48usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(map_off) = read_u32_le(bytes, 52usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(string_ids_size) = read_u32_le(bytes, 56usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(string_ids_off) = read_u32_le(bytes, 60usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(type_ids_size) = read_u32_le(bytes, 64usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(type_ids_off) = read_u32_le(bytes, 68usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(proto_ids_size) = read_u32_le(bytes, 72usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(proto_ids_off) = read_u32_le(bytes, 76usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(field_ids_size) = read_u32_le(bytes, 80usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(field_ids_off) = read_u32_le(bytes, 84usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(method_ids_size) = read_u32_le(bytes, 88usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(method_ids_off) = read_u32_le(bytes, 92usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(class_defs_size) = read_u32_le(bytes, 96usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(class_defs_off) = read_u32_le(bytes, 100usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(data_size) = read_u32_le(bytes, 104usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(data_off) = read_u32_le(bytes, 108usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let (link_o, link_l) = validate_table_range(file_size, link_size, 1u64, link_off)?;
+    if map_off != 0u32 {
+        let map_o = map_off as u64;
+        if map_o < DEX_HEADER_SIZE {
+            return Result.Err(VerifyError.BadOffset);
+        }
+        if (map_off & 3u32) != 0u32 {
+            return Result.Err(VerifyError.BadAlignment);
+        }
+        if !validate_section_range(file_size, map_o, WORD_BYTES) {
+            return Result.Err(VerifyError.RangeOverflow);
+        }
+    }
+    let (str_o, str_l) = validate_table_range(file_size, string_ids_size, WORD_BYTES, string_ids_off)?;
+    let (typ_o, typ_l) = validate_table_range(file_size, type_ids_size, WORD_BYTES, type_ids_off)?;
+    let (pro_o, pro_l) = validate_table_range(file_size, proto_ids_size, PROTO_ID_BYTES, proto_ids_off)?;
+    let (fld_o, fld_l) = validate_table_range(file_size, field_ids_size, FIELD_ID_BYTES, field_ids_off)?;
+    let (mth_o, mth_l) = validate_table_range(file_size, method_ids_size, METHOD_ID_BYTES, method_ids_off)?;
+    let (cls_o, cls_l) = validate_table_range(file_size, class_defs_size, CLASS_DEF_BYTES, class_defs_off)?;
+    let (dat_o, dat_l) = validate_table_range(file_size, data_size, 1u64, data_off)?;
+    let sec_offs: [u64; 8] = [str_o, typ_o, pro_o, fld_o, mth_o, cls_o, dat_o, link_o];
+    let sec_lens: [u64; 8] = [str_l, typ_l, pro_l, fld_l, mth_l, cls_l, dat_l, link_l];
+    if !check_sections_disjoint(&sec_offs, &sec_lens, 8usize) {
+        return Result.Err(VerifyError.SectionOverlap);
+    }
+    return Result.Ok(DexHeader.{
+        magic: magic,
+        version_tag: version_tag,
+        checksum: checksum,
+        file_size: file_size,
+        header_size: header_size,
+        endian_tag: endian_tag,
+        link_size: link_size,
+        link_off: link_off,
+        map_off: map_off,
+        string_ids_size: string_ids_size,
+        string_ids_off: string_ids_off,
+        type_ids_size: type_ids_size,
+        type_ids_off: type_ids_off,
+        proto_ids_size: proto_ids_size,
+        proto_ids_off: proto_ids_off,
+        field_ids_size: field_ids_size,
+        field_ids_off: field_ids_off,
+        method_ids_size: method_ids_size,
+        method_ids_off: method_ids_off,
+        class_defs_size: class_defs_size,
+        class_defs_off: class_defs_off,
+        data_size: data_size,
+        data_off: data_off,
+    });
+}
+
+pub fn validate_code_item(item: CodeItem, code_units_available: u32, file_size: u64) -> Result<bool, VerifyError> {
+    if (item.registers_size as usize) > MAX_DEX_REGS {
+        return Result.Err(VerifyError.TooManyRegs);
+    }
+    if item.ins_size > item.registers_size {
+        return Result.Err(VerifyError.InvalidRegIndex);
+    }
+    if (item.outs_size as usize) > MAX_DEX_REGS {
+        return Result.Err(VerifyError.TooManyRegs);
+    }
+    if (item.tries_size as usize) > MAX_TRY_ITEMS {
+        return Result.Err(VerifyError.TooManyTries);
+    }
+    if item.insns_size == 0u32 {
+        return Result.Err(VerifyError.EmptyCode);
+    }
+    if item.insns_size > code_units_available {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
+    if item.tries_size > 0u16 {
+        let avail_bytes = (code_units_available as u64) * 2u64;
+        let insns_bytes = (item.insns_size as u64) * 2u64;
+        if avail_bytes < insns_bytes {
+            return Result.Err(VerifyError.RangeOverflow);
+        }
+        let after_insns = avail_bytes - insns_bytes;
+        let pad_bytes: u64 = if (item.insns_size & 1u32) != 0u32 then 2u64 else 0u64;
+        if after_insns < pad_bytes {
+            return Result.Err(VerifyError.RangeOverflow);
+        }
+        let after_pad = after_insns - pad_bytes;
+        let tries_bytes = (item.tries_size as u64) * TRY_ITEM_BYTES;
+        if after_pad < tries_bytes {
+            return Result.Err(VerifyError.RangeOverflow);
+        }
+        let after_tries = after_pad - tries_bytes;
+        if after_tries < 1u64 {
+            return Result.Err(VerifyError.RangeOverflow);
+        }
+    }
+    if item.debug_info_off != 0u32 {
+        let dbg_o = item.debug_info_off as u64;
+        if dbg_o < DEX_HEADER_SIZE {
+            return Result.Err(VerifyError.BadOffset);
+        }
+        if !validate_section_range(file_size, dbg_o, 1u64) {
+            return Result.Err(VerifyError.RangeOverflow);
+        }
+    }
+    return Result.Ok(true);
+}
+
+fn dex_type_tag(ty: DexType) -> u8 {
+    let mut tag: u8 = 7u8;
+    match ty {
+        DexType.Uninit => { tag = 0u8; }
+        DexType.Int32 => { tag = 1u8; }
+        DexType.Float32 => { tag = 2u8; }
+        DexType.WideLo64 => { tag = 3u8; }
+        DexType.WideHi64 => { tag = 4u8; }
+        DexType.ObjRef => { tag = 5u8; }
+        DexType.NullRef => { tag = 6u8; }
+        DexType.Conflict => { tag = 7u8; }
+    }
+    return tag;
+}
+
+pub fn dex_type_eq(a: DexType, b: DexType) -> bool {
+    return dex_type_tag(a) == dex_type_tag(b);
+}
+
+pub fn meet_dex_type(a: DexType, b: DexType) -> DexType {
+    let ta = dex_type_tag(a);
+    let tb = dex_type_tag(b);
+    if ta == 7u8 || tb == 7u8 {
+        return DexType.Conflict;
+    }
+    if ta == tb {
+        return a;
+    }
+    if (ta == 6u8 && tb == 5u8) || (ta == 5u8 && tb == 6u8) {
+        return DexType.ObjRef;
+    }
+    return DexType.Conflict;
+}
+
+pub fn new_reg_frame(count: usize) -> Result<RegFrame, VerifyError> {
+    if count > MAX_DEX_REGS {
+        return Result.Err(VerifyError.TooManyRegs);
+    }
+    let regs = [DexType.Uninit; 64];
+    return Result.Ok(RegFrame.{
+        regs: regs,
+        count: count,
+    });
+}
+
+fn is_wide_half(ty: DexType) -> bool {
+    let tag = dex_type_tag(ty);
+    return tag == 3u8 || tag == 4u8;
+}
+
+pub fn write_reg32(frame: &mut RegFrame, idx: usize, ty: DexType) -> Result<(), VerifyError> {
+    if idx >= frame.count || idx >= MAX_DEX_REGS {
+        return Result.Err(VerifyError.InvalidRegIndex);
+    }
+    let tag = dex_type_tag(ty);
+    if tag == 0u8 || tag == 7u8 {
+        return Result.Err(VerifyError.TypeConflict);
+    }
+    if is_wide_half(ty) {
+        return Result.Err(VerifyError.InvalidWidePair);
+    }
+    let prev = frame.regs[idx];
+    let prev_tag = dex_type_tag(prev);
+    if prev_tag == 3u8 && idx + 1usize < frame.count && dex_type_tag(frame.regs[idx + 1usize]) == 4u8 {
+        frame.regs[idx + 1usize] = DexType.Conflict;
+    }
+    if prev_tag == 4u8 && idx > 0usize && dex_type_tag(frame.regs[idx - 1usize]) == 3u8 {
+        frame.regs[idx - 1usize] = DexType.Conflict;
+    }
+    frame.regs[idx] = ty;
+    return Result.Ok(());
+}
+
+pub fn write_reg_wide64(frame: &mut RegFrame, idx: usize) -> Result<(), VerifyError> {
+    if idx >= frame.count || frame.count - idx < 2usize || idx >= MAX_DEX_REGS - 1usize {
+        return Result.Err(VerifyError.InvalidWidePair);
+    }
+    let lo_prev_tag = dex_type_tag(frame.regs[idx]);
+    if lo_prev_tag == 4u8 && idx > 0usize && dex_type_tag(frame.regs[idx - 1usize]) == 3u8 {
+        frame.regs[idx - 1usize] = DexType.Conflict;
+    }
+    let hi_idx = idx + 1usize;
+    let hi_prev_tag = dex_type_tag(frame.regs[hi_idx]);
+    if hi_prev_tag == 3u8 && hi_idx + 1usize < frame.count && dex_type_tag(frame.regs[hi_idx + 1usize]) == 4u8 {
+        frame.regs[hi_idx + 1usize] = DexType.Conflict;
+    }
+    frame.regs[idx] = DexType.WideLo64;
+    frame.regs[hi_idx] = DexType.WideHi64;
+    return Result.Ok(());
+}
+
+pub fn can_read_wide64(frame: &RegFrame, idx: usize) -> bool {
+    if idx >= frame.count || frame.count - idx < 2usize || idx >= MAX_DEX_REGS - 1usize {
+        return false;
+    }
+    return dex_type_tag(frame.regs[idx]) == 3u8 && dex_type_tag(frame.regs[idx + 1usize]) == 4u8;
+}
+
+pub fn check_move_result_adjacent(prev_is_producer: bool, cur_is_move_result: bool) -> bool {
+    if cur_is_move_result {
+        return prev_is_producer;
+    }
+    return true;
+}
+
+pub fn check_move_exception_first(is_handler_entry: bool, insn_index_in_block: usize, cur_is_move_exception: bool) -> bool {
+    if cur_is_move_exception {
+        return is_handler_entry && insn_index_in_block == 0usize;
+    }
+    return true;
+}
+
+pub fn validate_branch_target(target_pc: u32, insns_size: u32, is_insn_boundary: bool, block_count: usize) -> Result<(), VerifyError> {
+    if block_count > MAX_BASIC_BLOCKS {
+        return Result.Err(VerifyError.TooManyBlocks);
+    }
+    if target_pc >= insns_size || !is_insn_boundary {
+        return Result.Err(VerifyError.BadBranchTarget);
+    }
+    return Result.Ok(());
+}
+
+pub fn dex_insn_width_units(opcode: u8) -> usize {
+    if opcode == 0x00u8 || opcode == 0x01u8 || opcode == 0x04u8 || opcode == 0x07u8
+        || opcode == 0x0Au8 || opcode == 0x0Bu8 || opcode == 0x0Cu8 || opcode == 0x0Du8
+        || opcode == 0x0Eu8 || opcode == 0x0Fu8 || opcode == 0x10u8 || opcode == 0x11u8
+        || opcode == 0x12u8 || opcode == 0x27u8 || opcode == 0x28u8
+    {
+        return 1usize;
+    }
+    if opcode == 0x02u8 || opcode == 0x05u8 || opcode == 0x08u8
+        || opcode == 0x13u8 || opcode == 0x15u8 || opcode == 0x16u8 || opcode == 0x19u8
+        || opcode == 0x29u8
+        || (opcode >= 0x32u8 && opcode <= 0x3Du8)
+        || (opcode >= 0x90u8 && opcode <= 0xAFu8)
+    {
+        return 2usize;
+    }
+    if opcode == 0x03u8 || opcode == 0x06u8 || opcode == 0x09u8
+        || opcode == 0x14u8 || opcode == 0x17u8 || opcode == 0x2Au8
+        || (opcode >= 0x6Eu8 && opcode <= 0x72u8)
+        || (opcode >= 0x74u8 && opcode <= 0x78u8)
+    {
+        return 3usize;
+    }
+    if opcode == 0x18u8 {
+        return 5usize;
+    }
+    return 1usize;
+}
+
+fn is_move_result_opcode(opcode: u8) -> bool {
+    return opcode == 0x0Au8 || opcode == 0x0Bu8 || opcode == 0x0Cu8;
+}
+
+fn is_move_result_producer(opcode: u8) -> bool {
+    return (opcode >= 0x6Eu8 && opcode <= 0x72u8) || (opcode >= 0x74u8 && opcode <= 0x78u8);
+}
+
+fn is_target_on_boundary(target: usize, boundaries: &[usize], boundary_count: usize) -> bool {
+    let mut i: usize = 0usize;
+    while i < boundary_count {
+        if boundaries[i] == target {
+            return true;
+        }
+        i = i +% 1usize;
+    }
+    return false;
+}
+
+pub fn validate_code_stream(
+    insns: &[u16],
+    registers_size: u16,
+    ins_size: u16,
+    try_count: usize,
+    handler_entry_pc: Option<usize>
+) -> Result<usize, VerifyError> {
+    if (registers_size as usize) > MAX_DEX_REGS {
+        return Result.Err(VerifyError.TooManyRegs);
+    }
+    if ins_size > registers_size {
+        return Result.Err(VerifyError.InvalidRegIndex);
+    }
+    if try_count > MAX_TRY_ITEMS {
+        return Result.Err(VerifyError.TooManyTries);
+    }
+    let n = insns.len();
+    if n == 0usize {
+        return Result.Err(VerifyError.EmptyCode);
+    }
+    let mut boundaries = [0usize; 64];
+    let mut opcodes = [0u8; 64];
+    let mut widths = [0usize; 64];
+    let mut insn_count: usize = 0usize;
+    let mut pc: usize = 0usize;
+    while pc < n {
+        if insn_count >= MAX_BASIC_BLOCKS {
+            return Result.Err(VerifyError.TooManyBlocks);
+        }
+        let op = (insns[pc] & 0x00FFu16) as% u8;
+        let w = dex_insn_width_units(op);
+        if w == 0usize || w > n - pc {
+            return Result.Err(VerifyError.RangeOverflow);
+        }
+        boundaries[insn_count] = pc;
+        opcodes[insn_count] = op;
+        widths[insn_count] = w;
+        insn_count = insn_count +% 1usize;
+        pc = pc +% w;
+    }
+
+    let mut frame = new_reg_frame(registers_size as usize)?;
+    let mut prev_producer = false;
+    let mut idx: usize = 0usize;
+    while idx < insn_count {
+        let cur_pc = boundaries[idx];
+        let word = insns[cur_pc];
+        let op = opcodes[idx];
+        let reg_a = ((word >> 8u16) & 0x00FFu16) as usize;
+        if !check_move_result_adjacent(prev_producer, is_move_result_opcode(op)) {
+            return Result.Err(VerifyError.MoveResultNotAdjacent);
+        }
+        let mut is_handler = false;
+        match handler_entry_pc {
+            Option.Some(hpc) => {
+                is_handler = cur_pc == hpc;
+            }
+            Option.None => {}
+        }
+        let cur_is_move_exc = op == 0x0Du8;
+        let idx_in_block: usize = if is_handler then 0usize else idx;
+        if !check_move_exception_first(is_handler, idx_in_block, cur_is_move_exc) {
+            return Result.Err(VerifyError.MoveExceptionNotFirst);
+        }
+
+        if op == 0x12u8 {
+            let dst = reg_a & 0x0Fusize;
+            write_reg32(&mut frame, dst, DexType.Int32)?;
+        } else if op == 0x13u8 || op == 0x14u8 || op == 0x15u8 {
+            write_reg32(&mut frame, reg_a, DexType.Int32)?;
+        } else if op == 0x16u8 || op == 0x17u8 || op == 0x18u8 || op == 0x19u8 {
+            write_reg_wide64(&mut frame, reg_a)?;
+        } else if op == 0x0Au8 {
+            write_reg32(&mut frame, reg_a, DexType.Int32)?;
+        } else if op == 0x0Bu8 {
+            write_reg_wide64(&mut frame, reg_a)?;
+        } else if op == 0x0Cu8 || op == 0x0Du8 {
+            write_reg32(&mut frame, reg_a, DexType.ObjRef)?;
+        } else if op == 0x28u8 {
+            let rel_u8 = (word >> 8u16) as% u8;
+            let rel_i8 = rel_u8 as% i8;
+            let target_i = (cur_pc as% i64) +% (rel_i8 as i64);
+            if target_i < 0i64 || (target_i as% usize) >= n {
+                return Result.Err(VerifyError.BadBranchTarget);
+            }
+            let target = target_i as% usize;
+            let on_b = is_target_on_boundary(target, &boundaries, insn_count);
+            validate_branch_target(target as% u32, n as% u32, on_b, insn_count)?;
+        } else if op == 0x29u8 {
+            let rel_i16 = insns[cur_pc + 1usize] as% i16;
+            let target_i = (cur_pc as% i64) +% (rel_i16 as i64);
+            if target_i < 0i64 || (target_i as% usize) >= n {
+                return Result.Err(VerifyError.BadBranchTarget);
+            }
+            let target = target_i as% usize;
+            let on_b = is_target_on_boundary(target, &boundaries, insn_count);
+            validate_branch_target(target as% u32, n as% u32, on_b, insn_count)?;
+        } else if op >= 0x32u8 && op <= 0x3Du8 {
+            let rel_i16 = insns[cur_pc + 1usize] as% i16;
+            let target_i = (cur_pc as% i64) +% (rel_i16 as i64);
+            if target_i < 0i64 || (target_i as% usize) >= n {
+                return Result.Err(VerifyError.BadBranchTarget);
+            }
+            let target = target_i as% usize;
+            let on_b = is_target_on_boundary(target, &boundaries, insn_count);
+            validate_branch_target(target as% u32, n as% u32, on_b, insn_count)?;
+        } else if op == 0x0Fu8 || op == 0x11u8 {
+            if reg_a >= (registers_size as usize) {
+                return Result.Err(VerifyError.InvalidRegIndex);
+            }
+        } else if op == 0x10u8 {
+            if !can_read_wide64(&frame, reg_a) {
+                return Result.Err(VerifyError.InvalidWidePair);
+            }
+        }
+        prev_producer = is_move_result_producer(op);
+        idx = idx +% 1usize;
+    }
+    return Result.Ok(insn_count);
+}
+
+pub fn merge_reg_frames(dst: &mut RegFrame, src: &RegFrame) -> Result<bool, VerifyError> {
+    if dst.count != src.count || dst.count > MAX_DEX_REGS {
+        return Result.Err(VerifyError.InvalidRegIndex);
+    }
+    let mut changed = false;
+    let mut i: usize = 0usize;
+    while i < dst.count {
+        let old_ty = dst.regs[i];
+        let merged = meet_dex_type(old_ty, src.regs[i]);
+        if !dex_type_eq(old_ty, merged) {
+            dst.regs[i] = merged;
+            changed = true;
+        }
+        i = i + 1usize;
+    }
+    return Result.Ok(changed);
+}
+
+pub fn build_ssa_block_params(frame: &RegFrame) -> Result<SsaBlockParams, VerifyError> {
+    if frame.count > MAX_DEX_REGS {
+        return Result.Err(VerifyError.TooManyRegs);
+    }
+    let mut out = SsaBlockParams.{
+        types: [SsaType.I32; 64],
+        src_regs: [0u16; 64],
+        len: 0usize,
+    };
+    let mut i: usize = 0usize;
+    while i < frame.count {
+        let tag = dex_type_tag(frame.regs[i]);
+        if tag == 0u8 {
+            i = i + 1usize;
+        } else if tag == 1u8 {
+            out.types[out.len] = SsaType.I32;
+            out.src_regs[out.len] = i as% u16;
+            out.len = out.len + 1usize;
+            i = i + 1usize;
+        } else if tag == 2u8 {
+            out.types[out.len] = SsaType.F32;
+            out.src_regs[out.len] = i as% u16;
+            out.len = out.len + 1usize;
+            i = i + 1usize;
+        } else if tag == 5u8 || tag == 6u8 {
+            out.types[out.len] = SsaType.ObjHandle;
+            out.src_regs[out.len] = i as% u16;
+            out.len = out.len + 1usize;
+            i = i + 1usize;
+        } else if tag == 3u8 {
+            if !can_read_wide64(frame, i) {
+                return Result.Err(VerifyError.InvalidWidePair);
+            }
+            out.types[out.len] = SsaType.I64;
+            out.src_regs[out.len] = i as% u16;
+            out.len = out.len + 1usize;
+            i = i + 2usize;
+        } else if tag == 4u8 {
+            return Result.Err(VerifyError.InvalidWidePair);
+        } else {
+            return Result.Err(VerifyError.TypeConflict);
+        }
+    }
+    return Result.Ok(out);
+}

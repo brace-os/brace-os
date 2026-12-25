@@ -1,0 +1,11 @@
+name = "braceplatform"
+defaultTargets = ["BracePlatform", "Axioms"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "BracePlatform"
+
+[[lean_lib]]
+name = "Axioms"

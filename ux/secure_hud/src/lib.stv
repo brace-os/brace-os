@@ -1,0 +1,510 @@
+pub const SECURE_HUD_ABI_VERSION: u32 = 1u32;
+
+pub const Z_WALLPAPER: u32 = 0u32;
+pub const Z_APP_SURFACE: u32 = 100u32;
+pub const Z_APP_POPOVER: u32 = 200u32;
+pub const Z_SPLIT_DIVIDER: u32 = 300u32;
+pub const Z_IME_KEYBOARD: u32 = 400u32;
+pub const Z_QUICK_SETTINGS: u32 = 500u32;
+pub const Z_SYSTEM_PERMISSION: u32 = 600u32;
+pub const Z_SYSTEM_HUD: u32 = 1000u32;
+pub const Z_HARDWARE_OVERLAY: u32 = 1100u32;
+pub const MIN_PROMPT_DWELL_MS: u32 = 250u32;
+pub const PERM_ARM_DELAY_DEFAULT_MS: u32 = 500u32;
+pub const MAX_NOTIF_LEN: usize = 128usize;
+pub const NOTIF_RING_TOTAL_CAP: u32 = 64u32;
+pub const NOTIF_MAX_PER_UID: u32 = 4u32;
+pub const NOTIF_REFILL_PERIOD_MS: u32 = 2000u32;
+
+pub extern "C" fn brace_ux_secure_hud_abi_version() -> u32 {
+    return SECURE_HUD_ABI_VERSION;
+}
+
+pub enum CallerRole {
+    SystemCompositor,
+    NativeApp,
+    WaylandClient,
+}
+
+impl Copy for CallerRole {}
+
+pub enum HudError {
+    UnauthorizedZLevel,
+}
+
+impl Copy for HudError {}
+
+pub struct SensorPrivacyFlags {
+    pub camera_active: bool,
+    pub mic_active: bool,
+    pub location_active: bool,
+    pub raw_net_sandbox_active: bool,
+}
+
+impl Copy for SensorPrivacyFlags {}
+
+pub enum ScanoutMode {
+    DirectZeroCopy,
+    Composited,
+    HwOverlay,
+}
+
+impl Copy for ScanoutMode {}
+
+pub enum DynamicCapsuleState {
+    Idle,
+    CompactPrivacy,
+    ExpandedPrivacy,
+    SystemAlert,
+    SystemAlertWithPrivacy,
+}
+
+impl Copy for DynamicCapsuleState {}
+
+pub struct PromptTapCheck {
+    pub occluding_overlay_count: u32,
+    pub unoccluded_dwell_ms: u32,
+    pub is_synthetic: bool,
+    pub tap_in_accept_btn: bool,
+}
+
+impl Copy for PromptTapCheck {}
+
+pub enum QuickTileKind {
+    Wifi,
+    Bluetooth,
+    Cellular,
+    Airplane,
+    RadioSandboxKillSwitch,
+    AnimSpeed,
+}
+
+impl Copy for QuickTileKind {}
+
+pub struct QuickTileState {
+    pub enabled: bool,
+    pub hw_powered: bool,
+    pub dma_detached: bool,
+}
+
+impl Copy for QuickTileState {}
+
+pub enum NotifPriority {
+    Low,
+    Normal,
+    CriticalSystem,
+}
+
+impl Copy for NotifPriority {}
+
+pub enum NotifDecision {
+    Admitted,
+    Coalesced,
+}
+
+impl Copy for NotifDecision {}
+
+pub struct NotifRateBucket {
+    pub tokens: u32,
+    pub max_tokens: u32,
+}
+
+impl Copy for NotifRateBucket {}
+
+pub struct NotifAdmissionResult {
+    pub decision: NotifDecision,
+    pub bucket: NotifRateBucket,
+}
+
+impl Copy for NotifAdmissionResult {}
+
+pub enum LockScreenState {
+    Locked,
+    BiometricPending,
+    Unlocked,
+}
+
+impl Copy for LockScreenState {}
+
+pub struct NotificationItem {
+    pub id: u64,
+    pub priority: NotifPriority,
+    pub sender_id: u32,
+    pub is_private: bool,
+    pub body_len: usize,
+    pub body: [u8; 128],
+}
+
+pub struct VisibleNotification {
+    pub id: u64,
+    pub priority: NotifPriority,
+    pub sender_id: u32,
+    pub redacted: bool,
+    pub body_len: usize,
+    pub body: [u8; 128],
+}
+
+fn is_system_compositor_role(role: CallerRole) -> bool without(unsafe, alloc, rec, block) {
+    let mut is_compositor = false;
+    match role {
+        CallerRole.SystemCompositor => {
+            is_compositor = true;
+        }
+        CallerRole.NativeApp => {
+            is_compositor = false;
+        }
+        CallerRole.WaylandClient => {
+            is_compositor = false;
+        }
+    }
+    return is_compositor;
+}
+
+pub fn validate_hud_z_registration(role: CallerRole, requested_z: u32) -> Result<u32, HudError> without(unsafe, alloc, rec, block) {
+    if requested_z < Z_SYSTEM_HUD {
+        return Result.Ok(requested_z);
+    }
+    if is_system_compositor_role(role) {
+        return Result.Ok(requested_z);
+    }
+    return Result.Err(HudError.UnauthorizedZLevel);
+}
+
+pub fn validate_system_hud_plane_z(role: CallerRole, requested_z: u32) -> Result<u32, HudError> without(unsafe, alloc, rec, block) {
+    if is_system_compositor_role(role) && requested_z >= Z_SYSTEM_HUD {
+        return Result.Ok(requested_z);
+    }
+    return Result.Err(HudError.UnauthorizedZLevel);
+}
+
+pub fn any_privacy_active(sensors: SensorPrivacyFlags) -> bool without(unsafe, alloc, rec, block) {
+    return sensors.camera_active
+        || sensors.mic_active
+        || sensors.location_active
+        || sensors.raw_net_sandbox_active;
+}
+
+pub fn capsule_state_for_sensors(sensors: SensorPrivacyFlags, expanded: bool, alert_active: bool) -> DynamicCapsuleState without(unsafe, alloc, rec, block) {
+    let privacy = any_privacy_active(sensors);
+    if alert_active && privacy {
+        return DynamicCapsuleState.SystemAlertWithPrivacy;
+    }
+    if alert_active {
+        return DynamicCapsuleState.SystemAlert;
+    }
+    if privacy {
+        if expanded {
+            return DynamicCapsuleState.ExpandedPrivacy;
+        }
+        return DynamicCapsuleState.CompactPrivacy;
+    }
+    return DynamicCapsuleState.Idle;
+}
+
+pub fn capsule_shows_privacy_indicator(state: DynamicCapsuleState) -> bool without(unsafe, alloc, rec, block) {
+    let mut visible = false;
+    match state {
+        DynamicCapsuleState.CompactPrivacy => {
+            visible = true;
+        }
+        DynamicCapsuleState.ExpandedPrivacy => {
+            visible = true;
+        }
+        DynamicCapsuleState.SystemAlertWithPrivacy => {
+            visible = true;
+        }
+        _ => {
+            visible = false;
+        }
+    }
+    return visible;
+}
+
+pub fn privacy_indicator_vetoes_direct_scanout(sensors: SensorPrivacyFlags, hw_overlay_active: bool) -> bool without(unsafe, alloc, rec, block) {
+    return any_privacy_active(sensors) && !hw_overlay_active;
+}
+
+pub fn decide_scanout_mode(sensors: SensorPrivacyFlags, hw_overlay_active: bool) -> ScanoutMode without(unsafe, alloc, rec, block) {
+    if any_privacy_active(sensors) {
+        if hw_overlay_active {
+            return ScanoutMode.HwOverlay;
+        }
+        return ScanoutMode.Composited;
+    }
+    return ScanoutMode.DirectZeroCopy;
+}
+
+pub fn validate_permission_tap_with_dwell(check: PromptTapCheck, min_dwell_ms: u32) -> bool without(unsafe, alloc, rec, block) {
+    if check.occluding_overlay_count != 0u32 {
+        return false;
+    }
+    let eff_dwell = if min_dwell_ms < MIN_PROMPT_DWELL_MS then MIN_PROMPT_DWELL_MS else min_dwell_ms;
+    if check.unoccluded_dwell_ms < eff_dwell {
+        return false;
+    }
+    if check.is_synthetic {
+        return false;
+    }
+    return check.tap_in_accept_btn;
+}
+
+pub fn validate_permission_tap_anti_tapjack(check: PromptTapCheck) -> bool without(unsafe, alloc, rec, block) {
+    return validate_permission_tap_with_dwell(check, MIN_PROMPT_DWELL_MS);
+}
+
+pub fn toggle_quick_tile_1tap(kind: QuickTileKind, state: QuickTileState) -> QuickTileState without(unsafe, alloc, rec, block) {
+    let mut is_kill_switch = false;
+    match kind {
+        QuickTileKind.RadioSandboxKillSwitch => {
+            is_kill_switch = true;
+        }
+        _ => {
+            is_kill_switch = false;
+        }
+    }
+    let next_enabled = if is_kill_switch then true else !state.enabled;
+    let mut next_hw_powered = state.hw_powered;
+    let mut next_dma_detached = state.dma_detached;
+    match kind {
+        QuickTileKind.RadioSandboxKillSwitch => {
+            next_hw_powered = false;
+            next_dma_detached = true;
+        }
+        QuickTileKind.Airplane => {
+            next_hw_powered = !next_enabled;
+            next_dma_detached = next_enabled;
+        }
+        QuickTileKind.Wifi => {
+            next_hw_powered = next_enabled;
+            next_dma_detached = !next_enabled;
+        }
+        QuickTileKind.Bluetooth => {
+            next_hw_powered = next_enabled;
+            next_dma_detached = !next_enabled;
+        }
+        QuickTileKind.Cellular => {
+            next_hw_powered = next_enabled;
+            next_dma_detached = !next_enabled;
+        }
+        QuickTileKind.AnimSpeed => {
+            next_hw_powered = state.hw_powered;
+            next_dma_detached = state.dma_detached;
+        }
+    }
+    return QuickTileState.{
+        enabled: next_enabled,
+        hw_powered: next_hw_powered,
+        dma_detached: next_dma_detached,
+    };
+}
+
+pub struct RadioControllerState {
+    pub wifi_desired: bool,
+    pub bt_desired: bool,
+    pub cell_desired: bool,
+    pub airplane_enabled: bool,
+    pub kill_switch_latched: bool,
+    pub radio_powered: bool,
+    pub dma_detached: bool,
+}
+
+impl Copy for RadioControllerState {}
+
+pub fn apply_controller_kill_switch(rc: RadioControllerState) -> RadioControllerState without(unsafe, alloc, rec, block) {
+    return RadioControllerState.{
+        wifi_desired: false,
+        bt_desired: false,
+        cell_desired: false,
+        airplane_enabled: rc.airplane_enabled,
+        kill_switch_latched: true,
+        radio_powered: false,
+        dma_detached: true,
+    };
+}
+
+pub fn rearm_controller_after_auth(rc: RadioControllerState, role: CallerRole) -> RadioControllerState without(unsafe, alloc, rec, block) {
+    if is_system_compositor_role(role) {
+        return RadioControllerState.{
+            wifi_desired: rc.wifi_desired,
+            bt_desired: rc.bt_desired,
+            cell_desired: rc.cell_desired,
+            airplane_enabled: rc.airplane_enabled,
+            kill_switch_latched: false,
+            radio_powered: rc.radio_powered,
+            dma_detached: rc.dma_detached,
+        };
+    }
+    return rc;
+}
+
+pub fn set_wifi_desired(rc: RadioControllerState, want: bool) -> RadioControllerState without(unsafe, alloc, rec, block) {
+    if rc.kill_switch_latched || rc.airplane_enabled {
+        return RadioControllerState.{
+            wifi_desired: false,
+            bt_desired: rc.bt_desired,
+            cell_desired: rc.cell_desired,
+            airplane_enabled: rc.airplane_enabled,
+            kill_switch_latched: rc.kill_switch_latched,
+            radio_powered: false,
+            dma_detached: true,
+        };
+    }
+    let any_on = want || rc.bt_desired || rc.cell_desired;
+    return RadioControllerState.{
+        wifi_desired: want,
+        bt_desired: rc.bt_desired,
+        cell_desired: rc.cell_desired,
+        airplane_enabled: rc.airplane_enabled,
+        kill_switch_latched: false,
+        radio_powered: any_on,
+        dma_detached: !any_on,
+    };
+}
+
+pub fn toggle_quick_tile_interlocked(
+    kind: QuickTileKind,
+    state: QuickTileState,
+    kill_switch_engaged: bool,
+) -> QuickTileState without(unsafe, alloc, rec, block) {
+    if kill_switch_engaged {
+        let mut is_radio = false;
+        match kind {
+            QuickTileKind.Wifi => {
+                is_radio = true;
+            }
+            QuickTileKind.Bluetooth => {
+                is_radio = true;
+            }
+            QuickTileKind.Cellular => {
+                is_radio = true;
+            }
+            _ => {
+                is_radio = false;
+            }
+        }
+        if is_radio {
+            return QuickTileState.{
+                enabled: false,
+                hw_powered: false,
+                dma_detached: true,
+            };
+        }
+    }
+    return toggle_quick_tile_1tap(kind, state);
+}
+
+fn clamp_notif_bucket(bucket: NotifRateBucket) -> NotifRateBucket without(unsafe, alloc, rec, block) {
+    let clamped = if bucket.tokens > bucket.max_tokens then bucket.max_tokens else bucket.tokens;
+    return NotifRateBucket.{
+        tokens: clamped,
+        max_tokens: bucket.max_tokens,
+    };
+}
+
+pub fn refill_notif_bucket(bucket: NotifRateBucket, amount: u32) -> NotifRateBucket without(unsafe, alloc, rec, block) {
+    let base = clamp_notif_bucket(bucket);
+    let added = base.tokens +| amount;
+    let next_tokens = if added > base.max_tokens then base.max_tokens else added;
+    return NotifRateBucket.{
+        tokens: next_tokens,
+        max_tokens: base.max_tokens,
+    };
+}
+
+pub fn admit_or_coalesce_notif(priority: NotifPriority, bucket: NotifRateBucket) -> NotifAdmissionResult without(unsafe, alloc, rec, block) {
+    let clamped = clamp_notif_bucket(bucket);
+    let mut is_critical = false;
+    match priority {
+        NotifPriority.CriticalSystem => {
+            is_critical = true;
+        }
+        NotifPriority.Low => {
+            is_critical = false;
+        }
+        NotifPriority.Normal => {
+            is_critical = false;
+        }
+    }
+    if is_critical {
+        return NotifAdmissionResult.{
+            decision: NotifDecision.Admitted,
+            bucket: clamped,
+        };
+    }
+    if clamped.tokens > 0u32 {
+        return NotifAdmissionResult.{
+            decision: NotifDecision.Admitted,
+            bucket: NotifRateBucket.{
+                tokens: clamped.tokens - 1u32,
+                max_tokens: clamped.max_tokens,
+            },
+        };
+    }
+    return NotifAdmissionResult.{
+        decision: NotifDecision.Coalesced,
+        bucket: NotifRateBucket.{
+            tokens: 0u32,
+            max_tokens: clamped.max_tokens,
+        },
+    };
+}
+
+pub fn admit_or_coalesce_notif_for_role(
+    role: CallerRole,
+    priority: NotifPriority,
+    bucket: NotifRateBucket,
+) -> NotifAdmissionResult without(unsafe, alloc, rec, block) {
+    let mut is_critical = false;
+    match priority {
+        NotifPriority.CriticalSystem => {
+            is_critical = true;
+        }
+        _ => {
+            is_critical = false;
+        }
+    }
+    let eff_priority = if is_critical && !is_system_compositor_role(role) then NotifPriority.Normal else priority;
+    return admit_or_coalesce_notif(eff_priority, bucket);
+}
+
+pub fn redact_for_lock_screen(lock_state: LockScreenState, item: &NotificationItem) -> VisibleNotification without(unsafe, alloc, rec, block) {
+    let mut is_unlocked = false;
+    match lock_state {
+        LockScreenState.Unlocked => {
+            is_unlocked = true;
+        }
+        LockScreenState.Locked => {
+            is_unlocked = false;
+        }
+        LockScreenState.BiometricPending => {
+            is_unlocked = false;
+        }
+    }
+    let mut out_body: [u8; 128] = [0u8; 128];
+    if !is_unlocked {
+        let out_id = if item.is_private then 0u64 else item.id;
+        let out_priority = if item.is_private then NotifPriority.Normal else item.priority;
+        return VisibleNotification.{
+            id: out_id,
+            priority: out_priority,
+            sender_id: 0u32,
+            redacted: true,
+            body_len: 0usize,
+            body: out_body,
+        };
+    }
+    let clamped_len = if item.body_len > MAX_NOTIF_LEN then MAX_NOTIF_LEN else item.body_len;
+    let mut i: usize = 0usize;
+    while i < clamped_len {
+        out_body[i] = item.body[i];
+        i = i + 1usize;
+    }
+    return VisibleNotification.{
+        id: item.id,
+        priority: item.priority,
+        sender_id: item.sender_id,
+        redacted: false,
+        body_len: clamped_len,
+        body: out_body,
+    };
+}

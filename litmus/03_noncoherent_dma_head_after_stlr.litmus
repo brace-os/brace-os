@@ -1,0 +1,20 @@
+AArch64 03_noncoherent_dma_head_after_stlr
+{
+0:X1=desc; 0:X3=head; 0:X5=done;
+1:X1=head; 1:X3=desc; 1:X4=done;
+desc=0;
+head=0;
+done=0;
+}
+ P0           | P1          ;
+ MOV W0,#1    | LDR W0,[X1] ;
+ STR W0,[X1]  | DMB OSHLD   ;
+ DC CVAC,X1   | LDR W2,[X3] ;
+ DSB OSHST    | LDR W5,[X4] ;
+ MOV W2,#1    |             ;
+ STLR W2,[X3] |             ;
+ DC CVAC,X3   |             ;
+ DSB OSHST    |             ;
+ MOV W4,#1    |             ;
+ STR W4,[X5]  |             ;
+exists ((1:X0=1 /\ 1:X2=0) \/ (1:X5=1 /\ 1:X0=0))

@@ -1,0 +1,17 @@
+name = "bracekernel"
+defaultTargets = ["BraceKernel", "Axioms"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "stavecore"
+git = "https://github.com/stave-lang/stave"
+subDir = "formal"
+rev = "3214a89725fa954bedffd8254c83a04dc68eb510"
+
+[[lean_lib]]
+name = "BraceKernel"
+
+[[lean_lib]]
+name = "Axioms"

@@ -1,0 +1,648 @@
+pub const TCP_SM_ABI_VERSION: u32 = 1u32;
+
+pub const TCP_FLAG_FIN_BIT: u8 = 0x01u8;
+pub const TCP_FLAG_SYN_BIT: u8 = 0x02u8;
+pub const TCP_FLAG_RST_BIT: u8 = 0x04u8;
+pub const TCP_FLAG_ACK_BIT: u8 = 0x10u8;
+
+pub const TCP_MAX_RCV_WND: u32 = 0x3FFF_FFFFu32;
+pub const MIN_ETH_FRAME_LEN: u32 = 14u32;
+pub const DEFAULT_CHALLENGE_ACK_LIMIT: u32 = 100u32;
+const HALF_RANGE_U32: u32 = 0x8000_0000u32;
+
+pub extern "C" fn brace_tcp_sm_abi_version() -> u32 {
+    return TCP_SM_ABI_VERSION;
+}
+
+pub enum TcpState {
+    Closed,
+    Listen,
+    SynSent,
+    SynReceived,
+    Established,
+    FinWait1,
+    FinWait2,
+    CloseWait,
+    Closing,
+    LastAck,
+    TimeWait,
+}
+
+impl Copy for TcpState {}
+
+pub enum TcpAction {
+    NoAction,
+    SendSyn,
+    SendSynAck,
+    SendAck,
+    SendChallengeAck,
+    SendRst,
+    AcceptData,
+    AcceptDataAndSendAck,
+    CloseConn,
+}
+
+impl Copy for TcpAction {}
+
+pub struct TcpFlags {
+    pub fin: bool,
+    pub syn: bool,
+    pub rst: bool,
+    pub ack: bool,
+}
+
+impl Copy for TcpFlags {}
+
+pub struct TcpTcb {
+    pub state: TcpState,
+    pub snd_una: u32,
+    pub snd_nxt: u32,
+    pub rcv_nxt: u32,
+    pub rcv_wnd: u32,
+    pub iss: u32,
+    pub irs: u32,
+    pub passive_open: bool,
+}
+
+impl Copy for TcpTcb {}
+
+pub struct TcpStepResult {
+    pub tcb: TcpTcb,
+    pub action: TcpAction,
+    pub accepted_len: u32,
+}
+
+impl Copy for TcpStepResult {}
+
+pub struct NetRingSlot {
+    pub offset: u32,
+    pub len: u32,
+    pub flags: u32,
+    pub cookie: u32,
+}
+
+impl Copy for NetRingSlot {}
+
+fn clamp_wnd(rcv_wnd: u32) -> u32 {
+    if rcv_wnd > TCP_MAX_RCV_WND {
+        return TCP_MAX_RCV_WND;
+    }
+    return rcv_wnd;
+}
+
+pub fn tcp_flags_from_byte(flags: u8) -> TcpFlags {
+    return TcpFlags.{
+        fin: (flags & TCP_FLAG_FIN_BIT) != 0u8,
+        syn: (flags & TCP_FLAG_SYN_BIT) != 0u8,
+        rst: (flags & TCP_FLAG_RST_BIT) != 0u8,
+        ack: (flags & TCP_FLAG_ACK_BIT) != 0u8,
+    };
+}
+
+pub fn tcp_closed(rcv_wnd: u32) -> TcpTcb {
+    return TcpTcb.{
+        state: TcpState.Closed,
+        snd_una: 0u32,
+        snd_nxt: 0u32,
+        rcv_nxt: 0u32,
+        rcv_wnd: clamp_wnd(rcv_wnd),
+        iss: 0u32,
+        irs: 0u32,
+        passive_open: false,
+    };
+}
+
+pub fn tcp_listen(iss: u32, rcv_wnd: u32) -> TcpTcb {
+    return TcpTcb.{
+        state: TcpState.Listen,
+        snd_una: iss,
+        snd_nxt: iss,
+        rcv_nxt: 0u32,
+        rcv_wnd: clamp_wnd(rcv_wnd),
+        iss: iss,
+        irs: 0u32,
+        passive_open: true,
+    };
+}
+
+pub fn tcp_passive_open(iss: u32, rcv_wnd: u32) -> TcpTcb {
+    return tcp_listen(iss, rcv_wnd);
+}
+
+pub fn can_emit_challenge_ack(tokens: &mut u32) -> bool {
+    if *tokens == 0u32 {
+        return false;
+    }
+    *tokens = *tokens - 1u32;
+    return true;
+}
+
+pub fn seq_in_window(seg_seq: u32, rcv_nxt: u32, rcv_wnd: u32) -> bool {
+    if rcv_wnd == 0u32 {
+        return seg_seq == rcv_nxt;
+    }
+    if rcv_wnd > TCP_MAX_RCV_WND {
+        return false;
+    }
+    return (seg_seq -% rcv_nxt) < rcv_wnd;
+}
+
+pub fn ack_is_valid(seg_ack: u32, snd_una: u32, snd_nxt: u32) -> bool {
+    return (seg_ack -% snd_una) <= (snd_nxt -% snd_una);
+}
+
+pub fn ack_is_future(seg_ack: u32, snd_nxt: u32) -> bool {
+    let diff: u32 = seg_ack -% snd_nxt;
+    return diff != 0u32 && diff < HALF_RANGE_U32;
+}
+
+pub fn ack_is_stale(seg_ack: u32, snd_una: u32) -> bool {
+    let diff: u32 = snd_una -% seg_ack;
+    return diff != 0u32 && diff < HALF_RANGE_U32;
+}
+
+pub fn tcp_active_open(iss: u32, rcv_wnd: u32) -> TcpStepResult {
+    let tcb = TcpTcb.{
+        state: TcpState.SynSent,
+        snd_una: iss,
+        snd_nxt: iss +% 1u32,
+        rcv_nxt: 0u32,
+        rcv_wnd: clamp_wnd(rcv_wnd),
+        iss: iss,
+        irs: 0u32,
+        passive_open: false,
+    };
+    return TcpStepResult.{
+        tcb: tcb,
+        action: TcpAction.SendSyn,
+        accepted_len: 0u32,
+    };
+}
+
+fn step_result(tcb: TcpTcb, action: TcpAction, accepted_len: u32) -> TcpStepResult {
+    return TcpStepResult.{
+        tcb: tcb,
+        action: action,
+        accepted_len: accepted_len,
+    };
+}
+
+pub fn tcp_app_close(tcb: TcpTcb) -> TcpStepResult {
+    match tcb.state {
+        TcpState.Established => {
+            let next = TcpTcb.{
+                state: TcpState.FinWait1,
+                snd_una: tcb.snd_una,
+                snd_nxt: tcb.snd_nxt +% 1u32,
+                rcv_nxt: tcb.rcv_nxt,
+                rcv_wnd: tcb.rcv_wnd,
+                iss: tcb.iss,
+                irs: tcb.irs,
+                passive_open: tcb.passive_open,
+            };
+            return step_result(next, TcpAction.CloseConn, 0u32);
+        }
+        TcpState.CloseWait => {
+            let next = TcpTcb.{
+                state: TcpState.LastAck,
+                snd_una: tcb.snd_una,
+                snd_nxt: tcb.snd_nxt +% 1u32,
+                rcv_nxt: tcb.rcv_nxt,
+                rcv_wnd: tcb.rcv_wnd,
+                iss: tcb.iss,
+                irs: tcb.irs,
+                passive_open: tcb.passive_open,
+            };
+            return step_result(next, TcpAction.CloseConn, 0u32);
+        }
+        TcpState.SynReceived => {
+            let next = TcpTcb.{
+                state: TcpState.FinWait1,
+                snd_una: tcb.snd_una,
+                snd_nxt: tcb.snd_nxt +% 1u32,
+                rcv_nxt: tcb.rcv_nxt,
+                rcv_wnd: tcb.rcv_wnd,
+                iss: tcb.iss,
+                irs: tcb.irs,
+                passive_open: tcb.passive_open,
+            };
+            return step_result(next, TcpAction.CloseConn, 0u32);
+        }
+        TcpState.Listen => {
+            let next = TcpTcb.{
+                state: TcpState.Closed,
+                snd_una: tcb.snd_una,
+                snd_nxt: tcb.snd_nxt,
+                rcv_nxt: tcb.rcv_nxt,
+                rcv_wnd: tcb.rcv_wnd,
+                iss: tcb.iss,
+                irs: tcb.irs,
+                passive_open: false,
+            };
+            return step_result(next, TcpAction.CloseConn, 0u32);
+        }
+        TcpState.SynSent => {
+            let next = TcpTcb.{
+                state: TcpState.Closed,
+                snd_una: tcb.snd_una,
+                snd_nxt: tcb.snd_nxt,
+                rcv_nxt: tcb.rcv_nxt,
+                rcv_wnd: tcb.rcv_wnd,
+                iss: tcb.iss,
+                irs: tcb.irs,
+                passive_open: false,
+            };
+            return step_result(next, TcpAction.CloseConn, 0u32);
+        }
+        _ => {
+            return step_result(tcb, TcpAction.NoAction, 0u32);
+        }
+    }
+}
+
+fn on_closed(tcb: TcpTcb, flags: TcpFlags) -> TcpStepResult {
+    if flags.rst {
+        return step_result(tcb, TcpAction.NoAction, 0u32);
+    }
+    return step_result(tcb, TcpAction.SendRst, 0u32);
+}
+
+fn on_listen(tcb: TcpTcb, seg_seq: u32, flags: TcpFlags) -> TcpStepResult {
+    if flags.rst {
+        return step_result(tcb, TcpAction.NoAction, 0u32);
+    }
+    if flags.ack {
+        return step_result(tcb, TcpAction.SendRst, 0u32);
+    }
+    if flags.syn {
+        let next = TcpTcb.{
+            state: TcpState.SynReceived,
+            snd_una: tcb.iss,
+            snd_nxt: tcb.iss +% 1u32,
+            rcv_nxt: seg_seq +% 1u32,
+            rcv_wnd: tcb.rcv_wnd,
+            iss: tcb.iss,
+            irs: seg_seq,
+            passive_open: true,
+        };
+        return step_result(next, TcpAction.SendSynAck, 0u32);
+    }
+    return step_result(tcb, TcpAction.NoAction, 0u32);
+}
+
+fn on_syn_sent(tcb: TcpTcb, seg_seq: u32, seg_ack: u32, seg_len: u32, flags: TcpFlags) -> TcpStepResult {
+    if flags.ack {
+        let ack_ok = ack_is_valid(seg_ack, tcb.snd_una, tcb.snd_nxt) && seg_ack == tcb.snd_nxt && seg_ack != tcb.snd_una;
+        if !ack_ok {
+            if flags.rst {
+                return step_result(tcb, TcpAction.NoAction, 0u32);
+            }
+            return step_result(tcb, TcpAction.SendRst, 0u32);
+        }
+    }
+    if flags.rst {
+        if flags.ack {
+            let closed = TcpTcb.{
+                state: TcpState.Closed,
+                snd_una: tcb.snd_una,
+                snd_nxt: tcb.snd_nxt,
+                rcv_nxt: tcb.rcv_nxt,
+                rcv_wnd: tcb.rcv_wnd,
+                iss: tcb.iss,
+                irs: tcb.irs,
+                passive_open: false,
+            };
+            return step_result(closed, TcpAction.CloseConn, 0u32);
+        }
+        return step_result(tcb, TcpAction.NoAction, 0u32);
+    }
+    if flags.syn {
+        if flags.ack {
+            let eff_wnd: u32 = clamp_wnd(tcb.rcv_wnd);
+            let mut accept: u32 = 0u32;
+            if seg_len > 0u32 && eff_wnd > 0u32 {
+                accept = if seg_len <= eff_wnd then seg_len else eff_wnd;
+            }
+            let all_accepted: bool = accept == seg_len;
+            let fin_accepted: bool = flags.fin && all_accepted && eff_wnd > 0u32;
+            let mut next_rcv: u32 = (seg_seq +% 1u32) +% accept;
+            let mut next_state: TcpState = TcpState.Established;
+            if fin_accepted {
+                next_rcv = next_rcv +% 1u32;
+                next_state = TcpState.CloseWait;
+            }
+            let est = TcpTcb.{
+                state: next_state,
+                snd_una: seg_ack,
+                snd_nxt: tcb.snd_nxt,
+                rcv_nxt: next_rcv,
+                rcv_wnd: eff_wnd,
+                iss: tcb.iss,
+                irs: seg_seq,
+                passive_open: false,
+            };
+            if fin_accepted && accept > 0u32 {
+                return step_result(est, TcpAction.AcceptDataAndSendAck, accept);
+            }
+            if accept > 0u32 {
+                return step_result(est, TcpAction.AcceptData, accept);
+            }
+            return step_result(est, TcpAction.SendAck, 0u32);
+        }
+        let sim = TcpTcb.{
+            state: TcpState.SynReceived,
+            snd_una: tcb.snd_una,
+            snd_nxt: tcb.snd_nxt,
+            rcv_nxt: seg_seq +% 1u32,
+            rcv_wnd: tcb.rcv_wnd,
+            iss: tcb.iss,
+            irs: seg_seq,
+            passive_open: false,
+        };
+        return step_result(sim, TcpAction.SendSynAck, 0u32);
+    }
+    return step_result(tcb, TcpAction.NoAction, 0u32);
+}
+
+fn on_synchronized(tcb: TcpTcb, seg_seq: u32, seg_ack: u32, seg_len: u32, flags: TcpFlags) -> TcpStepResult {
+    let eff_wnd: u32 = clamp_wnd(tcb.rcv_wnd);
+    let in_win = seq_in_window(seg_seq, tcb.rcv_nxt, eff_wnd);
+    let mut is_syn_rcvd = false;
+    let mut is_time_wait = false;
+    let mut is_closing = false;
+    let mut is_close_wait = false;
+    match tcb.state {
+        TcpState.SynReceived => {
+            is_syn_rcvd = true;
+        }
+        TcpState.TimeWait => {
+            is_time_wait = true;
+        }
+        TcpState.Closing => {
+            is_closing = true;
+        }
+        TcpState.CloseWait => {
+            is_close_wait = true;
+        }
+        _ => {
+            is_syn_rcvd = false;
+        }
+    }
+    if flags.rst {
+        if seg_seq == tcb.rcv_nxt {
+            if is_syn_rcvd && tcb.passive_open {
+                let back_listen = TcpTcb.{
+                    state: TcpState.Listen,
+                    snd_una: tcb.iss,
+                    snd_nxt: tcb.iss,
+                    rcv_nxt: 0u32,
+                    rcv_wnd: eff_wnd,
+                    iss: tcb.iss,
+                    irs: 0u32,
+                    passive_open: true,
+                };
+                return step_result(back_listen, TcpAction.NoAction, 0u32);
+            }
+            let closed = TcpTcb.{
+                state: TcpState.Closed,
+                snd_una: tcb.snd_una,
+                snd_nxt: tcb.snd_nxt,
+                rcv_nxt: tcb.rcv_nxt,
+                rcv_wnd: eff_wnd,
+                iss: tcb.iss,
+                irs: tcb.irs,
+                passive_open: false,
+            };
+            return step_result(closed, TcpAction.CloseConn, 0u32);
+        }
+        if in_win {
+            return step_result(tcb, TcpAction.SendChallengeAck, 0u32);
+        }
+        return step_result(tcb, TcpAction.NoAction, 0u32);
+    }
+    let is_retrans_fin: bool = flags.fin && !flags.syn && seg_seq == (tcb.rcv_nxt -% 1u32);
+    if (is_time_wait || is_close_wait) && is_retrans_fin {
+        return step_result(tcb, TcpAction.SendAck, 0u32);
+    }
+    if is_closing && is_retrans_fin {
+        if flags.ack && seg_ack == tcb.snd_nxt {
+            let tw = TcpTcb.{
+                state: TcpState.TimeWait,
+                snd_una: seg_ack,
+                snd_nxt: tcb.snd_nxt,
+                rcv_nxt: tcb.rcv_nxt,
+                rcv_wnd: eff_wnd,
+                iss: tcb.iss,
+                irs: tcb.irs,
+                passive_open: tcb.passive_open,
+            };
+            return step_result(tw, TcpAction.SendAck, 0u32);
+        }
+        return step_result(tcb, TcpAction.SendAck, 0u32);
+    }
+    let overlaps_head: bool = !in_win && seg_len > 0u32 && eff_wnd > 0u32 && seq_in_window(tcb.rcv_nxt, seg_seq, seg_len);
+    if !in_win && !overlaps_head {
+        return step_result(tcb, TcpAction.SendAck, 0u32);
+    }
+    if flags.syn {
+        return step_result(tcb, TcpAction.SendChallengeAck, 0u32);
+    }
+    if !flags.ack {
+        return step_result(tcb, TcpAction.NoAction, 0u32);
+    }
+    let mut next_snd_una: u32 = tcb.snd_una;
+    if is_syn_rcvd {
+        if seg_ack != tcb.snd_nxt {
+            return step_result(tcb, TcpAction.SendRst, 0u32);
+        }
+        next_snd_una = seg_ack;
+    } else if ack_is_valid(seg_ack, tcb.snd_una, tcb.snd_nxt) {
+        next_snd_una = seg_ack;
+    } else if ack_is_stale(seg_ack, tcb.snd_una) {
+        next_snd_una = tcb.snd_una;
+    } else {
+        return step_result(tcb, TcpAction.SendAck, 0u32);
+    }
+    let mut next_tcb = TcpTcb.{
+        state: tcb.state,
+        snd_una: next_snd_una,
+        snd_nxt: tcb.snd_nxt,
+        rcv_nxt: tcb.rcv_nxt,
+        rcv_wnd: eff_wnd,
+        iss: tcb.iss,
+        irs: tcb.irs,
+        passive_open: tcb.passive_open,
+    };
+    let in_order = seg_seq == tcb.rcv_nxt;
+    let mut eff_in_order = in_order;
+    let mut eff_len: u32 = seg_len;
+    if overlaps_head {
+        let skip: u32 = tcb.rcv_nxt -% seg_seq;
+        if skip < seg_len {
+            eff_len = seg_len - skip;
+            eff_in_order = true;
+        }
+    }
+    let mut accept: u32 = 0u32;
+    if eff_in_order && eff_len > 0u32 && eff_wnd > 0u32 {
+        accept = if eff_len <= eff_wnd then eff_len else eff_wnd;
+    }
+    let all_accepted = eff_in_order && accept == eff_len;
+    let fin_accepted = flags.fin && all_accepted && eff_wnd > 0u32;
+    let fin_action = if accept > 0u32 then TcpAction.AcceptDataAndSendAck else TcpAction.SendAck;
+    let needs_ack_zwp_or_ooo = !eff_in_order || (eff_len > 0u32 && eff_wnd == 0u32) || (flags.fin && eff_wnd == 0u32);
+    match tcb.state {
+        TcpState.SynReceived => {
+            next_tcb.state = TcpState.Established;
+            next_tcb.rcv_nxt = tcb.rcv_nxt +% accept;
+            if fin_accepted {
+                next_tcb.rcv_nxt = next_tcb.rcv_nxt +% 1u32;
+                next_tcb.state = TcpState.CloseWait;
+                return step_result(next_tcb, fin_action, accept);
+            }
+            if accept > 0u32 {
+                return step_result(next_tcb, TcpAction.AcceptData, accept);
+            }
+            if needs_ack_zwp_or_ooo {
+                return step_result(next_tcb, TcpAction.SendAck, 0u32);
+            }
+            return step_result(next_tcb, TcpAction.NoAction, 0u32);
+        }
+        TcpState.Established => {
+            next_tcb.rcv_nxt = tcb.rcv_nxt +% accept;
+            if fin_accepted {
+                next_tcb.rcv_nxt = next_tcb.rcv_nxt +% 1u32;
+                next_tcb.state = TcpState.CloseWait;
+                return step_result(next_tcb, fin_action, accept);
+            }
+            if accept > 0u32 {
+                return step_result(next_tcb, TcpAction.AcceptData, accept);
+            }
+            if needs_ack_zwp_or_ooo {
+                return step_result(next_tcb, TcpAction.SendAck, 0u32);
+            }
+            return step_result(next_tcb, TcpAction.NoAction, 0u32);
+        }
+        TcpState.FinWait1 => {
+            let fin_acked = seg_ack == tcb.snd_nxt && !ack_is_stale(seg_ack, tcb.snd_una);
+            next_tcb.rcv_nxt = tcb.rcv_nxt +% accept;
+            if fin_acked && fin_accepted {
+                next_tcb.rcv_nxt = next_tcb.rcv_nxt +% 1u32;
+                next_tcb.state = TcpState.TimeWait;
+                return step_result(next_tcb, fin_action, accept);
+            }
+            if fin_acked {
+                next_tcb.state = TcpState.FinWait2;
+                let act = if accept > 0u32 then TcpAction.AcceptData else TcpAction.NoAction;
+                return step_result(next_tcb, act, accept);
+            }
+            if fin_accepted {
+                next_tcb.rcv_nxt = next_tcb.rcv_nxt +% 1u32;
+                next_tcb.state = TcpState.Closing;
+                return step_result(next_tcb, fin_action, accept);
+            }
+            if accept > 0u32 {
+                return step_result(next_tcb, TcpAction.AcceptData, accept);
+            }
+            if needs_ack_zwp_or_ooo {
+                return step_result(next_tcb, TcpAction.SendAck, 0u32);
+            }
+            return step_result(next_tcb, TcpAction.NoAction, 0u32);
+        }
+        TcpState.FinWait2 => {
+            next_tcb.rcv_nxt = tcb.rcv_nxt +% accept;
+            if fin_accepted {
+                next_tcb.rcv_nxt = next_tcb.rcv_nxt +% 1u32;
+                next_tcb.state = TcpState.TimeWait;
+                return step_result(next_tcb, fin_action, accept);
+            }
+            if accept > 0u32 {
+                return step_result(next_tcb, TcpAction.AcceptData, accept);
+            }
+            if needs_ack_zwp_or_ooo {
+                return step_result(next_tcb, TcpAction.SendAck, 0u32);
+            }
+            return step_result(next_tcb, TcpAction.NoAction, 0u32);
+        }
+        TcpState.CloseWait => {
+            if is_retrans_fin || !in_order {
+                return step_result(next_tcb, TcpAction.SendAck, 0u32);
+            }
+            return step_result(next_tcb, TcpAction.NoAction, 0u32);
+        }
+        TcpState.Closing => {
+            if seg_ack == tcb.snd_nxt && !ack_is_stale(seg_ack, tcb.snd_una) {
+                next_tcb.state = TcpState.TimeWait;
+            }
+            return step_result(next_tcb, TcpAction.NoAction, 0u32);
+        }
+        TcpState.LastAck => {
+            if seg_ack == tcb.snd_nxt && !ack_is_stale(seg_ack, tcb.snd_una) {
+                next_tcb.state = TcpState.Closed;
+                next_tcb.passive_open = false;
+                return step_result(next_tcb, TcpAction.CloseConn, 0u32);
+            }
+            return step_result(next_tcb, TcpAction.NoAction, 0u32);
+        }
+        TcpState.TimeWait => {
+            return step_result(next_tcb, TcpAction.NoAction, 0u32);
+        }
+        _ => {
+            return step_result(tcb, TcpAction.NoAction, 0u32);
+        }
+    }
+}
+
+pub fn tcp_on_segment(tcb: TcpTcb, seg_seq: u32, seg_ack: u32, seg_len: u32, flags: TcpFlags) -> TcpStepResult {
+    match tcb.state {
+        TcpState.Closed => {
+            return on_closed(tcb, flags);
+        }
+        TcpState.Listen => {
+            return on_listen(tcb, seg_seq, flags);
+        }
+        TcpState.SynSent => {
+            return on_syn_sent(tcb, seg_seq, seg_ack, seg_len, flags);
+        }
+        _ => {
+            return on_synchronized(tcb, seg_seq, seg_ack, seg_len, flags);
+        }
+    }
+}
+
+pub fn validate_net_slot_bounds(slot: NetRingSlot, dma_buf_len: u32) -> bool {
+    if slot.len == 0u32 {
+        return false;
+    }
+    return slot.offset <= dma_buf_len && slot.len <= dma_buf_len - slot.offset;
+}
+
+pub fn validate_eth_net_slot(slot: NetRingSlot, dma_buf_len: u32) -> bool {
+    if slot.len < MIN_ETH_FRAME_LEN {
+        return false;
+    }
+    return validate_net_slot_bounds(slot, dma_buf_len);
+}
+
+pub fn validate_net_slot_batch(slots: &[NetRingSlot], dma_buf_len: u32) -> bool {
+    let mut i: usize = 0usize;
+    while i < slots.len() {
+        if !validate_net_slot_bounds(slots[i], dma_buf_len) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn count_valid_net_slots(slots: &[NetRingSlot], dma_buf_len: u32) -> usize {
+    let mut valid: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < slots.len() {
+        if validate_net_slot_bounds(slots[i], dma_buf_len) {
+            valid = valid + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return valid;
+}

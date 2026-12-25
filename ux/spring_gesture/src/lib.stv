@@ -1,0 +1,702 @@
+pub const SPRING_GESTURE_ABI_VERSION: u32 = 1u32;
+
+pub const ONE_Q16: i64 = 65536i64;
+pub const HALF_Q16: i64 = 32768i64;
+pub const DT_120HZ_Q16: i64 = 546i64;
+pub const MAX_DT_Q16: i64 = 1092i64;
+pub const MAX_POS_Q16: i64 = 65536i64 * 4096i64;
+pub const MAX_VEL_Q16: i64 = 65536i64 * 8192i64;
+pub const EPS_POS_Q16: i64 = 6554i64;
+pub const EPS_VEL_Q16: i64 = 65536i64;
+pub const DECEL_NORMAL_FACTOR_Q16: i64 = 32702i64;
+pub const DECEL_SNAPPY_FACTOR_Q16: i64 = 13042i64;
+pub const DECEL_FAST_FACTOR_Q16: i64 = 6488i64;
+pub const PRESET_QUICK_SNAP_K_DT: i64 = 344883i64;
+pub const PRESET_QUICK_SNAP_C_DT: i64 = 27445i64;
+pub const PRESET_PILL_MORPH_K_DT: i64 = 239502i64;
+pub const PRESET_PILL_MORPH_C_DT: i64 = 22871i64;
+pub const PRESET_APP_CLOSE_K_DT: i64 = 175961i64;
+pub const PRESET_APP_CLOSE_C_DT: i64 = 19604i64;
+pub const PRESET_OVERLAY_K_DT: i64 = 71257i64;
+pub const PRESET_OVERLAY_C_DT: i64 = 12475i64;
+pub const MAX_SCREEN_DIM_PX: i64 = 16384i64;
+pub const SPRING_MAX_STEPS: u32 = 240u32;
+pub const RUBBER_BAND_C_Q16: i64 = 36045i64;
+
+pub const BUDGET_120HZ_US: u32 = 8333u32;
+pub const BUDGET_60HZ_US: u32 = 16666u32;
+pub const BUDGET_10HZ_US: u32 = 100000u32;
+pub const BUDGET_1HZ_US: u32 = 1000000u32;
+
+pub const DEFAULT_SLOP_PX: i64 = 8i64;
+pub const DEFAULT_EDGE_GUTTER_PX: i64 = 24i64;
+pub const DEFAULT_HOME_BAR_PX: i64 = 32i64;
+pub const DEFAULT_MAX_EXCLUSION_HEIGHT_PX: i64 = 200i64;
+
+pub extern "C" fn brace_ux_spring_gesture_abi_version() -> u32 {
+    return SPRING_GESTURE_ABI_VERSION;
+}
+
+pub enum AnimSpeedScale {
+    Instant0x,
+    Snappy05x,
+    Standard10x,
+}
+
+impl Copy for AnimSpeedScale {}
+
+pub enum SpringPreset {
+    QuickSnap,
+    PillMorph,
+    AppClose,
+    Overlay,
+}
+
+impl Copy for SpringPreset {}
+
+pub enum DecelRate {
+    Normal,
+    Snappy,
+    Fast,
+}
+
+impl Copy for DecelRate {}
+
+pub fn spring_preset_k_dt(preset: SpringPreset) -> i64 {
+    let mut k = PRESET_QUICK_SNAP_K_DT;
+    match preset {
+        SpringPreset.QuickSnap => {
+            k = PRESET_QUICK_SNAP_K_DT;
+        }
+        SpringPreset.PillMorph => {
+            k = PRESET_PILL_MORPH_K_DT;
+        }
+        SpringPreset.AppClose => {
+            k = PRESET_APP_CLOSE_K_DT;
+        }
+        SpringPreset.Overlay => {
+            k = PRESET_OVERLAY_K_DT;
+        }
+    }
+    return k;
+}
+
+pub fn spring_preset_c_dt(preset: SpringPreset) -> i64 {
+    let mut c = PRESET_QUICK_SNAP_C_DT;
+    match preset {
+        SpringPreset.QuickSnap => {
+            c = PRESET_QUICK_SNAP_C_DT;
+        }
+        SpringPreset.PillMorph => {
+            c = PRESET_PILL_MORPH_C_DT;
+        }
+        SpringPreset.AppClose => {
+            c = PRESET_APP_CLOSE_C_DT;
+        }
+        SpringPreset.Overlay => {
+            c = PRESET_OVERLAY_C_DT;
+        }
+    }
+    return c;
+}
+
+pub fn decel_rate_factor_q16(rate: DecelRate) -> i64 {
+    let mut f = DECEL_NORMAL_FACTOR_Q16;
+    match rate {
+        DecelRate.Normal => {
+            f = DECEL_NORMAL_FACTOR_Q16;
+        }
+        DecelRate.Snappy => {
+            f = DECEL_SNAPPY_FACTOR_Q16;
+        }
+        DecelRate.Fast => {
+            f = DECEL_FAST_FACTOR_Q16;
+        }
+    }
+    return f;
+}
+
+pub struct SpringQ16 {
+    pub pos: i64,
+    pub vel: i64,
+    pub target: i64,
+    pub settle_eps: i64,
+}
+
+impl Copy for SpringQ16 {}
+
+pub enum GestureClass {
+    Idle,
+    TrackingPreSlop,
+    CommittedEdgeBackLeft,
+    CommittedEdgeBackRight,
+    CommittedHomeMorph,
+    CommittedHomeScrub,
+    CommittedScroll,
+}
+
+impl Copy for GestureClass {}
+
+pub struct ArbiterState {
+    pub active_class: GestureClass,
+    pub pointer_active: bool,
+    pub down_x: i64,
+    pub down_y: i64,
+    pub last_x: i64,
+    pub last_y: i64,
+    pub screen_w: i64,
+    pub screen_h: i64,
+    pub child_touch_cancelled: bool,
+}
+
+impl Copy for ArbiterState {}
+
+pub struct TouchSample {
+    pub x: i64,
+    pub y: i64,
+    pub t_us: u64,
+}
+
+impl Copy for TouchSample {}
+
+pub struct GestureDecision {
+    pub next_state: ArbiterState,
+    pub gesture: GestureClass,
+    pub cancel_child_touch: bool,
+    pub accepted: bool,
+}
+
+impl Copy for GestureDecision {}
+
+pub enum RefreshHz {
+    Hz1,
+    Hz10,
+    Hz60,
+    Hz120,
+}
+
+impl Copy for RefreshHz {}
+
+pub fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64 {
+    if lo >= hi {
+        return lo;
+    }
+    if val < lo {
+        return lo;
+    }
+    if val > hi {
+        return hi;
+    }
+    return val;
+}
+
+fn abs_diff_u64(a: i64, b: i64) -> u64 {
+    if a >= b {
+        return (a as% u64) -% (b as% u64);
+    }
+    return (b as% u64) -% (a as% u64);
+}
+
+fn abs_i64_u64(x: i64) -> u64 {
+    return abs_diff_u64(x, 0i64);
+}
+
+pub fn spring_new(pos: i64, vel: i64, target: i64, settle_eps: i64) -> SpringQ16 {
+    return SpringQ16.{
+        pos: clamp_i64(pos, -MAX_POS_Q16, MAX_POS_Q16),
+        vel: clamp_i64(vel, -MAX_VEL_Q16, MAX_VEL_Q16),
+        target: clamp_i64(target, -MAX_POS_Q16, MAX_POS_Q16),
+        settle_eps: clamp_i64(settle_eps, 0i64, MAX_POS_Q16),
+    };
+}
+
+pub fn is_spring_settled(s: SpringQ16) -> bool {
+    return s.pos == s.target && s.vel == 0i64;
+}
+
+pub fn is_within_settle_eps(s: SpringQ16) -> bool {
+    if s.settle_eps < 0i64 {
+        return false;
+    }
+    let eps = s.settle_eps as% u64;
+    let pos_ok = abs_diff_u64(s.pos, s.target) <= eps;
+    let vel_ok = abs_i64_u64(s.vel) <= eps;
+    return pos_ok && vel_ok;
+}
+
+pub fn step_spring_q16(s: SpringQ16, scale: AnimSpeedScale) -> SpringQ16 {
+    let pos = clamp_i64(s.pos, -MAX_POS_Q16, MAX_POS_Q16);
+    let vel = clamp_i64(s.vel, -MAX_VEL_Q16, MAX_VEL_Q16);
+    let target = clamp_i64(s.target, -MAX_POS_Q16, MAX_POS_Q16);
+    let eps = clamp_i64(s.settle_eps, 0i64, MAX_POS_Q16);
+    let clamped = SpringQ16.{
+        pos: pos,
+        vel: vel,
+        target: target,
+        settle_eps: eps,
+    };
+
+    let mut is_instant = false;
+    let mut is_snappy = false;
+    match scale {
+        AnimSpeedScale.Instant0x => {
+            is_instant = true;
+        }
+        AnimSpeedScale.Snappy05x => {
+            is_snappy = true;
+        }
+        AnimSpeedScale.Standard10x => {
+            is_snappy = false;
+        }
+    }
+
+    if is_instant {
+        return SpringQ16.{
+            pos: target,
+            vel: 0i64,
+            target: target,
+            settle_eps: eps,
+        };
+    }
+
+    if is_spring_settled(clamped) || is_within_settle_eps(clamped) {
+        return SpringQ16.{
+            pos: target,
+            vel: 0i64,
+            target: target,
+            settle_eps: eps,
+        };
+    }
+
+    let disp = target - pos;
+    let mut raw_vel = if is_snappy then disp / 2i64 else (disp + vel) / 4i64;
+    if raw_vel == 0i64 && disp != 0i64 && vel == 0i64 {
+        raw_vel = if disp > 0i64 then 1i64 else -1i64;
+    }
+    let next_vel = clamp_i64(raw_vel, -MAX_VEL_Q16, MAX_VEL_Q16);
+    let next_pos = clamp_i64(pos + next_vel, -MAX_POS_Q16, MAX_POS_Q16);
+    return SpringQ16.{
+        pos: next_pos,
+        vel: next_vel,
+        target: target,
+        settle_eps: eps,
+    };
+}
+
+pub fn regrab_spring_with_target_q16(
+    s: SpringQ16,
+    new_target_q16: i64,
+    touch_vel_q16: i64,
+) -> SpringQ16 {
+    return SpringQ16.{
+        pos: clamp_i64(s.pos, -MAX_POS_Q16, MAX_POS_Q16),
+        vel: clamp_i64(touch_vel_q16, -MAX_VEL_Q16, MAX_VEL_Q16),
+        target: clamp_i64(new_target_q16, -MAX_POS_Q16, MAX_POS_Q16),
+        settle_eps: clamp_i64(s.settle_eps, 0i64, MAX_POS_Q16),
+    };
+}
+
+pub fn regrab_spring_q16(s: SpringQ16, touch_vel_q16: i64) -> SpringQ16 {
+    return regrab_spring_with_target_q16(s, s.target, touch_vel_q16);
+}
+
+pub fn project_throw_q16(pos_q16: i64, vel_q16: i64) -> i64 {
+    let pos = clamp_i64(pos_q16, -MAX_POS_Q16, MAX_POS_Q16);
+    let vel = clamp_i64(vel_q16, -MAX_VEL_Q16, MAX_VEL_Q16);
+    let throw_delta = (vel * 3i64) / 8i64;
+    return clamp_i64(pos + throw_delta, -MAX_POS_Q16, MAX_POS_Q16);
+}
+
+pub fn step_spring_euler_q16(preset: SpringPreset, dt_q16: i64, s: SpringQ16) -> SpringQ16 {
+    let base = spring_new(s.pos, s.vel, s.target, s.settle_eps);
+    let dt = clamp_i64(dt_q16, 0i64, MAX_DT_Q16);
+    if is_spring_settled(base) {
+        return base;
+    }
+    let pos_ok = abs_diff_u64(base.target, base.pos) <= (EPS_POS_Q16 as% u64);
+    let vel_ok = abs_i64_u64(base.vel) <= (EPS_VEL_Q16 as% u64);
+    if pos_ok && vel_ok {
+        return SpringQ16.{
+            pos: base.target,
+            vel: 0i64,
+            target: base.target,
+            settle_eps: base.settle_eps,
+        };
+    }
+    let disp = base.target - base.pos;
+    let k_dt = spring_preset_k_dt(preset);
+    let c_dt = spring_preset_c_dt(preset);
+    let accel_dt = ((disp * k_dt) - (base.vel * c_dt)) / ONE_Q16;
+    let new_vel = clamp_i64(base.vel + accel_dt, -MAX_VEL_Q16, MAX_VEL_Q16);
+    let new_pos = clamp_i64(base.pos + ((new_vel * dt) / ONE_Q16), -MAX_POS_Q16, MAX_POS_Q16);
+    return SpringQ16.{
+        pos: new_pos,
+        vel: new_vel,
+        target: base.target,
+        settle_eps: base.settle_eps,
+    };
+}
+
+pub fn project_throw_rate_q16(rate: DecelRate, pos_q16: i64, vel_q16: i64) -> i64 {
+    let pos = clamp_i64(pos_q16, -MAX_POS_Q16, MAX_POS_Q16);
+    let vel = clamp_i64(vel_q16, -MAX_VEL_Q16, MAX_VEL_Q16);
+    let factor = decel_rate_factor_q16(rate);
+    return clamp_i64(pos + ((vel * factor) / ONE_Q16), -MAX_POS_Q16, MAX_POS_Q16);
+}
+
+fn is_tracking_pre_slop(cls: GestureClass) -> bool {
+    let mut flag = false;
+    match cls {
+        GestureClass.TrackingPreSlop => {
+            flag = true;
+        }
+        _ => {
+            flag = false;
+        }
+    }
+    return flag;
+}
+
+fn is_committed_gesture(cls: GestureClass) -> bool {
+    let mut flag = false;
+    match cls {
+        GestureClass.Idle => {
+            flag = false;
+        }
+        GestureClass.TrackingPreSlop => {
+            flag = false;
+        }
+        _ => {
+            flag = true;
+        }
+    }
+    return flag;
+}
+
+pub fn is_system_exclusive_gesture(cls: GestureClass) -> bool {
+    let mut flag = false;
+    match cls {
+        GestureClass.CommittedEdgeBackLeft => {
+            flag = true;
+        }
+        GestureClass.CommittedEdgeBackRight => {
+            flag = true;
+        }
+        GestureClass.CommittedHomeMorph => {
+            flag = true;
+        }
+        GestureClass.CommittedHomeScrub => {
+            flag = true;
+        }
+        _ => {
+            flag = false;
+        }
+    }
+    return flag;
+}
+
+pub fn arbiter_init(screen_w: i64, screen_h: i64) -> ArbiterState {
+    return ArbiterState.{
+        active_class: GestureClass.Idle,
+        pointer_active: false,
+        down_x: 0i64,
+        down_y: 0i64,
+        last_x: 0i64,
+        last_y: 0i64,
+        screen_w: clamp_i64(screen_w, 0i64, MAX_SCREEN_DIM_PX),
+        screen_h: clamp_i64(screen_h, 0i64, MAX_SCREEN_DIM_PX),
+        child_touch_cancelled: false,
+    };
+}
+
+pub fn arbiter_on_touch_down(st: ArbiterState, sample: TouchSample) -> GestureDecision {
+    let w = clamp_i64(st.screen_w, 0i64, MAX_SCREEN_DIM_PX);
+    let h = clamp_i64(st.screen_h, 0i64, MAX_SCREEN_DIM_PX);
+    if st.pointer_active {
+        let kept = ArbiterState.{
+            active_class: st.active_class,
+            pointer_active: true,
+            down_x: st.down_x,
+            down_y: st.down_y,
+            last_x: st.last_x,
+            last_y: st.last_y,
+            screen_w: w,
+            screen_h: h,
+            child_touch_cancelled: st.child_touch_cancelled,
+        };
+        return GestureDecision.{
+            next_state: kept,
+            gesture: st.active_class,
+            cancel_child_touch: false,
+            accepted: false,
+        };
+    }
+    let next = ArbiterState.{
+        active_class: GestureClass.TrackingPreSlop,
+        pointer_active: true,
+        down_x: sample.x,
+        down_y: sample.y,
+        last_x: sample.x,
+        last_y: sample.y,
+        screen_w: w,
+        screen_h: h,
+        child_touch_cancelled: false,
+    };
+    return GestureDecision.{
+        next_state: next,
+        gesture: GestureClass.TrackingPreSlop,
+        cancel_child_touch: false,
+        accepted: true,
+    };
+}
+
+fn classify_slop_crossed(st: ArbiterState, sample: TouchSample) -> GestureClass {
+    let w = clamp_i64(st.screen_w, 0i64, MAX_SCREEN_DIM_PX);
+    let h = clamp_i64(st.screen_h, 0i64, MAX_SCREEN_DIM_PX);
+    if w <= 0i64 || h <= 0i64 {
+        return GestureClass.CommittedScroll;
+    }
+    if st.down_x < 0i64 || st.down_x > w || st.down_y < 0i64 || st.down_y > h {
+        return GestureClass.CommittedScroll;
+    }
+
+    let dx_u = abs_diff_u64(sample.x, st.down_x);
+    let dy_u = abs_diff_u64(sample.y, st.down_y);
+    let strict_horiz = dx_u > dy_u;
+    let vert_or_tie = dy_u >= dx_u;
+    let moving_right = sample.x > st.down_x;
+    let moving_left = sample.x < st.down_x;
+    let moving_up = sample.y < st.down_y;
+
+    let eff_gutter = if w < DEFAULT_EDGE_GUTTER_PX * 2i64 then w / 4i64 else DEFAULT_EDGE_GUTTER_PX;
+    let eff_home_bar = if h < DEFAULT_HOME_BAR_PX * 2i64 then h / 4i64 else DEFAULT_HOME_BAR_PX;
+    let gutter_u = eff_gutter as% u64;
+    let home_bar_u = eff_home_bar as% u64;
+
+    let in_left_edge = eff_gutter > 0i64 && st.down_x <= eff_gutter;
+    let in_right_edge = eff_gutter > 0i64 && abs_diff_u64(w, st.down_x) <= gutter_u;
+    let in_home_bar = eff_home_bar > 0i64 && abs_diff_u64(h, st.down_y) <= home_bar_u;
+
+    if in_left_edge && moving_right && strict_horiz {
+        return GestureClass.CommittedEdgeBackLeft;
+    }
+    if in_right_edge && moving_left && strict_horiz {
+        return GestureClass.CommittedEdgeBackRight;
+    }
+    if in_home_bar && moving_up && vert_or_tie {
+        return GestureClass.CommittedHomeMorph;
+    }
+    if in_home_bar && strict_horiz {
+        return GestureClass.CommittedHomeScrub;
+    }
+    return GestureClass.CommittedScroll;
+}
+
+pub fn arbiter_on_touch_move(st: ArbiterState, sample: TouchSample) -> GestureDecision {
+    let w = clamp_i64(st.screen_w, 0i64, MAX_SCREEN_DIM_PX);
+    let h = clamp_i64(st.screen_h, 0i64, MAX_SCREEN_DIM_PX);
+    if !st.pointer_active {
+        let idle = ArbiterState.{
+            active_class: GestureClass.Idle,
+            pointer_active: false,
+            down_x: 0i64,
+            down_y: 0i64,
+            last_x: 0i64,
+            last_y: 0i64,
+            screen_w: w,
+            screen_h: h,
+            child_touch_cancelled: false,
+        };
+        return GestureDecision.{
+            next_state: idle,
+            gesture: GestureClass.Idle,
+            cancel_child_touch: false,
+            accepted: false,
+        };
+    }
+
+    if is_committed_gesture(st.active_class) {
+        let cancelled = st.child_touch_cancelled || is_system_exclusive_gesture(st.active_class);
+        let kept = ArbiterState.{
+            active_class: st.active_class,
+            pointer_active: true,
+            down_x: st.down_x,
+            down_y: st.down_y,
+            last_x: sample.x,
+            last_y: sample.y,
+            screen_w: w,
+            screen_h: h,
+            child_touch_cancelled: cancelled,
+        };
+        return GestureDecision.{
+            next_state: kept,
+            gesture: st.active_class,
+            cancel_child_touch: false,
+            accepted: true,
+        };
+    }
+
+    if !is_tracking_pre_slop(st.active_class) {
+        let reset = ArbiterState.{
+            active_class: GestureClass.Idle,
+            pointer_active: false,
+            down_x: 0i64,
+            down_y: 0i64,
+            last_x: 0i64,
+            last_y: 0i64,
+            screen_w: w,
+            screen_h: h,
+            child_touch_cancelled: false,
+        };
+        return GestureDecision.{
+            next_state: reset,
+            gesture: GestureClass.Idle,
+            cancel_child_touch: false,
+            accepted: false,
+        };
+    }
+
+    let dx_u = abs_diff_u64(sample.x, st.down_x);
+    let dy_u = abs_diff_u64(sample.y, st.down_y);
+    let slop_u = DEFAULT_SLOP_PX as% u64;
+    if dx_u < slop_u && dy_u < slop_u {
+        let tracking = ArbiterState.{
+            active_class: GestureClass.TrackingPreSlop,
+            pointer_active: true,
+            down_x: st.down_x,
+            down_y: st.down_y,
+            last_x: sample.x,
+            last_y: sample.y,
+            screen_w: w,
+            screen_h: h,
+            child_touch_cancelled: false,
+        };
+        return GestureDecision.{
+            next_state: tracking,
+            gesture: GestureClass.TrackingPreSlop,
+            cancel_child_touch: false,
+            accepted: true,
+        };
+    }
+
+    let committed = classify_slop_crossed(st, sample);
+    let cancel_child = is_system_exclusive_gesture(committed);
+    let next = ArbiterState.{
+        active_class: committed,
+        pointer_active: true,
+        down_x: st.down_x,
+        down_y: st.down_y,
+        last_x: sample.x,
+        last_y: sample.y,
+        screen_w: w,
+        screen_h: h,
+        child_touch_cancelled: st.child_touch_cancelled || cancel_child,
+    };
+    return GestureDecision.{
+        next_state: next,
+        gesture: committed,
+        cancel_child_touch: cancel_child,
+        accepted: true,
+    };
+}
+
+pub fn arbiter_on_touch_up(st: ArbiterState, sample: TouchSample) -> GestureDecision {
+    let was_active = st.pointer_active;
+    let final_cls = if was_active then st.active_class else GestureClass.Idle;
+    let _ = sample;
+    let next = ArbiterState.{
+        active_class: GestureClass.Idle,
+        pointer_active: false,
+        down_x: 0i64,
+        down_y: 0i64,
+        last_x: 0i64,
+        last_y: 0i64,
+        screen_w: clamp_i64(st.screen_w, 0i64, MAX_SCREEN_DIM_PX),
+        screen_h: clamp_i64(st.screen_h, 0i64, MAX_SCREEN_DIM_PX),
+        child_touch_cancelled: false,
+    };
+    return GestureDecision.{
+        next_state: next,
+        gesture: final_cls,
+        cancel_child_touch: false,
+        accepted: was_active,
+    };
+}
+
+pub fn arbiter_on_touch_cancel(st: ArbiterState) -> GestureDecision {
+    let w = clamp_i64(st.screen_w, 0i64, MAX_SCREEN_DIM_PX);
+    let h = clamp_i64(st.screen_h, 0i64, MAX_SCREEN_DIM_PX);
+    if !st.pointer_active {
+        let idle = ArbiterState.{
+            active_class: GestureClass.Idle,
+            pointer_active: false,
+            down_x: 0i64,
+            down_y: 0i64,
+            last_x: 0i64,
+            last_y: 0i64,
+            screen_w: w,
+            screen_h: h,
+            child_touch_cancelled: false,
+        };
+        return GestureDecision.{
+            next_state: idle,
+            gesture: GestureClass.Idle,
+            cancel_child_touch: false,
+            accepted: false,
+        };
+    }
+    let next = ArbiterState.{
+        active_class: GestureClass.Idle,
+        pointer_active: false,
+        down_x: 0i64,
+        down_y: 0i64,
+        last_x: 0i64,
+        last_y: 0i64,
+        screen_w: w,
+        screen_h: h,
+        child_touch_cancelled: true,
+    };
+    return GestureDecision.{
+        next_state: next,
+        gesture: GestureClass.Idle,
+        cancel_child_touch: true,
+        accepted: true,
+    };
+}
+
+pub fn refresh_budget_us(hz: RefreshHz) -> u32 {
+    let mut budget: u32 = BUDGET_1HZ_US;
+    match hz {
+        RefreshHz.Hz1 => {
+            budget = BUDGET_1HZ_US;
+        }
+        RefreshHz.Hz10 => {
+            budget = BUDGET_10HZ_US;
+        }
+        RefreshHz.Hz60 => {
+            budget = BUDGET_60HZ_US;
+        }
+        RefreshHz.Hz120 => {
+            budget = BUDGET_120HZ_US;
+        }
+    }
+    return budget;
+}
+
+pub fn select_refresh_hz(
+    touch_down: bool,
+    spring_settled: bool,
+    video_playing: bool,
+    deep_idle: bool,
+) -> RefreshHz {
+    if touch_down || !spring_settled {
+        return RefreshHz.Hz120;
+    }
+    if video_playing {
+        return RefreshHz.Hz60;
+    }
+    if deep_idle {
+        return RefreshHz.Hz1;
+    }
+    return RefreshHz.Hz10;
+}

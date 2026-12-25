@@ -1,0 +1,133 @@
+import hal.barriers;
+import hal.hw_state;
+import hal.mmio;
+
+pub const POLL_BURST_THRESHOLD: u32 = 4u32;
+pub const POLL_MAX_EMPTY: u32 = 64u32;
+pub const POLL_MAX_PACKETS: u32 = 64u32;
+pub const POLL_MAX_US: u64 = 25u64;
+
+pub struct ProdPage {
+    pub head_prod: u64,
+    pub pad: [u64; 511],
+}
+
+pub struct ConsPage {
+    pub tail_cons: u64,
+    pub cons_armed: u64,
+    pub pad: [u64; 510],
+}
+
+pub struct NetDesc {
+    pub offset: u32,
+    pub len_bytes: u32,
+    pub flags: u32,
+    pub cookie: u32,
+}
+
+impl Copy for NetDesc {}
+
+pub struct AdaptivePollState {
+    pub empty_polls: u32,
+    pub rx_burst: u32,
+    pub armed: bool,
+}
+
+impl Copy for AdaptivePollState {}
+
+pub fn publish_prod_head(
+    desc_base: usize,
+    desc_bytes: usize,
+    prod_head_addr: usize,
+    next_head: u64,
+    coherent: bool,
+    dline_bytes: usize,
+) {
+    let _ = hw_state.ring_prod_publish_checked(
+        desc_base,
+        desc_bytes,
+        prod_head_addr,
+        next_head,
+        coherent,
+        dline_bytes,
+    );
+}
+
+pub fn load_prod_head(prod_head_addr: usize, coherent: bool, dline_bytes: usize) -> u64 {
+    match hw_state.ring_prod_head_load_checked(prod_head_addr, coherent, dline_bytes) {
+        Option.Some(v) => {
+            return v;
+        }
+        Option.None => {
+            return 0u64;
+        }
+    }
+}
+
+pub fn tier_b_rx_drain(
+    descs: &[NetDesc],
+    out_idx: &mut [u32],
+    out_len: &mut [u32],
+    head: u32,
+    n: u32,
+    cap: u32,
+    buf_bytes: u32,
+) -> u32
+    without(alloc, rec, block)
+    requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
+    requires(n <= cap && descs.len() >= (cap as usize))
+    requires(out_idx.len() >= (n as usize) && out_len.len() >= (n as usize))
+{
+    let mask = cap - 1u32;
+    let zero_desc = NetDesc.{ offset: 0u32, len_bytes: 0u32, flags: 0u32, cookie: 0u32 };
+    let mut i: u32 = 0u32;
+    let mut accepted: u32 = 0u32;
+    while i < n {
+        let raw_slot = (head +% i) & mask;
+        let slot = barriers.spec_index_mask_u32(raw_slot, mask);
+        let d = mmio.read_once_flat::<NetDesc>(&descs[slot as usize], zero_desc);
+        if d.offset <= buf_bytes && d.len_bytes <= buf_bytes - d.offset {
+            out_idx[accepted as usize] = slot;
+            out_len[accepted as usize] = d.len_bytes;
+            accepted = accepted +% 1u32;
+        }
+        i = i +% 1u32;
+    }
+    return accepted;
+}
+
+pub fn poll_or_arm_irq(
+    state: &mut AdaptivePollState,
+    prod_head_addr: usize,
+    cons_armed_addr: usize,
+    local_cons: u64,
+    coherent: bool,
+    dline_bytes: usize,
+) -> bool {
+    let head = load_prod_head(prod_head_addr, coherent, dline_bytes);
+    if head != local_cons {
+        state.empty_polls = 0u32;
+        let pending = head -% local_cons;
+        state.rx_burst = if pending > (POLL_MAX_PACKETS as u64) then POLL_MAX_PACKETS else (pending as% u32);
+        if state.rx_burst >= POLL_BURST_THRESHOLD && state.armed {
+            if hw_state.ring_cons_arm_checked(cons_armed_addr, 0u64, coherent, dline_bytes) {
+                state.armed = false;
+            }
+        }
+        return true;
+    }
+    state.empty_polls = state.empty_polls +% 1u32;
+    if state.empty_polls >= POLL_MAX_EMPTY {
+        if !hw_state.ring_cons_arm_checked(cons_armed_addr, 1u64, coherent, dline_bytes) {
+            return false;
+        }
+        state.armed = true;
+        let recheck = load_prod_head(prod_head_addr, coherent, dline_bytes);
+        if recheck != local_cons {
+            state.empty_polls = 0u32;
+            return true;
+        }
+        barriers.wfi();
+    }
+    return false;
+}

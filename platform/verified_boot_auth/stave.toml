@@ -1,0 +1,5 @@
+name = "verified_boot_auth"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

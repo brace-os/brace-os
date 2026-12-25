@@ -1,0 +1,977 @@
+import hal.barriers;
+
+pub const A11Y_HAPTICS_ABI_VERSION: u32 = 2u32;
+
+pub const A11Y_TIER_NONE: u32 = 0u32;
+pub const A11Y_TIER_SYSTEM_SIGNED: u32 = 1u32;
+pub const A11Y_TIER_SIDELOADED_UNTRUSTED: u32 = 2u32;
+
+pub const SURFACE_CLASS_NORMAL: u32 = 0u32;
+pub const SURFACE_CLASS_PASSWORD_AUTH: u32 = 1u32;
+pub const SURFACE_CLASS_FINANCIAL_CONFIRM: u32 = 2u32;
+pub const SURFACE_CLASS_PERMISSION_PORTAL: u32 = 3u32;
+
+pub const HAPTIC_MAX_AMP_Q16: i64 = 65536i64;
+pub const HAPTIC_THERMAL_CUTOFF_MC: u32 = 50000u32;
+pub const HAPTIC_MAX_BURST_MS: u32 = 120u32;
+
+pub const HAPTIC_MIN_AMP_Q16: i64 = 0i64;
+pub const HAPTIC_DETENT_PERMILLE_MAX: u32 = 1000u32;
+pub const HAPTIC_DETENT_THRESHOLD_PERMILLE: u32 = 350u32;
+pub const HAPTIC_DETENT_REARM_PERMILLE: u32 = 200u32;
+
+pub const HAPTIC_CUTOFF_NONE: u32 = 0u32;
+pub const HAPTIC_CUTOFF_THERMAL: u32 = 1u32;
+pub const HAPTIC_CUTOFF_BURST: u32 = 2u32;
+pub const HAPTIC_CUTOFF_THERMAL_AND_BURST: u32 = 3u32;
+
+pub const A11Y_READ_ALLOW_FULL: u32 = 0u32;
+pub const A11Y_READ_REDACTED: u32 = 1u32;
+pub const A11Y_READ_DENIED: u32 = 2u32;
+
+pub const A11Y_ACTION_CLICK: u32 = 1u32;
+pub const A11Y_ACTION_FOCUS: u32 = 2u32;
+pub const A11Y_ACTION_SCROLL: u32 = 3u32;
+
+pub const MAX_A11Y_CAPS: usize = 8usize;
+pub const MAX_A11Y_CAPS_PER_UID: usize = 2usize;
+pub const REDACTED_NODE_TOKEN: u64 = 0u64;
+
+const SURFACE_INJECT_MASK_NORMAL: u32 = 1u32;
+const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+pub extern "C" fn brace_a11y_haptics_abi_version() -> u32 {
+    return A11Y_HAPTICS_ABI_VERSION;
+}
+
+pub enum A11yError {
+    NotInitialized,
+    InvalidServiceUid,
+    InvalidTier,
+    UntrustedTierMintDenied,
+    MissingPlatformSignature,
+    MissingUserConsent,
+    InvalidSurfaceClass,
+    InvalidCapId,
+    CapIdExhausted,
+    PerUidCapLimitReached,
+    CapStoreFull,
+    CapNotFound,
+    CapRevoked,
+    CapGenerationMismatch,
+    CapServiceMismatch,
+    UnauthorizedCaller,
+    ReadDeniedUntrusted,
+    ReadDeniedInvalidSurface,
+    InjectDeniedUntrusted,
+    InjectDeniedFinancialConfirm,
+    InjectDeniedPermissionPortal,
+    InjectDeniedPasswordAuth,
+    InjectDeniedObscured,
+    InjectDeniedInvalidSurface,
+    InjectDeniedInvalidAction,
+    InjectDeniedInvalidTarget,
+    InjectDeniedReadOnlyCap,
+    HapticThermalCutoff,
+    HapticBurstCutoff,
+    HapticDetentOutOfRange,
+}
+
+impl Copy for A11yError {}
+
+pub enum A11yReadDecision {
+    Full,
+    Redacted,
+    Denied,
+}
+
+impl Copy for A11yReadDecision {}
+
+pub struct AccessibilityCap {
+    pub cap_id: u64,
+    pub service_uid: u32,
+    pub tier: u32,
+    pub surface_mask: u32,
+    pub can_read: bool,
+    pub can_inject: bool,
+    pub active: bool,
+    pub revoked: bool,
+    pub generation: u64,
+}
+
+impl Copy for AccessibilityCap {}
+
+pub struct A11yNodeView {
+    pub surface_class: u32,
+    pub node_token: u64,
+    pub redacted: bool,
+    pub decision_code: u32,
+}
+
+impl Copy for A11yNodeView {}
+
+pub struct A11yInjectRequest {
+    pub cap_id: u64,
+    pub expected_generation: u64,
+    pub caller_uid: u32,
+    pub surface_class: u32,
+    pub action_code: u32,
+    pub target_node_id: u64,
+    pub is_obscured: bool,
+}
+
+impl Copy for A11yInjectRequest {}
+
+pub struct HapticPulseRequest {
+    pub requested_amp_q16: i64,
+    pub device_temp_mc: u32,
+    pub burst_ms: u32,
+    pub gesture_permille: u32,
+}
+
+impl Copy for HapticPulseRequest {}
+
+pub struct HapticPulseResult {
+    pub amp_q16: i64,
+    pub firing: bool,
+    pub cutoff_reason: u32,
+    pub burst_ms: u32,
+    pub detent_crossed: bool,
+}
+
+impl Copy for HapticPulseResult {}
+
+pub struct A11yHapticsAudit {
+    pub active_caps: usize,
+    pub mint_allowed: u64,
+    pub mint_denied: u64,
+    pub read_full: u64,
+    pub read_redacted: u64,
+    pub read_denied: u64,
+    pub inject_allowed: u64,
+    pub inject_denied: u64,
+    pub haptic_pulses_fired: u64,
+    pub haptic_thermal_cutoffs: u64,
+    pub haptic_burst_cutoffs: u64,
+    pub detent_fires: u64,
+}
+
+impl Copy for A11yHapticsAudit {}
+
+pub struct A11yRegistry {
+    initialized: bool,
+    caps: [AccessibilityCap; 8],
+    cap_count: usize,
+    next_cap_id: u64,
+    generation: u64,
+    mint_allowed: u64,
+    mint_denied: u64,
+    read_full: u64,
+    read_redacted: u64,
+    read_denied: u64,
+    inject_allowed: u64,
+    inject_denied: u64,
+}
+
+pub struct HapticController {
+    pub last_amp_q16: i64,
+    pub last_temp_mc: u32,
+    pub last_burst_ms: u32,
+    pub accumulated_burst_ms: u32,
+    pub thermal_cutoff_active: bool,
+    pub burst_cutoff_active: bool,
+    pub detent_armed: bool,
+    pub last_gesture_permille: u32,
+    pub pulses_fired: u64,
+    pub thermal_cutoffs: u64,
+    pub burst_cutoffs: u64,
+    pub detent_fires: u64,
+}
+
+fn sat_inc_u64(v: u64) -> u64 without(unsafe, alloc, rec, block) {
+    if v < MAX_U64_VAL {
+        return v + 1u64;
+    }
+    return v;
+}
+
+pub fn empty_a11y_cap() -> AccessibilityCap without(unsafe, alloc, rec, block) {
+    return AccessibilityCap.{
+        cap_id: 0u64,
+        service_uid: 0u32,
+        tier: A11Y_TIER_NONE,
+        surface_mask: 0u32,
+        can_read: false,
+        can_inject: false,
+        active: false,
+        revoked: true,
+        generation: 0u64,
+    };
+}
+
+pub fn is_valid_a11y_tier(tier: u32) -> bool without(unsafe, alloc, rec, block) {
+    return tier == A11Y_TIER_NONE
+        || tier == A11Y_TIER_SYSTEM_SIGNED
+        || tier == A11Y_TIER_SIDELOADED_UNTRUSTED;
+}
+
+pub fn is_valid_surface_class(surface_class: u32) -> bool without(unsafe, alloc, rec, block) {
+    return surface_class == SURFACE_CLASS_NORMAL
+        || surface_class == SURFACE_CLASS_PASSWORD_AUTH
+        || surface_class == SURFACE_CLASS_FINANCIAL_CONFIRM
+        || surface_class == SURFACE_CLASS_PERMISSION_PORTAL;
+}
+
+pub fn is_allowed_a11y_action(action_code: u32) -> bool without(unsafe, alloc, rec, block) {
+    return action_code == A11Y_ACTION_CLICK
+        || action_code == A11Y_ACTION_FOCUS
+        || action_code == A11Y_ACTION_SCROLL;
+}
+
+pub fn can_mint_a11y_cap(
+    tier: u32,
+    platform_signature_valid: bool,
+    user_consent_granted: bool
+) -> bool without(unsafe, alloc, rec, block) {
+    return tier == A11Y_TIER_SYSTEM_SIGNED
+        && platform_signature_valid
+        && user_consent_granted;
+}
+
+pub fn surface_requires_redaction(
+    surface_class: u32,
+    is_password_field: bool
+) -> bool without(unsafe, alloc, rec, block) {
+    return surface_class == SURFACE_CLASS_PASSWORD_AUTH || is_password_field;
+}
+
+pub fn surface_allows_inject(surface_class: u32) -> bool without(unsafe, alloc, rec, block) {
+    return surface_class == SURFACE_CLASS_NORMAL;
+}
+
+pub fn can_inject_a11y_action(
+    tier: u32,
+    surface_class: u32,
+    is_obscured: bool
+) -> bool without(unsafe, alloc, rec, block) {
+    if tier != A11Y_TIER_SYSTEM_SIGNED {
+        return false;
+    }
+    if is_obscured {
+        return false;
+    }
+    return surface_class == SURFACE_CLASS_NORMAL;
+}
+
+pub fn evaluate_a11y_read(
+    tier: u32,
+    surface_class: u32,
+    is_password_field: bool,
+    raw_token: u64
+) -> A11yNodeView without(unsafe, alloc, rec, block) {
+    if tier != A11Y_TIER_SYSTEM_SIGNED {
+        return A11yNodeView.{
+            surface_class: surface_class,
+            node_token: REDACTED_NODE_TOKEN,
+            redacted: true,
+            decision_code: A11Y_READ_DENIED,
+        };
+    }
+    if !is_valid_surface_class(surface_class) {
+        return A11yNodeView.{
+            surface_class: surface_class,
+            node_token: REDACTED_NODE_TOKEN,
+            redacted: true,
+            decision_code: A11Y_READ_DENIED,
+        };
+    }
+    if surface_requires_redaction(surface_class, is_password_field) {
+        return A11yNodeView.{
+            surface_class: surface_class,
+            node_token: REDACTED_NODE_TOKEN,
+            redacted: true,
+            decision_code: A11Y_READ_REDACTED,
+        };
+    }
+    return A11yNodeView.{
+        surface_class: surface_class,
+        node_token: raw_token,
+        redacted: false,
+        decision_code: A11Y_READ_ALLOW_FULL,
+    };
+}
+
+pub fn read_decision_from_code(code: u32) -> A11yReadDecision without(unsafe, alloc, rec, block) {
+    if code == A11Y_READ_ALLOW_FULL {
+        return A11yReadDecision.Full;
+    }
+    if code == A11Y_READ_REDACTED {
+        return A11yReadDecision.Redacted;
+    }
+    return A11yReadDecision.Denied;
+}
+
+pub fn a11y_registry_init(reg: &mut A11yRegistry) {
+    let mut i: usize = 0usize;
+    while i < MAX_A11Y_CAPS {
+        reg.caps[i] = empty_a11y_cap();
+        i = i + 1usize;
+    }
+    reg.initialized = true;
+    reg.cap_count = 0usize;
+    reg.next_cap_id = 1u64;
+    reg.generation = 0u64;
+    reg.mint_allowed = 0u64;
+    reg.mint_denied = 0u64;
+    reg.read_full = 0u64;
+    reg.read_redacted = 0u64;
+    reg.read_denied = 0u64;
+    reg.inject_allowed = 0u64;
+    reg.inject_denied = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+fn find_cap_slot(reg: &A11yRegistry, cap_id: u64) -> usize without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_A11Y_CAPS {
+        if reg.caps[i].active && reg.caps[i].cap_id == cap_id {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    return MAX_A11Y_CAPS;
+}
+
+fn count_caps_for_uid(reg: &A11yRegistry, service_uid: u32) -> usize without(unsafe, alloc, rec, block) {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_A11Y_CAPS {
+        if reg.caps[i].active && !reg.caps[i].revoked && reg.caps[i].service_uid == service_uid {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn get_a11y_cap(reg: &A11yRegistry, cap_id: u64) -> Result<AccessibilityCap, A11yError> without(unsafe, alloc, rec, block) {
+    if !reg.initialized {
+        return Result.Err(A11yError.NotInitialized);
+    }
+    if cap_id == 0u64 {
+        return Result.Err(A11yError.InvalidCapId);
+    }
+    let idx: usize = find_cap_slot(reg, cap_id);
+    if idx >= MAX_A11Y_CAPS {
+        return Result.Err(A11yError.CapNotFound);
+    }
+    if reg.caps[idx].revoked {
+        return Result.Err(A11yError.CapRevoked);
+    }
+    return Result.Ok(reg.caps[idx]);
+}
+
+pub fn mint_a11y_cap(
+    reg: &mut A11yRegistry,
+    service_uid: u32,
+    tier: u32,
+    platform_signature_valid: bool,
+    user_consent_granted: bool,
+    allow_inject: bool
+) -> Result<AccessibilityCap, A11yError> {
+    if !reg.initialized {
+        return Result.Err(A11yError.NotInitialized);
+    }
+    if service_uid == 0u32 {
+        reg.mint_denied = sat_inc_u64(reg.mint_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.InvalidServiceUid);
+    }
+    if !is_valid_a11y_tier(tier) {
+        reg.mint_denied = sat_inc_u64(reg.mint_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.InvalidTier);
+    }
+    if tier != A11Y_TIER_SYSTEM_SIGNED {
+        reg.mint_denied = sat_inc_u64(reg.mint_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.UntrustedTierMintDenied);
+    }
+    if !platform_signature_valid {
+        reg.mint_denied = sat_inc_u64(reg.mint_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.MissingPlatformSignature);
+    }
+    if !user_consent_granted {
+        reg.mint_denied = sat_inc_u64(reg.mint_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.MissingUserConsent);
+    }
+    if count_caps_for_uid(reg, service_uid) >= MAX_A11Y_CAPS_PER_UID {
+        reg.mint_denied = sat_inc_u64(reg.mint_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.PerUidCapLimitReached);
+    }
+    if reg.next_cap_id == 0u64 || reg.next_cap_id == MAX_U64_VAL {
+        reg.mint_denied = sat_inc_u64(reg.mint_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapIdExhausted);
+    }
+    let mut free_idx: usize = MAX_A11Y_CAPS;
+    let mut i: usize = 0usize;
+    while i < MAX_A11Y_CAPS {
+        if !reg.caps[i].active && free_idx == MAX_A11Y_CAPS {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if free_idx >= MAX_A11Y_CAPS {
+        reg.mint_denied = sat_inc_u64(reg.mint_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapStoreFull);
+    }
+    let cap_id: u64 = reg.next_cap_id;
+    let next_gen: u64 = sat_inc_u64(reg.generation);
+    let mask: u32 = if allow_inject then SURFACE_INJECT_MASK_NORMAL else 0u32;
+    let cap: AccessibilityCap = AccessibilityCap.{
+        cap_id: cap_id,
+        service_uid: service_uid,
+        tier: A11Y_TIER_SYSTEM_SIGNED,
+        surface_mask: mask,
+        can_read: true,
+        can_inject: allow_inject,
+        active: true,
+        revoked: false,
+        generation: next_gen,
+    };
+    reg.caps[free_idx] = cap;
+    reg.cap_count = reg.cap_count + 1usize;
+    reg.next_cap_id = cap_id + 1u64;
+    reg.generation = next_gen;
+    reg.mint_allowed = sat_inc_u64(reg.mint_allowed);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(cap);
+}
+
+fn reclaim_cap_slot(reg: &mut A11yRegistry, idx: usize) {
+    reg.caps[idx] = empty_a11y_cap();
+    if reg.cap_count > 0usize {
+        reg.cap_count = reg.cap_count - 1usize;
+    }
+    reg.generation = sat_inc_u64(reg.generation);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn revoke_a11y_cap(
+    reg: &mut A11yRegistry,
+    cap_id: u64,
+    caller_uid: u32,
+    is_system_admin: bool
+) -> Result<(), A11yError> {
+    if !reg.initialized {
+        return Result.Err(A11yError.NotInitialized);
+    }
+    if cap_id == 0u64 {
+        return Result.Err(A11yError.InvalidCapId);
+    }
+    if !is_system_admin && caller_uid == 0u32 {
+        return Result.Err(A11yError.UnauthorizedCaller);
+    }
+    let idx: usize = find_cap_slot(reg, cap_id);
+    if idx >= MAX_A11Y_CAPS {
+        return Result.Err(A11yError.CapNotFound);
+    }
+    if !is_system_admin && reg.caps[idx].service_uid != caller_uid {
+        return Result.Err(A11yError.UnauthorizedCaller);
+    }
+    if reg.caps[idx].revoked {
+        reclaim_cap_slot(reg, idx);
+        return Result.Err(A11yError.CapRevoked);
+    }
+    reclaim_cap_slot(reg, idx);
+    return Result.Ok(());
+}
+
+pub fn revoke_on_tier_transition(
+    reg: &mut A11yRegistry,
+    cap_id: u64,
+    new_tier: u32,
+    platform_signature_valid: bool
+) -> Result<bool, A11yError> {
+    if !reg.initialized {
+        return Result.Err(A11yError.NotInitialized);
+    }
+    if cap_id == 0u64 {
+        return Result.Err(A11yError.InvalidCapId);
+    }
+    let idx: usize = find_cap_slot(reg, cap_id);
+    if idx >= MAX_A11Y_CAPS {
+        return Result.Err(A11yError.CapNotFound);
+    }
+    let stay_valid: bool = new_tier == A11Y_TIER_SYSTEM_SIGNED
+        && platform_signature_valid
+        && reg.caps[idx].tier == A11Y_TIER_SYSTEM_SIGNED
+        && !reg.caps[idx].revoked;
+    if stay_valid {
+        return Result.Ok(true);
+    }
+    reclaim_cap_slot(reg, idx);
+    return Result.Ok(false);
+}
+
+pub fn read_a11y_node(
+    reg: &mut A11yRegistry,
+    cap_id: u64,
+    expected_generation: u64,
+    caller_uid: u32,
+    surface_class: u32,
+    is_password_field: bool,
+    raw_token: u64
+) -> Result<A11yNodeView, A11yError> {
+    if !reg.initialized {
+        return Result.Err(A11yError.NotInitialized);
+    }
+    if cap_id == 0u64 {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.InvalidCapId);
+    }
+    let idx: usize = find_cap_slot(reg, cap_id);
+    if idx >= MAX_A11Y_CAPS {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapNotFound);
+    }
+    let cap: AccessibilityCap = reg.caps[idx];
+    if cap.revoked || !cap.can_read {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapRevoked);
+    }
+    if cap.generation != expected_generation {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapGenerationMismatch);
+    }
+    if cap.service_uid != caller_uid {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapServiceMismatch);
+    }
+    if cap.tier != A11Y_TIER_SYSTEM_SIGNED {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.ReadDeniedUntrusted);
+    }
+    if !is_valid_surface_class(surface_class) {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.ReadDeniedInvalidSurface);
+    }
+    let view: A11yNodeView = evaluate_a11y_read(cap.tier, surface_class, is_password_field, raw_token);
+    if view.decision_code == A11Y_READ_REDACTED {
+        reg.read_redacted = sat_inc_u64(reg.read_redacted);
+    } else if view.decision_code == A11Y_READ_ALLOW_FULL {
+        reg.read_full = sat_inc_u64(reg.read_full);
+    } else {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.ReadDeniedUntrusted);
+    }
+    barriers.compiler_fence();
+    return Result.Ok(view);
+}
+
+pub fn check_a11y_inject(reg: &mut A11yRegistry, req: A11yInjectRequest) -> Result<(), A11yError> {
+    if !reg.initialized {
+        return Result.Err(A11yError.NotInitialized);
+    }
+    if req.cap_id == 0u64 {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.InvalidCapId);
+    }
+    let idx: usize = find_cap_slot(reg, req.cap_id);
+    if idx >= MAX_A11Y_CAPS {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapNotFound);
+    }
+    let cap: AccessibilityCap = reg.caps[idx];
+    if cap.revoked {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapRevoked);
+    }
+    if cap.generation != req.expected_generation {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapGenerationMismatch);
+    }
+    if cap.service_uid != req.caller_uid {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.CapServiceMismatch);
+    }
+    if cap.tier != A11Y_TIER_SYSTEM_SIGNED {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.InjectDeniedUntrusted);
+    }
+    if !is_valid_surface_class(req.surface_class) {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.InjectDeniedInvalidSurface);
+    }
+    if req.surface_class == SURFACE_CLASS_FINANCIAL_CONFIRM {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.InjectDeniedFinancialConfirm);
+    }
+    if req.surface_class == SURFACE_CLASS_PERMISSION_PORTAL {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.InjectDeniedPermissionPortal);
+    }
+    if req.surface_class == SURFACE_CLASS_PASSWORD_AUTH {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.InjectDeniedPasswordAuth);
+    }
+    if req.is_obscured {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.InjectDeniedObscured);
+    }
+    if !is_allowed_a11y_action(req.action_code) {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.InjectDeniedInvalidAction);
+    }
+    if req.target_node_id == 0u64 {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.InjectDeniedInvalidTarget);
+    }
+    if !cap.can_inject || (cap.surface_mask & SURFACE_INJECT_MASK_NORMAL) == 0u32 {
+        reg.inject_denied = sat_inc_u64(reg.inject_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.InjectDeniedReadOnlyCap);
+    }
+    reg.inject_allowed = sat_inc_u64(reg.inject_allowed);
+    barriers.compiler_fence();
+    return Result.Ok(());
+}
+
+pub fn registry_invariants_hold(reg: &A11yRegistry) -> bool without(unsafe, alloc, rec, block) {
+    if !reg.initialized {
+        return false;
+    }
+    if reg.cap_count > MAX_A11Y_CAPS || reg.next_cap_id == 0u64 {
+        return false;
+    }
+    let mut active_seen: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_A11Y_CAPS {
+        let cap: AccessibilityCap = reg.caps[i];
+        if cap.active {
+            active_seen = active_seen + 1usize;
+            if cap.cap_id == 0u64 || cap.cap_id >= reg.next_cap_id {
+                return false;
+            }
+            if cap.service_uid == 0u32 {
+                return false;
+            }
+            if cap.tier != A11Y_TIER_SYSTEM_SIGNED {
+                return false;
+            }
+            if cap.generation == 0u64 || cap.generation > reg.generation {
+                return false;
+            }
+            if (cap.surface_mask & (~SURFACE_INJECT_MASK_NORMAL)) != 0u32 {
+                return false;
+            }
+            if cap.revoked && (cap.can_read || cap.can_inject || cap.surface_mask != 0u32) {
+                return false;
+            }
+            let mut uid_count: usize = 0usize;
+            let mut j: usize = 0usize;
+            while j < MAX_A11Y_CAPS {
+                if reg.caps[j].active {
+                    if j != i && reg.caps[j].cap_id == cap.cap_id {
+                        return false;
+                    }
+                    if !reg.caps[j].revoked && reg.caps[j].service_uid == cap.service_uid {
+                        uid_count = uid_count + 1usize;
+                    }
+                }
+                j = j + 1usize;
+            }
+            if !cap.revoked && uid_count > MAX_A11Y_CAPS_PER_UID {
+                return false;
+            }
+        }
+        i = i + 1usize;
+    }
+    return active_seen == reg.cap_count;
+}
+
+pub fn clamp_haptic_amp_q16(raw_amp_q16: i64) -> i64 without(unsafe, alloc, rec, block) {
+    if raw_amp_q16 < HAPTIC_MIN_AMP_Q16 {
+        return HAPTIC_MIN_AMP_Q16;
+    }
+    if raw_amp_q16 > HAPTIC_MAX_AMP_Q16 {
+        return HAPTIC_MAX_AMP_Q16;
+    }
+    return raw_amp_q16;
+}
+
+pub fn haptic_thermal_tripped(temp_mc: u32) -> bool without(unsafe, alloc, rec, block) {
+    return temp_mc >= HAPTIC_THERMAL_CUTOFF_MC;
+}
+
+pub fn haptic_burst_tripped(burst_ms: u32) -> bool without(unsafe, alloc, rec, block) {
+    return burst_ms > HAPTIC_MAX_BURST_MS;
+}
+
+pub fn haptic_cutoff_reason(temp_mc: u32, burst_ms: u32) -> u32 without(unsafe, alloc, rec, block) {
+    let thermal: bool = haptic_thermal_tripped(temp_mc);
+    let burst: bool = haptic_burst_tripped(burst_ms);
+    if thermal && burst {
+        return HAPTIC_CUTOFF_THERMAL_AND_BURST;
+    }
+    if thermal {
+        return HAPTIC_CUTOFF_THERMAL;
+    }
+    if burst {
+        return HAPTIC_CUTOFF_BURST;
+    }
+    return HAPTIC_CUTOFF_NONE;
+}
+
+pub fn gesture_crosses_detent(
+    armed: bool,
+    next_permille: u32,
+    threshold_permille: u32,
+    rearm_permille: u32
+) -> bool without(unsafe, alloc, rec, block) {
+    if next_permille > HAPTIC_DETENT_PERMILLE_MAX
+        || threshold_permille > HAPTIC_DETENT_PERMILLE_MAX
+        || rearm_permille >= threshold_permille {
+        return false;
+    }
+    return armed && next_permille >= threshold_permille;
+}
+
+pub fn evaluate_haptic_pulse(
+    raw_amp_q16: i64,
+    temp_mc: u32,
+    burst_ms: u32
+) -> HapticPulseResult without(unsafe, alloc, rec, block) {
+    let reason: u32 = haptic_cutoff_reason(temp_mc, burst_ms);
+    if reason != HAPTIC_CUTOFF_NONE {
+        return HapticPulseResult.{
+            amp_q16: HAPTIC_MIN_AMP_Q16,
+            firing: false,
+            cutoff_reason: reason,
+            burst_ms: 0u32,
+            detent_crossed: false,
+        };
+    }
+    let clamped: i64 = clamp_haptic_amp_q16(raw_amp_q16);
+    let firing: bool = clamped > HAPTIC_MIN_AMP_Q16 && burst_ms > 0u32;
+    return HapticPulseResult.{
+        amp_q16: clamped,
+        firing: firing,
+        cutoff_reason: HAPTIC_CUTOFF_NONE,
+        burst_ms: burst_ms,
+        detent_crossed: false,
+    };
+}
+
+pub fn haptic_controller_init(ctrl: &mut HapticController) {
+    ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+    ctrl.last_temp_mc = 0u32;
+    ctrl.last_burst_ms = 0u32;
+    ctrl.accumulated_burst_ms = 0u32;
+    ctrl.thermal_cutoff_active = false;
+    ctrl.burst_cutoff_active = false;
+    ctrl.detent_armed = true;
+    ctrl.last_gesture_permille = 0u32;
+    ctrl.pulses_fired = 0u64;
+    ctrl.thermal_cutoffs = 0u64;
+    ctrl.burst_cutoffs = 0u64;
+    ctrl.detent_fires = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn haptic_controller_reset_burst(ctrl: &mut HapticController) {
+    ctrl.accumulated_burst_ms = 0u32;
+    ctrl.burst_cutoff_active = false;
+    barriers.compiler_fence();
+}
+
+pub fn haptic_controller_fire(
+    ctrl: &mut HapticController,
+    req: HapticPulseRequest
+) -> Result<HapticPulseResult, A11yError> {
+    ctrl.last_temp_mc = req.device_temp_mc;
+    if haptic_thermal_tripped(req.device_temp_mc) {
+        ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+        ctrl.last_burst_ms = 0u32;
+        ctrl.thermal_cutoff_active = true;
+        ctrl.thermal_cutoffs = sat_inc_u64(ctrl.thermal_cutoffs);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.HapticThermalCutoff);
+    }
+    if req.gesture_permille > HAPTIC_DETENT_PERMILLE_MAX {
+        ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+        ctrl.last_burst_ms = 0u32;
+        barriers.compiler_fence();
+        return Result.Err(A11yError.HapticDetentOutOfRange);
+    }
+    let mut burst_exceeds: bool = ctrl.burst_cutoff_active || haptic_burst_tripped(req.burst_ms);
+    if !burst_exceeds {
+        if ctrl.accumulated_burst_ms > (HAPTIC_MAX_BURST_MS - req.burst_ms) {
+            burst_exceeds = true;
+        }
+    }
+    if burst_exceeds {
+        ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+        ctrl.last_burst_ms = 0u32;
+        ctrl.burst_cutoff_active = true;
+        ctrl.burst_cutoffs = sat_inc_u64(ctrl.burst_cutoffs);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.HapticBurstCutoff);
+    }
+    let clamped: i64 = clamp_haptic_amp_q16(req.requested_amp_q16);
+    let crossed: bool = gesture_crosses_detent(
+        ctrl.detent_armed,
+        req.gesture_permille,
+        HAPTIC_DETENT_THRESHOLD_PERMILLE,
+        HAPTIC_DETENT_REARM_PERMILLE
+    );
+    let firing: bool = clamped > HAPTIC_MIN_AMP_Q16 && req.burst_ms > 0u32;
+    ctrl.last_amp_q16 = clamped;
+    ctrl.last_burst_ms = req.burst_ms;
+    ctrl.accumulated_burst_ms = ctrl.accumulated_burst_ms + req.burst_ms;
+    ctrl.thermal_cutoff_active = false;
+    if crossed {
+        ctrl.detent_armed = false;
+    } else if !ctrl.detent_armed && req.gesture_permille <= HAPTIC_DETENT_REARM_PERMILLE {
+        ctrl.detent_armed = true;
+    }
+    ctrl.last_gesture_permille = req.gesture_permille;
+    if firing {
+        ctrl.pulses_fired = sat_inc_u64(ctrl.pulses_fired);
+    }
+    if crossed && firing {
+        ctrl.detent_fires = sat_inc_u64(ctrl.detent_fires);
+    }
+    barriers.compiler_fence();
+    return Result.Ok(HapticPulseResult.{
+        amp_q16: clamped,
+        firing: firing,
+        cutoff_reason: HAPTIC_CUTOFF_NONE,
+        burst_ms: req.burst_ms,
+        detent_crossed: crossed,
+    });
+}
+
+pub fn haptic_controller_fire_detent(
+    ctrl: &mut HapticController,
+    raw_amp_q16: i64,
+    temp_mc: u32,
+    burst_ms: u32,
+    next_permille: u32
+) -> Result<HapticPulseResult, A11yError> {
+    ctrl.last_temp_mc = temp_mc;
+    if haptic_thermal_tripped(temp_mc) {
+        ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+        ctrl.last_burst_ms = 0u32;
+        ctrl.thermal_cutoff_active = true;
+        ctrl.thermal_cutoffs = sat_inc_u64(ctrl.thermal_cutoffs);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(A11yError.HapticThermalCutoff);
+    }
+    if next_permille > HAPTIC_DETENT_PERMILLE_MAX {
+        ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+        ctrl.last_burst_ms = 0u32;
+        barriers.compiler_fence();
+        return Result.Err(A11yError.HapticDetentOutOfRange);
+    }
+    let crossed: bool = gesture_crosses_detent(
+        ctrl.detent_armed,
+        next_permille,
+        HAPTIC_DETENT_THRESHOLD_PERMILLE,
+        HAPTIC_DETENT_REARM_PERMILLE
+    );
+    let target_amp: i64 = if crossed then raw_amp_q16 else HAPTIC_MIN_AMP_Q16;
+    let target_burst: u32 = if crossed then burst_ms else 0u32;
+    let req: HapticPulseRequest = HapticPulseRequest.{
+        requested_amp_q16: target_amp,
+        device_temp_mc: temp_mc,
+        burst_ms: target_burst,
+        gesture_permille: next_permille,
+    };
+    return haptic_controller_fire(ctrl, req);
+}
+
+pub fn haptic_controller_invariants_hold(ctrl: &HapticController) -> bool without(unsafe, alloc, rec, block) {
+    if ctrl.last_amp_q16 < HAPTIC_MIN_AMP_Q16 || ctrl.last_amp_q16 > HAPTIC_MAX_AMP_Q16 {
+        return false;
+    }
+    if ctrl.accumulated_burst_ms > HAPTIC_MAX_BURST_MS {
+        return false;
+    }
+    if ctrl.last_gesture_permille > HAPTIC_DETENT_PERMILLE_MAX {
+        return false;
+    }
+    if (ctrl.thermal_cutoff_active || ctrl.burst_cutoff_active)
+        && (ctrl.last_amp_q16 != HAPTIC_MIN_AMP_Q16 || ctrl.last_burst_ms != 0u32) {
+        return false;
+    }
+    return true;
+}
+
+pub fn build_audit_snapshot(reg: &A11yRegistry, ctrl: &HapticController) -> A11yHapticsAudit without(unsafe, alloc, rec, block) {
+    let mut live_caps: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_A11Y_CAPS {
+        if reg.caps[i].active && !reg.caps[i].revoked {
+            live_caps = live_caps + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return A11yHapticsAudit.{
+        active_caps: live_caps,
+        mint_allowed: reg.mint_allowed,
+        mint_denied: reg.mint_denied,
+        read_full: reg.read_full,
+        read_redacted: reg.read_redacted,
+        read_denied: reg.read_denied,
+        inject_allowed: reg.inject_allowed,
+        inject_denied: reg.inject_denied,
+        haptic_pulses_fired: ctrl.pulses_fired,
+        haptic_thermal_cutoffs: ctrl.thermal_cutoffs,
+        haptic_burst_cutoffs: ctrl.burst_cutoffs,
+        detent_fires: ctrl.detent_fires,
+    };
+}

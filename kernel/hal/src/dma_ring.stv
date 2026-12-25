@@ -1,0 +1,832 @@
+import hal.barriers;
+import hal.intrinsics;
+import hal.mmio;
+
+pub const MAX_ADDR_USIZE: usize = 0xffff_ffff_ffff_ffffusize;
+pub const MAX_ADDR_U64: u64 = 0xffff_ffff_ffff_ffffu64;
+
+pub struct DmaRegion {
+    base: usize,
+    size: usize,
+    iova: u64,
+    slot_id: u32,
+    epoch: u64,
+    stream_id: u32,
+}
+
+pub fn claim_dma_region(
+    slot_id: u32,
+    base: usize,
+    size: usize,
+    epoch: u64,
+    iova: u64,
+    stream_id: u32,
+) -> Option<DmaRegion> {
+    if size == 0usize || base == 0usize || epoch == 0u64 {
+        return Option.None;
+    }
+    if base > MAX_ADDR_USIZE - size {
+        return Option.None;
+    }
+    if iova > MAX_ADDR_U64 - (size as u64) {
+        return Option.None;
+    }
+    return Option.Some(DmaRegion.{
+        base: base,
+        size: size,
+        iova: iova,
+        slot_id: slot_id,
+        epoch: epoch,
+        stream_id: stream_id,
+    });
+}
+
+pub const DMA_MAX_TRACKED_CLAIMS: usize = 64usize;
+
+pub struct DmaClaimTable {
+    lock: u64,
+    active_mask: u64,
+    bases: [usize; 64],
+    sizes: [usize; 64],
+    iovas: [u64; 64],
+    epochs: [u64; 64],
+    slot_ids: [u32; 64],
+    stream_ids: [u32; 64],
+}
+
+fn dma_ranges_overlap_usize(a_base: usize, a_size: usize, b_base: usize, b_size: usize) -> bool {
+    if a_size == 0usize || b_size == 0usize {
+        return false;
+    }
+    return a_base <= b_base + (b_size - 1usize) && b_base <= a_base + (a_size - 1usize);
+}
+
+fn dma_ranges_overlap_u64(a_base: u64, a_size: u64, b_base: u64, b_size: u64) -> bool {
+    if a_size == 0u64 || b_size == 0u64 {
+        return false;
+    }
+    return a_base <= b_base + (b_size - 1u64) && b_base <= a_base + (a_size - 1u64);
+}
+
+impl DmaClaimTable {
+    pub fn new() -> DmaClaimTable {
+        return DmaClaimTable.{
+            lock: 0u64,
+            active_mask: 0u64,
+            bases: [0usize; 64],
+            sizes: [0usize; 64],
+            iovas: [0u64; 64],
+            epochs: [0u64; 64],
+            slot_ids: [0u32; 64],
+            stream_ids: [0u32; 64],
+        };
+    }
+
+    pub fn claim_tracked(
+        &mut self,
+        slot_id: u32,
+        base: usize,
+        size: usize,
+        epoch: u64,
+        iova: u64,
+        stream_id: u32,
+    ) -> Option<DmaRegion> {
+        if size == 0usize || base == 0usize || epoch == 0u64 {
+            return Option.None;
+        }
+        if (base & 7usize) != 0usize {
+            return Option.None;
+        }
+        if base > MAX_ADDR_USIZE - (size - 1usize) {
+            return Option.None;
+        }
+        if iova > MAX_ADDR_U64 - ((size as u64) - 1u64) {
+            return Option.None;
+        }
+        let lock_addr = (&self.lock as *const u64) as usize;
+        loop {
+            let obs = unsafe("atomic CAS acquires DmaClaimTable lock") intrinsics.raw_lse_cas_acqrel_u64(lock_addr, 0u64, 1u64);
+            if obs == 0u64 {
+                break;
+            }
+            intrinsics.raw_yield_hint();
+        }
+        let mut free_idx: usize = DMA_MAX_TRACKED_CLAIMS;
+        let mut i: usize = 0usize;
+        while i < DMA_MAX_TRACKED_CLAIMS {
+            let bit = 1u64 << (i as u64);
+            if (self.active_mask & bit) != 0u64 {
+                if self.slot_ids[i] == slot_id {
+                    unsafe("release DmaClaimTable lock on duplicate slot") {
+                        intrinsics.raw_stlr_u64(lock_addr, 0u64);
+                    }
+                    return Option.None;
+                }
+                if dma_ranges_overlap_usize(base, size, self.bases[i], self.sizes[i]) {
+                    unsafe("release DmaClaimTable lock on overlapping VA range") {
+                        intrinsics.raw_stlr_u64(lock_addr, 0u64);
+                    }
+                    return Option.None;
+                }
+                if self.stream_ids[i] == stream_id && dma_ranges_overlap_u64(iova, size as u64, self.iovas[i], self.sizes[i] as u64) {
+                    unsafe("release DmaClaimTable lock on overlapping IOVA range") {
+                        intrinsics.raw_stlr_u64(lock_addr, 0u64);
+                    }
+                    return Option.None;
+                }
+            } else if free_idx == DMA_MAX_TRACKED_CLAIMS {
+                free_idx = i;
+            }
+            i = i + 1usize;
+        }
+        if free_idx == DMA_MAX_TRACKED_CLAIMS {
+            unsafe("release DmaClaimTable lock when table full") {
+                intrinsics.raw_stlr_u64(lock_addr, 0u64);
+            }
+            return Option.None;
+        }
+        self.bases[free_idx] = base;
+        self.sizes[free_idx] = size;
+        self.iovas[free_idx] = iova;
+        self.epochs[free_idx] = epoch;
+        self.slot_ids[free_idx] = slot_id;
+        self.stream_ids[free_idx] = stream_id;
+        self.active_mask = self.active_mask | (1u64 << (free_idx as u64));
+        unsafe("release DmaClaimTable lock after recording exclusive claim") {
+            intrinsics.raw_stlr_u64(lock_addr, 0u64);
+        }
+        return Option.Some(DmaRegion.{
+            base: base,
+            size: size,
+            iova: iova,
+            slot_id: slot_id,
+            epoch: epoch,
+            stream_id: stream_id,
+        });
+    }
+
+    pub fn release_tracked(&mut self, reg: DmaRegion) -> bool {
+        let lock_addr = (&self.lock as *const u64) as usize;
+        loop {
+            let obs = unsafe("atomic CAS acquires DmaClaimTable lock for release") intrinsics.raw_lse_cas_acqrel_u64(lock_addr, 0u64, 1u64);
+            if obs == 0u64 {
+                break;
+            }
+            intrinsics.raw_yield_hint();
+        }
+        let mut i: usize = 0usize;
+        while i < DMA_MAX_TRACKED_CLAIMS {
+            let bit = 1u64 << (i as u64);
+            if (self.active_mask & bit) != 0u64
+                && self.slot_ids[i] == reg.slot_id
+                && self.epochs[i] == reg.epoch
+                && self.bases[i] == reg.base
+                && self.sizes[i] == reg.size
+                && self.iovas[i] == reg.iova
+                && self.stream_ids[i] == reg.stream_id
+            {
+                self.active_mask = self.active_mask & ~bit;
+                self.bases[i] = 0usize;
+                self.sizes[i] = 0usize;
+                self.iovas[i] = 0u64;
+                self.epochs[i] = 0u64;
+                self.slot_ids[i] = 0u32;
+                self.stream_ids[i] = 0u32;
+                unsafe("release DmaClaimTable lock after releasing claim") {
+                    intrinsics.raw_stlr_u64(lock_addr, 0u64);
+                }
+                return true;
+            }
+            i = i + 1usize;
+        }
+        unsafe("release DmaClaimTable lock when claim not found") {
+            intrinsics.raw_stlr_u64(lock_addr, 0u64);
+        }
+        return false;
+    }
+}
+
+impl DmaRegion {
+    pub fn subregion(&self, off: usize, len: usize) -> Option<DmaRegion> {
+        if off > self.size || len > self.size - off {
+            return Option.None;
+        }
+        if (off as u64) > MAX_ADDR_U64 - self.iova {
+            return Option.None;
+        }
+        return Option.Some(DmaRegion.{
+            base: self.base +% off,
+            size: len,
+            iova: self.iova + (off as u64),
+            slot_id: self.slot_id,
+            epoch: self.epoch,
+            stream_id: self.stream_id,
+        });
+    }
+
+    pub fn base(&self) -> usize {
+        return self.base;
+    }
+
+    pub fn size(&self) -> usize {
+        return self.size;
+    }
+
+    pub fn iova(&self) -> u64 {
+        return self.iova;
+    }
+
+    pub fn slot_id(&self) -> u32 {
+        return self.slot_id;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.epoch;
+    }
+
+    pub fn stream_id(&self) -> u32 {
+        return self.stream_id;
+    }
+
+    pub fn read_once_u8(&self, off: usize) -> Result<u8, mmio.MmioError> {
+        if off >= self.size {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds checked single-fetch u8 inside DmaRegion") intrinsics.raw_read_once_u8((self.base +% off) as *const u8);
+        return Result.Ok(val);
+    }
+
+    pub fn read_once_u16(&self, off: usize) -> Result<u16, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 1usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 2usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked single-fetch u16 inside DmaRegion") intrinsics.raw_read_once_u16(addr as *const u16);
+        return Result.Ok(val);
+    }
+
+    pub fn read_once_u32(&self, off: usize) -> Result<u32, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 3usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 4usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked single-fetch u32 inside DmaRegion") intrinsics.raw_read_once_u32(addr as *const u32);
+        return Result.Ok(val);
+    }
+
+    pub fn read_once_u64(&self, off: usize) -> Result<u64, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 7usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked single-fetch u64 inside DmaRegion") intrinsics.raw_read_once_u64(addr as *const u64);
+        return Result.Ok(val);
+    }
+
+    pub fn write_once_u8(&self, off: usize, val: u8) -> Result<(), mmio.MmioError> {
+        if off >= self.size {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds checked single-store u8 inside DmaRegion") {
+            intrinsics.raw_write_once_u8((self.base +% off) as *mut u8, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn write_once_u16(&self, off: usize, val: u16) -> Result<(), mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 1usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 2usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked single-store u16 inside DmaRegion") {
+            intrinsics.raw_write_once_u16(addr as *mut u16, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn write_once_u32(&self, off: usize, val: u32) -> Result<(), mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 3usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 4usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked single-store u32 inside DmaRegion") {
+            intrinsics.raw_write_once_u32(addr as *mut u32, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn write_once_u64(&self, off: usize, val: u64) -> Result<(), mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 7usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked single-store u64 inside DmaRegion") {
+            intrinsics.raw_write_once_u64(addr as *mut u64, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn load_relaxed_u32(&self, off: usize) -> Result<u32, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 3usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 4usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked relaxed atomic u32 load inside DmaRegion") intrinsics.raw_atomic_load_relaxed_u32(addr);
+        return Result.Ok(val);
+    }
+
+    pub fn load_relaxed_u64(&self, off: usize) -> Result<u64, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 7usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked relaxed atomic u64 load inside DmaRegion") intrinsics.raw_atomic_load_relaxed_u64(addr);
+        return Result.Ok(val);
+    }
+
+    pub fn store_relaxed_u32(&self, off: usize, val: u32) -> Result<(), mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 3usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 4usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked relaxed atomic u32 store inside DmaRegion") {
+            intrinsics.raw_atomic_store_relaxed_u32(addr, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn store_relaxed_u64(&self, off: usize, val: u64) -> Result<(), mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 7usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked relaxed atomic u64 store inside DmaRegion") {
+            intrinsics.raw_atomic_store_relaxed_u64(addr, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn load_acquire_u16(&self, off: usize) -> Result<u16, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 1usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 2usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked acquire u16 load inside DmaRegion") intrinsics.raw_ldar_u16(addr);
+        return Result.Ok(val);
+    }
+
+    pub fn load_acquire_u32(&self, off: usize) -> Result<u32, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 3usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 4usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked acquire u32 load inside DmaRegion") intrinsics.raw_ldar_u32(addr);
+        return Result.Ok(val);
+    }
+
+    pub fn load_acquire_u64(&self, off: usize) -> Result<u64, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 7usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked acquire u64 load inside DmaRegion") intrinsics.raw_ldar_u64(addr);
+        return Result.Ok(val);
+    }
+
+    pub fn store_release_u16(&self, off: usize, val: u16) -> Result<(), mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 1usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 2usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked release u16 store inside DmaRegion") {
+            intrinsics.raw_stlr_u16(addr, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn store_release_u32(&self, off: usize, val: u32) -> Result<(), mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 3usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 4usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked release u32 store inside DmaRegion") {
+            intrinsics.raw_stlr_u32(addr, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn store_release_u64(&self, off: usize, val: u64) -> Result<(), mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 7usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked release u64 store inside DmaRegion") {
+            intrinsics.raw_stlr_u64(addr, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn cas_acqrel_u64(&self, off: usize, expected: u64, desired: u64) -> Result<u64, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 7usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let prev = unsafe("bounds and alignment checked acqrel CAS u64 inside DmaRegion") intrinsics.raw_lse_cas_acqrel_u64(addr, expected, desired);
+        return Result.Ok(prev);
+    }
+
+    pub fn swap_acqrel_u64(&self, off: usize, val: u64) -> Result<u64, mmio.MmioError> {
+        let addr = self.base +% off;
+        if (addr & 7usize) != 0usize {
+            return Result.Err(mmio.MmioError.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let prev = unsafe("bounds and alignment checked acqrel swap u64 inside DmaRegion") intrinsics.raw_lse_swp_acqrel_u64(addr, val);
+        return Result.Ok(prev);
+    }
+
+    pub fn read_flat_at<T: Flat>(&self, off: usize, init: T) -> Result<T, mmio.MmioError> {
+        let total = size_of::<T>();
+        if off > self.size || total > self.size - off {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let mut out: T = init;
+        let src_addr = self.base +% off;
+        let dst_addr = (&mut out as *mut T) as usize;
+        let mut cur: usize = 0usize;
+        while cur < total {
+            let rem = total - cur;
+            let sa = src_addr +% cur;
+            let da = dst_addr +% cur;
+            if rem >= 8usize && (sa & 7usize) == 0usize && (da & 7usize) == 0usize {
+                let word = unsafe("bounds and alignment checked single-fetch u64 inside DmaRegion") intrinsics.raw_read_once_u64(sa as *const u64);
+                unsafe("destination stack slot is exclusively owned and aligned") {
+                    intrinsics.raw_write_once_u64(da as *mut u64, word);
+                }
+                cur = cur + 8usize;
+            } else if rem >= 4usize && (sa & 3usize) == 0usize && (da & 3usize) == 0usize {
+                let word = unsafe("bounds and alignment checked single-fetch u32 inside DmaRegion") intrinsics.raw_read_once_u32(sa as *const u32);
+                unsafe("destination stack slot is exclusively owned and aligned") {
+                    intrinsics.raw_write_once_u32(da as *mut u32, word);
+                }
+                cur = cur + 4usize;
+            } else if rem >= 2usize && (sa & 1usize) == 0usize && (da & 1usize) == 0usize {
+                let word = unsafe("bounds and alignment checked single-fetch u16 inside DmaRegion") intrinsics.raw_read_once_u16(sa as *const u16);
+                unsafe("destination stack slot is exclusively owned and aligned") {
+                    intrinsics.raw_write_once_u16(da as *mut u16, word);
+                }
+                cur = cur + 2usize;
+            } else {
+                let b = unsafe("bounds checked single-fetch u8 inside DmaRegion") intrinsics.raw_read_once_u8(sa as *const u8);
+                unsafe("destination stack slot is exclusively owned") {
+                    intrinsics.raw_write_once_u8(da as *mut u8, b);
+                }
+                cur = cur + 1usize;
+            }
+        }
+        return Result.Ok(out);
+    }
+
+    pub fn write_flat_at<T: Flat>(&self, off: usize, val: &T) -> Result<(), mmio.MmioError> {
+        let total = size_of::<T>();
+        if off > self.size || total > self.size - off {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let src_addr = (val as *const T) as usize;
+        let dst_addr = self.base +% off;
+        let mut cur: usize = 0usize;
+        while cur < total {
+            let rem = total - cur;
+            let sa = src_addr +% cur;
+            let da = dst_addr +% cur;
+            if rem >= 8usize && (sa & 7usize) == 0usize && (da & 7usize) == 0usize {
+                let word = unsafe("reading aligned live borrowed Flat source u64") intrinsics.raw_read_once_u64(sa as *const u64);
+                unsafe("bounds and alignment checked u64 write inside DmaRegion") {
+                    intrinsics.raw_write_once_u64(da as *mut u64, word);
+                }
+                cur = cur + 8usize;
+            } else if rem >= 4usize && (sa & 3usize) == 0usize && (da & 3usize) == 0usize {
+                let word = unsafe("reading aligned live borrowed Flat source u32") intrinsics.raw_read_once_u32(sa as *const u32);
+                unsafe("bounds and alignment checked u32 write inside DmaRegion") {
+                    intrinsics.raw_write_once_u32(da as *mut u32, word);
+                }
+                cur = cur + 4usize;
+            } else if rem >= 2usize && (sa & 1usize) == 0usize && (da & 1usize) == 0usize {
+                let word = unsafe("reading aligned live borrowed Flat source u16") intrinsics.raw_read_once_u16(sa as *const u16);
+                unsafe("bounds and alignment checked u16 write inside DmaRegion") {
+                    intrinsics.raw_write_once_u16(da as *mut u16, word);
+                }
+                cur = cur + 2usize;
+            } else {
+                let b = unsafe("reading live borrowed Flat source u8") intrinsics.raw_read_once_u8(sa as *const u8);
+                unsafe("bounds checked u8 write inside DmaRegion") {
+                    intrinsics.raw_write_once_u8(da as *mut u8, b);
+                }
+                cur = cur + 1usize;
+            }
+        }
+        return Result.Ok(());
+    }
+
+    pub fn scrub_zero_range(&self, off: usize, len: usize) -> Result<(), mmio.MmioError> {
+        if off > self.size || len > self.size - off {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        let end = off + len;
+        let mut cur = off;
+        while cur < end && ((self.base +% cur) & 7usize) != 0usize {
+            unsafe("volatile byte scrub inside bounds-checked DmaRegion") {
+                intrinsics.raw_write_once_u8((self.base +% cur) as *mut u8, 0u8);
+            }
+            cur = cur + 1usize;
+        }
+        while end - cur >= 8usize {
+            unsafe("volatile aligned u64 scrub inside bounds-checked DmaRegion") {
+                intrinsics.raw_write_once_u64((self.base +% cur) as *mut u64, 0u64);
+            }
+            cur = cur + 8usize;
+        }
+        while cur < end {
+            unsafe("volatile trailing byte scrub inside bounds-checked DmaRegion") {
+                intrinsics.raw_write_once_u8((self.base +% cur) as *mut u8, 0u8);
+            }
+            cur = cur + 1usize;
+        }
+        barriers.compiler_fence();
+        return Result.Ok(());
+    }
+
+    pub fn clean_cache_range(&self, off: usize, len: usize, line_bytes: usize) -> Result<(), mmio.MmioError> {
+        if off > self.size || len > self.size - off {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds-checked DmaRegion range for clean to PoC") {
+            barriers.dc_cvac_range(self.base +% off, len, line_bytes);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn clean_inval_cache_range(&self, off: usize, len: usize, line_bytes: usize) -> Result<(), mmio.MmioError> {
+        if off > self.size || len > self.size - off {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        unsafe("bounds-checked DmaRegion range for clean+invalidate to PoC") {
+            barriers.dc_civac_range(self.base +% off, len, line_bytes);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn inval_cache_range(&self, off: usize, len: usize, line_bytes: usize) -> Result<(), mmio.MmioError> {
+        if off > self.size || len > self.size - off {
+            return Result.Err(mmio.MmioError.OutOfBounds);
+        }
+        if len == 0usize {
+            return Result.Ok(());
+        }
+        let raw_stride = if line_bytes == 0usize then barriers.DEFAULT_CACHE_LINE else line_bytes;
+        let stride = if (raw_stride & (raw_stride - 1usize)) == 0usize then raw_stride else barriers.DEFAULT_CACHE_LINE;
+        let start = self.base +% off;
+        let line_mask = stride - 1usize;
+        if (start & line_mask) == 0usize && (len & line_mask) == 0usize {
+            let mut va = start;
+            let end = start + len;
+            while va < end {
+                unsafe("exclusively aligned full cache line inside bounds-checked DmaRegion") {
+                    intrinsics.raw_dc_ivac(va);
+                }
+                if MAX_ADDR_USIZE - va < stride {
+                    break;
+                }
+                va = va + stride;
+            }
+        } else {
+            unsafe("partial cache line falls back to clean+invalidate inside bounds-checked DmaRegion") {
+                barriers.dc_civac_range(start, len, stride);
+            }
+        }
+        return Result.Ok(());
+    }
+}
+
+pub struct AtomicCellU64 {
+    val: u64,
+}
+
+impl AtomicCellU64 {
+    pub fn new(init: u64) -> AtomicCellU64 {
+        return AtomicCellU64.{ val: init };
+    }
+
+    pub fn load_relaxed(&self) -> u64 {
+        let addr = (&self.val as *const u64) as usize;
+        return unsafe("live aligned AtomicCellU64 relaxed load") intrinsics.raw_atomic_load_relaxed_u64(addr);
+    }
+
+    pub fn store_relaxed(&self, v: u64) {
+        let addr = (&self.val as *const u64) as usize;
+        unsafe("live aligned AtomicCellU64 relaxed store") {
+            intrinsics.raw_atomic_store_relaxed_u64(addr, v);
+        }
+    }
+
+    pub fn load_acquire(&self) -> u64 {
+        let addr = (&self.val as *const u64) as usize;
+        return unsafe("live aligned AtomicCellU64 acquire load") intrinsics.raw_ldar_u64(addr);
+    }
+
+    pub fn store_release(&self, v: u64) {
+        let addr = (&self.val as *const u64) as usize;
+        unsafe("live aligned AtomicCellU64 release store") {
+            intrinsics.raw_stlr_u64(addr, v);
+        }
+    }
+
+    pub fn cas_acqrel(&self, expected: u64, desired: u64) -> u64 {
+        let addr = (&self.val as *const u64) as usize;
+        return unsafe("live aligned AtomicCellU64 acqrel CAS") intrinsics.raw_lse_cas_acqrel_u64(addr, expected, desired);
+    }
+
+    pub fn swap_acqrel(&self, v: u64) -> u64 {
+        let addr = (&self.val as *const u64) as usize;
+        return unsafe("live aligned AtomicCellU64 acqrel swap") intrinsics.raw_lse_swp_acqrel_u64(addr, v);
+    }
+}
+
+pub fn arm_consumer_check_region(
+    reg: &DmaRegion,
+    head_off: usize,
+    tail_off: usize,
+    armed_off: usize,
+) -> Result<bool, mmio.MmioError> {
+    reg.store_release_u64(armed_off, 1u64)?;
+    barriers.dmb_ish();
+    let head = reg.load_acquire_u64(head_off)?;
+    let tail = reg.load_acquire_u64(tail_off)?;
+    if head != tail {
+        reg.store_release_u64(armed_off, 0u64)?;
+        return Result.Ok(false);
+    }
+    return Result.Ok(true);
+}
+
+pub fn spsc_prod_advance_region(
+    reg: &DmaRegion,
+    head_off: usize,
+    armed_off: usize,
+    next_head: u64,
+) -> Result<bool, mmio.MmioError> {
+    barriers.dmb_ishst();
+    reg.store_release_u64(head_off, next_head)?;
+    barriers.dmb_ish();
+    let armed = reg.load_acquire_u64(armed_off)?;
+    return Result.Ok(armed != 0u64);
+}
+
+pub fn spsc_cons_advance_region(
+    reg: &DmaRegion,
+    tail_off: usize,
+    next_tail: u64,
+) -> Result<(), mmio.MmioError> {
+    barriers.dmb_ish();
+    return reg.store_release_u64(tail_off, next_tail);
+}
+
+pub fn arm_consumer_check_cells(
+    head_prod: &AtomicCellU64,
+    tail_cons: &AtomicCellU64,
+    cons_armed: &AtomicCellU64,
+) -> bool {
+    cons_armed.store_release(1u64);
+    barriers.dmb_ish();
+    let head = head_prod.load_acquire();
+    let tail = tail_cons.load_acquire();
+    if head != tail {
+        cons_armed.store_release(0u64);
+        return false;
+    }
+    return true;
+}
+
+pub fn spsc_prod_advance_cells(
+    head_prod: &AtomicCellU64,
+    cons_armed: &AtomicCellU64,
+    next_head: u64,
+) -> bool {
+    barriers.dmb_ishst();
+    head_prod.store_release(next_head);
+    barriers.dmb_ish();
+    return cons_armed.load_acquire() != 0u64;
+}
+
+pub fn spsc_cons_advance_cells(
+    tail_cons: &AtomicCellU64,
+    next_tail: u64,
+) {
+    barriers.dmb_ish();
+    tail_cons.store_release(next_tail);
+}
+
+pub fn spsc_load_relaxed_u64(cell: &u64) -> u64 {
+    let addr = (cell as *const u64) as usize;
+    return unsafe("live aligned u64 reference relaxed atomic load") intrinsics.raw_atomic_load_relaxed_u64(addr);
+}
+
+pub fn spsc_load_acquire_u64(cell: &u64) -> u64 {
+    let addr = (cell as *const u64) as usize;
+    return unsafe("live aligned u64 reference acquire load") intrinsics.raw_ldar_u64(addr);
+}
+
+pub fn spsc_store_release_u64(cell: &u64, val: u64) {
+    let addr = (cell as *const u64) as usize;
+    unsafe("live aligned u64 reference release store") {
+        intrinsics.raw_stlr_u64(addr, val);
+    }
+}
+
+pub fn arm_consumer_check_u64(
+    head_prod: &u64,
+    tail_cons: &u64,
+    cons_armed: &u64,
+) -> bool {
+    spsc_store_release_u64(cons_armed, 1u64);
+    barriers.dmb_ish();
+    let head = spsc_load_acquire_u64(head_prod);
+    let tail = spsc_load_acquire_u64(tail_cons);
+    if head != tail {
+        spsc_store_release_u64(cons_armed, 0u64);
+        return false;
+    }
+    return true;
+}
+
+pub fn spsc_prod_advance_u64(
+    head_prod: &u64,
+    cons_armed: &u64,
+    next_head: u64,
+) -> bool {
+    barriers.dmb_ishst();
+    spsc_store_release_u64(head_prod, next_head);
+    barriers.dmb_ish();
+    return spsc_load_acquire_u64(cons_armed) != 0u64;
+}
+
+pub fn spsc_cons_advance_u64(
+    tail_cons: &u64,
+    next_tail: u64,
+) {
+    barriers.dmb_ish();
+    spsc_store_release_u64(tail_cons, next_tail);
+}

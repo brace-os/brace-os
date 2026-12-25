@@ -1,0 +1,5 @@
+name = "wireless_ipv6"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

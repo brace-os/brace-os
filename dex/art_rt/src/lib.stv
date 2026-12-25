@@ -1,0 +1,549 @@
+import hal.barriers;
+
+pub const ART_RT_ABI_VERSION: u32 = 1u32;
+pub const MAX_HEAP_SLOTS: usize = 128usize;
+pub const NULL_OBJ_HANDLE: u64 = 0u64;
+pub const MTE_TAG_MIN: u8 = 1u8;
+pub const MTE_TAG_MAX: u8 = 15u8;
+pub const NO_CHILD_SLOT: u32 = 0xFFFF_FFFFu32;
+pub const MAX_GEN_EPOCH: u16 = 0xFFFFu16;
+
+const HANDLE_SLOT_MASK: u64 = 0xFFFF_FFFFu64;
+const HANDLE_EPOCH_MASK: u64 = 0xFFFFu64;
+const HANDLE_TAG_MASK: u64 = 0x0Fu64;
+const HANDLE_EPOCH_SHIFT: u64 = 32u64;
+const HANDLE_TAG_SHIFT: u64 = 48u64;
+const HANDLE_UPPER_SHIFT: u64 = 52u64;
+const FULL_GC_HIGH_WATER: usize = 96usize;
+
+pub struct DecodedHandle {
+    pub slot_idx: u32,
+    pub gen_epoch: u16,
+    pub mte_tag: u8,
+}
+
+impl Copy for DecodedHandle {}
+
+pub struct HeapSlot {
+    occupied: bool,
+    gen_epoch: u16,
+    mte_tag: u8,
+    is_old_gen: bool,
+    marked: bool,
+    class_id: u32,
+    length: u32,
+    scalar_val: i64,
+    ref_child: u64,
+}
+
+impl Copy for HeapSlot {}
+
+pub struct ManagedHeap {
+    slots: [HeapSlot; 128],
+    card_table: [bool; 128],
+    worklist: [usize; 128],
+    worklist_len: usize,
+    safepoint_requested: bool,
+    safepoint_count: u64,
+    gc_cycles: u64,
+    live_count: u32,
+}
+
+pub enum ArtError {
+    NullHandle,
+    StaleHandle,
+    InvalidHandle,
+    InvalidTag,
+    HeapFull,
+    EpochExhausted,
+    InvalidSlot,
+    BoundsError,
+}
+
+impl Copy for ArtError {}
+
+pub extern "C" fn brace_art_rt_abi_version() -> u32 {
+    return ART_RT_ABI_VERSION;
+}
+
+pub fn heap_live_count(heap: &ManagedHeap) -> u32 {
+    return heap.live_count;
+}
+
+pub fn heap_gc_cycles(heap: &ManagedHeap) -> u64 {
+    return heap.gc_cycles;
+}
+
+pub fn heap_safepoint_count(heap: &ManagedHeap) -> u64 {
+    return heap.safepoint_count;
+}
+
+pub fn heap_safepoint_requested(heap: &ManagedHeap) -> bool {
+    return heap.safepoint_requested;
+}
+
+pub fn heap_card_dirty(heap: &ManagedHeap, idx: usize) -> bool {
+    if idx >= MAX_HEAP_SLOTS {
+        return false;
+    }
+    return heap.card_table[idx];
+}
+
+pub fn heap_slot_occupied(heap: &ManagedHeap, idx: usize) -> bool {
+    if idx >= MAX_HEAP_SLOTS {
+        return false;
+    }
+    return heap.slots[idx].occupied;
+}
+
+pub fn heap_slot_epoch(heap: &ManagedHeap, idx: usize) -> u16 {
+    if idx >= MAX_HEAP_SLOTS {
+        return 0u16;
+    }
+    return heap.slots[idx].gen_epoch;
+}
+
+pub fn heap_slot_mte_tag(heap: &ManagedHeap, idx: usize) -> u8 {
+    if idx >= MAX_HEAP_SLOTS {
+        return 0u8;
+    }
+    return heap.slots[idx].mte_tag;
+}
+
+pub fn heap_slot_is_old_gen(heap: &ManagedHeap, idx: usize) -> bool {
+    if idx >= MAX_HEAP_SLOTS {
+        return false;
+    }
+    return heap.slots[idx].is_old_gen;
+}
+
+pub fn request_safepoint(heap: &mut ManagedHeap) {
+    heap.safepoint_requested = true;
+}
+
+fn empty_slot(gen_epoch: u16, mte_tag: u8) -> HeapSlot {
+    return HeapSlot.{
+        occupied: false,
+        gen_epoch: gen_epoch,
+        mte_tag: mte_tag,
+        is_old_gen: false,
+        marked: false,
+        class_id: 0u32,
+        length: 0u32,
+        scalar_val: 0i64,
+        ref_child: NULL_OBJ_HANDLE,
+    };
+}
+
+pub fn rotate_mte_tag(tag: u8) -> u8 {
+    if tag < MTE_TAG_MIN || tag > MTE_TAG_MAX {
+        return MTE_TAG_MIN;
+    }
+    if tag == MTE_TAG_MAX {
+        return MTE_TAG_MIN;
+    }
+    return tag +% 1u8;
+}
+
+pub fn encode_handle(slot_idx: u32, gen_epoch: u16, mte_tag: u8) -> Result<u64, ArtError> {
+    if slot_idx >= (MAX_HEAP_SLOTS as% u32) {
+        return Result.Err(ArtError.InvalidSlot);
+    }
+    if mte_tag < MTE_TAG_MIN || mte_tag > MTE_TAG_MAX {
+        return Result.Err(ArtError.InvalidTag);
+    }
+    let packed: u64 = (slot_idx as u64)
+        | ((gen_epoch as u64) << HANDLE_EPOCH_SHIFT)
+        | ((mte_tag as u64) << HANDLE_TAG_SHIFT);
+    return Result.Ok(packed);
+}
+
+pub fn decode_handle(handle: u64) -> Result<DecodedHandle, ArtError> {
+    if handle == NULL_OBJ_HANDLE {
+        return Result.Err(ArtError.NullHandle);
+    }
+    if (handle >> HANDLE_UPPER_SHIFT) != 0u64 {
+        return Result.Err(ArtError.InvalidHandle);
+    }
+    let slot_idx: u32 = (handle & HANDLE_SLOT_MASK) as% u32;
+    let gen_epoch: u16 = ((handle >> HANDLE_EPOCH_SHIFT) & HANDLE_EPOCH_MASK) as% u16;
+    let mte_tag: u8 = ((handle >> HANDLE_TAG_SHIFT) & HANDLE_TAG_MASK) as% u8;
+    if mte_tag < MTE_TAG_MIN || mte_tag > MTE_TAG_MAX {
+        return Result.Err(ArtError.InvalidTag);
+    }
+    if slot_idx >= (MAX_HEAP_SLOTS as% u32) {
+        return Result.Err(ArtError.InvalidSlot);
+    }
+    return Result.Ok(DecodedHandle.{
+        slot_idx: slot_idx,
+        gen_epoch: gen_epoch,
+        mte_tag: mte_tag,
+    });
+}
+
+pub fn heap_init(heap: &mut ManagedHeap) {
+    let mut i: usize = 0usize;
+    while i < MAX_HEAP_SLOTS {
+        heap.slots[i] = empty_slot(0u16, MTE_TAG_MIN);
+        heap.card_table[i] = false;
+        heap.worklist[i] = 0usize;
+        i = i +% 1usize;
+    }
+    heap.worklist_len = 0usize;
+    heap.safepoint_requested = false;
+    heap.safepoint_count = 0u64;
+    heap.gc_cycles = 0u64;
+    heap.live_count = 0u32;
+}
+
+fn alloc_slot(heap: &mut ManagedHeap, class_id: u32, length: u32, is_old_gen: bool) -> Result<u64, ArtError> {
+    let mut saw_exhausted: bool = false;
+    let mut i: usize = 0usize;
+    while i < MAX_HEAP_SLOTS {
+        if !heap.slots[i].occupied {
+            let epoch: u16 = heap.slots[i].gen_epoch;
+            if epoch >= MAX_GEN_EPOCH {
+                saw_exhausted = true;
+            } else {
+                let raw_tag: u8 = heap.slots[i].mte_tag;
+                let tag: u8 = if raw_tag < MTE_TAG_MIN || raw_tag > MTE_TAG_MAX then MTE_TAG_MIN else raw_tag;
+                let handle: u64 = encode_handle(i as% u32, epoch, tag)?;
+                heap.slots[i] = HeapSlot.{
+                    occupied: true,
+                    gen_epoch: epoch,
+                    mte_tag: tag,
+                    is_old_gen: is_old_gen,
+                    marked: false,
+                    class_id: class_id,
+                    length: length,
+                    scalar_val: 0i64,
+                    ref_child: NULL_OBJ_HANDLE,
+                };
+                heap.card_table[i] = false;
+                heap.live_count = heap.live_count +% 1u32;
+                return Result.Ok(handle);
+            }
+        }
+        i = i +% 1usize;
+    }
+    if saw_exhausted {
+        return Result.Err(ArtError.EpochExhausted);
+    }
+    return Result.Err(ArtError.HeapFull);
+}
+
+pub fn alloc_obj(heap: &mut ManagedHeap, class_id: u32, is_old_gen: bool) -> Result<u64, ArtError> {
+    return alloc_slot(heap, class_id, 0u32, is_old_gen);
+}
+
+pub fn alloc_array(heap: &mut ManagedHeap, class_id: u32, length: u32) -> Result<u64, ArtError> {
+    return alloc_slot(heap, class_id, length, false);
+}
+
+pub fn deref_slot(heap: &ManagedHeap, handle: u64) -> Result<usize, ArtError> {
+    let decoded: DecodedHandle = decode_handle(handle)?;
+    let idx: usize = decoded.slot_idx as usize;
+    if idx >= MAX_HEAP_SLOTS {
+        return Result.Err(ArtError.InvalidSlot);
+    }
+    let slot: HeapSlot = heap.slots[idx];
+    if !slot.occupied {
+        return Result.Err(ArtError.StaleHandle);
+    }
+    if slot.gen_epoch != decoded.gen_epoch {
+        return Result.Err(ArtError.StaleHandle);
+    }
+    if slot.mte_tag != decoded.mte_tag {
+        return Result.Err(ArtError.InvalidTag);
+    }
+    return Result.Ok(idx);
+}
+
+pub fn read_class_id(heap: &ManagedHeap, handle: u64) -> Result<u32, ArtError> {
+    let idx: usize = deref_slot(heap, handle)?;
+    return Result.Ok(heap.slots[idx].class_id);
+}
+
+pub fn read_array_len(heap: &ManagedHeap, handle: u64) -> Result<u32, ArtError> {
+    let idx: usize = deref_slot(heap, handle)?;
+    return Result.Ok(heap.slots[idx].length);
+}
+
+pub fn check_array_bounds(heap: &ManagedHeap, handle: u64, elem_idx: u32) -> Result<usize, ArtError> {
+    let idx: usize = deref_slot(heap, handle)?;
+    if elem_idx >= heap.slots[idx].length {
+        return Result.Err(ArtError.BoundsError);
+    }
+    return Result.Ok(idx);
+}
+
+pub fn read_field(heap: &ManagedHeap, handle: u64) -> Result<i64, ArtError> {
+    let idx: usize = deref_slot(heap, handle)?;
+    return Result.Ok(heap.slots[idx].scalar_val);
+}
+
+pub fn read_child_slot_id(heap: &ManagedHeap, handle: u64) -> Result<u32, ArtError> {
+    let idx: usize = deref_slot(heap, handle)?;
+    let child_h: u64 = heap.slots[idx].ref_child;
+    if child_h == NULL_OBJ_HANDLE {
+        return Result.Ok(NO_CHILD_SLOT);
+    }
+    let child_idx: usize = deref_slot(heap, child_h)?;
+    return Result.Ok(child_idx as% u32);
+}
+
+pub fn write_scalar_field(heap: &mut ManagedHeap, handle: u64, val: i64) -> Result<(), ArtError> {
+    let idx: usize = deref_slot(heap, handle)?;
+    heap.slots[idx].scalar_val = val;
+    return Result.Ok(());
+}
+
+pub fn write_field_with_barrier(heap: &mut ManagedHeap, parent_handle: u64, child_handle: u64) -> Result<(), ArtError> {
+    let parent_idx: usize = deref_slot(heap, parent_handle)?;
+    if child_handle != NULL_OBJ_HANDLE {
+        let child_idx: usize = deref_slot(heap, child_handle)?;
+        if heap.slots[parent_idx].is_old_gen && !heap.slots[child_idx].is_old_gen {
+            heap.card_table[parent_idx] = true;
+        }
+    }
+    barriers.dmb_ishst();
+    heap.slots[parent_idx].ref_child = child_handle;
+    return Result.Ok(());
+}
+
+fn reset_marks_and_worklist(heap: &mut ManagedHeap) {
+    let mut i: usize = 0usize;
+    while i < MAX_HEAP_SLOTS {
+        heap.slots[i].marked = false;
+        i = i +% 1usize;
+    }
+    heap.worklist_len = 0usize;
+}
+
+fn push_worklist_young(heap: &mut ManagedHeap, idx: usize) {
+    if idx >= MAX_HEAP_SLOTS {
+        return;
+    }
+    if !heap.slots[idx].occupied || heap.slots[idx].is_old_gen || heap.slots[idx].marked {
+        return;
+    }
+    heap.slots[idx].marked = true;
+    if heap.worklist_len < MAX_HEAP_SLOTS {
+        heap.worklist[heap.worklist_len] = idx;
+        heap.worklist_len = heap.worklist_len +% 1usize;
+    }
+}
+
+fn push_worklist_any(heap: &mut ManagedHeap, idx: usize) {
+    if idx >= MAX_HEAP_SLOTS {
+        return;
+    }
+    if !heap.slots[idx].occupied || heap.slots[idx].marked {
+        return;
+    }
+    heap.slots[idx].marked = true;
+    if heap.worklist_len < MAX_HEAP_SLOTS {
+        heap.worklist[heap.worklist_len] = idx;
+        heap.worklist_len = heap.worklist_len +% 1usize;
+    }
+}
+
+fn slot_points_to_live_young(heap: &ManagedHeap, idx: usize) -> bool {
+    if idx >= MAX_HEAP_SLOTS {
+        return false;
+    }
+    let child_h: u64 = heap.slots[idx].ref_child;
+    if child_h == NULL_OBJ_HANDLE {
+        return false;
+    }
+    let res = deref_slot(heap, child_h);
+    let mut found: bool = false;
+    match res {
+        Result.Ok(child_idx) => {
+            if !heap.slots[child_idx].is_old_gen {
+                found = true;
+            }
+        }
+        Result.Err(_) => {}
+    }
+    return found;
+}
+
+fn reclaim_slot(heap: &mut ManagedHeap, idx: usize) {
+    if idx >= MAX_HEAP_SLOTS {
+        return;
+    }
+    let cur_epoch: u16 = heap.slots[idx].gen_epoch;
+    let next_epoch: u16 = if cur_epoch < MAX_GEN_EPOCH then cur_epoch +% 1u16 else MAX_GEN_EPOCH;
+    let next_tag: u8 = rotate_mte_tag(heap.slots[idx].mte_tag);
+    heap.slots[idx] = empty_slot(next_epoch, next_tag);
+    heap.card_table[idx] = false;
+    if heap.live_count > 0u32 {
+        heap.live_count = heap.live_count -% 1u32;
+    }
+}
+
+pub fn collect_garbage_minor(heap: &mut ManagedHeap, roots: &[u64]) -> u32 {
+    barriers.dmb_ishld();
+    reset_marks_and_worklist(heap);
+    let mut r: usize = 0usize;
+    let rlen: usize = roots.len();
+    while r < rlen {
+        let root_h: u64 = roots[r];
+        if root_h != NULL_OBJ_HANDLE {
+            let res = deref_slot(heap, root_h);
+            match res {
+                Result.Ok(idx) => {
+                    push_worklist_young(heap, idx);
+                }
+                Result.Err(_) => {}
+            }
+        }
+        r = r +% 1usize;
+    }
+    let mut c: usize = 0usize;
+    while c < MAX_HEAP_SLOTS {
+        if heap.card_table[c] {
+            barriers.dmb_ishld();
+            if heap.slots[c].occupied && heap.slots[c].is_old_gen {
+                let mut saw_young_ref: bool = false;
+                let child_h: u64 = heap.slots[c].ref_child;
+                if child_h != NULL_OBJ_HANDLE {
+                    let res = deref_slot(heap, child_h);
+                    match res {
+                        Result.Ok(child_idx) => {
+                            if !heap.slots[child_idx].is_old_gen {
+                                push_worklist_young(heap, child_idx);
+                                saw_young_ref = true;
+                            }
+                        }
+                        Result.Err(_) => {}
+                    }
+                }
+                if !saw_young_ref {
+                    heap.card_table[c] = false;
+                }
+            } else {
+                heap.card_table[c] = false;
+            }
+        }
+        c = c +% 1usize;
+    }
+    let mut cursor: usize = 0usize;
+    while cursor < heap.worklist_len && cursor < MAX_HEAP_SLOTS {
+        let idx: usize = heap.worklist[cursor];
+        cursor = cursor +% 1usize;
+        if idx < MAX_HEAP_SLOTS {
+            let child_h: u64 = heap.slots[idx].ref_child;
+            if child_h != NULL_OBJ_HANDLE {
+                let res = deref_slot(heap, child_h);
+                match res {
+                    Result.Ok(child_idx) => {
+                        push_worklist_young(heap, child_idx);
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+        }
+    }
+    let mut reclaimed: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_HEAP_SLOTS {
+        if heap.slots[i].occupied && !heap.slots[i].is_old_gen {
+            if heap.slots[i].marked {
+                heap.slots[i].marked = false;
+            } else {
+                reclaim_slot(heap, i);
+                reclaimed = reclaimed +% 1u32;
+            }
+        } else {
+            heap.slots[i].marked = false;
+        }
+        i = i +% 1usize;
+    }
+    heap.worklist_len = 0usize;
+    heap.gc_cycles = heap.gc_cycles +% 1u64;
+    return reclaimed;
+}
+
+pub fn collect_garbage_full(heap: &mut ManagedHeap, roots: &[u64]) -> u32 {
+    barriers.dmb_ishld();
+    reset_marks_and_worklist(heap);
+    let mut r: usize = 0usize;
+    let rlen: usize = roots.len();
+    while r < rlen {
+        let root_h: u64 = roots[r];
+        if root_h != NULL_OBJ_HANDLE {
+            let res = deref_slot(heap, root_h);
+            match res {
+                Result.Ok(idx) => {
+                    push_worklist_any(heap, idx);
+                }
+                Result.Err(_) => {}
+            }
+        }
+        r = r +% 1usize;
+    }
+    let mut cursor: usize = 0usize;
+    while cursor < heap.worklist_len && cursor < MAX_HEAP_SLOTS {
+        let idx: usize = heap.worklist[cursor];
+        cursor = cursor +% 1usize;
+        if idx < MAX_HEAP_SLOTS {
+            let child_h: u64 = heap.slots[idx].ref_child;
+            if child_h != NULL_OBJ_HANDLE {
+                let res = deref_slot(heap, child_h);
+                match res {
+                    Result.Ok(child_idx) => {
+                        push_worklist_any(heap, child_idx);
+                    }
+                    Result.Err(_) => {}
+                }
+            }
+        }
+    }
+    let mut reclaimed: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_HEAP_SLOTS {
+        if heap.slots[i].occupied {
+            if heap.slots[i].marked {
+                heap.slots[i].marked = false;
+            } else {
+                reclaim_slot(heap, i);
+                reclaimed = reclaimed +% 1u32;
+            }
+        } else {
+            heap.slots[i].marked = false;
+            heap.card_table[i] = false;
+        }
+        i = i +% 1usize;
+    }
+    let mut c: usize = 0usize;
+    while c < MAX_HEAP_SLOTS {
+        if heap.slots[c].occupied && heap.slots[c].is_old_gen {
+            if slot_points_to_live_young(heap, c) {
+                heap.card_table[c] = true;
+            } else {
+                heap.card_table[c] = false;
+            }
+        } else {
+            heap.card_table[c] = false;
+        }
+        c = c +% 1usize;
+    }
+    heap.worklist_len = 0usize;
+    heap.gc_cycles = heap.gc_cycles +% 1u64;
+    return reclaimed;
+}
+
+pub fn poll_safepoint(heap: &mut ManagedHeap, roots: &[u64]) -> u32 {
+    if !heap.safepoint_requested {
+        return 0u32;
+    }
+    heap.safepoint_requested = false;
+    heap.safepoint_count = heap.safepoint_count +% 1u64;
+    let minor_reclaimed: u32 = collect_garbage_minor(heap, roots);
+    if minor_reclaimed == 0u32 && (heap.live_count as usize) >= FULL_GC_HIGH_WATER {
+        return collect_garbage_full(heap, roots);
+    }
+    return minor_reclaimed;
+}

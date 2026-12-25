@@ -1,0 +1,588 @@
+import nr;
+
+pub const EPOLL_CTL_ADD: u32 = 1u32;
+pub const EPOLL_CTL_DEL: u32 = 2u32;
+pub const EPOLL_CTL_MOD: u32 = 3u32;
+
+pub const EPOLLIN: u32 = 1u32;
+pub const EPOLLOUT: u32 = 4u32;
+pub const EPOLLERR: u32 = 8u32;
+pub const EPOLLHUP: u32 = 16u32;
+pub const EPOLLONESHOT: u32 = 0x4000_0000u32;
+pub const EPOLLET: u32 = 0x8000_0000u32;
+
+pub const EPOLL_CLOEXEC: u32 = 0x0008_0000u32;
+
+pub const PIPE_BUF: usize = 4096;
+pub const MAX_EPOLL_ENTRIES: usize = 64;
+
+pub const EFD_SEMAPHORE: u32 = 1u32;
+pub const EFD_NONBLOCK: u32 = 2048u32;
+pub const EFD_CLOEXEC: u32 = 524288u32;
+
+pub const TFD_NONBLOCK: u32 = 2048u32;
+pub const TFD_CLOEXEC: u32 = 524288u32;
+pub const TFD_TIMER_ABSTIME: u32 = 1u32;
+
+pub enum EpollError {
+    InvalidOp,
+    InvalidOfd,
+    InvalidArg,
+    AlreadyExists,
+    NotFound,
+    TableFull,
+    WouldBlock,
+    BrokenPipe,
+}
+
+impl Copy for EpollError {}
+
+pub struct EpollInterest {
+    pub active: bool,
+    pub ofd_id: u64,
+    pub events: u32,
+    pub data: u64,
+    pub edge_triggered: bool,
+    pub oneshot: bool,
+    pub armed: bool,
+    pub last_seen_gen: u64,
+}
+
+impl Copy for EpollInterest {}
+
+pub struct EpollEvent {
+    pub events: u32,
+    pub data: u64,
+    pub ofd_id: u64,
+}
+
+impl Copy for EpollEvent {}
+
+pub struct EpollInstance {
+    pub id: u64,
+    pub cloexec: bool,
+    pub entries: [EpollInterest; 64],
+}
+
+pub fn empty_interest() -> EpollInterest {
+    return EpollInterest.{
+        active: false,
+        ofd_id: 0u64,
+        events: 0u32,
+        data: 0u64,
+        edge_triggered: false,
+        oneshot: false,
+        armed: false,
+        last_seen_gen: 0u64,
+    };
+}
+
+pub fn epoll_create1(id: u64, flags: u32) -> Result<EpollInstance, EpollError> {
+    if (flags & (~EPOLL_CLOEXEC)) != 0u32 {
+        return Result.Err(EpollError.InvalidArg);
+    }
+    return Result.Ok(EpollInstance.{
+        id: id,
+        cloexec: (flags & EPOLL_CLOEXEC) != 0u32,
+        entries: [empty_interest(); 64],
+    });
+}
+
+impl EpollInstance {
+    fn find_ofd_slot(&self, ofd_id: u64) -> Option<usize> {
+        for i in 0usize..MAX_EPOLL_ENTRIES {
+            if self.entries[i].active && self.entries[i].ofd_id == ofd_id {
+                return Option.Some(i);
+            }
+        }
+        return Option.None;
+    }
+
+    pub fn ctl(&mut self, op: u32, ofd_id: u64, events: u32, data: u64) -> Result<(), EpollError> {
+        if ofd_id == 0u64 {
+            return Result.Err(EpollError.InvalidOfd);
+        }
+        if op == EPOLL_CTL_ADD {
+            match self.find_ofd_slot(ofd_id) {
+                Option.Some(_) => {
+                    return Result.Err(EpollError.AlreadyExists);
+                }
+                Option.None => {}
+            }
+            for i in 0usize..MAX_EPOLL_ENTRIES {
+                if !self.entries[i].active {
+                    let mask = events & (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP);
+                    self.entries[i] = EpollInterest.{
+                        active: true,
+                        ofd_id: ofd_id,
+                        events: mask,
+                        data: data,
+                        edge_triggered: (events & EPOLLET) != 0u32,
+                        oneshot: (events & EPOLLONESHOT) != 0u32,
+                        armed: true,
+                        last_seen_gen: 0u64,
+                    };
+                    return Result.Ok(());
+                }
+            }
+            return Result.Err(EpollError.TableFull);
+        } else if op == EPOLL_CTL_DEL {
+            match self.find_ofd_slot(ofd_id) {
+                Option.Some(idx) => {
+                    self.entries[idx] = empty_interest();
+                    return Result.Ok(());
+                }
+                Option.None => {
+                    return Result.Err(EpollError.NotFound);
+                }
+            }
+        } else if op == EPOLL_CTL_MOD {
+            match self.find_ofd_slot(ofd_id) {
+                Option.Some(idx) => {
+                    let mask = events & (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP);
+                    self.entries[idx] = EpollInterest.{
+                        active: true,
+                        ofd_id: ofd_id,
+                        events: mask,
+                        data: data,
+                        edge_triggered: (events & EPOLLET) != 0u32,
+                        oneshot: (events & EPOLLONESHOT) != 0u32,
+                        armed: true,
+                        last_seen_gen: 0u64,
+                    };
+                    return Result.Ok(());
+                }
+                Option.None => {
+                    return Result.Err(EpollError.NotFound);
+                }
+            }
+        } else {
+            return Result.Err(EpollError.InvalidOp);
+        }
+    }
+
+    pub fn poll_ofd(&mut self, ofd_id: u64, cur_ready_mask: u32, cur_ready_gen: u64) -> Option<EpollEvent> {
+        let Option.Some(idx) = self.find_ofd_slot(ofd_id) else {
+            return Option.None;
+        };
+        if !self.entries[idx].armed {
+            return Option.None;
+        }
+        let watch = self.entries[idx].events | EPOLLERR | EPOLLHUP;
+        let ready = cur_ready_mask & watch;
+        if ready == 0u32 {
+            return Option.None;
+        }
+        if self.entries[idx].edge_triggered {
+            if self.entries[idx].last_seen_gen == cur_ready_gen {
+                return Option.None;
+            }
+            self.entries[idx].last_seen_gen = cur_ready_gen;
+        }
+        if self.entries[idx].oneshot {
+            self.entries[idx].armed = false;
+        }
+        return Option.Some(EpollEvent.{
+            events: ready,
+            data: self.entries[idx].data,
+            ofd_id: ofd_id,
+        });
+    }
+
+    pub fn poll_batch(
+        &mut self,
+        ofd_ids: &[u64],
+        ready_masks: &[u32],
+        ready_gens: &[u64],
+        out: &mut [EpollEvent],
+    ) -> usize {
+        let mut n = ofd_ids.len();
+        if ready_masks.len() < n {
+            n = ready_masks.len();
+        }
+        if ready_gens.len() < n {
+            n = ready_gens.len();
+        }
+        let mut emitted: usize = 0usize;
+        for i in 0usize..n {
+            if emitted >= out.len() {
+                return emitted;
+            }
+            match self.poll_ofd(ofd_ids[i], ready_masks[i], ready_gens[i]) {
+                Option.Some(ev) => {
+                    out[emitted] = ev;
+                    emitted = emitted + 1usize;
+                }
+                Option.None => {}
+            }
+        }
+        return emitted;
+    }
+}
+
+fn next_nonzero_gen(cur: u64) -> u64 {
+    let nxt = cur +% 1u64;
+    if nxt == 0u64 {
+        return 1u64;
+    }
+    return nxt;
+}
+
+pub struct PipeRing {
+    pub buf: [u8; 4096],
+    pub read_pos: usize,
+    pub write_pos: usize,
+    pub len: usize,
+    pub readers: u32,
+    pub writers: u32,
+    pub read_ready_gen: u64,
+    pub write_ready_gen: u64,
+    pub prev_read_mask: u32,
+    pub prev_write_mask: u32,
+    pub ofd_read_id: u64,
+    pub ofd_write_id: u64,
+}
+
+pub fn pipe_init(ofd_read_id: u64, ofd_write_id: u64) -> PipeRing {
+    return PipeRing.{
+        buf: [0u8; 4096],
+        read_pos: 0usize,
+        write_pos: 0usize,
+        len: 0usize,
+        readers: 1u32,
+        writers: 1u32,
+        read_ready_gen: 1u64,
+        write_ready_gen: 1u64,
+        prev_read_mask: 0u32,
+        prev_write_mask: EPOLLOUT,
+        ofd_read_id: ofd_read_id,
+        ofd_write_id: ofd_write_id,
+    };
+}
+
+impl PipeRing {
+    pub fn free_space(&self) -> usize {
+        return PIPE_BUF - self.len;
+    }
+
+    pub fn ready_mask_read(&self) -> u32 {
+        let mut mask: u32 = 0u32;
+        if self.len > 0usize {
+            mask = mask | EPOLLIN;
+        }
+        if self.writers == 0u32 {
+            mask = mask | EPOLLHUP;
+        }
+        return mask;
+    }
+
+    pub fn ready_mask_write(&self) -> u32 {
+        let mut mask: u32 = 0u32;
+        if self.readers == 0u32 {
+            mask = mask | EPOLLERR;
+        } else if self.free_space() > 0usize {
+            mask = mask | EPOLLOUT;
+        }
+        return mask;
+    }
+
+    fn update_ready_gens(&mut self) {
+        let cur_r = self.ready_mask_read();
+        let cur_w = self.ready_mask_write();
+        if (cur_r & (~self.prev_read_mask)) != 0u32 {
+            self.read_ready_gen = next_nonzero_gen(self.read_ready_gen);
+        }
+        if (cur_w & (~self.prev_write_mask)) != 0u32 {
+            self.write_ready_gen = next_nonzero_gen(self.write_ready_gen);
+        }
+        self.prev_read_mask = cur_r;
+        self.prev_write_mask = cur_w;
+    }
+
+    pub fn write(&mut self, src: &[u8], nonblock: bool) -> isize {
+        if src.len() == 0usize {
+            return 0isize;
+        }
+        if self.readers == 0u32 {
+            return -nr.EPIPE;
+        }
+        let avail = self.free_space();
+        if src.len() <= PIPE_BUF {
+            if avail < src.len() {
+                if nonblock {
+                    return -nr.EAGAIN;
+                }
+                return -nr.EAGAIN;
+            }
+            for i in 0usize..src.len() {
+                self.buf[self.write_pos] = src[i];
+                self.write_pos = (self.write_pos + 1usize) & (PIPE_BUF - 1usize);
+            }
+            self.len = self.len + src.len();
+            self.update_ready_gens();
+            return src.len() as% isize;
+        }
+        if avail == 0usize {
+            return -nr.EAGAIN;
+        }
+        let to_write = if src.len() < avail then src.len() else avail;
+        for i in 0usize..to_write {
+            self.buf[self.write_pos] = src[i];
+            self.write_pos = (self.write_pos + 1usize) & (PIPE_BUF - 1usize);
+        }
+        self.len = self.len + to_write;
+        self.update_ready_gens();
+        return to_write as% isize;
+    }
+
+    fn scrub_pipe_buf(&mut self) {
+        if self.readers == 0u32 {
+            for i in 0usize..PIPE_BUF {
+                self.buf[i] = 0u8;
+            }
+            self.read_pos = 0usize;
+            self.write_pos = 0usize;
+            self.len = 0usize;
+        }
+    }
+
+    pub fn splice_copy_from_ro(&mut self, ro_page_slice: &[u8], nonblock: bool) -> isize {
+        return self.write(ro_page_slice, nonblock);
+    }
+
+    pub fn read(&mut self, dst: &mut [u8], nonblock: bool) -> isize {
+        if self.len == 0usize {
+            if self.writers == 0u32 {
+                return 0isize;
+            }
+            if nonblock {
+                return -nr.EAGAIN;
+            }
+            return -nr.EAGAIN;
+        }
+        if dst.len() == 0usize {
+            return 0isize;
+        }
+        let to_read = if dst.len() < self.len then dst.len() else self.len;
+        for i in 0usize..to_read {
+            dst[i] = self.buf[self.read_pos];
+            self.buf[self.read_pos] = 0u8;
+            self.read_pos = (self.read_pos + 1usize) & (PIPE_BUF - 1usize);
+        }
+        self.len = self.len - to_read;
+        self.update_ready_gens();
+        return to_read as% isize;
+    }
+
+    pub fn close_reader(&mut self) {
+        if self.readers > 0u32 {
+            self.readers = self.readers - 1u32;
+            self.scrub_pipe_buf();
+            self.update_ready_gens();
+        }
+    }
+
+    pub fn close_writer(&mut self) {
+        if self.writers > 0u32 {
+            self.writers = self.writers - 1u32;
+            self.scrub_pipe_buf();
+            self.update_ready_gens();
+        }
+    }
+}
+
+pub struct EventFd {
+    pub active: bool,
+    pub counter: u64,
+    pub semaphore: bool,
+    pub nonblock: bool,
+    pub cloexec: bool,
+    pub ofd_id: u64,
+    pub ready_gen: u64,
+    pub prev_mask: u32,
+}
+
+impl Copy for EventFd {}
+
+pub fn eventfd2(ofd_id: u64, initval: u64, flags: u32) -> Result<EventFd, EpollError> {
+    let valid = EFD_SEMAPHORE | EFD_NONBLOCK | EFD_CLOEXEC;
+    if (flags & (~valid)) != 0u32 {
+        return Result.Err(EpollError.InvalidArg);
+    }
+    if initval == 0xFFFF_FFFF_FFFF_FFFFu64 {
+        return Result.Err(EpollError.InvalidArg);
+    }
+    let mut init_mask: u32 = 0u32;
+    if initval > 0u64 {
+        init_mask = init_mask | EPOLLIN;
+    }
+    if initval < 0xFFFF_FFFF_FFFF_FFFEu64 {
+        init_mask = init_mask | EPOLLOUT;
+    }
+    return Result.Ok(EventFd.{
+        active: true,
+        counter: initval,
+        semaphore: (flags & EFD_SEMAPHORE) != 0u32,
+        nonblock: (flags & EFD_NONBLOCK) != 0u32,
+        cloexec: (flags & EFD_CLOEXEC) != 0u32,
+        ofd_id: ofd_id,
+        ready_gen: 1u64,
+        prev_mask: init_mask,
+    });
+}
+
+impl EventFd {
+    pub fn ready_mask(&self) -> u32 {
+        let mut mask: u32 = 0u32;
+        if self.counter > 0u64 {
+            mask = mask | EPOLLIN;
+        }
+        if self.counter < 0xFFFF_FFFF_FFFF_FFFEu64 {
+            mask = mask | EPOLLOUT;
+        }
+        return mask;
+    }
+
+    fn update_ready_gen(&mut self) {
+        let cur = self.ready_mask();
+        if (cur & (~self.prev_mask)) != 0u32 {
+            self.ready_gen = next_nonzero_gen(self.ready_gen);
+        }
+        self.prev_mask = cur;
+    }
+
+    pub fn read(&mut self) -> Result<u64, isize> {
+        if !self.active {
+            return Result.Err(-nr.EBADF);
+        }
+        if self.counter == 0u64 {
+            return Result.Err(-nr.EAGAIN);
+        }
+        let val = if self.semaphore then 1u64 else self.counter;
+        self.counter = if self.semaphore then (self.counter - 1u64) else 0u64;
+        self.update_ready_gen();
+        return Result.Ok(val);
+    }
+
+    pub fn write(&mut self, addend: u64) -> Result<(), isize> {
+        if !self.active {
+            return Result.Err(-nr.EBADF);
+        }
+        if addend == 0xFFFF_FFFF_FFFF_FFFFu64 {
+            return Result.Err(-nr.EINVAL);
+        }
+        let max_val: u64 = 0xFFFF_FFFF_FFFF_FFFEu64;
+        if addend > max_val - self.counter {
+            return Result.Err(-nr.EAGAIN);
+        }
+        self.counter = self.counter + addend;
+        self.update_ready_gen();
+        return Result.Ok(());
+    }
+}
+
+pub struct TimerFd {
+    pub active: bool,
+    pub armed: bool,
+    pub nonblock: bool,
+    pub cloexec: bool,
+    pub clock_id: i32,
+    pub interval_ns: u64,
+    pub next_expiry_ns: u64,
+    pub expirations: u64,
+    pub ofd_id: u64,
+    pub ready_gen: u64,
+}
+
+impl Copy for TimerFd {}
+
+pub fn timerfd_create(ofd_id: u64, clock_id: i32, flags: u32) -> Result<TimerFd, EpollError> {
+    if clock_id != nr.CLOCK_REALTIME && clock_id != nr.CLOCK_MONOTONIC {
+        return Result.Err(EpollError.InvalidArg);
+    }
+    let valid = TFD_NONBLOCK | TFD_CLOEXEC;
+    if (flags & (~valid)) != 0u32 {
+        return Result.Err(EpollError.InvalidArg);
+    }
+    return Result.Ok(TimerFd.{
+        active: true,
+        armed: false,
+        nonblock: (flags & TFD_NONBLOCK) != 0u32,
+        cloexec: (flags & TFD_CLOEXEC) != 0u32,
+        clock_id: clock_id,
+        interval_ns: 0u64,
+        next_expiry_ns: 0u64,
+        expirations: 0u64,
+        ofd_id: ofd_id,
+        ready_gen: 1u64,
+    });
+}
+
+impl TimerFd {
+    pub fn ready_mask(&self) -> u32 {
+        if self.expirations > 0u64 {
+            return EPOLLIN;
+        }
+        return 0u32;
+    }
+
+    pub fn settime(&mut self, flags: u32, now_ns: u64, value_ns: u64, interval_ns: u64) -> Result<(), isize> {
+        if !self.active {
+            return Result.Err(-nr.EBADF);
+        }
+        if (flags & (~TFD_TIMER_ABSTIME)) != 0u32 {
+            return Result.Err(-nr.EINVAL);
+        }
+        self.expirations = 0u64;
+        if value_ns == 0u64 {
+            self.armed = false;
+            self.interval_ns = 0u64;
+            self.next_expiry_ns = 0u64;
+            self.ready_gen = next_nonzero_gen(self.ready_gen);
+            return Result.Ok(());
+        }
+        let target = if (flags & TFD_TIMER_ABSTIME) != 0u32 then value_ns else (now_ns +| value_ns);
+        self.armed = true;
+        self.interval_ns = interval_ns;
+        self.next_expiry_ns = target;
+        self.ready_gen = next_nonzero_gen(self.ready_gen);
+        return Result.Ok(());
+    }
+
+    pub fn tick(&mut self, now_ns: u64) {
+        if !self.active || !self.armed {
+            return;
+        }
+        if now_ns < self.next_expiry_ns {
+            return;
+        }
+        let was_zero = self.expirations == 0u64;
+        if self.interval_ns == 0u64 {
+            self.expirations = self.expirations +| 1u64;
+            self.armed = false;
+            if was_zero {
+                self.ready_gen = next_nonzero_gen(self.ready_gen);
+            }
+            return;
+        }
+        let elapsed = now_ns - self.next_expiry_ns;
+        let ticks = (elapsed / self.interval_ns) +| 1u64;
+        self.expirations = self.expirations +| ticks;
+        self.next_expiry_ns = self.next_expiry_ns +| (ticks *| self.interval_ns);
+        if was_zero {
+            self.ready_gen = next_nonzero_gen(self.ready_gen);
+        }
+    }
+
+    pub fn read(&mut self) -> Result<u64, isize> {
+        if !self.active {
+            return Result.Err(-nr.EBADF);
+        }
+        if self.expirations == 0u64 {
+            return Result.Err(-nr.EAGAIN);
+        }
+        let count = self.expirations;
+        self.expirations = 0u64;
+        return Result.Ok(count);
+    }
+}

@@ -1,0 +1,5 @@
+name = "binder_ipc"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

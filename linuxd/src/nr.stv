@@ -1,0 +1,363 @@
+pub const NR_DUP3: usize = 24;
+pub const NR_FCNTL: usize = 25;
+pub const NR_FLOCK: usize = 32;
+pub const NR_MKDIRAT: usize = 34;
+pub const NR_UNLINKAT: usize = 35;
+pub const NR_FTRUNCATE: usize = 46;
+pub const NR_CHDIR: usize = 49;
+pub const NR_FCHMOD: usize = 52;
+pub const NR_OPENAT: usize = 56;
+pub const NR_CLOSE: usize = 57;
+pub const NR_PIPE2: usize = 59;
+pub const NR_GETDENTS64: usize = 61;
+pub const NR_LSEEK: usize = 62;
+pub const NR_READ: usize = 63;
+pub const NR_WRITE: usize = 64;
+pub const NR_PREAD64: usize = 67;
+pub const NR_PWRITE64: usize = 68;
+pub const NR_PPOLL: usize = 73;
+pub const NR_READLINKAT: usize = 78;
+pub const NR_FSTAT: usize = 80;
+pub const NR_FSYNC: usize = 82;
+pub const NR_FDATASYNC: usize = 83;
+pub const NR_UTIMENSAT: usize = 88;
+pub const NR_EXIT: usize = 93;
+pub const NR_EXIT_GROUP: usize = 94;
+pub const NR_FUTEX: usize = 98;
+pub const NR_CLOCK_GETTIME: usize = 113;
+pub const NR_SCHED_GETAFFINITY: usize = 123;
+pub const NR_SCHED_YIELD: usize = 124;
+pub const NR_KILL: usize = 129;
+pub const NR_TGKILL: usize = 131;
+pub const NR_SIGALTSTACK: usize = 132;
+pub const NR_RT_SIGACTION: usize = 134;
+pub const NR_RT_SIGPROCMASK: usize = 135;
+pub const NR_RT_SIGTIMEDWAIT: usize = 137;
+pub const NR_RT_SIGRETURN: usize = 139;
+pub const NR_GETPID: usize = 172;
+pub const NR_GETTID: usize = 178;
+pub const NR_MUNMAP: usize = 215;
+pub const NR_MREMAP: usize = 216;
+pub const NR_CLONE: usize = 220;
+pub const NR_EXECVE: usize = 221;
+pub const NR_MMAP: usize = 222;
+pub const NR_MPROTECT: usize = 226;
+pub const NR_MADVISE: usize = 233;
+pub const NR_WAIT4: usize = 260;
+pub const NR_RENAMEAT2: usize = 276;
+pub const NR_GETRANDOM: usize = 278;
+pub const NR_MEMFD_CREATE: usize = 279;
+pub const NR_CLONE3: usize = 435;
+
+pub const TIER0_SYSCALL_COUNT: usize = 50;
+
+pub const NR_GETCWD: usize = 17;
+pub const NR_EVENTFD2: usize = 19;
+pub const NR_EPOLL_CREATE1: usize = 20;
+pub const NR_EPOLL_CTL: usize = 21;
+pub const NR_EPOLL_PWAIT: usize = 22;
+pub const NR_DUP: usize = 23;
+pub const NR_IOCTL: usize = 29;
+pub const NR_FACCESSAT: usize = 48;
+pub const NR_FCHMODAT: usize = 53;
+pub const NR_FCHOWNAT: usize = 54;
+pub const NR_FCHOWN: usize = 55;
+pub const NR_READV: usize = 65;
+pub const NR_WRITEV: usize = 66;
+pub const NR_PREADV: usize = 69;
+pub const NR_PWRITEV: usize = 70;
+pub const NR_SENDFILE: usize = 71;
+pub const NR_PSELECT6: usize = 72;
+pub const NR_SIGNALFD4: usize = 74;
+pub const NR_VMSPLICE: usize = 75;
+pub const NR_SPLICE: usize = 76;
+pub const NR_TEE: usize = 77;
+pub const NR_NEWFSTATAT: usize = 79;
+pub const NR_TIMERFD_CREATE: usize = 85;
+pub const NR_TIMERFD_SETTIME: usize = 86;
+pub const NR_TIMERFD_GETTIME: usize = 87;
+pub const NR_SET_TID_ADDRESS: usize = 96;
+pub const NR_SET_ROBUST_LIST: usize = 99;
+pub const NR_GET_ROBUST_LIST: usize = 100;
+pub const NR_NANOSLEEP: usize = 101;
+pub const NR_CLOCK_GETRES: usize = 114;
+pub const NR_CLOCK_NANOSLEEP: usize = 115;
+pub const NR_SETPGID: usize = 154;
+pub const NR_GETPGID: usize = 155;
+pub const NR_GETSID: usize = 156;
+pub const NR_SETSID: usize = 157;
+pub const NR_GETGROUPS: usize = 158;
+pub const NR_SETGROUPS: usize = 159;
+pub const NR_UNAME: usize = 160;
+pub const NR_GETRLIMIT: usize = 163;
+pub const NR_SETRLIMIT: usize = 164;
+pub const NR_GETRUSAGE: usize = 165;
+pub const NR_UMASK: usize = 166;
+pub const NR_PRCTL: usize = 167;
+pub const NR_GETTIMEOFDAY: usize = 169;
+pub const NR_GETPPID: usize = 173;
+pub const NR_GETUID: usize = 174;
+pub const NR_GETEUID: usize = 175;
+pub const NR_GETGID: usize = 176;
+pub const NR_GETEGID: usize = 177;
+pub const NR_SYSINFO: usize = 179;
+pub const NR_SOCKET: usize = 198;
+pub const NR_SOCKETPAIR: usize = 199;
+pub const NR_BIND: usize = 200;
+pub const NR_LISTEN: usize = 201;
+pub const NR_ACCEPT: usize = 202;
+pub const NR_CONNECT: usize = 203;
+pub const NR_GETSOCKNAME: usize = 204;
+pub const NR_GETPEERNAME: usize = 205;
+pub const NR_SENDTO: usize = 206;
+pub const NR_RECVFROM: usize = 207;
+pub const NR_SETSOCKOPT: usize = 208;
+pub const NR_GETSOCKOPT: usize = 209;
+pub const NR_SHUTDOWN: usize = 210;
+pub const NR_SENDMSG: usize = 211;
+pub const NR_RECVMSG: usize = 212;
+pub const NR_BRK: usize = 214;
+pub const NR_MSYNC: usize = 227;
+pub const NR_MINCORE: usize = 232;
+pub const NR_ACCEPT4: usize = 242;
+pub const NR_PRLIMIT64: usize = 261;
+pub const NR_STATX: usize = 291;
+pub const NR_RSEQ: usize = 293;
+pub const NR_FACCESSAT2: usize = 439;
+pub const NR_EPOLL_PWAIT2: usize = 441;
+
+pub const TIER1_SYSCALL_COUNT: usize = 124;
+
+pub const EPERM: isize = 1;
+pub const ENOENT: isize = 2;
+pub const ESRCH: isize = 3;
+pub const EINTR: isize = 4;
+pub const EIO: isize = 5;
+pub const EBADF: isize = 9;
+pub const ECHILD: isize = 10;
+pub const EAGAIN: isize = 11;
+pub const ENOMEM: isize = 12;
+pub const EACCES: isize = 13;
+pub const EFAULT: isize = 14;
+pub const EEXIST: isize = 17;
+pub const ENOTDIR: isize = 20;
+pub const EISDIR: isize = 21;
+pub const EINVAL: isize = 22;
+pub const EMFILE: isize = 24;
+pub const ENOTTY: isize = 25;
+pub const ESPIPE: isize = 29;
+pub const EPIPE: isize = 32;
+pub const ERANGE: isize = 34;
+pub const ENAMETOOLONG: isize = 36;
+pub const ENOSYS: isize = 38;
+pub const ELOOP: isize = 40;
+pub const EMSGSIZE: isize = 90;
+pub const EOPNOTSUPP: isize = 95;
+pub const EAFNOSUPPORT: isize = 97;
+
+pub const ERESTARTSYS: isize = 512;
+pub const ERESTARTNOINTR: isize = 513;
+pub const ERESTARTNOHAND: isize = 514;
+pub const ERESTART_RESTARTBLOCK: isize = 516;
+
+pub const AT_FDCWD: i32 = -100i32;
+pub const AT_SYMLINK_NOFOLLOW: u32 = 256u32;
+pub const AT_REMOVEDIR: u32 = 512u32;
+
+pub const O_RDONLY: u32 = 0u32;
+pub const O_WRONLY: u32 = 1u32;
+pub const O_RDWR: u32 = 2u32;
+pub const O_CREAT: u32 = 64u32;
+pub const O_EXCL: u32 = 128u32;
+pub const O_TRUNC: u32 = 512u32;
+pub const O_NONBLOCK: u32 = 2048u32;
+pub const O_NOFOLLOW: u32 = 32768u32;
+pub const O_CLOEXEC: u32 = 524288u32;
+pub const O_PATH: u32 = 2097152u32;
+
+pub const MFD_CLOEXEC: u32 = 1u32;
+pub const MFD_ALLOW_SEALING: u32 = 2u32;
+pub const MFD_NOEXEC_SEAL: u32 = 8u32;
+pub const MFD_EXEC: u32 = 16u32;
+
+pub const STAT_SIZE: usize = 128;
+pub const STAT_BUF_MIN: usize = 144;
+pub const STAT_DEV_OFF: usize = 0;
+pub const STAT_INO_OFF: usize = 8;
+pub const STAT_MODE_OFF: usize = 16;
+pub const STAT_NLINK_OFF: usize = 20;
+pub const STAT_UID_OFF: usize = 24;
+pub const STAT_GID_OFF: usize = 28;
+pub const STAT_SIZE_OFF: usize = 48;
+pub const STAT_MTIM_OFF: usize = 88;
+pub const STAT_CTIM_OFF: usize = 104;
+
+pub const S_IFMT: u32 = 0xF000u32;
+pub const S_IFCHR: u32 = 0x2000u32;
+pub const S_IFDIR: u32 = 0x4000u32;
+pub const S_IFREG: u32 = 0x8000u32;
+pub const S_IFLNK: u32 = 0xA000u32;
+
+pub const F_DUPFD_CLOEXEC: i32 = 1030i32;
+
+pub const SIGCHLD: u64 = 17u64;
+pub const SA_SIGINFO: u64 = 4u64;
+pub const SA_RESTORER: u64 = 0x0400_0000u64;
+pub const SA_ONSTACK: u64 = 0x0800_0000u64;
+pub const SA_RESTART: u64 = 0x1000_0000u64;
+pub const SA_NODEFER: u64 = 0x4000_0000u64;
+
+pub const CLOCK_REALTIME: i32 = 0i32;
+pub const CLOCK_MONOTONIC: i32 = 1i32;
+
+pub const UCONTEXT_PC_OFF: usize = 440;
+pub const SIGINFO_CODE_OFF: usize = 8;
+pub const SIGINFO_ADDR_OFF: usize = 16;
+pub const ALTSTACK_DEFAULT: usize = 32768;
+
+pub fn is_restart_code(ret: isize) -> bool {
+    return ret == -ERESTARTSYS
+        || ret == -ERESTARTNOINTR
+        || ret == -ERESTARTNOHAND
+        || ret == -ERESTART_RESTARTBLOCK;
+}
+
+pub fn is_tier0_nr(nr: usize) -> bool {
+    return match nr {
+        24 => true,
+        25 => true,
+        32 => true,
+        34 => true,
+        35 => true,
+        46 => true,
+        49 => true,
+        52 => true,
+        56 => true,
+        57 => true,
+        59 => true,
+        61 => true,
+        62 => true,
+        63 => true,
+        64 => true,
+        67 => true,
+        68 => true,
+        73 => true,
+        78 => true,
+        80 => true,
+        82 => true,
+        83 => true,
+        88 => true,
+        93 => true,
+        94 => true,
+        98 => true,
+        113 => true,
+        123 => true,
+        124 => true,
+        129 => true,
+        131 => true,
+        132 => true,
+        134 => true,
+        135 => true,
+        137 => true,
+        139 => true,
+        172 => true,
+        178 => true,
+        215 => true,
+        216 => true,
+        220 => true,
+        221 => true,
+        222 => true,
+        226 => true,
+        233 => true,
+        260 => true,
+        276 => true,
+        278 => true,
+        279 => true,
+        435 => true,
+        _ => false,
+    };
+}
+
+pub fn is_tier1_nr(nr: usize) -> bool {
+    if is_tier0_nr(nr) {
+        return true;
+    }
+    if nr == NR_GETCWD
+        || nr == NR_EVENTFD2
+        || nr == NR_EPOLL_CREATE1
+        || nr == NR_EPOLL_CTL
+        || nr == NR_EPOLL_PWAIT
+        || nr == NR_DUP
+        || nr == NR_IOCTL
+        || nr == NR_FACCESSAT
+        || nr == NR_FCHMODAT
+        || nr == NR_FCHOWNAT
+        || nr == NR_FCHOWN
+        || nr == NR_READV
+        || nr == NR_WRITEV
+        || nr == NR_PREADV
+        || nr == NR_PWRITEV
+        || nr == NR_SENDFILE
+        || nr == NR_PSELECT6
+        || nr == NR_SIGNALFD4
+        || nr == NR_VMSPLICE
+        || nr == NR_SPLICE
+        || nr == NR_TEE
+        || nr == NR_NEWFSTATAT
+        || nr == NR_TIMERFD_CREATE
+        || nr == NR_TIMERFD_SETTIME
+        || nr == NR_TIMERFD_GETTIME
+        || nr == NR_SET_TID_ADDRESS
+        || nr == NR_SET_ROBUST_LIST
+        || nr == NR_GET_ROBUST_LIST
+        || nr == NR_NANOSLEEP
+        || nr == NR_CLOCK_GETRES
+        || nr == NR_CLOCK_NANOSLEEP
+        || nr == NR_SETPGID
+        || nr == NR_GETPGID
+        || nr == NR_GETSID
+        || nr == NR_SETSID
+        || nr == NR_GETGROUPS
+        || nr == NR_SETGROUPS
+        || nr == NR_UNAME
+        || nr == NR_GETRLIMIT
+        || nr == NR_SETRLIMIT
+        || nr == NR_GETRUSAGE
+        || nr == NR_UMASK
+        || nr == NR_PRCTL
+        || nr == NR_GETTIMEOFDAY
+        || nr == NR_GETPPID
+        || nr == NR_GETUID
+        || nr == NR_GETEUID
+        || nr == NR_GETGID
+        || nr == NR_GETEGID
+        || nr == NR_SYSINFO
+        || nr == NR_SOCKET
+        || nr == NR_SOCKETPAIR
+        || nr == NR_BIND
+        || nr == NR_LISTEN
+        || nr == NR_ACCEPT
+        || nr == NR_CONNECT
+        || nr == NR_GETSOCKNAME
+        || nr == NR_GETPEERNAME
+        || nr == NR_SENDTO
+        || nr == NR_RECVFROM
+        || nr == NR_SETSOCKOPT
+        || nr == NR_GETSOCKOPT
+        || nr == NR_SHUTDOWN
+        || nr == NR_SENDMSG
+        || nr == NR_RECVMSG
+        || nr == NR_BRK
+        || nr == NR_MSYNC
+        || nr == NR_MINCORE
+        || nr == NR_ACCEPT4
+        || nr == NR_PRLIMIT64
+        || nr == NR_STATX
+        || nr == NR_RSEQ
+        || nr == NR_FACCESSAT2
+        || nr == NR_EPOLL_PWAIT2
+    {
+        return true;
+    }
+    return false;
+}

@@ -1,0 +1,316 @@
+import hal.intrinsics;
+
+pub struct MmioRegion {
+    base: usize,
+    size: usize,
+}
+
+impl Copy for MmioRegion {}
+
+impl MmioRegion {
+    pub unsafe("caller guarantees base..base+size is mapped Device-nGnRnE") fn new(base: usize, size: usize) -> MmioRegion {
+        return MmioRegion.{ base: base, size: size };
+    }
+
+    pub fn base(&self) -> usize {
+        return self.base;
+    }
+
+    pub fn size(&self) -> usize {
+        return self.size;
+    }
+
+    pub fn subregion(&self, sub_off: usize, sub_size: usize) -> Result<MmioRegion, MmioError> {
+        if sub_off > self.size || sub_size > self.size - sub_off {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        return Result.Ok(MmioRegion.{ base: self.base +% sub_off, size: sub_size });
+    }
+
+    pub fn read_u8(&self, offset: usize) -> Result<u8, MmioError> {
+        if offset >= self.size {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds checked against Device-nGnRnE region") intrinsics.raw_mmio_read_u8(self.base +% offset);
+        return Result.Ok(val);
+    }
+
+    pub fn read_u16(&self, offset: usize) -> Result<u16, MmioError> {
+        if (offset & 1usize) != 0usize {
+            return Result.Err(MmioError.Unaligned);
+        }
+        if offset > self.size || self.size - offset < 2usize {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked for u16 MMIO read") intrinsics.raw_mmio_read_u16(self.base +% offset);
+        return Result.Ok(val);
+    }
+
+    pub fn read_u32(&self, offset: usize) -> Result<u32, MmioError> {
+        if (offset & 3usize) != 0usize {
+            return Result.Err(MmioError.Unaligned);
+        }
+        if offset > self.size || self.size - offset < 4usize {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked for u32 MMIO read") intrinsics.raw_mmio_read_u32(self.base +% offset);
+        return Result.Ok(val);
+    }
+
+    pub fn read_u64(&self, offset: usize) -> Result<u64, MmioError> {
+        if (offset & 7usize) != 0usize {
+            return Result.Err(MmioError.Unaligned);
+        }
+        if offset > self.size || self.size - offset < 8usize {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        let val = unsafe("bounds and alignment checked for u64 MMIO read") intrinsics.raw_mmio_read_u64(self.base +% offset);
+        return Result.Ok(val);
+    }
+
+    pub fn write_u8(&self, offset: usize, val: u8) -> Result<(), MmioError> {
+        if offset >= self.size {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        unsafe("bounds checked against Device-nGnRnE region") {
+            intrinsics.raw_mmio_write_u8(self.base +% offset, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn write_u16(&self, offset: usize, val: u16) -> Result<(), MmioError> {
+        if (offset & 1usize) != 0usize {
+            return Result.Err(MmioError.Unaligned);
+        }
+        if offset > self.size || self.size - offset < 2usize {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked for u16 MMIO write") {
+            intrinsics.raw_mmio_write_u16(self.base +% offset, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn write_u32(&self, offset: usize, val: u32) -> Result<(), MmioError> {
+        if (offset & 3usize) != 0usize {
+            return Result.Err(MmioError.Unaligned);
+        }
+        if offset > self.size || self.size - offset < 4usize {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked for u32 MMIO write") {
+            intrinsics.raw_mmio_write_u32(self.base +% offset, val);
+        }
+        return Result.Ok(());
+    }
+
+    pub fn write_u64(&self, offset: usize, val: u64) -> Result<(), MmioError> {
+        if (offset & 7usize) != 0usize {
+            return Result.Err(MmioError.Unaligned);
+        }
+        if offset > self.size || self.size - offset < 8usize {
+            return Result.Err(MmioError.OutOfBounds);
+        }
+        unsafe("bounds and alignment checked for u64 MMIO write") {
+            intrinsics.raw_mmio_write_u64(self.base +% offset, val);
+        }
+        return Result.Ok(());
+    }
+}
+
+pub const MMIO_MAX_ADDR: usize = 0xffff_ffff_ffff_ffffusize;
+pub const MMIO_PAGE_MASK: usize = 0xfffusize;
+
+pub struct BoardClaims {
+    lock: u64,
+    mask: u64,
+    bases: [usize; 64],
+    sizes: [usize; 64],
+}
+
+fn ranges_overlap(a_base: usize, a_size: usize, b_base: usize, b_size: usize) -> bool {
+    if a_size == 0usize || b_size == 0usize {
+        return false;
+    }
+    let a_end_minus_1 = a_base + (a_size - 1usize);
+    let b_end_minus_1 = b_base + (b_size - 1usize);
+    return a_base <= b_end_minus_1 && b_base <= a_end_minus_1;
+}
+
+impl BoardClaims {
+    pub fn new() -> BoardClaims {
+        return BoardClaims.{
+            lock: 0u64,
+            mask: 0u64,
+            bases: [0usize; 64],
+            sizes: [0usize; 64],
+        };
+    }
+
+    pub fn claimed_mask(&self) -> u64 {
+        let addr = (&self.mask as *const u64) as usize;
+        return unsafe("live aligned BoardClaims mask relaxed load") intrinsics.raw_atomic_load_relaxed_u64(addr);
+    }
+
+    pub fn is_claimed(&self, slot: u32) -> bool {
+        if slot >= 64u32 {
+            return false;
+        }
+        let bit = 1u64 << (slot as u64);
+        return (self.claimed_mask() & bit) != 0u64;
+    }
+
+    pub fn claim_mmio(&mut self, slot: u32, base: usize, size: usize) -> Option<MmioRegion> {
+        return self.claim_mmio_shared(slot, base, size);
+    }
+
+    pub fn claim_mmio_shared(&self, slot: u32, base: usize, size: usize) -> Option<MmioRegion> {
+        if slot >= 64u32 || base == 0usize || size == 0usize {
+            return Option.None;
+        }
+        if (base & MMIO_PAGE_MASK) != 0usize {
+            return Option.None;
+        }
+        if base > MMIO_MAX_ADDR - (size - 1usize) {
+            return Option.None;
+        }
+        let bit = 1u64 << (slot as u64);
+        let lock_addr = (&self.lock as *const u64) as usize;
+        loop {
+            let obs = unsafe("atomic CAS acquires BoardClaims interval lock") intrinsics.raw_lse_cas_acqrel_u64(lock_addr, 0u64, 1u64);
+            if obs == 0u64 {
+                break;
+            }
+            intrinsics.raw_yield_hint();
+        }
+        let mask_addr = (&self.mask as *const u64) as usize;
+        let cur = unsafe("lock-protected BoardClaims mask load") intrinsics.raw_atomic_load_relaxed_u64(mask_addr);
+        if (cur & bit) != 0u64 {
+            unsafe("release BoardClaims interval lock on already-claimed slot") {
+                intrinsics.raw_stlr_u64(lock_addr, 0u64);
+            }
+            return Option.None;
+        }
+        let bases_ptr = (&self.bases[0usize] as *const usize) as usize;
+        let sizes_ptr = (&self.sizes[0usize] as *const usize) as usize;
+        let mut i: u32 = 0u32;
+        while i < 64u32 {
+            if (cur & (1u64 << (i as u64))) != 0u64 {
+                let off = (i as usize) * size_of::<usize>();
+                let eb = unsafe("lock-protected read of claimed base") intrinsics.raw_read_once_u64((bases_ptr +% off) as *const u64) as usize;
+                let es = unsafe("lock-protected read of claimed size") intrinsics.raw_read_once_u64((sizes_ptr +% off) as *const u64) as usize;
+                if ranges_overlap(base, size, eb, es) {
+                    unsafe("release BoardClaims interval lock on overlapping BAR") {
+                        intrinsics.raw_stlr_u64(lock_addr, 0u64);
+                    }
+                    return Option.None;
+                }
+            }
+            i = i + 1u32;
+        }
+        let slot_off = (slot as usize) * size_of::<usize>();
+        unsafe("lock-protected write of claimed interval and mask bit") {
+            intrinsics.raw_write_once_u64((bases_ptr +% slot_off) as *mut u64, base as u64);
+            intrinsics.raw_write_once_u64((sizes_ptr +% slot_off) as *mut u64, size as u64);
+            intrinsics.raw_stlr_u64(mask_addr, cur | bit);
+            intrinsics.raw_stlr_u64(lock_addr, 0u64);
+        }
+        return Option.Some(MmioRegion.{ base: base, size: size });
+    }
+}
+
+pub fn open_device_mmio(base: usize, size: usize) -> Option<MmioRegion> {
+    if base == 0usize || size == 0usize {
+        return Option.None;
+    }
+    if (base & MMIO_PAGE_MASK) != 0usize {
+        return Option.None;
+    }
+    if base > MMIO_MAX_ADDR - size {
+        return Option.None;
+    }
+    return Option.Some(MmioRegion.{ base: base, size: size });
+}
+
+pub enum MmioError {
+    OutOfBounds,
+    Unaligned,
+}
+
+impl Copy for MmioError {}
+
+pub fn read_once_flat<T: Flat>(p: &T, init: T) -> T {
+    let mut out: T = init;
+    let total = size_of::<T>();
+    let src_addr = (p as *const T) as usize;
+    let dst_addr = (&mut out as *mut T) as usize;
+    let mut off: usize = 0usize;
+    while off < total {
+        let rem = total - off;
+        let sa = src_addr +% off;
+        let da = dst_addr +% off;
+        if rem >= 8usize && (sa & 7usize) == 0usize && (da & 7usize) == 0usize {
+            let word = unsafe("single-fetch aligned 8-byte word inside live T") intrinsics.raw_read_once_u64(sa as *const u64);
+            unsafe("destination stack slot is exclusively owned and aligned") {
+                intrinsics.raw_write_once_u64(da as *mut u64, word);
+            }
+            off = off + 8usize;
+        } else if rem >= 4usize && (sa & 3usize) == 0usize && (da & 3usize) == 0usize {
+            let word = unsafe("single-fetch aligned 4-byte word inside live T") intrinsics.raw_read_once_u32(sa as *const u32);
+            unsafe("destination stack slot is exclusively owned and aligned") {
+                intrinsics.raw_write_once_u32(da as *mut u32, word);
+            }
+            off = off + 4usize;
+        } else if rem >= 2usize && (sa & 1usize) == 0usize && (da & 1usize) == 0usize {
+            let word = unsafe("single-fetch aligned 2-byte word inside live T") intrinsics.raw_read_once_u16(sa as *const u16);
+            unsafe("destination stack slot is exclusively owned and aligned") {
+                intrinsics.raw_write_once_u16(da as *mut u16, word);
+            }
+            off = off + 2usize;
+        } else {
+            let b = unsafe("single-fetch trailing byte inside live T") intrinsics.raw_read_once_u8(sa as *const u8);
+            unsafe("destination stack slot is exclusively owned and live") {
+                intrinsics.raw_write_once_u8(da as *mut u8, b);
+            }
+            off = off + 1usize;
+        }
+    }
+    return out;
+}
+
+pub unsafe("caller guarantees dst points to valid live non-overlapping memory for T") fn write_once_flat<T: Flat>(dst: *mut T, val: &T) {
+    let total = size_of::<T>();
+    let src_addr = (val as *const T) as usize;
+    let dst_addr = dst as usize;
+    let mut off: usize = 0usize;
+    while off < total {
+        let rem = total - off;
+        let sa = src_addr +% off;
+        let da = dst_addr +% off;
+        if rem >= 8usize && (sa & 7usize) == 0usize && (da & 7usize) == 0usize {
+            let word = unsafe("reading aligned live borrowed Flat source word") intrinsics.raw_read_once_u64(sa as *const u64);
+            unsafe("caller guaranteed writable aligned destination word") {
+                intrinsics.raw_write_once_u64(da as *mut u64, word);
+            }
+            off = off + 8usize;
+        } else if rem >= 4usize && (sa & 3usize) == 0usize && (da & 3usize) == 0usize {
+            let word = unsafe("reading aligned live borrowed Flat source u32") intrinsics.raw_read_once_u32(sa as *const u32);
+            unsafe("caller guaranteed writable aligned destination u32") {
+                intrinsics.raw_write_once_u32(da as *mut u32, word);
+            }
+            off = off + 4usize;
+        } else if rem >= 2usize && (sa & 1usize) == 0usize && (da & 1usize) == 0usize {
+            let word = unsafe("reading aligned live borrowed Flat source u16") intrinsics.raw_read_once_u16(sa as *const u16);
+            unsafe("caller guaranteed writable aligned destination u16") {
+                intrinsics.raw_write_once_u16(da as *mut u16, word);
+            }
+            off = off + 2usize;
+        } else {
+            let b = unsafe("reading live borrowed Flat source byte") intrinsics.raw_read_once_u8(sa as *const u8);
+            unsafe("caller guaranteed writable destination byte") {
+                intrinsics.raw_write_once_u8(da as *mut u8, b);
+            }
+            off = off + 1usize;
+        }
+    }
+}

@@ -1,0 +1,1464 @@
+import hal.barriers;
+
+pub const WIRELESS_IPV6_ABI_VERSION: u32 = 1u32;
+
+pub const EAPOL_KEY_VERSION: u8 = 2u8;
+pub const WIFI_SUITE_CNSA2_GCMP256_MLKEM1024: u32 = 0x434E_5332u32;
+pub const PTK_STATE_NONE: u32 = 0u32;
+pub const PTK_STATE_NEGOTIATING: u32 = 1u32;
+pub const PTK_STATE_INSTALLED_LOCKED: u32 = 2u32;
+
+pub const BT_MIN_ENC_KEY_BYTES: usize = 32usize;
+pub const BT_L2CAP_HDR_LEN: usize = 4usize;
+pub const BT_MAX_MTU_BYTES: usize = 1024usize;
+
+pub const IPV6_VERSION: u8 = 6u8;
+pub const IPV6_FIXED_HDR_LEN: usize = 40usize;
+pub const NDP_REQUIRED_HOP_LIMIT: u8 = 255u8;
+
+pub const DNS_HDR_LEN: usize = 12usize;
+pub const DNS_MAX_UDP_BYTES: usize = 1232usize;
+
+const EAPOL_MAX_TX_PN: u64 = 0xFFFF_FFFF_FFFFu64;
+const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+const BT_L2CAP_CID_INVALID: u16 = 0u16;
+const BT_L2CAP_CID_RESERVED_MAX: u16 = 6u16;
+
+const IPV6_NEXT_HDR_ICMPV6: u8 = 58u8;
+const IPV6_SRC_ADDR_OFF: usize = 8usize;
+const IPV6_ADDR_LEN: usize = 16usize;
+const ICMPV6_HDR_MIN_LEN: usize = 4usize;
+const ICMPV6_NDP_RS: u8 = 133u8;
+const ICMPV6_NDP_RA: u8 = 134u8;
+const ICMPV6_NDP_NS: u8 = 135u8;
+const ICMPV6_NDP_NA: u8 = 136u8;
+const ICMPV6_NDP_REDIRECT: u8 = 137u8;
+const NDP_RS_MIN_LEN: usize = 8usize;
+const NDP_RA_MIN_LEN: usize = 16usize;
+const NDP_NS_MIN_LEN: usize = 24usize;
+const NDP_NA_MIN_LEN: usize = 24usize;
+const NDP_REDIRECT_MIN_LEN: usize = 40usize;
+
+const DNS_FLAG_QR_RESPONSE: u16 = 0x8000u16;
+const DNS_FLAG_OPCODE_MASK: u16 = 0x7800u16;
+const DNS_FLAG_TC_MASK: u16 = 0x0200u16;
+const DNS_FLAG_RESERVED_Z_MASK: u16 = 0x0040u16;
+const DNS_MAX_NAME_BYTES: usize = 253usize;
+const DNS_MAX_LABEL_BYTES: usize = 63usize;
+const DNS_PTR_MASK: u8 = 0xC0u8;
+const DNS_PTR_OFFSET_HI_MASK: u8 = 0x3Fu8;
+const DNS_MAX_PTR_JUMPS: usize = 8usize;
+const DNS_TYPE_A: u16 = 1u16;
+const DNS_TYPE_NS: u16 = 2u16;
+const DNS_TYPE_CNAME: u16 = 5u16;
+const DNS_TYPE_SOA: u16 = 6u16;
+const DNS_TYPE_PTR: u16 = 12u16;
+const DNS_TYPE_MX: u16 = 15u16;
+const DNS_TYPE_AAAA: u16 = 28u16;
+const DNS_TYPE_SRV: u16 = 33u16;
+const DNS_TYPE_DNAME: u16 = 39u16;
+const DNS_TYPE_OPT: u16 = 41u16;
+const DNS_SECTION_ADDITIONAL: u32 = 2u32;
+const DNS_RR_FIXED_LEN: usize = 10usize;
+const DNS_SOA_TIMERS_LEN: usize = 20usize;
+const FNV1A_64_OFFSET: u64 = 0xCBF2_9CE4_8422_2325u64;
+
+const ASCII_HYPHEN: u8 = 45u8;
+const ASCII_DOT: u8 = 46u8;
+const ASCII_DIGIT_0: u8 = 48u8;
+const ASCII_DIGIT_9: u8 = 57u8;
+const ASCII_UPPER_A: u8 = 65u8;
+const ASCII_UPPER_Z: u8 = 90u8;
+const ASCII_UNDERSCORE: u8 = 95u8;
+const ASCII_LOWER_A: u8 = 97u8;
+const ASCII_LOWER_Z: u8 = 122u8;
+const ASCII_CASE_DIFF: u8 = 32u8;
+
+pub extern "C" fn brace_wireless_ipv6_abi_version() -> u32 {
+    return WIRELESS_IPV6_ABI_VERSION;
+}
+
+pub enum WifiError {
+    InvalidKeyVersion,
+    ClassicalCryptoForbidden,
+    InvalidState,
+    ReplayDetected,
+    PtkAlreadyLocked,
+    MicInvalid,
+    NonceMismatch,
+    PacketNumberExhausted,
+    ZeroKeyRejected,
+}
+
+impl Copy for WifiError {}
+
+pub enum BtError {
+    WeakEncryptionKey,
+    NoSecureConnections,
+    TruncatedHeader,
+    InvalidChannelId,
+    ReservedControlChannel,
+    MtuExceeded,
+    TruncatedPayload,
+    LengthMismatch,
+    ZeroLengthPayload,
+}
+
+impl Copy for BtError {}
+
+pub enum Ipv6Error {
+    TruncatedHeader,
+    InvalidVersion,
+    TruncatedPayload,
+    PayloadLengthMismatch,
+    InvalidNdpHopLimit,
+    NotIcmpv6Ndp,
+    InvalidNdpType,
+    InvalidNdpCode,
+    InvalidNdpSource,
+    InvalidChecksum,
+}
+
+impl Copy for Ipv6Error {}
+
+pub enum DnsError {
+    TruncatedHeader,
+    PacketTooLarge,
+    NotResponse,
+    InvalidFlags,
+    ZeroQuestionCount,
+    InvalidQuestionCount,
+    InvalidContext,
+    TxIdMismatch,
+    SrcPortMismatch,
+    QnameMismatch,
+    EmptyQueryName,
+    EmptyZoneName,
+    MalformedDomain,
+    CompressionLoop,
+    SectionTruncated,
+    OutOfBailiwick,
+}
+
+impl Copy for DnsError {}
+
+pub struct Wpa3PtkState {
+    state: u32,
+    key_version: u8,
+    assoc_epoch: u64,
+    replay_counter: u64,
+    anonce_hash: u64,
+    snonce_hash: u64,
+    ptk_hash: u64,
+    msg2_verified: bool,
+    ptk_installed: bool,
+    msg4_acked: bool,
+    tx_packet_num: u64,
+    retransmit_ignored_count: u64,
+}
+
+pub struct L2capHeader {
+    pub payload_len: usize,
+    pub channel_id: u16,
+    pub total_len: usize,
+}
+
+impl Copy for L2capHeader {}
+
+pub struct Ipv6Header {
+    pub version: u8,
+    pub traffic_class: u8,
+    pub flow_label: u32,
+    pub payload_len: usize,
+    pub next_header: u8,
+    pub hop_limit: u8,
+}
+
+impl Copy for Ipv6Header {}
+
+pub struct DnsHeader {
+    pub tx_id: u16,
+    pub flags: u16,
+    pub qd_count: u16,
+    pub an_count: u16,
+    pub ns_count: u16,
+    pub ar_count: u16,
+    pub packet_len: usize,
+}
+
+impl Copy for DnsHeader {}
+
+pub struct DnsQueryContext {
+    pub expected_tx_id: u16,
+    pub expected_src_port: u16,
+    pub expected_qname_hash: u64,
+}
+
+impl Copy for DnsQueryContext {}
+
+struct DecodedName {
+    end_off: usize,
+    name_len: usize,
+}
+
+impl Copy for DecodedName {}
+
+pub fn read_be_u16(buf: &[u8], off: usize) -> Option<u16> {
+    if off > buf.len() || buf.len() - off < 2usize {
+        return Option.None;
+    }
+    let hi: u16 = (buf[off] as u16) << 8u16;
+    let lo: u16 = buf[off + 1usize] as u16;
+    return Option.Some(hi | lo);
+}
+
+pub fn read_le_u16(buf: &[u8], off: usize) -> Option<u16> {
+    if off > buf.len() || buf.len() - off < 2usize {
+        return Option.None;
+    }
+    let lo: u16 = buf[off] as u16;
+    let hi: u16 = (buf[off + 1usize] as u16) << 8u16;
+    return Option.Some(hi | lo);
+}
+
+pub fn read_be_u32(buf: &[u8], off: usize) -> Option<u32> {
+    if off > buf.len() || buf.len() - off < 4usize {
+        return Option.None;
+    }
+    let b0: u32 = (buf[off] as u32) << 24u32;
+    let b1: u32 = (buf[off + 1usize] as u32) << 16u32;
+    let b2: u32 = (buf[off + 2usize] as u32) << 8u32;
+    let b3: u32 = buf[off + 3usize] as u32;
+    return Option.Some(b0 | b1 | b2 | b3);
+}
+
+pub fn wpa3_ptk_new() -> Wpa3PtkState {
+    return Wpa3PtkState.{
+        state: PTK_STATE_NONE,
+        key_version: 0u8,
+        assoc_epoch: 0u64,
+        replay_counter: 0u64,
+        anonce_hash: 0u64,
+        snonce_hash: 0u64,
+        ptk_hash: 0u64,
+        msg2_verified: false,
+        ptk_installed: false,
+        msg4_acked: false,
+        tx_packet_num: 0u64,
+        retransmit_ignored_count: 0u64,
+    };
+}
+
+pub fn wpa3_state(st: &Wpa3PtkState) -> u32 {
+    return st.state;
+}
+
+pub fn wpa3_key_version(st: &Wpa3PtkState) -> u8 {
+    return st.key_version;
+}
+
+pub fn wpa3_assoc_epoch(st: &Wpa3PtkState) -> u64 {
+    return st.assoc_epoch;
+}
+
+pub fn wpa3_replay_counter(st: &Wpa3PtkState) -> u64 {
+    return st.replay_counter;
+}
+
+pub fn wpa3_anonce_hash(st: &Wpa3PtkState) -> u64 {
+    return st.anonce_hash;
+}
+
+pub fn wpa3_snonce_hash(st: &Wpa3PtkState) -> u64 {
+    return st.snonce_hash;
+}
+
+pub fn wpa3_ptk_hash(st: &Wpa3PtkState) -> u64 {
+    return st.ptk_hash;
+}
+
+pub fn wpa3_msg2_verified(st: &Wpa3PtkState) -> bool {
+    return st.msg2_verified;
+}
+
+pub fn wpa3_ptk_installed(st: &Wpa3PtkState) -> bool {
+    return st.ptk_installed;
+}
+
+pub fn wpa3_msg4_acked(st: &Wpa3PtkState) -> bool {
+    return st.msg4_acked;
+}
+
+pub fn wpa3_is_locked(st: &Wpa3PtkState) -> bool {
+    return st.state == PTK_STATE_INSTALLED_LOCKED && st.ptk_installed && st.ptk_hash != 0u64;
+}
+
+pub fn wpa3_tx_packet_num(st: &Wpa3PtkState) -> u64 {
+    return st.tx_packet_num;
+}
+
+pub fn wpa3_retransmit_ignored_count(st: &Wpa3PtkState) -> u64 {
+    return st.retransmit_ignored_count;
+}
+
+pub fn verify_wifi_suite_cnsa2(suite_id: u32) -> Result<(), WifiError> {
+    if suite_id != WIFI_SUITE_CNSA2_GCMP256_MLKEM1024 {
+        return Result.Err(WifiError.ClassicalCryptoForbidden);
+    }
+    return Result.Ok(());
+}
+
+pub fn wpa3_can_reinstall_ptk(state: u32) -> bool {
+    return state == PTK_STATE_NONE || state == PTK_STATE_NEGOTIATING;
+}
+
+pub fn wpa3_should_ignore_retransmit(state: u32, key_version: u8) -> bool {
+    return key_version == EAPOL_KEY_VERSION && state == PTK_STATE_INSTALLED_LOCKED;
+}
+
+fn sat_inc_u64(val: u64) -> u64 {
+    if val < MAX_U64_VAL {
+        return val + 1u64;
+    }
+    return MAX_U64_VAL;
+}
+
+pub fn wpa3_reset_for_new_assoc(
+    st: &mut Wpa3PtkState,
+    pmf_deauth_verified: bool,
+    new_assoc_epoch: u64
+) -> Result<(), WifiError> {
+    if st.state != PTK_STATE_NONE && !pmf_deauth_verified {
+        return Result.Err(WifiError.InvalidState);
+    }
+    if new_assoc_epoch <= st.assoc_epoch {
+        return Result.Err(WifiError.ReplayDetected);
+    }
+    st.state = PTK_STATE_NONE;
+    st.key_version = 0u8;
+    st.assoc_epoch = new_assoc_epoch;
+    st.replay_counter = 0u64;
+    st.anonce_hash = 0u64;
+    st.snonce_hash = 0u64;
+    st.ptk_hash = 0u64;
+    st.msg2_verified = false;
+    st.ptk_installed = false;
+    st.msg4_acked = false;
+    st.tx_packet_num = 0u64;
+    st.retransmit_ignored_count = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn wpa3_on_eapol_msg1(
+    st: &mut Wpa3PtkState,
+    key_version: u8,
+    replay_counter: u64,
+    anonce_hash: u64
+) -> Result<(), WifiError> {
+    if key_version != EAPOL_KEY_VERSION {
+        return Result.Err(WifiError.InvalidKeyVersion);
+    }
+    if st.state == PTK_STATE_INSTALLED_LOCKED {
+        st.retransmit_ignored_count = sat_inc_u64(st.retransmit_ignored_count);
+        barriers.compiler_fence();
+        return Result.Err(WifiError.PtkAlreadyLocked);
+    }
+    if st.state != PTK_STATE_NONE {
+        return Result.Err(WifiError.InvalidState);
+    }
+    if anonce_hash == 0u64 {
+        return Result.Err(WifiError.NonceMismatch);
+    }
+    if replay_counter == 0u64 || replay_counter == MAX_U64_VAL || replay_counter <= st.replay_counter {
+        return Result.Err(WifiError.ReplayDetected);
+    }
+    st.key_version = key_version;
+    st.replay_counter = replay_counter;
+    st.anonce_hash = anonce_hash;
+    st.snonce_hash = 0u64;
+    st.ptk_hash = 0u64;
+    st.msg2_verified = false;
+    st.ptk_installed = false;
+    st.msg4_acked = false;
+    st.tx_packet_num = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    st.state = PTK_STATE_NEGOTIATING;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn wpa3_on_eapol_msg2(
+    st: &mut Wpa3PtkState,
+    key_version: u8,
+    replay_counter: u64,
+    anonce_hash: u64,
+    snonce_hash: u64,
+    ptk_hash: u64,
+    mic_ok: bool
+) -> Result<(), WifiError> {
+    if key_version != EAPOL_KEY_VERSION {
+        return Result.Err(WifiError.InvalidKeyVersion);
+    }
+    if st.state == PTK_STATE_INSTALLED_LOCKED {
+        st.retransmit_ignored_count = sat_inc_u64(st.retransmit_ignored_count);
+        barriers.compiler_fence();
+        return Result.Err(WifiError.PtkAlreadyLocked);
+    }
+    if st.state != PTK_STATE_NEGOTIATING {
+        return Result.Err(WifiError.InvalidState);
+    }
+    if !mic_ok {
+        return Result.Err(WifiError.MicInvalid);
+    }
+    if replay_counter != st.replay_counter {
+        return Result.Err(WifiError.ReplayDetected);
+    }
+    if anonce_hash == 0u64 || anonce_hash != st.anonce_hash || snonce_hash == 0u64 {
+        return Result.Err(WifiError.NonceMismatch);
+    }
+    if ptk_hash == 0u64 {
+        return Result.Err(WifiError.ZeroKeyRejected);
+    }
+    st.snonce_hash = snonce_hash;
+    st.ptk_hash = ptk_hash;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    st.msg2_verified = true;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn wpa3_on_eapol_msg3(
+    st: &mut Wpa3PtkState,
+    key_version: u8,
+    replay_counter: u64,
+    anonce_hash: u64,
+    snonce_hash: u64,
+    ptk_hash: u64,
+    mic_ok: bool
+) -> Result<bool, WifiError> {
+    if key_version != EAPOL_KEY_VERSION {
+        return Result.Err(WifiError.InvalidKeyVersion);
+    }
+    if st.state == PTK_STATE_INSTALLED_LOCKED {
+        st.retransmit_ignored_count = sat_inc_u64(st.retransmit_ignored_count);
+        barriers.compiler_fence();
+        return Result.Err(WifiError.PtkAlreadyLocked);
+    }
+    if !mic_ok {
+        return Result.Err(WifiError.MicInvalid);
+    }
+    if st.state != PTK_STATE_NEGOTIATING || !st.msg2_verified {
+        return Result.Err(WifiError.InvalidState);
+    }
+    if replay_counter <= st.replay_counter {
+        return Result.Err(WifiError.ReplayDetected);
+    }
+    if anonce_hash == 0u64 || anonce_hash != st.anonce_hash {
+        return Result.Err(WifiError.NonceMismatch);
+    }
+    if snonce_hash == 0u64 || snonce_hash != st.snonce_hash {
+        return Result.Err(WifiError.NonceMismatch);
+    }
+    if ptk_hash == 0u64 {
+        return Result.Err(WifiError.ZeroKeyRejected);
+    }
+    if ptk_hash != st.ptk_hash {
+        return Result.Err(WifiError.NonceMismatch);
+    }
+    st.replay_counter = replay_counter;
+    st.ptk_hash = ptk_hash;
+    st.ptk_installed = true;
+    st.tx_packet_num = 1u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    st.state = PTK_STATE_INSTALLED_LOCKED;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(true);
+}
+
+pub fn wpa3_on_eapol_msg4(
+    st: &mut Wpa3PtkState,
+    key_version: u8,
+    replay_counter: u64,
+    mic_ok: bool
+) -> Result<(), WifiError> {
+    if key_version != EAPOL_KEY_VERSION {
+        return Result.Err(WifiError.InvalidKeyVersion);
+    }
+    if st.state == PTK_STATE_INSTALLED_LOCKED {
+        if !st.msg4_acked && mic_ok && replay_counter == st.replay_counter {
+            st.msg4_acked = true;
+            barriers.compiler_fence();
+            barriers.dsb_ish();
+            return Result.Ok(());
+        }
+        st.retransmit_ignored_count = sat_inc_u64(st.retransmit_ignored_count);
+        barriers.compiler_fence();
+        return Result.Err(WifiError.PtkAlreadyLocked);
+    }
+    if !mic_ok {
+        return Result.Err(WifiError.MicInvalid);
+    }
+    if replay_counter <= st.replay_counter {
+        return Result.Err(WifiError.ReplayDetected);
+    }
+    return Result.Err(WifiError.InvalidState);
+}
+
+pub fn wpa3_next_tx_pn(st: &mut Wpa3PtkState) -> Result<u64, WifiError> {
+    if st.state != PTK_STATE_INSTALLED_LOCKED || !st.ptk_installed || st.ptk_hash == 0u64 {
+        return Result.Err(WifiError.InvalidState);
+    }
+    if st.tx_packet_num >= EAPOL_MAX_TX_PN {
+        return Result.Err(WifiError.PacketNumberExhausted);
+    }
+    let pn: u64 = st.tx_packet_num;
+    st.tx_packet_num = pn + 1u64;
+    barriers.compiler_fence();
+    return Result.Ok(pn);
+}
+
+pub fn bt_check_enc_key_strength(
+    enc_key_bytes: usize,
+    secure_connections: bool
+) -> Result<(), BtError> {
+    if enc_key_bytes < BT_MIN_ENC_KEY_BYTES {
+        return Result.Err(BtError.WeakEncryptionKey);
+    }
+    if !secure_connections {
+        return Result.Err(BtError.NoSecureConnections);
+    }
+    return Result.Ok(());
+}
+
+pub fn is_l2cap_control_cid(channel_id: u16) -> bool {
+    return channel_id >= 1u16 && channel_id <= BT_L2CAP_CID_RESERVED_MAX;
+}
+
+pub fn parse_l2cap_header_with_mtu(buf: &[u8], max_mtu: usize) -> Result<L2capHeader, BtError> {
+    if buf.len() < BT_L2CAP_HDR_LEN {
+        return Result.Err(BtError.TruncatedHeader);
+    }
+    let Option.Some(raw_len) = read_le_u16(buf, 0usize) else {
+        return Result.Err(BtError.TruncatedHeader);
+    };
+    let Option.Some(channel_id) = read_le_u16(buf, 2usize) else {
+        return Result.Err(BtError.TruncatedHeader);
+    };
+    if channel_id == BT_L2CAP_CID_INVALID {
+        return Result.Err(BtError.InvalidChannelId);
+    }
+    let payload_len: usize = raw_len as usize;
+    if payload_len == 0usize {
+        return Result.Err(BtError.ZeroLengthPayload);
+    }
+    let effective_mtu: usize = if max_mtu < BT_MAX_MTU_BYTES then max_mtu else BT_MAX_MTU_BYTES;
+    if payload_len > effective_mtu {
+        return Result.Err(BtError.MtuExceeded);
+    }
+    let avail: usize = buf.len() - BT_L2CAP_HDR_LEN;
+    if payload_len > avail {
+        return Result.Err(BtError.TruncatedPayload);
+    }
+    if payload_len < avail {
+        return Result.Err(BtError.LengthMismatch);
+    }
+    return Result.Ok(L2capHeader.{
+        payload_len: payload_len,
+        channel_id: channel_id,
+        total_len: BT_L2CAP_HDR_LEN + payload_len,
+    });
+}
+
+pub fn parse_l2cap_dynamic_header_with_mtu(buf: &[u8], max_mtu: usize) -> Result<L2capHeader, BtError> {
+    let mut hdr = L2capHeader.{
+        payload_len: 0usize,
+        channel_id: 0u16,
+        total_len: 0usize,
+    };
+    match parse_l2cap_header_with_mtu(buf, max_mtu) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if is_l2cap_control_cid(hdr.channel_id) {
+        return Result.Err(BtError.ReservedControlChannel);
+    }
+    return Result.Ok(hdr);
+}
+
+pub fn parse_l2cap_header(buf: &[u8]) -> Result<L2capHeader, BtError> {
+    return parse_l2cap_header_with_mtu(buf, BT_MAX_MTU_BYTES);
+}
+
+pub fn parse_l2cap_frame_with_key(
+    enc_key_bytes: usize,
+    secure_connections: bool,
+    buf: &[u8]
+) -> Result<L2capHeader, BtError> {
+    match bt_check_enc_key_strength(enc_key_bytes, secure_connections) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    return parse_l2cap_header(buf);
+}
+
+pub fn is_ndp_icmpv6_type(icmp_type: u8) -> bool {
+    return icmp_type == ICMPV6_NDP_RS
+        || icmp_type == ICMPV6_NDP_RA
+        || icmp_type == ICMPV6_NDP_NS
+        || icmp_type == ICMPV6_NDP_NA
+        || icmp_type == ICMPV6_NDP_REDIRECT;
+}
+
+pub fn ndp_min_payload_len(icmp_type: u8) -> usize {
+    if icmp_type == ICMPV6_NDP_RS {
+        return NDP_RS_MIN_LEN;
+    }
+    if icmp_type == ICMPV6_NDP_RA {
+        return NDP_RA_MIN_LEN;
+    }
+    if icmp_type == ICMPV6_NDP_NS {
+        return NDP_NS_MIN_LEN;
+    }
+    if icmp_type == ICMPV6_NDP_NA {
+        return NDP_NA_MIN_LEN;
+    }
+    if icmp_type == ICMPV6_NDP_REDIRECT {
+        return NDP_REDIRECT_MIN_LEN;
+    }
+    return 0usize;
+}
+
+pub fn is_ipv6_link_local(buf: &[u8], off: usize) -> bool {
+    if off > buf.len() || buf.len() - off < IPV6_ADDR_LEN {
+        return false;
+    }
+    return buf[off] == 0xFEu8 && (buf[off + 1usize] & 0xC0u8) == 0x80u8;
+}
+
+pub fn validate_ndp_hop_limit(hop_limit: u8) -> Result<(), Ipv6Error> {
+    if hop_limit != NDP_REQUIRED_HOP_LIMIT {
+        return Result.Err(Ipv6Error.InvalidNdpHopLimit);
+    }
+    return Result.Ok(());
+}
+
+pub fn parse_ipv6_header(buf: &[u8]) -> Result<Ipv6Header, Ipv6Error> {
+    if buf.len() < IPV6_FIXED_HDR_LEN {
+        return Result.Err(Ipv6Error.TruncatedHeader);
+    }
+    let ver_tc_hi: u8 = buf[0usize];
+    let version: u8 = ver_tc_hi >> 4u8;
+    if version != IPV6_VERSION {
+        return Result.Err(Ipv6Error.InvalidVersion);
+    }
+    let tc_lo_fl_hi: u8 = buf[1usize];
+    let traffic_class: u8 = ((ver_tc_hi & 0x0Fu8) << 4u8) | (tc_lo_fl_hi >> 4u8);
+    let fl_hi: u32 = ((tc_lo_fl_hi & 0x0Fu8) as u32) << 16u32;
+    let fl_mid: u32 = (buf[2usize] as u32) << 8u32;
+    let fl_lo: u32 = buf[3usize] as u32;
+    let flow_label: u32 = fl_hi | fl_mid | fl_lo;
+    let Option.Some(raw_payload_len) = read_be_u16(buf, 4usize) else {
+        return Result.Err(Ipv6Error.TruncatedHeader);
+    };
+    let payload_len: usize = raw_payload_len as usize;
+    let avail: usize = buf.len() - IPV6_FIXED_HDR_LEN;
+    if payload_len > avail {
+        return Result.Err(Ipv6Error.TruncatedPayload);
+    }
+    if payload_len < avail {
+        return Result.Err(Ipv6Error.PayloadLengthMismatch);
+    }
+    let next_header: u8 = buf[6usize];
+    let hop_limit: u8 = buf[7usize];
+    return Result.Ok(Ipv6Header.{
+        version: version,
+        traffic_class: traffic_class,
+        flow_label: flow_label,
+        payload_len: payload_len,
+        next_header: next_header,
+        hop_limit: hop_limit,
+    });
+}
+
+fn sum_be_u16_words(buf: &[u8], start: usize, len: usize) -> u32 {
+    let mut sum: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i + 1usize < len {
+        let hi: u32 = (buf[start + i] as u32) << 8u32;
+        let lo: u32 = buf[start + i + 1usize] as u32;
+        sum = sum +% (hi | lo);
+        i = i + 2usize;
+    }
+    if i < len {
+        sum = sum +% ((buf[start + i] as u32) << 8u32);
+    }
+    return sum;
+}
+
+pub fn verify_icmpv6_checksum(buf: &[u8]) -> bool {
+    let mut hdr = Ipv6Header.{
+        version: 0u8,
+        traffic_class: 0u8,
+        flow_label: 0u32,
+        payload_len: 0usize,
+        next_header: 0u8,
+        hop_limit: 0u8,
+    };
+    match parse_ipv6_header(buf) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(_) => {
+            return false;
+        }
+    }
+    if hdr.next_header != IPV6_NEXT_HDR_ICMPV6 || hdr.payload_len < ICMPV6_HDR_MIN_LEN {
+        return false;
+    }
+    let mut sum: u32 = sum_be_u16_words(buf, IPV6_SRC_ADDR_OFF, 32usize);
+    sum = sum +% (hdr.payload_len as u32);
+    sum = sum +% (hdr.next_header as u32);
+    sum = sum +% sum_be_u16_words(buf, IPV6_FIXED_HDR_LEN, hdr.payload_len);
+    while (sum >> 16u32) != 0u32 {
+        sum = (sum & 0xFFFFu32) +% (sum >> 16u32);
+    }
+    let folded: u16 = (~sum & 0xFFFFu32) as% u16;
+    return folded == 0u16;
+}
+
+pub fn validate_ipv6_ndp_packet(buf: &[u8]) -> Result<Ipv6Header, Ipv6Error> {
+    let mut hdr = Ipv6Header.{
+        version: 0u8,
+        traffic_class: 0u8,
+        flow_label: 0u32,
+        payload_len: 0usize,
+        next_header: 0u8,
+        hop_limit: 0u8,
+    };
+    match parse_ipv6_header(buf) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if hdr.next_header != IPV6_NEXT_HDR_ICMPV6 {
+        return Result.Err(Ipv6Error.NotIcmpv6Ndp);
+    }
+    if hdr.payload_len < ICMPV6_HDR_MIN_LEN {
+        return Result.Err(Ipv6Error.TruncatedPayload);
+    }
+    let icmp_type: u8 = buf[IPV6_FIXED_HDR_LEN];
+    let icmp_code: u8 = buf[IPV6_FIXED_HDR_LEN + 1usize];
+    if !is_ndp_icmpv6_type(icmp_type) {
+        return Result.Err(Ipv6Error.InvalidNdpType);
+    }
+    if icmp_code != 0u8 {
+        return Result.Err(Ipv6Error.InvalidNdpCode);
+    }
+    let min_len: usize = ndp_min_payload_len(icmp_type);
+    if hdr.payload_len < min_len {
+        return Result.Err(Ipv6Error.TruncatedPayload);
+    }
+    if (icmp_type == ICMPV6_NDP_RA || icmp_type == ICMPV6_NDP_REDIRECT)
+        && !is_ipv6_link_local(buf, IPV6_SRC_ADDR_OFF)
+    {
+        return Result.Err(Ipv6Error.InvalidNdpSource);
+    }
+    match validate_ndp_hop_limit(hdr.hop_limit) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    return Result.Ok(hdr);
+}
+
+pub fn validate_ipv6_ndp_packet_verified(buf: &[u8]) -> Result<Ipv6Header, Ipv6Error> {
+    let mut hdr = Ipv6Header.{
+        version: 0u8,
+        traffic_class: 0u8,
+        flow_label: 0u32,
+        payload_len: 0usize,
+        next_header: 0u8,
+        hop_limit: 0u8,
+    };
+    match validate_ipv6_ndp_packet(buf) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !verify_icmpv6_checksum(buf) {
+        return Result.Err(Ipv6Error.InvalidChecksum);
+    }
+    return Result.Ok(hdr);
+}
+
+pub fn dns_is_response(flags: u16) -> bool {
+    return (flags & DNS_FLAG_QR_RESPONSE) != 0u16;
+}
+
+pub fn parse_dns_header(buf: &[u8]) -> Result<DnsHeader, DnsError> {
+    if buf.len() < DNS_HDR_LEN {
+        return Result.Err(DnsError.TruncatedHeader);
+    }
+    if buf.len() > DNS_MAX_UDP_BYTES {
+        return Result.Err(DnsError.PacketTooLarge);
+    }
+    let Option.Some(tx_id) = read_be_u16(buf, 0usize) else {
+        return Result.Err(DnsError.TruncatedHeader);
+    };
+    let Option.Some(flags) = read_be_u16(buf, 2usize) else {
+        return Result.Err(DnsError.TruncatedHeader);
+    };
+    let Option.Some(qd_count) = read_be_u16(buf, 4usize) else {
+        return Result.Err(DnsError.TruncatedHeader);
+    };
+    let Option.Some(an_count) = read_be_u16(buf, 6usize) else {
+        return Result.Err(DnsError.TruncatedHeader);
+    };
+    let Option.Some(ns_count) = read_be_u16(buf, 8usize) else {
+        return Result.Err(DnsError.TruncatedHeader);
+    };
+    let Option.Some(ar_count) = read_be_u16(buf, 10usize) else {
+        return Result.Err(DnsError.TruncatedHeader);
+    };
+    return Result.Ok(DnsHeader.{
+        tx_id: tx_id,
+        flags: flags,
+        qd_count: qd_count,
+        an_count: an_count,
+        ns_count: ns_count,
+        ar_count: ar_count,
+        packet_len: buf.len(),
+    });
+}
+
+fn ascii_lower(b: u8) -> u8 {
+    if b >= ASCII_UPPER_A && b <= ASCII_UPPER_Z {
+        return b + ASCII_CASE_DIFF;
+    }
+    return b;
+}
+
+fn fnv1a_step(h: u64, b: u8) -> u64 {
+    let x: u64 = h ^ (b as u64);
+    let m: u64 = (x << 40u64)
+        +% (x << 8u64)
+        +% (x << 7u64)
+        +% (x << 5u64)
+        +% (x << 4u64)
+        +% (x << 1u64)
+        +% x;
+    return m;
+}
+
+fn is_valid_dns_label_byte(b: u8) -> bool {
+    let is_lower: bool = b >= ASCII_LOWER_A && b <= ASCII_LOWER_Z;
+    let is_upper: bool = b >= ASCII_UPPER_A && b <= ASCII_UPPER_Z;
+    let is_digit: bool = b >= ASCII_DIGIT_0 && b <= ASCII_DIGIT_9;
+    return is_lower || is_upper || is_digit || b == ASCII_HYPHEN || b == ASCII_UNDERSCORE;
+}
+
+fn strip_single_trailing_dot(name: &[u8]) -> usize {
+    let n: usize = name.len();
+    if n > 0usize && name[n - 1usize] == ASCII_DOT {
+        return n - 1usize;
+    }
+    return n;
+}
+
+fn is_valid_dns_name_len(name: &[u8], eff_len: usize) -> bool {
+    if eff_len == 0usize || eff_len > DNS_MAX_NAME_BYTES {
+        return false;
+    }
+    if name[0usize] == ASCII_DOT || name[eff_len - 1usize] == ASCII_DOT {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    let mut label_len: usize = 0usize;
+    let mut prev_byte: u8 = 0u8;
+    while i < eff_len {
+        let b: u8 = name[i];
+        if b == ASCII_DOT {
+            if label_len == 0usize || prev_byte == ASCII_HYPHEN {
+                return false;
+            }
+            label_len = 0usize;
+        } else {
+            if !is_valid_dns_label_byte(b) {
+                return false;
+            }
+            if label_len == 0usize && b == ASCII_HYPHEN {
+                return false;
+            }
+            label_len = label_len + 1usize;
+            if label_len > DNS_MAX_LABEL_BYTES {
+                return false;
+            }
+        }
+        prev_byte = b;
+        i = i + 1usize;
+    }
+    return label_len > 0usize && prev_byte != ASCII_HYPHEN;
+}
+
+pub fn dns_qname_hash(name: &[u8]) -> u64 {
+    let eff_len: usize = strip_single_trailing_dot(name);
+    if !is_valid_dns_name_len(name, eff_len) {
+        return 0u64;
+    }
+    let mut h: u64 = FNV1A_64_OFFSET;
+    let mut i: usize = 0usize;
+    while i < eff_len {
+        h = fnv1a_step(h, ascii_lower(name[i]));
+        i = i + 1usize;
+    }
+    return h;
+}
+
+fn hash_name_arr(name: &[u8; 253], eff_len: usize) -> u64 {
+    let mut h: u64 = FNV1A_64_OFFSET;
+    let mut i: usize = 0usize;
+    while i < eff_len {
+        h = fnv1a_step(h, ascii_lower(name[i]));
+        i = i + 1usize;
+    }
+    return h;
+}
+
+fn name_in_bailiwick_suffix(candidate: &[u8], cand_len: usize, zone: &[u8], zone_len: usize) -> bool {
+    if cand_len < zone_len {
+        return false;
+    }
+    let offset: usize = cand_len - zone_len;
+    if offset > 0usize && candidate[offset - 1usize] != ASCII_DOT {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < zone_len {
+        if ascii_lower(candidate[offset + i]) != ascii_lower(zone[i]) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+fn name_arr_in_bailiwick(name: &[u8; 253], name_len: usize, zone: &[u8], zone_len: usize) -> bool {
+    if name_len == 0usize || name_len > DNS_MAX_NAME_BYTES || name_len < zone_len {
+        return false;
+    }
+    let offset: usize = name_len - zone_len;
+    if offset > 0usize && name[offset - 1usize] != ASCII_DOT {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < zone_len {
+        if ascii_lower(name[offset + i]) != ascii_lower(zone[i]) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn dns_name_in_bailiwick(candidate: &[u8], zone: &[u8]) -> bool {
+    let cand_len: usize = strip_single_trailing_dot(candidate);
+    let zone_len: usize = strip_single_trailing_dot(zone);
+    if !is_valid_dns_name_len(candidate, cand_len) {
+        return false;
+    }
+    if !is_valid_dns_name_len(zone, zone_len) {
+        return false;
+    }
+    return name_in_bailiwick_suffix(candidate, cand_len, zone, zone_len);
+}
+
+pub fn validate_dns_bailiwick_bytes(candidate: &[u8], zone: &[u8]) -> Result<(), DnsError> {
+    let cand_len: usize = strip_single_trailing_dot(candidate);
+    if cand_len == 0usize {
+        return Result.Err(DnsError.EmptyQueryName);
+    }
+    if !is_valid_dns_name_len(candidate, cand_len) {
+        return Result.Err(DnsError.MalformedDomain);
+    }
+    let zone_len: usize = strip_single_trailing_dot(zone);
+    if zone_len == 0usize {
+        return Result.Err(DnsError.EmptyZoneName);
+    }
+    if !is_valid_dns_name_len(zone, zone_len) {
+        return Result.Err(DnsError.MalformedDomain);
+    }
+    if !name_in_bailiwick_suffix(candidate, cand_len, zone, zone_len) {
+        return Result.Err(DnsError.OutOfBailiwick);
+    }
+    return Result.Ok(());
+}
+
+fn dns_decode_wire_name(
+    buf: &[u8],
+    start_off: usize,
+    out_name: &mut [u8; 253]
+) -> Result<DecodedName, DnsError> {
+    if start_off >= buf.len() {
+        return Result.Err(DnsError.SectionTruncated);
+    }
+    let mut cur: usize = start_off;
+    let mut end_off: usize = start_off;
+    let mut jumped: bool = false;
+    let mut jumps: usize = 0usize;
+    let mut out_len: usize = 0usize;
+    loop {
+        if cur >= buf.len() {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        let len_byte: u8 = buf[cur];
+        if len_byte == 0u8 {
+            if !jumped {
+                end_off = cur + 1usize;
+            }
+            break;
+        }
+        if (len_byte & DNS_PTR_MASK) == DNS_PTR_MASK {
+            if buf.len() - cur < 2usize {
+                return Result.Err(DnsError.SectionTruncated);
+            }
+            jumps = jumps + 1usize;
+            if jumps > DNS_MAX_PTR_JUMPS {
+                return Result.Err(DnsError.CompressionLoop);
+            }
+            let hi: u16 = ((len_byte & DNS_PTR_OFFSET_HI_MASK) as u16) << 8u16;
+            let lo: u16 = buf[cur + 1usize] as u16;
+            let target: usize = (hi | lo) as usize;
+            if target < DNS_HDR_LEN || target >= cur {
+                return Result.Err(DnsError.CompressionLoop);
+            }
+            if !jumped {
+                end_off = cur + 2usize;
+                jumped = true;
+            }
+            cur = target;
+        } else if (len_byte & DNS_PTR_MASK) != 0u8 {
+            return Result.Err(DnsError.MalformedDomain);
+        } else {
+            let lbl_len: usize = len_byte as usize;
+            if lbl_len == 0usize || lbl_len > DNS_MAX_LABEL_BYTES {
+                return Result.Err(DnsError.MalformedDomain);
+            }
+            if buf.len() - cur <= lbl_len {
+                return Result.Err(DnsError.SectionTruncated);
+            }
+            if out_len > 0usize {
+                if out_len >= DNS_MAX_NAME_BYTES {
+                    return Result.Err(DnsError.MalformedDomain);
+                }
+                out_name[out_len] = ASCII_DOT;
+                out_len = out_len + 1usize;
+            }
+            let mut i: usize = 0usize;
+            while i < lbl_len {
+                let b: u8 = buf[cur + 1usize + i];
+                if !is_valid_dns_label_byte(b) {
+                    return Result.Err(DnsError.MalformedDomain);
+                }
+                if (i == 0usize || i == lbl_len - 1usize) && b == ASCII_HYPHEN {
+                    return Result.Err(DnsError.MalformedDomain);
+                }
+                if out_len >= DNS_MAX_NAME_BYTES {
+                    return Result.Err(DnsError.MalformedDomain);
+                }
+                out_name[out_len] = b;
+                out_len = out_len + 1usize;
+                i = i + 1usize;
+            }
+            cur = cur + 1usize + lbl_len;
+        }
+    }
+    if out_len == 0usize {
+        return Result.Err(DnsError.MalformedDomain);
+    }
+    return Result.Ok(DecodedName.{
+        end_off: end_off,
+        name_len: out_len,
+    });
+}
+
+fn validate_dns_rdata_bailiwick(
+    buf: &[u8],
+    rr_type: u16,
+    rdata_off: usize,
+    rdlen: usize,
+    zone_name: &[u8],
+    zone_len: usize,
+    name_buf: &mut [u8; 253]
+) -> Result<(), DnsError> {
+    let rd_end: usize = rdata_off + rdlen;
+    if rr_type == DNS_TYPE_A {
+        if rdlen != 4usize {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        return Result.Ok(());
+    }
+    if rr_type == DNS_TYPE_AAAA {
+        if rdlen != 16usize {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        return Result.Ok(());
+    }
+    if rr_type == DNS_TYPE_NS
+        || rr_type == DNS_TYPE_CNAME
+        || rr_type == DNS_TYPE_PTR
+        || rr_type == DNS_TYPE_DNAME
+    {
+        let mut target = DecodedName.{ end_off: 0usize, name_len: 0usize };
+        match dns_decode_wire_name(buf, rdata_off, name_buf) {
+            Result.Ok(d) => {
+                target = d;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if target.end_off != rd_end {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        if !name_arr_in_bailiwick(name_buf, target.name_len, zone_name, zone_len) {
+            return Result.Err(DnsError.OutOfBailiwick);
+        }
+        return Result.Ok(());
+    }
+    if rr_type == DNS_TYPE_MX {
+        if rdlen < 3usize {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        let mut exch = DecodedName.{ end_off: 0usize, name_len: 0usize };
+        match dns_decode_wire_name(buf, rdata_off + 2usize, name_buf) {
+            Result.Ok(d) => {
+                exch = d;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if exch.end_off != rd_end {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        if !name_arr_in_bailiwick(name_buf, exch.name_len, zone_name, zone_len) {
+            return Result.Err(DnsError.OutOfBailiwick);
+        }
+        return Result.Ok(());
+    }
+    if rr_type == DNS_TYPE_SRV {
+        if rdlen < 7usize {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        let mut srv_target = DecodedName.{ end_off: 0usize, name_len: 0usize };
+        match dns_decode_wire_name(buf, rdata_off + 6usize, name_buf) {
+            Result.Ok(d) => {
+                srv_target = d;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if srv_target.end_off != rd_end {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        if !name_arr_in_bailiwick(name_buf, srv_target.name_len, zone_name, zone_len) {
+            return Result.Err(DnsError.OutOfBailiwick);
+        }
+        return Result.Ok(());
+    }
+    if rr_type == DNS_TYPE_SOA {
+        let mut mname = DecodedName.{ end_off: 0usize, name_len: 0usize };
+        match dns_decode_wire_name(buf, rdata_off, name_buf) {
+            Result.Ok(d) => {
+                mname = d;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if mname.end_off >= rd_end {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        if !name_arr_in_bailiwick(name_buf, mname.name_len, zone_name, zone_len) {
+            return Result.Err(DnsError.OutOfBailiwick);
+        }
+        let mut rname = DecodedName.{ end_off: 0usize, name_len: 0usize };
+        match dns_decode_wire_name(buf, mname.end_off, name_buf) {
+            Result.Ok(d) => {
+                rname = d;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if rname.end_off > rd_end || rd_end - rname.end_off != DNS_SOA_TIMERS_LEN {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        if !name_arr_in_bailiwick(name_buf, rname.name_len, zone_name, zone_len) {
+            return Result.Err(DnsError.OutOfBailiwick);
+        }
+        return Result.Ok(());
+    }
+    return Result.Ok(());
+}
+
+fn validate_dns_rr_section(
+    buf: &[u8],
+    start_off: usize,
+    count: u16,
+    section: u32,
+    zone_name: &[u8],
+    zone_len: usize,
+    name_buf: &mut [u8; 253]
+) -> Result<usize, DnsError> {
+    let mut off: usize = start_off;
+    let mut idx: u16 = 0u16;
+    while idx < count {
+        if off >= buf.len() {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        let mut is_edns_opt: bool = false;
+        let mut rr_hdr_off: usize = off;
+        if section == DNS_SECTION_ADDITIONAL && buf[off] == 0u8 {
+            if buf.len() - off < 1usize + DNS_RR_FIXED_LEN {
+                return Result.Err(DnsError.SectionTruncated);
+            }
+            let Option.Some(peek_type) = read_be_u16(buf, off + 1usize) else {
+                return Result.Err(DnsError.SectionTruncated);
+            };
+            if peek_type == DNS_TYPE_OPT {
+                is_edns_opt = true;
+                rr_hdr_off = off + 1usize;
+            }
+        }
+        if !is_edns_opt {
+            let mut owner = DecodedName.{ end_off: 0usize, name_len: 0usize };
+            match dns_decode_wire_name(buf, off, name_buf) {
+                Result.Ok(d) => {
+                    owner = d;
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            if !name_arr_in_bailiwick(name_buf, owner.name_len, zone_name, zone_len) {
+                return Result.Err(DnsError.OutOfBailiwick);
+            }
+            rr_hdr_off = owner.end_off;
+        }
+        if rr_hdr_off > buf.len() || buf.len() - rr_hdr_off < DNS_RR_FIXED_LEN {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        let Option.Some(rr_type) = read_be_u16(buf, rr_hdr_off) else {
+            return Result.Err(DnsError.SectionTruncated);
+        };
+        match read_be_u16(buf, rr_hdr_off + 2usize) {
+            Option.Some(_) => {}
+            Option.None => {
+                return Result.Err(DnsError.SectionTruncated);
+            }
+        }
+        match read_be_u32(buf, rr_hdr_off + 4usize) {
+            Option.Some(_) => {}
+            Option.None => {
+                return Result.Err(DnsError.SectionTruncated);
+            }
+        }
+        let Option.Some(raw_rdlen) = read_be_u16(buf, rr_hdr_off + 8usize) else {
+            return Result.Err(DnsError.SectionTruncated);
+        };
+        let rdlen: usize = raw_rdlen as usize;
+        let rdata_off: usize = rr_hdr_off + DNS_RR_FIXED_LEN;
+        if buf.len() - rdata_off < rdlen {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        if !is_edns_opt {
+            match validate_dns_rdata_bailiwick(buf, rr_type, rdata_off, rdlen, zone_name, zone_len, name_buf) {
+                Result.Ok(_) => {}
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+        }
+        off = rdata_off + rdlen;
+        idx = idx + 1u16;
+    }
+    return Result.Ok(off);
+}
+
+pub fn validate_dns_response(
+    expected_tx_id: u16,
+    expected_src_port: u16,
+    expected_qname_hash: u64,
+    resp_tx_id: u16,
+    resp_src_port: u16,
+    resp_qname_hash: u64,
+    in_bailiwick: bool
+) -> Result<(), DnsError> {
+    if expected_src_port == 0u16 || expected_qname_hash == 0u64 {
+        return Result.Err(DnsError.InvalidContext);
+    }
+    if resp_tx_id != expected_tx_id {
+        return Result.Err(DnsError.TxIdMismatch);
+    }
+    if resp_src_port != expected_src_port {
+        return Result.Err(DnsError.SrcPortMismatch);
+    }
+    if resp_qname_hash != expected_qname_hash {
+        return Result.Err(DnsError.QnameMismatch);
+    }
+    if !in_bailiwick {
+        return Result.Err(DnsError.OutOfBailiwick);
+    }
+    return Result.Ok(());
+}
+
+fn name_arr_eq_slice_ci(name: &[u8; 253], name_len: usize, cand: &[u8], cand_len: usize) -> bool {
+    if name_len != cand_len {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < name_len {
+        if ascii_lower(name[i]) != ascii_lower(cand[i]) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn validate_dns_response_packet(
+    buf: &[u8],
+    expected: &DnsQueryContext,
+    resp_src_port: u16,
+    candidate_name: &[u8],
+    zone_name: &[u8]
+) -> Result<DnsHeader, DnsError> {
+    let mut hdr = DnsHeader.{
+        tx_id: 0u16,
+        flags: 0u16,
+        qd_count: 0u16,
+        an_count: 0u16,
+        ns_count: 0u16,
+        ar_count: 0u16,
+        packet_len: 0usize,
+    };
+    match parse_dns_header(buf) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !dns_is_response(hdr.flags) {
+        return Result.Err(DnsError.NotResponse);
+    }
+    if (hdr.flags & DNS_FLAG_OPCODE_MASK) != 0u16
+        || (hdr.flags & DNS_FLAG_TC_MASK) != 0u16
+        || (hdr.flags & DNS_FLAG_RESERVED_Z_MASK) != 0u16
+    {
+        return Result.Err(DnsError.InvalidFlags);
+    }
+    if hdr.qd_count == 0u16 {
+        return Result.Err(DnsError.ZeroQuestionCount);
+    }
+    if hdr.qd_count != 1u16 {
+        return Result.Err(DnsError.InvalidQuestionCount);
+    }
+    if expected.expected_src_port == 0u16 || expected.expected_qname_hash == 0u64 {
+        return Result.Err(DnsError.InvalidContext);
+    }
+    match validate_dns_bailiwick_bytes(candidate_name, zone_name) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let cand_len: usize = strip_single_trailing_dot(candidate_name);
+    let zone_len: usize = strip_single_trailing_dot(zone_name);
+    let mut name_buf: [u8; 253] = [0u8; 253];
+    let mut qname = DecodedName.{ end_off: 0usize, name_len: 0usize };
+    match dns_decode_wire_name(buf, DNS_HDR_LEN, &mut name_buf) {
+        Result.Ok(d) => {
+            qname = d;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if qname.end_off > buf.len() || buf.len() - qname.end_off < 4usize {
+        return Result.Err(DnsError.SectionTruncated);
+    }
+    if !name_arr_eq_slice_ci(&name_buf, qname.name_len, candidate_name, cand_len) {
+        return Result.Err(DnsError.QnameMismatch);
+    }
+    let wire_qname_hash: u64 = hash_name_arr(&name_buf, qname.name_len);
+    let qname_in_bailiwick: bool = name_arr_in_bailiwick(&name_buf, qname.name_len, zone_name, zone_len);
+    match validate_dns_response(
+        expected.expected_tx_id,
+        expected.expected_src_port,
+        expected.expected_qname_hash,
+        hdr.tx_id,
+        resp_src_port,
+        wire_qname_hash,
+        qname_in_bailiwick
+    ) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut off: usize = qname.end_off + 4usize;
+    match validate_dns_rr_section(buf, off, hdr.an_count, 0u32, zone_name, zone_len, &mut name_buf) {
+        Result.Ok(next_off) => {
+            off = next_off;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    match validate_dns_rr_section(buf, off, hdr.ns_count, 1u32, zone_name, zone_len, &mut name_buf) {
+        Result.Ok(next_off) => {
+            off = next_off;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    match validate_dns_rr_section(buf, off, hdr.ar_count, DNS_SECTION_ADDITIONAL, zone_name, zone_len, &mut name_buf) {
+        Result.Ok(next_off) => {
+            off = next_off;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if off != buf.len() {
+        return Result.Err(DnsError.SectionTruncated);
+    }
+    return Result.Ok(hdr);
+}

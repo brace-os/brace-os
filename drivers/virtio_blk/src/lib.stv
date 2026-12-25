@@ -1,0 +1,880 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.hw_state;
+import hal.mmio;
+
+pub const VIRTIO_MMIO_MAGIC: u32 = 0x7472_6976u32;
+pub const VIRTIO_VERSION_MODERN: u32 = 2u32;
+pub const VIRTIO_DEV_BLK: u32 = 2u32;
+
+pub const REG_MAGIC_VALUE: usize = 0x000;
+pub const REG_VERSION: usize = 0x004;
+pub const REG_DEVICE_ID: usize = 0x008;
+pub const REG_VENDOR_ID: usize = 0x00C;
+pub const REG_DEVICE_FEATURES: usize = 0x010;
+pub const REG_DEVICE_FEATURES_SEL: usize = 0x014;
+pub const REG_DRIVER_FEATURES: usize = 0x020;
+pub const REG_DRIVER_FEATURES_SEL: usize = 0x024;
+pub const REG_QUEUE_SEL: usize = 0x030;
+pub const REG_QUEUE_NUM_MAX: usize = 0x034;
+pub const REG_QUEUE_NUM: usize = 0x038;
+pub const REG_QUEUE_READY: usize = 0x044;
+pub const REG_QUEUE_NOTIFY: usize = 0x050;
+pub const REG_INTERRUPT_STATUS: usize = 0x060;
+pub const REG_INTERRUPT_ACK: usize = 0x064;
+pub const REG_STATUS: usize = 0x070;
+pub const REG_QUEUE_DESC_LOW: usize = 0x080;
+pub const REG_QUEUE_DESC_HIGH: usize = 0x084;
+pub const REG_QUEUE_DRIVER_LOW: usize = 0x090;
+pub const REG_QUEUE_DRIVER_HIGH: usize = 0x094;
+pub const REG_QUEUE_DEVICE_LOW: usize = 0x0A0;
+pub const REG_QUEUE_DEVICE_HIGH: usize = 0x0A4;
+pub const REG_CONFIG_BASE: usize = 0x100;
+
+pub const STATUS_ACK: u32 = 1u32;
+pub const STATUS_DRIVER: u32 = 2u32;
+pub const STATUS_DRIVER_OK: u32 = 4u32;
+pub const STATUS_FEATURES_OK: u32 = 8u32;
+pub const STATUS_FAILED: u32 = 128u32;
+
+pub const FEAT_RING_PACKED_BIT: u32 = 1u32 << 2;
+pub const FEAT_VERSION_1_BIT: u32 = 1u32 << 0;
+
+pub const VIRTQ_DESC_F_NEXT: u16 = 1u16;
+pub const VIRTQ_DESC_F_WRITE: u16 = 2u16;
+pub const VIRTQ_DESC_F_AVAIL: u16 = 1u16 << 7;
+pub const VIRTQ_DESC_F_USED: u16 = 1u16 << 15;
+
+pub const VIRTIO_BLK_T_IN: u32 = 0u32;
+pub const VIRTIO_BLK_T_OUT: u32 = 1u32;
+pub const VIRTIO_BLK_T_FLUSH: u32 = 4u32;
+
+pub const VIRTIO_BLK_S_OK: u8 = 0u8;
+pub const VIRTIO_BLK_S_IOERR: u8 = 1u8;
+pub const VIRTIO_BLK_S_UNSUPP: u8 = 2u8;
+
+pub const SECTOR_BYTES: u32 = 512u32;
+pub const MAX_IN_DOUBT: usize = 64usize;
+
+pub enum DriverFault {
+    BadMagic,
+    UnsupportedVersion,
+    WrongDeviceId,
+    FeaturesRejected,
+    BadQueueSize,
+    BadHandle,
+    QueueFull,
+    DoorbellFaultNeedReset,
+    OffsetOutOfRange,
+    DeviceIoError,
+    InvalidSector,
+}
+
+impl Copy for DriverFault {}
+
+pub enum QueueMode {
+    Split,
+    Packed,
+}
+
+impl Copy for QueueMode {}
+
+pub struct MmioBar<const DOM: u32> {
+    region: mmio.MmioRegion,
+}
+
+impl<const DOM: u32> MmioBar<DOM> {
+    pub fn new(region: mmio.MmioRegion) -> MmioBar<DOM> {
+        return MmioBar::<DOM>.{ region: region };
+    }
+
+    pub fn open(base: usize, size: usize) -> Option<MmioBar<DOM>> {
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(reg) => {
+                return Option.Some(MmioBar::<DOM>.{ region: reg });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn claim(claims: &mut mmio.BoardClaims, slot: u32, base: usize, size: usize) -> Option<MmioBar<DOM>> {
+        match claims.claim_mmio(slot, base, size) {
+            Option.Some(reg) => {
+                return Option.Some(MmioBar::<DOM>.{ region: reg });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn base(&self) -> usize {
+        return self.region.base();
+    }
+
+    pub fn size(&self) -> usize {
+        return self.region.size();
+    }
+
+    pub fn read_u32(&self, off: usize) -> Result<u32, DriverFault> {
+        match self.region.read_u32(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(_) => {
+                return Result.Err(DriverFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn write_u32(&self, off: usize, val: u32) -> Result<(), DriverFault> {
+        match self.region.write_u32(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(_) => {
+                return Result.Err(DriverFault.OffsetOutOfRange);
+            }
+        }
+    }
+}
+
+pub struct DmaBuf<T: Flat, const DOM: u32> {
+    region: dma_ring.DmaRegion,
+}
+
+impl<T: Flat, const DOM: u32> DmaBuf<T, DOM> {
+    pub fn from_region(region: dma_ring.DmaRegion) -> Option<DmaBuf<T, DOM>> {
+        if region.size() == 0usize || region.size() > 0xFFFF_FFFFusize {
+            return Option.None;
+        }
+        return Option.Some(DmaBuf::<T, DOM>.{ region: region });
+    }
+
+    pub fn claim(
+        slot_id: u32,
+        base: usize,
+        size: usize,
+        epoch: u64,
+        iova: u64,
+        stream_id: u32,
+    ) -> Option<DmaBuf<T, DOM>> {
+        if size == 0usize || size > 0xFFFF_FFFFusize {
+            return Option.None;
+        }
+        match dma_ring.claim_dma_region(slot_id, base, size, epoch, iova, stream_id) {
+            Option.Some(reg) => {
+                return Option.Some(DmaBuf::<T, DOM>.{ region: reg });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn region(&self) -> dma_ring.DmaRegion {
+        return self.region;
+    }
+
+    pub fn slot_id(&self) -> u32 {
+        return self.region.slot_id();
+    }
+
+    pub fn len_bytes(&self) -> u32 {
+        return self.region.size() as% u32;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.region.epoch();
+    }
+
+    pub fn iova(&self) -> u64 {
+        return self.region.iova();
+    }
+
+    pub fn stream_id(&self) -> u32 {
+        return self.region.stream_id();
+    }
+
+    pub fn release(self) -> u32 {
+        return self.region.slot_id();
+    }
+}
+
+pub struct DmaTicket<const DOM: u32> {
+    slot_id: u32,
+    epoch: u64,
+    gen: u32,
+    head_desc: u16,
+}
+
+impl<const DOM: u32> Copy for DmaTicket<DOM> {}
+
+impl<const DOM: u32> DmaTicket<DOM> {
+    pub fn slot_id(&self) -> u32 {
+        return self.slot_id;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.epoch;
+    }
+
+    pub fn gen(&self) -> u32 {
+        return self.gen;
+    }
+
+    pub fn head_desc(&self) -> u16 {
+        return self.head_desc;
+    }
+}
+
+pub struct VirtqDesc {
+    pub addr: u64,
+    pub len: u32,
+    pub flags: u16,
+    pub next: u16,
+}
+
+impl Copy for VirtqDesc {}
+
+pub struct VirtqPackedDesc {
+    pub addr: u64,
+    pub len: u32,
+    pub id: u16,
+    pub flags: u16,
+}
+
+impl Copy for VirtqPackedDesc {}
+
+pub struct VirtqUsedElem {
+    pub id: u32,
+    pub len: u32,
+}
+
+impl Copy for VirtqUsedElem {}
+
+pub struct VirtioBlkReqHdr {
+    pub req_kind: u32,
+    pub reserved: u32,
+    pub sector: u64,
+}
+
+impl Copy for VirtioBlkReqHdr {}
+
+pub struct BlkCompletion {
+    pub slot_id: u32,
+    pub bytes_done: u32,
+    pub status: u8,
+    pub gen: u32,
+}
+
+impl Copy for BlkCompletion {}
+
+pub struct QuarantineEntry {
+    pub slot_id: u32,
+    pub epoch: u64,
+    pub gen: u32,
+}
+
+impl Copy for QuarantineEntry {}
+
+pub struct VirtioBlk<const DOM: u32> {
+    bar: MmioBar<DOM>,
+    mode: QueueMode,
+    coherent: bool,
+    queue_size: u32,
+    queue_mask: u32,
+    desc_ring: dma_ring.DmaRegion,
+    avail_ring: dma_ring.DmaRegion,
+    used_ring: dma_ring.DmaRegion,
+    req_hdr_iova: u64,
+    status_iova: u64,
+    local_prod: u16,
+    local_cons: u16,
+    avail_idx: u16,
+    used_cons: u16,
+    packed_wrap_avail: bool,
+    packed_wrap_used: bool,
+    dev_gen: u32,
+    capacity_sectors: u64,
+    quarantine_count: usize,
+    quarantine: [QuarantineEntry; 64],
+}
+
+pub fn publish_prod_head(
+    desc_base: usize,
+    desc_bytes: usize,
+    prod_head_addr: usize,
+    next_head: u64,
+    coherent: bool,
+) without(alloc, block) {
+    let _ = hw_state.ring_prod_publish_checked(
+        desc_base,
+        desc_bytes,
+        prod_head_addr,
+        next_head,
+        coherent,
+        barriers.DEFAULT_CACHE_LINE,
+    );
+}
+
+pub fn publish_avail_idx(
+    desc_base: usize,
+    desc_bytes: usize,
+    avail_idx_addr: usize,
+    next_idx: u16,
+    coherent: bool,
+) without(alloc, block) {
+    let _ = hw_state.ring_prod_publish_u16_checked(
+        desc_base,
+        desc_bytes,
+        avail_idx_addr,
+        next_idx,
+        coherent,
+        barriers.DEFAULT_CACHE_LINE,
+    );
+}
+
+fn is_pow2_u32(v: u32) -> bool {
+    return v >= 2u32 && (v & (v - 1u32)) == 0u32;
+}
+
+impl<const DOM: u32> VirtioBlk<DOM> {
+    pub fn probe_and_init_regions(
+        bar: MmioBar<DOM>,
+        mode: QueueMode,
+        coherent: bool,
+        queue_size: u32,
+        desc_ring: dma_ring.DmaRegion,
+        avail_ring: dma_ring.DmaRegion,
+        used_ring: dma_ring.DmaRegion,
+        req_hdr_iova: u64,
+        status_iova: u64,
+    ) -> Result<VirtioBlk<DOM>, DriverFault> {
+        let magic = bar.read_u32(REG_MAGIC_VALUE)?;
+        if magic != VIRTIO_MMIO_MAGIC {
+            return Result.Err(DriverFault.BadMagic);
+        }
+        let ver = bar.read_u32(REG_VERSION)?;
+        if ver != VIRTIO_VERSION_MODERN {
+            return Result.Err(DriverFault.UnsupportedVersion);
+        }
+        let dev_id = bar.read_u32(REG_DEVICE_ID)?;
+        if dev_id != VIRTIO_DEV_BLK {
+            return Result.Err(DriverFault.WrongDeviceId);
+        }
+        if !is_pow2_u32(queue_size) {
+            return Result.Err(DriverFault.BadQueueSize);
+        }
+        let q_sz = queue_size as usize;
+        if q_sz > dma_ring.MAX_ADDR_USIZE / 16usize {
+            return Result.Err(DriverFault.BadQueueSize);
+        }
+        let req_desc_bytes = q_sz * 16usize;
+        let req_avail_bytes = 4usize + (q_sz * 2usize);
+        let req_used_bytes = 4usize + (q_sz * 8usize);
+        if desc_ring.size() < req_desc_bytes || avail_ring.size() < req_avail_bytes || used_ring.size() < req_used_bytes {
+            return Result.Err(DriverFault.BadHandle);
+        }
+
+        let desc_iova = desc_ring.iova();
+        let avail_iova = avail_ring.iova();
+        let used_iova = used_ring.iova();
+
+        bar.write_u32(REG_STATUS, 0u32)?;
+        barriers.dsb_oshst();
+        bar.write_u32(REG_STATUS, STATUS_ACK)?;
+        bar.write_u32(REG_STATUS, STATUS_ACK | STATUS_DRIVER)?;
+
+        bar.write_u32(REG_DEVICE_FEATURES_SEL, 1u32)?;
+        let feat_hi = bar.read_u32(REG_DEVICE_FEATURES)?;
+        if (feat_hi & FEAT_VERSION_1_BIT) == 0u32 {
+            bar.write_u32(REG_STATUS, STATUS_FAILED)?;
+            return Result.Err(DriverFault.FeaturesRejected);
+        }
+        let mut drv_hi: u32 = FEAT_VERSION_1_BIT;
+        match mode {
+            QueueMode.Packed => {
+                if (feat_hi & FEAT_RING_PACKED_BIT) == 0u32 {
+                    bar.write_u32(REG_STATUS, STATUS_FAILED)?;
+                    return Result.Err(DriverFault.FeaturesRejected);
+                }
+                drv_hi = drv_hi | FEAT_RING_PACKED_BIT;
+            }
+            QueueMode.Split => {}
+        }
+        bar.write_u32(REG_DRIVER_FEATURES_SEL, 0u32)?;
+        bar.write_u32(REG_DRIVER_FEATURES, 0u32)?;
+        bar.write_u32(REG_DRIVER_FEATURES_SEL, 1u32)?;
+        bar.write_u32(REG_DRIVER_FEATURES, drv_hi)?;
+
+        bar.write_u32(REG_STATUS, STATUS_ACK | STATUS_DRIVER | STATUS_FEATURES_OK)?;
+        let st = bar.read_u32(REG_STATUS)?;
+        if (st & STATUS_FEATURES_OK) == 0u32 {
+            bar.write_u32(REG_STATUS, STATUS_FAILED)?;
+            return Result.Err(DriverFault.FeaturesRejected);
+        }
+
+        bar.write_u32(REG_QUEUE_SEL, 0u32)?;
+        let max_q = bar.read_u32(REG_QUEUE_NUM_MAX)?;
+        if max_q == 0u32 || queue_size > max_q {
+            bar.write_u32(REG_STATUS, STATUS_FAILED)?;
+            return Result.Err(DriverFault.BadQueueSize);
+        }
+        bar.write_u32(REG_QUEUE_NUM, queue_size)?;
+        bar.write_u32(REG_QUEUE_DESC_LOW, desc_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DESC_HIGH, (desc_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_DRIVER_LOW, avail_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DRIVER_HIGH, (avail_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_DEVICE_LOW, used_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DEVICE_HIGH, (used_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_READY, 1u32)?;
+
+        let cap_lo = bar.read_u32(REG_CONFIG_BASE)? as u64;
+        let cap_hi = bar.read_u32(REG_CONFIG_BASE + 4usize)? as u64;
+        let cap = cap_lo | (cap_hi <<% 32u64);
+
+        bar.write_u32(REG_STATUS, STATUS_ACK | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK)?;
+        barriers.dsb_oshst();
+
+        let empty_q = QuarantineEntry.{ slot_id: 0u32, epoch: 0u64, gen: 0u32 };
+        return Result.Ok(VirtioBlk::<DOM>.{
+            bar: bar,
+            mode: mode,
+            coherent: coherent,
+            queue_size: queue_size,
+            queue_mask: queue_size - 1u32,
+            desc_ring: desc_ring,
+            avail_ring: avail_ring,
+            used_ring: used_ring,
+            req_hdr_iova: req_hdr_iova,
+            status_iova: status_iova,
+            local_prod: 0u16,
+            local_cons: 0u16,
+            avail_idx: 0u16,
+            used_cons: 0u16,
+            packed_wrap_avail: true,
+            packed_wrap_used: true,
+            dev_gen: 1u32,
+            capacity_sectors: cap,
+            quarantine_count: 0usize,
+            quarantine: [empty_q; 64],
+        });
+    }
+
+    pub fn probe_and_init(
+        bar: MmioBar<DOM>,
+        mode: QueueMode,
+        coherent: bool,
+        queue_size: u32,
+        desc_base: usize,
+        desc_iova: u64,
+        avail_base: usize,
+        avail_iova: u64,
+        used_base: usize,
+        used_iova: u64,
+        req_hdr_iova: u64,
+        status_iova: u64,
+    ) -> Result<VirtioBlk<DOM>, DriverFault> {
+        if !is_pow2_u32(queue_size) {
+            return Result.Err(DriverFault.BadQueueSize);
+        }
+        let q_sz = queue_size as usize;
+        if q_sz > dma_ring.MAX_ADDR_USIZE / 16usize {
+            return Result.Err(DriverFault.BadQueueSize);
+        }
+        let desc_bytes = q_sz * 16usize;
+        let avail_bytes = 4usize + (q_sz * 2usize);
+        let used_bytes = 4usize + (q_sz * 8usize);
+        let desc_opt = dma_ring.claim_dma_region(0u32, desc_base, desc_bytes, 1u64, desc_iova, DOM);
+        match desc_opt {
+            Option.Some(desc_ring) => {
+                let avail_opt = dma_ring.claim_dma_region(1u32, avail_base, avail_bytes, 1u64, avail_iova, DOM);
+                match avail_opt {
+                    Option.Some(avail_ring) => {
+                        let used_opt = dma_ring.claim_dma_region(2u32, used_base, used_bytes, 1u64, used_iova, DOM);
+                        match used_opt {
+                            Option.Some(used_ring) => {
+                                return VirtioBlk::<DOM>.probe_and_init_regions(
+                                    bar,
+                                    mode,
+                                    coherent,
+                                    queue_size,
+                                    desc_ring,
+                                    avail_ring,
+                                    used_ring,
+                                    req_hdr_iova,
+                                    status_iova,
+                                );
+                            }
+                            Option.None => {
+                                return Result.Err(DriverFault.BadHandle);
+                            }
+                        }
+                    }
+                    Option.None => {
+                        return Result.Err(DriverFault.BadHandle);
+                    }
+                }
+            }
+            Option.None => {
+                return Result.Err(DriverFault.BadHandle);
+            }
+        }
+    }
+
+    pub fn capacity_sectors(&self) -> u64 {
+        return self.capacity_sectors;
+    }
+
+    pub fn dev_gen(&self) -> u32 {
+        return self.dev_gen;
+    }
+
+    pub fn quarantine_count(&self) -> usize {
+        return self.quarantine_count;
+    }
+
+    fn is_full(&self, needed: u16) -> bool {
+        let inflight = (self.local_prod -% self.local_cons) as u32;
+        return inflight + (needed as u32) > self.queue_size;
+    }
+
+    fn write_split_desc(&self, idx: u32, d: VirtqDesc) -> Result<(), DriverFault> {
+        let off = (idx as usize) * 16usize;
+        match self.desc_ring.write_flat_at::<VirtqDesc>(off, &d) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(_) => {
+                return Result.Err(DriverFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    fn write_packed_desc(&self, idx: u32, d: VirtqPackedDesc) -> Result<(), DriverFault> {
+        let off = (idx as usize) * 16usize;
+        match self.desc_ring.write_flat_at::<VirtqPackedDesc>(off, &d) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(_) => {
+                return Result.Err(DriverFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    fn quarantine_in_doubt(&mut self, buf: DmaBuf<u8, DOM>) {
+        if self.quarantine_count < MAX_IN_DOUBT {
+            self.quarantine[self.quarantine_count] = QuarantineEntry.{
+                slot_id: buf.slot_id(),
+                epoch: buf.epoch(),
+                gen: self.dev_gen,
+            };
+            self.quarantine_count = self.quarantine_count +% 1usize;
+        }
+        let _ = buf.release();
+    }
+
+    pub fn submit_rw(
+        &mut self,
+        is_write: bool,
+        sector: u64,
+        buf: DmaBuf<u8, DOM>,
+        hdr_cpu_addr: usize,
+        status_cpu_addr: usize,
+    ) -> Result<DmaTicket<DOM>, DriverFault> {
+        let n_bytes = buf.len_bytes();
+        if n_bytes == 0u32 || (n_bytes % SECTOR_BYTES) != 0u32 {
+            let _ = buf.release();
+            return Result.Err(DriverFault.InvalidSector);
+        }
+        let n_sectors = (n_bytes / SECTOR_BYTES) as u64;
+        if sector > self.capacity_sectors || self.capacity_sectors - sector < n_sectors {
+            let _ = buf.release();
+            return Result.Err(DriverFault.InvalidSector);
+        }
+        if self.is_full(3u16) {
+            let _ = buf.release();
+            return Result.Err(DriverFault.QueueFull);
+        }
+        if hdr_cpu_addr == 0usize || hdr_cpu_addr > dma_ring.MAX_ADDR_USIZE - 16usize || status_cpu_addr == 0usize {
+            let _ = buf.release();
+            return Result.Err(DriverFault.BadHandle);
+        }
+
+        let req_kind = if is_write then VIRTIO_BLK_T_OUT else VIRTIO_BLK_T_IN;
+        let hdr = VirtioBlkReqHdr.{ req_kind: req_kind, reserved: 0u32, sector: sector };
+        if !hw_state.slab_write_u32_checked(hdr_cpu_addr, hdr.req_kind)
+            || !hw_state.slab_write_u32_checked(hdr_cpu_addr + 4usize, hdr.reserved)
+            || !hw_state.slab_write_u64_checked(hdr_cpu_addr + 8usize, hdr.sector)
+            || !hw_state.slab_write_u8_checked(status_cpu_addr, 0xFFu8)
+        {
+            let _ = buf.release();
+            return Result.Err(DriverFault.BadHandle);
+        }
+        if !self.coherent {
+            let _ = hw_state.dma_clean_range_checked(hdr_cpu_addr, 16usize, barriers.DEFAULT_CACHE_LINE);
+            let _ = hw_state.dma_clean_inval_range_checked(status_cpu_addr, 1usize, barriers.DEFAULT_CACHE_LINE);
+        }
+
+        let head = self.local_prod;
+        let slot0 = (head as u32) & self.queue_mask;
+        let slot1 = ((head +% 1u16) as u32) & self.queue_mask;
+        let slot2 = ((head +% 2u16) as u32) & self.queue_mask;
+        let data_flags: u16 = if is_write then VIRTQ_DESC_F_NEXT else (VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE);
+        let desc_bytes = (self.queue_size as usize) * 16usize;
+
+        match self.mode {
+            QueueMode.Split => {
+                match self.write_split_desc(slot0, VirtqDesc.{ addr: self.req_hdr_iova, len: 16u32, flags: VIRTQ_DESC_F_NEXT, next: slot1 as% u16 }) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        let _ = buf.release();
+                        return Result.Err(e);
+                    }
+                }
+                match self.write_split_desc(slot1, VirtqDesc.{ addr: buf.iova(), len: n_bytes, flags: data_flags, next: slot2 as% u16 }) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        let _ = buf.release();
+                        return Result.Err(e);
+                    }
+                }
+                match self.write_split_desc(slot2, VirtqDesc.{ addr: self.status_iova, len: 1u32, flags: VIRTQ_DESC_F_WRITE, next: 0u16 }) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        let _ = buf.release();
+                        return Result.Err(e);
+                    }
+                }
+                let avail_slot = (self.avail_idx as u32) & self.queue_mask;
+                let ring_off = 4usize + ((avail_slot as usize) * 2usize);
+                match self.avail_ring.write_once_u16(ring_off, slot0 as% u16) {
+                    Result.Ok(()) => {}
+                    Result.Err(_) => {
+                        let _ = buf.release();
+                        return Result.Err(DriverFault.OffsetOutOfRange);
+                    }
+                }
+                let next_idx = self.avail_idx +% 1u16;
+                if self.coherent {
+                    barriers.dmb_ishst();
+                    match self.avail_ring.store_release_u16(2usize, next_idx) {
+                        Result.Ok(()) => {}
+                        Result.Err(_) => {
+                            let _ = buf.release();
+                            return Result.Err(DriverFault.OffsetOutOfRange);
+                        }
+                    }
+                } else {
+                    let _ = self.desc_ring.clean_cache_range(0usize, desc_bytes, barriers.DEFAULT_CACHE_LINE);
+                    barriers.dsb_oshst();
+                    match self.avail_ring.store_release_u16(2usize, next_idx) {
+                        Result.Ok(()) => {}
+                        Result.Err(_) => {
+                            let _ = buf.release();
+                            return Result.Err(DriverFault.OffsetOutOfRange);
+                        }
+                    }
+                    let _ = self.avail_ring.clean_cache_range(2usize, 2usize, barriers.DEFAULT_CACHE_LINE);
+                    barriers.dsb_oshst();
+                }
+                self.avail_idx = next_idx;
+                self.local_prod = head +% 3u16;
+            }
+            QueueMode.Packed => {
+                let avail_bit: u16 = if self.packed_wrap_avail then VIRTQ_DESC_F_AVAIL else VIRTQ_DESC_F_USED;
+                let next_flag = avail_bit | VIRTQ_DESC_F_NEXT;
+                match self.write_packed_desc(slot1, VirtqPackedDesc.{ addr: buf.iova(), len: n_bytes, id: slot0 as% u16, flags: data_flags | avail_bit }) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        let _ = buf.release();
+                        return Result.Err(e);
+                    }
+                }
+                match self.write_packed_desc(slot2, VirtqPackedDesc.{ addr: self.status_iova, len: 1u32, id: slot0 as% u16, flags: VIRTQ_DESC_F_WRITE | avail_bit }) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        let _ = buf.release();
+                        return Result.Err(e);
+                    }
+                }
+                let head_desc_off = (slot0 as usize) * 16usize;
+                let head_word = 16u64 | ((slot0 as u64) <<% 32u64) | ((next_flag as u64) <<% 48u64);
+                match self.write_packed_desc(slot0, VirtqPackedDesc.{ addr: self.req_hdr_iova, len: 16u32, id: slot0 as% u16, flags: next_flag }) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        let _ = buf.release();
+                        return Result.Err(e);
+                    }
+                }
+                if self.coherent {
+                    barriers.dmb_ishst();
+                    match self.desc_ring.store_release_u64(head_desc_off + 8usize, head_word) {
+                        Result.Ok(()) => {}
+                        Result.Err(_) => {
+                            let _ = buf.release();
+                            return Result.Err(DriverFault.OffsetOutOfRange);
+                        }
+                    }
+                } else {
+                    let _ = self.desc_ring.clean_cache_range(0usize, desc_bytes, barriers.DEFAULT_CACHE_LINE);
+                    barriers.dsb_oshst();
+                    match self.desc_ring.store_release_u64(head_desc_off + 8usize, head_word) {
+                        Result.Ok(()) => {}
+                        Result.Err(_) => {
+                            let _ = buf.release();
+                            return Result.Err(DriverFault.OffsetOutOfRange);
+                        }
+                    }
+                    let _ = self.desc_ring.clean_cache_range(head_desc_off + 8usize, 8usize, barriers.DEFAULT_CACHE_LINE);
+                    barriers.dsb_oshst();
+                }
+                let next_prod = head +% 3u16;
+                if ((next_prod as u32) & self.queue_mask) < slot0 {
+                    self.packed_wrap_avail = !self.packed_wrap_avail;
+                }
+                self.local_prod = next_prod;
+            }
+        }
+
+        let notify_res = self.bar.write_u32(REG_QUEUE_NOTIFY, 0u32);
+        match notify_res {
+            Result.Ok(()) => {
+                let ticket = DmaTicket::<DOM>.{
+                    slot_id: buf.slot_id(),
+                    epoch: buf.epoch(),
+                    gen: self.dev_gen,
+                    head_desc: slot0 as% u16,
+                };
+                let _ = buf.release();
+                return Result.Ok(ticket);
+            }
+            Result.Err(_) => {
+                self.quarantine_in_doubt(buf);
+                self.dev_gen = self.dev_gen +% 1u32;
+                return Result.Err(DriverFault.DoorbellFaultNeedReset);
+            }
+        }
+    }
+
+    pub fn poll_completion(&mut self, status_cpu_addr: usize) -> Result<Option<BlkCompletion>, DriverFault> {
+        match self.mode {
+            QueueMode.Split => {
+                let mut dev_idx: u16 = 0u16;
+                match self.used_ring.load_acquire_u16(2usize) {
+                    Result.Ok(v) => {
+                        dev_idx = v;
+                    }
+                    Result.Err(_) => {
+                        return Result.Err(DriverFault.OffsetOutOfRange);
+                    }
+                }
+                if dev_idx == self.used_cons {
+                    return Result.Ok(Option.None);
+                }
+                if !self.coherent {
+                    let _ = self.used_ring.clean_inval_cache_range(0usize, 4usize + ((self.queue_size as usize) * 8usize), barriers.DEFAULT_CACHE_LINE);
+                    let _ = hw_state.dma_clean_inval_range_checked(status_cpu_addr, 1usize, barriers.DEFAULT_CACHE_LINE);
+                    barriers.dsb_osh();
+                }
+                let raw_slot = (self.used_cons as u32) & self.queue_mask;
+                let slot = barriers.spec_index_mask_u32(raw_slot, self.queue_mask);
+                let elem_off = 4usize + ((slot as usize) * 8usize);
+                let zero_elem = VirtqUsedElem.{ id: 0u32, len: 0u32 };
+                let mut elem = zero_elem;
+                match self.used_ring.read_flat_at::<VirtqUsedElem>(elem_off, zero_elem) {
+                    Result.Ok(v) => {
+                        elem = v;
+                    }
+                    Result.Err(_) => {
+                        return Result.Err(DriverFault.OffsetOutOfRange);
+                    }
+                }
+                let mut st: u8 = 0xFFu8;
+                match hw_state.slab_read_u8_checked(status_cpu_addr) {
+                    Option.Some(v) => {
+                        st = v;
+                    }
+                    Option.None => {
+                        return Result.Err(DriverFault.BadHandle);
+                    }
+                }
+                self.used_cons = self.used_cons +% 1u16;
+                self.local_cons = self.local_cons +% 3u16;
+                if st != VIRTIO_BLK_S_OK {
+                    return Result.Err(DriverFault.DeviceIoError);
+                }
+                return Result.Ok(Option.Some(BlkCompletion.{
+                    slot_id: elem.id,
+                    bytes_done: elem.len,
+                    status: st,
+                    gen: self.dev_gen,
+                }));
+            }
+            QueueMode.Packed => {
+                let raw_slot = (self.local_cons as u32) & self.queue_mask;
+                let slot = barriers.spec_index_mask_u32(raw_slot, self.queue_mask);
+                let elem_off = (slot as usize) * 16usize;
+                if !self.coherent {
+                    let _ = self.desc_ring.clean_inval_cache_range(elem_off, 16usize, barriers.DEFAULT_CACHE_LINE);
+                    barriers.dsb_osh();
+                }
+                let zero_pdesc = VirtqPackedDesc.{ addr: 0u64, len: 0u32, id: 0u16, flags: 0u16 };
+                let mut d = zero_pdesc;
+                match self.desc_ring.read_flat_at::<VirtqPackedDesc>(elem_off, zero_pdesc) {
+                    Result.Ok(v) => {
+                        d = v;
+                    }
+                    Result.Err(_) => {
+                        return Result.Err(DriverFault.OffsetOutOfRange);
+                    }
+                }
+                let avail_set = (d.flags & VIRTQ_DESC_F_AVAIL) != 0u16;
+                let used_set = (d.flags & VIRTQ_DESC_F_USED) != 0u16;
+                let want = self.packed_wrap_used;
+                if avail_set != want || used_set != want {
+                    return Result.Ok(Option.None);
+                }
+                if !self.coherent {
+                    let _ = hw_state.dma_clean_inval_range_checked(status_cpu_addr, 1usize, barriers.DEFAULT_CACHE_LINE);
+                    barriers.dsb_osh();
+                }
+                let mut st: u8 = 0xFFu8;
+                match hw_state.slab_read_u8_checked(status_cpu_addr) {
+                    Option.Some(v) => {
+                        st = v;
+                    }
+                    Option.None => {
+                        return Result.Err(DriverFault.BadHandle);
+                    }
+                }
+                let next_cons = self.local_cons +% 3u16;
+                if ((next_cons as u32) & self.queue_mask) < slot {
+                    self.packed_wrap_used = !self.packed_wrap_used;
+                }
+                self.local_cons = next_cons;
+                if st != VIRTIO_BLK_S_OK {
+                    return Result.Err(DriverFault.DeviceIoError);
+                }
+                return Result.Ok(Option.Some(BlkCompletion.{
+                    slot_id: d.id as u32,
+                    bytes_done: d.len,
+                    status: st,
+                    gen: self.dev_gen,
+                }));
+            }
+        }
+    }
+
+    pub fn ack_irq(&self) -> Result<u32, DriverFault> {
+        let isr = self.bar.read_u32(REG_INTERRUPT_STATUS)?;
+        if isr != 0u32 {
+            self.bar.write_u32(REG_INTERRUPT_ACK, isr)?;
+        }
+        return Result.Ok(isr);
+    }
+}

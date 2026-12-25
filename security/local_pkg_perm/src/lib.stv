@@ -1,0 +1,2413 @@
+import hal.barriers;
+
+pub const LOCAL_PKG_PERM_ABI_VERSION: u32 = 3u32;
+
+pub const APK_SIG_BLOCK_MAGIC_LO: u64 = 0x2067_6953_204B_5041u64;
+pub const APK_SIG_BLOCK_MAGIC_HI: u64 = 0x3234_206B_636F_6C42u64;
+pub const APK_SIG_BLOCK_MIN_SIZE: u64 = 32u64;
+
+pub const CNSA2_ML_DSA_87_SCHEME_ID: u32 = 0x4252_5051u32;
+const FORBIDDEN_CLASSICAL_SCHEME_A: u32 = 0x7109_871Au32;
+const FORBIDDEN_CLASSICAL_SCHEME_B: u32 = 0xF053_68C0u32;
+const FORBIDDEN_CLASSICAL_SCHEME_C: u32 = 0x4252_4544u32;
+
+pub const LOCAL_DEV_BUNDLE_MAGIC: u64 = 0x3144_4E42_4445_5242u64;
+pub const ML_DSA_87_PUBKEY_LEN: usize = 2592usize;
+pub const ML_DSA_87_SIG_LEN: usize = 4627usize;
+pub const LOCAL_DEV_BUNDLE_MIN_SIZE: usize = 7231usize;
+pub const SIGNER_DIGEST_SHA384_LEN: usize = 48usize;
+
+pub const ML_DSA_87_Q: i64 = 8380417i64;
+pub const ML_DSA_87_N: usize = 256usize;
+pub const ML_DSA_87_K: usize = 8usize;
+pub const ML_DSA_87_L: usize = 7usize;
+pub const ML_DSA_87_D: usize = 13usize;
+pub const ML_DSA_87_TAU: usize = 60usize;
+pub const ML_DSA_87_GAMMA1: i64 = 524288i64;
+pub const ML_DSA_87_GAMMA2: i64 = 261888i64;
+pub const ML_DSA_87_BETA: i64 = 120i64;
+pub const ML_DSA_87_Z_BOUND: i64 = 524168i64;
+pub const ML_DSA_87_OMEGA: usize = 75usize;
+pub const ML_DSA_87_C_TILDE_LEN: usize = 64usize;
+const ML_DSA_87_Z_OFF: usize = 64usize;
+const ML_DSA_87_H_OFF: usize = 4544usize;
+const ML_DSA_INV_256: i64 = 8347681i64;
+
+pub const PERM_CAMERA: u32 = 1u32;
+pub const PERM_MIC: u32 = 2u32;
+pub const PERM_LOCATION: u32 = 4u32;
+pub const PERM_LOCAL_NET: u32 = 8u32;
+
+pub const GRANT_DENIED: u32 = 0u32;
+pub const GRANT_ONE_TIME: u32 = 1u32;
+pub const GRANT_WHILE_IN_USE: u32 = 2u32;
+
+pub const APP_STATE_FOREGROUND: u32 = 1u32;
+pub const APP_STATE_BACKGROUND: u32 = 2u32;
+pub const APP_STATE_TERMINATED: u32 = 3u32;
+
+pub const MAX_LOCAL_APPS: usize = 32usize;
+pub const MAX_PERM_LEASES: usize = 128usize;
+pub const MAX_PICKER_CAPS: usize = 32usize;
+
+const MAX_GEN_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+const MAX_LEASE_ID_U32: u32 = 0xFFFF_FFFFu32;
+const VERIFIED_PKG_PROOF_TAG: u64 = 0x5645_5249_4649_4544u64;
+
+const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
+    0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
+    0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
+    0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64,
+    0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64,
+    0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64,
+    0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64,
+    0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64,
+    0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64,
+    0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64,
+    0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64,
+    0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64,
+    0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64,
+    0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64,
+    0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64,
+    0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64,
+    0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64,
+    0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64,
+    0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64,
+    0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64,
+];
+
+const DSA_KECCAK_RC: [u64; 24] = [
+    0x0000000000000001u64, 0x0000000000008082u64, 0x800000000000808au64, 0x8000000080008000u64,
+    0x000000000000808bu64, 0x0000000080000001u64, 0x8000000080008081u64, 0x8000000000008009u64,
+    0x000000000000008au64, 0x0000000000000088u64, 0x0000000080008009u64, 0x000000008000000au64,
+    0x000000008000808bu64, 0x800000000000008bu64, 0x8000000000008089u64, 0x8000000000008003u64,
+    0x8000000000008002u64, 0x8000000000000080u64, 0x000000000000800au64, 0x800000008000000au64,
+    0x8000000080008081u64, 0x8000000000008080u64, 0x0000000080000001u64, 0x8000000080008008u64,
+];
+
+const DSA_KECCAK_ROT: [u64; 24] = [
+    1u64, 3u64, 6u64, 10u64, 15u64, 21u64, 28u64, 36u64,
+    45u64, 55u64, 2u64, 14u64, 27u64, 41u64, 56u64, 8u64,
+    25u64, 43u64, 62u64, 18u64, 39u64, 61u64, 20u64, 44u64,
+];
+
+const DSA_KECCAK_PILN: [usize; 24] = [
+    10usize, 7usize, 11usize, 17usize, 18usize, 3usize, 5usize, 16usize,
+    8usize, 21usize, 24usize, 4usize, 15usize, 23usize, 19usize, 13usize,
+    12usize, 2usize, 20usize, 14usize, 22usize, 9usize, 6usize, 1usize,
+];
+
+const DSA_ZETAS: [i64; 256] = [
+    1i64, 4808194i64, 3765607i64, 3761513i64, 5178923i64, 5496691i64, 5234739i64, 5178987i64,
+    7778734i64, 3542485i64, 2682288i64, 2129892i64, 3764867i64, 7375178i64, 557458i64, 7159240i64,
+    5010068i64, 4317364i64, 2663378i64, 6705802i64, 4855975i64, 7946292i64, 676590i64, 7044481i64,
+    5152541i64, 1714295i64, 2453983i64, 1460718i64, 7737789i64, 4795319i64, 2815639i64, 2283733i64,
+    3602218i64, 3182878i64, 2740543i64, 4793971i64, 5269599i64, 2101410i64, 3704823i64, 1159875i64,
+    394148i64, 928749i64, 1095468i64, 4874037i64, 2071829i64, 4361428i64, 3241972i64, 2156050i64,
+    3415069i64, 1759347i64, 7562881i64, 4805951i64, 3756790i64, 6444618i64, 6663429i64, 4430364i64,
+    5483103i64, 3192354i64, 556856i64, 3870317i64, 2917338i64, 1853806i64, 3345963i64, 1858416i64,
+    3073009i64, 1277625i64, 5744944i64, 3852015i64, 4183372i64, 5157610i64, 5258977i64, 8106357i64,
+    2508980i64, 2028118i64, 1937570i64, 4564692i64, 2811291i64, 5396636i64, 7270901i64, 4158088i64,
+    1528066i64, 482649i64, 1148858i64, 5418153i64, 7814814i64, 169688i64, 2462444i64, 5046034i64,
+    4213992i64, 4892034i64, 1987814i64, 5183169i64, 1736313i64, 235407i64, 5130263i64, 3258457i64,
+    5801164i64, 1787943i64, 5989328i64, 6125690i64, 3482206i64, 4197502i64, 7080401i64, 6018354i64,
+    7062739i64, 2461387i64, 3035980i64, 621164i64, 3901472i64, 7153756i64, 2925816i64, 3374250i64,
+    1356448i64, 5604662i64, 2683270i64, 5601629i64, 4912752i64, 2312838i64, 7727142i64, 7921254i64,
+    348812i64, 8052569i64, 1011223i64, 6026202i64, 4561790i64, 6458164i64, 6143691i64, 1744507i64,
+    1753i64, 6444997i64, 5720892i64, 6924527i64, 2660408i64, 6600190i64, 8321269i64, 2772600i64,
+    1182243i64, 87208i64, 636927i64, 4415111i64, 4423672i64, 6084020i64, 5095502i64, 4663471i64,
+    8352605i64, 822541i64, 1009365i64, 5926272i64, 6400920i64, 1596822i64, 4423473i64, 4620952i64,
+    6695264i64, 4969849i64, 2678278i64, 4611469i64, 4829411i64, 635956i64, 8129971i64, 5925040i64,
+    4234153i64, 6607829i64, 2192938i64, 6653329i64, 2387513i64, 4768667i64, 8111961i64, 5199961i64,
+    3747250i64, 2296099i64, 1239911i64, 4541938i64, 3195676i64, 2642980i64, 1254190i64, 8368000i64,
+    2998219i64, 141835i64, 8291116i64, 2513018i64, 7025525i64, 613238i64, 7070156i64, 6161950i64,
+    7921677i64, 6458423i64, 4040196i64, 4908348i64, 2039144i64, 6500539i64, 7561656i64, 6201452i64,
+    6757063i64, 2105286i64, 6006015i64, 6346610i64, 586241i64, 7200804i64, 527981i64, 5637006i64,
+    6903432i64, 1994046i64, 2491325i64, 6987258i64, 507927i64, 7192532i64, 7655613i64, 6545891i64,
+    5346675i64, 8041997i64, 2647994i64, 3009748i64, 5767564i64, 4148469i64, 749577i64, 4357667i64,
+    3980599i64, 2569011i64, 6764887i64, 1723229i64, 1665318i64, 2028038i64, 1163598i64, 5011144i64,
+    3994671i64, 8368538i64, 7009900i64, 3020393i64, 3363542i64, 214880i64, 545376i64, 7609976i64,
+    3105558i64, 7277073i64, 508145i64, 7826699i64, 860144i64, 3430436i64, 140244i64, 6866265i64,
+    6195333i64, 3123762i64, 2358373i64, 6187330i64, 5365997i64, 6663603i64, 2926054i64, 7987710i64,
+    8077412i64, 3531229i64, 4405932i64, 4606686i64, 1900052i64, 7598542i64, 1054478i64, 7648983i64,
+];
+
+pub extern "C" fn brace_local_pkg_perm_abi_version() -> u32 {
+    return LOCAL_PKG_PERM_ABI_VERSION;
+}
+
+pub enum LocalSecError {
+    BadMagic,
+    BlockTooSmall,
+    BlockOutOfBounds,
+    MalformedSigBlock,
+    MissingSignerScheme,
+    CdOffsetMismatch,
+    InvalidSchemeId,
+    SignatureNotVerified,
+    CryptoVerifierUnwired,
+    BundleTooSmall,
+    BundleBadMagic,
+    InvalidPubkeyLength,
+    InvalidSignatureLength,
+    SignerMismatchRequiresCleanData,
+    DowngradeRequiresCleanData,
+    SchemeDowngradeRequiresCleanData,
+    InvalidAppId,
+    InvalidVersionCode,
+    ZeroSignerDigest,
+    InvalidInodeId,
+    InvalidGrantGen,
+    AppNotInstalled,
+    KeystoreRevocationPending,
+    RegistryFull,
+    PermTableFull,
+    PickerTableFull,
+    InvalidPermission,
+    InvalidGrantMode,
+    ForegroundRequired,
+    AppTerminated,
+    InvalidAppState,
+    EpochOverflow,
+    ClassicalCryptoForbidden,
+    JanusPolyglotDetected,
+}
+
+impl Copy for LocalSecError {}
+
+pub struct VerifiedPkg {
+    app_id: u32,
+    signer_digest: [u8; 48],
+    version_code: u64,
+    scheme_id: u32,
+    proof_tag: u64,
+}
+
+impl Copy for VerifiedPkg {}
+
+pub struct InstalledApp {
+    occupied: bool,
+    app_id: u32,
+    signer_digest: [u8; 48],
+    version_code: u64,
+    scheme_id: u32,
+    data_dir_gen: u64,
+    key_slot_gen: u64,
+    perm_epoch: u64,
+    keystore_revoke_pending: bool,
+}
+
+impl Copy for InstalledApp {}
+
+pub struct InstallRevokeNotice {
+    required: bool,
+    app_id: u32,
+    old_key_slot_gen: u64,
+    new_key_slot_gen: u64,
+}
+
+impl Copy for InstallRevokeNotice {}
+
+pub struct InstallOutcome {
+    app: InstalledApp,
+    revoke_notice: InstallRevokeNotice,
+}
+
+impl Copy for InstallOutcome {}
+
+pub struct PermLease {
+    active: bool,
+    app_id: u32,
+    perm: u32,
+    perm_epoch: u64,
+    mode: u32,
+    consumed: bool,
+    suspended: bool,
+    lease_id: u32,
+}
+
+impl Copy for PermLease {}
+
+pub struct PickerFileCap {
+    valid: bool,
+    cap_id: u64,
+    owner_app_id: u32,
+    inode_id: u64,
+    grant_gen: u64,
+    can_write: bool,
+}
+
+impl Copy for PickerFileCap {}
+
+pub struct LocalAppRegistry {
+    slots: [InstalledApp; 32],
+    count: usize,
+}
+
+pub struct ScopedPermTable {
+    leases: [PermLease; 128],
+    count: usize,
+    next_lease_id: u32,
+}
+
+pub struct PickerCapTable {
+    caps: [PickerFileCap; 32],
+    count: usize,
+    next_cap_id: u64,
+}
+
+pub fn verified_pkg_app_id(pkg: &VerifiedPkg) -> u32 {
+    return pkg.app_id;
+}
+
+pub fn verified_pkg_version_code(pkg: &VerifiedPkg) -> u64 {
+    return pkg.version_code;
+}
+
+pub fn verified_pkg_scheme_id(pkg: &VerifiedPkg) -> u32 {
+    return pkg.scheme_id;
+}
+
+pub fn verified_pkg_signer_digest(pkg: &VerifiedPkg) -> [u8; 48] {
+    return pkg.signer_digest;
+}
+
+pub fn installed_app_id(app: &InstalledApp) -> u32 {
+    return app.app_id;
+}
+
+pub fn installed_app_version_code(app: &InstalledApp) -> u64 {
+    return app.version_code;
+}
+
+pub fn installed_app_scheme_id(app: &InstalledApp) -> u32 {
+    return app.scheme_id;
+}
+
+pub fn installed_app_signer_digest(app: &InstalledApp) -> [u8; 48] {
+    return app.signer_digest;
+}
+
+pub fn installed_app_data_dir_gen(app: &InstalledApp) -> u64 {
+    return app.data_dir_gen;
+}
+
+pub fn installed_app_key_slot_gen(app: &InstalledApp) -> u64 {
+    return app.key_slot_gen;
+}
+
+pub fn installed_app_perm_epoch(app: &InstalledApp) -> u64 {
+    return app.perm_epoch;
+}
+
+pub fn installed_app_keystore_revoke_pending(app: &InstalledApp) -> bool {
+    return app.keystore_revoke_pending;
+}
+
+pub fn revoke_notice_required(notice: &InstallRevokeNotice) -> bool {
+    return notice.required;
+}
+
+pub fn revoke_notice_app_id(notice: &InstallRevokeNotice) -> u32 {
+    return notice.app_id;
+}
+
+pub fn revoke_notice_old_key_slot_gen(notice: &InstallRevokeNotice) -> u64 {
+    return notice.old_key_slot_gen;
+}
+
+pub fn revoke_notice_new_key_slot_gen(notice: &InstallRevokeNotice) -> u64 {
+    return notice.new_key_slot_gen;
+}
+
+pub fn install_outcome_app(outcome: &InstallOutcome) -> InstalledApp {
+    return outcome.app;
+}
+
+pub fn install_outcome_revoke_notice(outcome: &InstallOutcome) -> InstallRevokeNotice {
+    return outcome.revoke_notice;
+}
+
+pub fn picker_cap_is_valid(cap: &PickerFileCap) -> bool {
+    return cap.valid;
+}
+
+pub fn picker_cap_id(cap: &PickerFileCap) -> u64 {
+    return cap.cap_id;
+}
+
+pub fn picker_cap_owner_app_id(cap: &PickerFileCap) -> u32 {
+    return cap.owner_app_id;
+}
+
+pub fn picker_cap_inode_id(cap: &PickerFileCap) -> u64 {
+    return cap.inode_id;
+}
+
+pub fn picker_cap_grant_gen(cap: &PickerFileCap) -> u64 {
+    return cap.grant_gen;
+}
+
+pub fn picker_cap_can_write(cap: &PickerFileCap) -> bool {
+    return cap.can_write;
+}
+
+pub fn registry_count(reg: &LocalAppRegistry) -> usize {
+    return reg.count;
+}
+
+pub fn perm_table_count(tbl: &ScopedPermTable) -> usize {
+    return tbl.count;
+}
+
+pub fn picker_table_count(tbl: &PickerCapTable) -> usize {
+    return tbl.count;
+}
+
+fn empty_installed_app() -> InstalledApp {
+    return InstalledApp.{
+        occupied: false,
+        app_id: 0u32,
+        signer_digest: [0u8; 48],
+        version_code: 0u64,
+        scheme_id: 0u32,
+        data_dir_gen: 0u64,
+        key_slot_gen: 0u64,
+        perm_epoch: 0u64,
+        keystore_revoke_pending: false,
+    };
+}
+
+fn empty_perm_lease() -> PermLease {
+    return PermLease.{
+        active: false,
+        app_id: 0u32,
+        perm: 0u32,
+        perm_epoch: 0u64,
+        mode: GRANT_DENIED,
+        consumed: false,
+        suspended: false,
+        lease_id: 0u32,
+    };
+}
+
+fn empty_picker_cap() -> PickerFileCap {
+    return PickerFileCap.{
+        valid: false,
+        cap_id: 0u64,
+        owner_app_id: 0u32,
+        inode_id: 0u64,
+        grant_gen: 0u64,
+        can_write: false,
+    };
+}
+
+pub fn read_le_u32(buf: &[u8], off: usize) -> Option<u32> {
+    if off > buf.len() || buf.len() - off < 4usize {
+        return Option.None;
+    }
+    let b0: u32 = buf[off] as u32;
+    let b1: u32 = (buf[off + 1usize] as u32) << 8u32;
+    let b2: u32 = (buf[off + 2usize] as u32) << 16u32;
+    let b3: u32 = (buf[off + 3usize] as u32) << 24u32;
+    return Option.Some(b0 | b1 | b2 | b3);
+}
+
+pub fn read_le_u64(buf: &[u8], off: usize) -> Option<u64> {
+    if off > buf.len() || buf.len() - off < 8usize {
+        return Option.None;
+    }
+    let b0: u64 = buf[off] as u64;
+    let b1: u64 = (buf[off + 1usize] as u64) << 8u64;
+    let b2: u64 = (buf[off + 2usize] as u64) << 16u64;
+    let b3: u64 = (buf[off + 3usize] as u64) << 24u64;
+    let b4: u64 = (buf[off + 4usize] as u64) << 32u64;
+    let b5: u64 = (buf[off + 5usize] as u64) << 40u64;
+    let b6: u64 = (buf[off + 6usize] as u64) << 48u64;
+    let b7: u64 = (buf[off + 7usize] as u64) << 56u64;
+    return Option.Some(b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7);
+}
+
+fn is_all_zero_slice(buf: &[u8]) -> bool {
+    let mut acc: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < buf.len() {
+        acc = acc | buf[i];
+        i = i + 1usize;
+    }
+    return acc == 0u8;
+}
+
+pub fn is_zero_digest_48(d: &[u8; 48]) -> bool {
+    let mut acc: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < SIGNER_DIGEST_SHA384_LEN {
+        acc = acc | d[i];
+        i = i + 1usize;
+    }
+    return acc == 0u8;
+}
+
+pub fn ct_digest_eq_48(a: &[u8; 48], b: &[u8; 48]) -> bool {
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < SIGNER_DIGEST_SHA384_LEN {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    return diff == 0u8;
+}
+
+pub fn ct_digest_eq_64(a: &[u8; 64], b: &[u8; 64]) -> bool {
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < ML_DSA_87_C_TILDE_LEN {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    return diff == 0u8;
+}
+
+fn ct_slice_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < a.len() {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    return diff == 0u8;
+}
+
+pub fn is_forbidden_classical_scheme_id(scheme_id: u32) -> bool {
+    return scheme_id == FORBIDDEN_CLASSICAL_SCHEME_A
+        || scheme_id == FORBIDDEN_CLASSICAL_SCHEME_B
+        || scheme_id == FORBIDDEN_CLASSICAL_SCHEME_C;
+}
+
+pub fn is_valid_scheme_id(scheme_id: u32) -> bool {
+    return scheme_id == CNSA2_ML_DSA_87_SCHEME_ID;
+}
+
+pub fn scheme_strength_rank(scheme_id: u32) -> u32 {
+    if scheme_id == CNSA2_ML_DSA_87_SCHEME_ID {
+        return 4u32;
+    }
+    return 0u32;
+}
+
+pub fn check_not_janus_polyglot(buf: &[u8]) -> Result<(), LocalSecError> {
+    if buf.len() < 4usize {
+        return Result.Err(LocalSecError.JanusPolyglotDetected);
+    }
+    if buf[0usize] != 0x50u8
+        || buf[1usize] != 0x4Bu8
+        || buf[2usize] != 0x03u8
+        || buf[3usize] != 0x04u8
+    {
+        return Result.Err(LocalSecError.JanusPolyglotDetected);
+    }
+    return Result.Ok(());
+}
+
+pub fn validate_apk_sig_block(
+    file_len: u64,
+    block_off: u64,
+    block_size: u64,
+    magic_lo: u64,
+    magic_hi: u64
+) -> Result<(), LocalSecError> {
+    if magic_lo != APK_SIG_BLOCK_MAGIC_LO || magic_hi != APK_SIG_BLOCK_MAGIC_HI {
+        return Result.Err(LocalSecError.BadMagic);
+    }
+    if block_size < APK_SIG_BLOCK_MIN_SIZE {
+        return Result.Err(LocalSecError.BlockTooSmall);
+    }
+    if block_off > file_len || block_size > file_len - block_off {
+        return Result.Err(LocalSecError.BlockOutOfBounds);
+    }
+    return Result.Ok(());
+}
+
+pub fn validate_apk_sig_block_bytes(
+    buf: &[u8],
+    block_off: usize,
+    block_size: u64
+) -> Result<u32, LocalSecError> {
+    match check_not_janus_polyglot(buf) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let file_len: u64 = buf.len() as u64;
+    let off64: u64 = block_off as u64;
+    if block_size < APK_SIG_BLOCK_MIN_SIZE {
+        return Result.Err(LocalSecError.BlockTooSmall);
+    }
+    if off64 > file_len || block_size > file_len - off64 {
+        return Result.Err(LocalSecError.BlockOutOfBounds);
+    }
+    let rel_trailing_size: u64 = block_size - 24u64;
+    let rel_magic_lo: u64 = block_size - 16u64;
+    let rel_magic_hi: u64 = block_size - 8u64;
+    let trailing_size_off: usize = block_off + (rel_trailing_size as% usize);
+    let magic_lo_off: usize = block_off + (rel_magic_lo as% usize);
+    let magic_hi_off: usize = block_off + (rel_magic_hi as% usize);
+    let Option.Some(leading_size) = read_le_u64(buf, block_off) else {
+        return Result.Err(LocalSecError.BlockOutOfBounds);
+    };
+    let Option.Some(trailing_size) = read_le_u64(buf, trailing_size_off) else {
+        return Result.Err(LocalSecError.BlockOutOfBounds);
+    };
+    let Option.Some(magic_lo) = read_le_u64(buf, magic_lo_off) else {
+        return Result.Err(LocalSecError.BlockOutOfBounds);
+    };
+    let Option.Some(magic_hi) = read_le_u64(buf, magic_hi_off) else {
+        return Result.Err(LocalSecError.BlockOutOfBounds);
+    };
+    match validate_apk_sig_block(file_len, off64, block_size, magic_lo, magic_hi) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let expected_inner_size: u64 = block_size - 8u64;
+    if leading_size != trailing_size || leading_size != expected_inner_size {
+        return Result.Err(LocalSecError.MalformedSigBlock);
+    }
+    let mut cursor: usize = block_off + 8usize;
+    let pairs_end: usize = trailing_size_off;
+    let mut found_cnsa2: bool = false;
+    while cursor < pairs_end {
+        let remaining: usize = pairs_end - cursor;
+        if remaining < 8usize {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        }
+        let Option.Some(pair_len) = read_le_u64(buf, cursor) else {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        };
+        let payload_avail: u64 = (remaining - 8usize) as u64;
+        if pair_len < 4u64 || pair_len > payload_avail {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        }
+        let Option.Some(pair_id) = read_le_u32(buf, cursor + 8usize) else {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        };
+        if is_forbidden_classical_scheme_id(pair_id) {
+            return Result.Err(LocalSecError.ClassicalCryptoForbidden);
+        }
+        if pair_id != CNSA2_ML_DSA_87_SCHEME_ID {
+            return Result.Err(LocalSecError.InvalidSchemeId);
+        }
+        if found_cnsa2 {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        }
+        if pair_len <= 4u64 {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        }
+        found_cnsa2 = true;
+        cursor = cursor + 8usize + (pair_len as% usize);
+    }
+    if found_cnsa2 {
+        return Result.Ok(CNSA2_ML_DSA_87_SCHEME_ID);
+    }
+    return Result.Err(LocalSecError.MissingSignerScheme);
+}
+
+fn find_cnsa2_sig_payload_off(
+    buf: &[u8],
+    block_off: usize,
+    block_size: u64
+) -> Result<usize, LocalSecError> {
+    let expected_pair_len: u64 = 4u64 + (ML_DSA_87_PUBKEY_LEN as u64) + (ML_DSA_87_SIG_LEN as u64);
+    let pairs_end: usize = block_off + ((block_size - 24u64) as% usize);
+    let mut cursor: usize = block_off + 8usize;
+    let mut payload_off: usize = 0usize;
+    let mut found: bool = false;
+    while cursor < pairs_end {
+        let remaining: usize = pairs_end - cursor;
+        if remaining < 8usize {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        }
+        let Option.Some(pair_len) = read_le_u64(buf, cursor) else {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        };
+        let payload_avail: u64 = (remaining - 8usize) as u64;
+        if pair_len < 4u64 || pair_len > payload_avail {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        }
+        let Option.Some(pair_id) = read_le_u32(buf, cursor + 8usize) else {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        };
+        if pair_id != CNSA2_ML_DSA_87_SCHEME_ID {
+            return Result.Err(LocalSecError.InvalidSchemeId);
+        }
+        if found || pair_len != expected_pair_len {
+            return Result.Err(LocalSecError.MalformedSigBlock);
+        }
+        payload_off = cursor + 12usize;
+        found = true;
+        cursor = cursor + 8usize + (pair_len as% usize);
+    }
+    if !found {
+        return Result.Err(LocalSecError.MissingSignerScheme);
+    }
+    return Result.Ok(payload_off);
+}
+
+fn hash_apk_sections_sha384(
+    apk_buf: &[u8],
+    block_off: usize,
+    cd_off: usize,
+    signer_cert: &[u8]
+) -> [u8; 48] {
+    let mut ctx: Sha512Ctx = sha384_init();
+    let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x41u8, 0x50u8, 0x4Bu8, 0x30u8, 0x30u8, 0x31u8];
+    sha512_update(&mut ctx, &domain_tag);
+    let mut len_buf: [u8; 8] = [0u8; 8];
+    write_le_u64_8(&mut len_buf, signer_cert.len() as u64);
+    sha512_update(&mut ctx, &len_buf);
+    sha512_update(&mut ctx, signer_cert);
+    write_le_u64_8(&mut len_buf, block_off as u64);
+    sha512_update(&mut ctx, &len_buf);
+    sha512_update(&mut ctx, &apk_buf[0usize..block_off]);
+    write_le_u64_8(&mut len_buf, (apk_buf.len() - cd_off) as u64);
+    sha512_update(&mut ctx, &len_buf);
+    sha512_update(&mut ctx, &apk_buf[cd_off..apk_buf.len()]);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+fn write_le_u64_8(out: &mut [u8; 8], v: u64) {
+    out[0usize] = v as% u8;
+    out[1usize] = (v >> 8u64) as% u8;
+    out[2usize] = (v >> 16u64) as% u8;
+    out[3usize] = (v >> 24u64) as% u8;
+    out[4usize] = (v >> 32u64) as% u8;
+    out[5usize] = (v >> 40u64) as% u8;
+    out[6usize] = (v >> 48u64) as% u8;
+    out[7usize] = (v >> 56u64) as% u8;
+}
+
+pub fn validate_apk_sig_block_adjacent_to_cd(
+    buf: &[u8],
+    block_off: usize,
+    block_size: u64,
+    cd_off: usize
+) -> Result<u32, LocalSecError> {
+    match check_not_janus_polyglot(buf) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if cd_off > buf.len() || cd_off < block_off {
+        return Result.Err(LocalSecError.CdOffsetMismatch);
+    }
+    if ((cd_off - block_off) as u64) != block_size {
+        return Result.Err(LocalSecError.CdOffsetMismatch);
+    }
+    return validate_apk_sig_block_bytes(buf, block_off, block_size);
+}
+
+pub fn is_valid_perm(perm: u32) -> bool {
+    return perm == PERM_CAMERA
+        || perm == PERM_MIC
+        || perm == PERM_LOCATION
+        || perm == PERM_LOCAL_NET;
+}
+
+pub fn is_fg_bound_sensor_perm(perm: u32) -> bool {
+    return perm == PERM_CAMERA || perm == PERM_MIC || perm == PERM_LOCATION;
+}
+
+pub fn is_valid_grant_mode(mode: u32) -> bool {
+    return mode == GRANT_DENIED
+        || mode == GRANT_ONE_TIME
+        || mode == GRANT_WHILE_IN_USE;
+}
+
+pub fn is_valid_app_state(app_state: u32) -> bool {
+    return app_state == APP_STATE_FOREGROUND
+        || app_state == APP_STATE_BACKGROUND
+        || app_state == APP_STATE_TERMINATED;
+}
+
+fn verify_mldsa87_slice_primitive(
+    pubkey: &[u8],
+    payload: &[u8],
+    sig_bytes: &[u8]
+) -> bool {
+    if pubkey.len() != ML_DSA_87_PUBKEY_LEN || sig_bytes.len() != ML_DSA_87_SIG_LEN {
+        return false;
+    }
+    let mut pk: [u8; 2592] = [0u8; 2592];
+    let mut i: usize = 0usize;
+    while i < ML_DSA_87_PUBKEY_LEN {
+        pk[i] = pubkey[i];
+        i = i + 1usize;
+    }
+    let mut sig: [u8; 4627] = [0u8; 4627];
+    let mut j: usize = 0usize;
+    while j < ML_DSA_87_SIG_LEN {
+        sig[j] = sig_bytes[j];
+        j = j + 1usize;
+    }
+    return ml_dsa_87_verify_strict(&pk, payload, &sig);
+}
+
+pub fn verify_local_apk_package(
+    app_id: u32,
+    version_code: u64,
+    apk_buf: &[u8],
+    block_off: usize,
+    block_size: u64,
+    cd_off: usize,
+    signer_cert: &[u8],
+    sig_bytes: &[u8]
+) -> Result<VerifiedPkg, LocalSecError> {
+    if app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    if version_code == 0u64 {
+        return Result.Err(LocalSecError.InvalidVersionCode);
+    }
+    match check_not_janus_polyglot(apk_buf) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if signer_cert.len() == 0usize || is_all_zero_slice(signer_cert) {
+        return Result.Err(LocalSecError.ZeroSignerDigest);
+    }
+    if sig_bytes.len() == 0usize || is_all_zero_slice(sig_bytes) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    let mut scheme_id: u32 = 0u32;
+    match validate_apk_sig_block_adjacent_to_cd(apk_buf, block_off, block_size, cd_off) {
+        Result.Ok(s) => {
+            scheme_id = s;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if is_forbidden_classical_scheme_id(scheme_id) {
+        return Result.Err(LocalSecError.ClassicalCryptoForbidden);
+    }
+    if scheme_id != CNSA2_ML_DSA_87_SCHEME_ID {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    }
+    if signer_cert.len() != ML_DSA_87_PUBKEY_LEN {
+        return Result.Err(LocalSecError.InvalidPubkeyLength);
+    }
+    if sig_bytes.len() != ML_DSA_87_SIG_LEN {
+        return Result.Err(LocalSecError.InvalidSignatureLength);
+    }
+    let mut payload_off: usize = 0usize;
+    match find_cnsa2_sig_payload_off(apk_buf, block_off, block_size) {
+        Result.Ok(off) => {
+            payload_off = off;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let embedded_pk = &apk_buf[payload_off..(payload_off + ML_DSA_87_PUBKEY_LEN)];
+    let sig_start: usize = payload_off + ML_DSA_87_PUBKEY_LEN;
+    let embedded_sig = &apk_buf[sig_start..(sig_start + ML_DSA_87_SIG_LEN)];
+    if !ct_slice_eq(embedded_pk, signer_cert) || !ct_slice_eq(embedded_sig, sig_bytes) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    let signer_digest: [u8; 48] = sha384_bytes(signer_cert);
+    if is_zero_digest_48(&signer_digest) {
+        return Result.Err(LocalSecError.ZeroSignerDigest);
+    }
+    let apk_digest: [u8; 48] = hash_apk_sections_sha384(apk_buf, block_off, cd_off, signer_cert);
+    if !verify_mldsa87_slice_primitive(signer_cert, &apk_digest, sig_bytes) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    return Result.Ok(VerifiedPkg.{
+        app_id: app_id,
+        signer_digest: signer_digest,
+        version_code: version_code,
+        scheme_id: scheme_id,
+        proof_tag: VERIFIED_PKG_PROOF_TAG,
+    });
+}
+
+pub fn verify_local_mldsa87_bundle(
+    app_id: u32,
+    version_code: u64,
+    bundle_buf: &[u8]
+) -> Result<VerifiedPkg, LocalSecError> {
+    if app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    if version_code == 0u64 {
+        return Result.Err(LocalSecError.InvalidVersionCode);
+    }
+    if bundle_buf.len() < 12usize {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let Option.Some(magic) = read_le_u64(bundle_buf, 0usize) else {
+        return Result.Err(LocalSecError.BundleBadMagic);
+    };
+    if magic != LOCAL_DEV_BUNDLE_MAGIC {
+        return Result.Err(LocalSecError.BundleBadMagic);
+    }
+    let Option.Some(scheme_id) = read_le_u32(bundle_buf, 8usize) else {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    };
+    if is_forbidden_classical_scheme_id(scheme_id) {
+        return Result.Err(LocalSecError.ClassicalCryptoForbidden);
+    }
+    if scheme_id != CNSA2_ML_DSA_87_SCHEME_ID {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    }
+    if bundle_buf.len() < LOCAL_DEV_BUNDLE_MIN_SIZE {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let pubkey_off: usize = 12usize;
+    let sig_off: usize = pubkey_off + ML_DSA_87_PUBKEY_LEN;
+    let payload_off: usize = sig_off + ML_DSA_87_SIG_LEN;
+    let pubkey = &bundle_buf[pubkey_off..sig_off];
+    let sig = &bundle_buf[sig_off..payload_off];
+    let payload = &bundle_buf[payload_off..bundle_buf.len()];
+    if pubkey.len() != ML_DSA_87_PUBKEY_LEN {
+        return Result.Err(LocalSecError.InvalidPubkeyLength);
+    }
+    if sig.len() != ML_DSA_87_SIG_LEN {
+        return Result.Err(LocalSecError.InvalidSignatureLength);
+    }
+    if is_all_zero_slice(pubkey) {
+        return Result.Err(LocalSecError.ZeroSignerDigest);
+    }
+    if is_all_zero_slice(sig) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    let signer_digest: [u8; 48] = sha384_bytes(pubkey);
+    if is_zero_digest_48(&signer_digest) {
+        return Result.Err(LocalSecError.ZeroSignerDigest);
+    }
+    if !verify_mldsa87_slice_primitive(pubkey, payload, sig) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    return Result.Ok(VerifiedPkg.{
+        app_id: app_id,
+        signer_digest: signer_digest,
+        version_code: version_code,
+        scheme_id: scheme_id,
+        proof_tag: VERIFIED_PKG_PROOF_TAG,
+    });
+}
+
+pub fn registry_init(reg: &mut LocalAppRegistry) {
+    let mut i: usize = 0usize;
+    while i < MAX_LOCAL_APPS {
+        reg.slots[i] = empty_installed_app();
+        i = i + 1usize;
+    }
+    reg.count = 0usize;
+}
+
+pub fn perm_table_init(tbl: &mut ScopedPermTable) {
+    let mut i: usize = 0usize;
+    while i < MAX_PERM_LEASES {
+        tbl.leases[i] = empty_perm_lease();
+        i = i + 1usize;
+    }
+    tbl.count = 0usize;
+    tbl.next_lease_id = 1u32;
+}
+
+pub fn picker_table_init(tbl: &mut PickerCapTable) {
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        tbl.caps[i] = empty_picker_cap();
+        i = i + 1usize;
+    }
+    tbl.count = 0usize;
+    tbl.next_cap_id = 1u64;
+}
+
+fn find_app_slot(reg: &LocalAppRegistry, app_id: u32) -> Option<usize> {
+    if app_id == 0u32 {
+        return Option.None;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_LOCAL_APPS {
+        if reg.slots[i].occupied && reg.slots[i].app_id == app_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn find_free_app_slot(reg: &LocalAppRegistry) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_LOCAL_APPS {
+        if !reg.slots[i].occupied {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn lookup_installed_app(reg: &LocalAppRegistry, app_id: u32) -> Option<InstalledApp> {
+    match find_app_slot(reg, app_id) {
+        Option.Some(idx) => {
+            return Option.Some(reg.slots[idx]);
+        }
+        Option.None => {
+            return Option.None;
+        }
+    }
+}
+
+pub fn revoke_single_perm(tbl: &mut ScopedPermTable, app_id: u32, perm: u32) -> bool {
+    let mut revoked: bool = false;
+    let mut i: usize = 0usize;
+    while i < MAX_PERM_LEASES {
+        if tbl.leases[i].active && tbl.leases[i].app_id == app_id && tbl.leases[i].perm == perm {
+            tbl.leases[i] = PermLease.{
+                active: false,
+                app_id: app_id,
+                perm: perm,
+                perm_epoch: tbl.leases[i].perm_epoch,
+                mode: GRANT_DENIED,
+                consumed: true,
+                suspended: true,
+                lease_id: tbl.leases[i].lease_id,
+            };
+            if tbl.count > 0usize {
+                tbl.count = tbl.count - 1usize;
+            }
+            revoked = true;
+        }
+        i = i + 1usize;
+    }
+    return revoked;
+}
+
+pub fn revoke_all_leases_for_app(tbl: &mut ScopedPermTable, app_id: u32) {
+    let mut i: usize = 0usize;
+    while i < MAX_PERM_LEASES {
+        if tbl.leases[i].active && tbl.leases[i].app_id == app_id {
+            tbl.leases[i] = PermLease.{
+                active: false,
+                app_id: app_id,
+                perm: tbl.leases[i].perm,
+                perm_epoch: tbl.leases[i].perm_epoch,
+                mode: GRANT_DENIED,
+                consumed: true,
+                suspended: true,
+                lease_id: tbl.leases[i].lease_id,
+            };
+            if tbl.count > 0usize {
+                tbl.count = tbl.count - 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+}
+
+pub fn picker_table_revoke_app(tbl: &mut PickerCapTable, app_id: u32) {
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        if tbl.caps[i].valid && tbl.caps[i].owner_app_id == app_id {
+            tbl.caps[i] = empty_picker_cap();
+            if tbl.count > 0usize {
+                tbl.count = tbl.count - 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+}
+
+pub fn picker_table_revoke_app_gen(tbl: &mut PickerCapTable, app_id: u32, grant_gen: u64) {
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        if tbl.caps[i].valid
+            && tbl.caps[i].owner_app_id == app_id
+            && tbl.caps[i].grant_gen == grant_gen
+        {
+            tbl.caps[i] = empty_picker_cap();
+            if tbl.count > 0usize {
+                tbl.count = tbl.count - 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+}
+
+pub fn picker_table_revoke_cap(tbl: &mut PickerCapTable, app_id: u32, cap_id: u64) -> bool {
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        if tbl.caps[i].valid
+            && tbl.caps[i].owner_app_id == app_id
+            && tbl.caps[i].cap_id == cap_id
+        {
+            tbl.caps[i] = empty_picker_cap();
+            if tbl.count > 0usize {
+                tbl.count = tbl.count - 1usize;
+            }
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+pub fn local_install_or_reinstall(
+    reg: &mut LocalAppRegistry,
+    perms: &mut ScopedPermTable,
+    pickers: &mut PickerCapTable,
+    pkg: VerifiedPkg,
+    clean_data: bool
+) -> Result<InstallOutcome, LocalSecError> {
+    if pkg.proof_tag != VERIFIED_PKG_PROOF_TAG {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    if pkg.app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    if pkg.version_code == 0u64 {
+        return Result.Err(LocalSecError.InvalidVersionCode);
+    }
+    if is_zero_digest_48(&pkg.signer_digest) {
+        return Result.Err(LocalSecError.ZeroSignerDigest);
+    }
+    if is_forbidden_classical_scheme_id(pkg.scheme_id) {
+        return Result.Err(LocalSecError.ClassicalCryptoForbidden);
+    }
+    if !is_valid_scheme_id(pkg.scheme_id) {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    }
+
+    let mut existing_idx: usize = MAX_LOCAL_APPS;
+    let mut found: bool = false;
+    match find_app_slot(reg, pkg.app_id) {
+        Option.Some(idx) => {
+            existing_idx = idx;
+            found = true;
+        }
+        Option.None => {
+            found = false;
+        }
+    }
+
+    if !found {
+        let mut free_idx: usize = MAX_LOCAL_APPS;
+        match find_free_app_slot(reg) {
+            Option.Some(idx) => {
+                free_idx = idx;
+            }
+            Option.None => {
+                return Result.Err(LocalSecError.RegistryFull);
+            }
+        }
+        let installed: InstalledApp = InstalledApp.{
+            occupied: true,
+            app_id: pkg.app_id,
+            signer_digest: pkg.signer_digest,
+            version_code: pkg.version_code,
+            scheme_id: pkg.scheme_id,
+            data_dir_gen: 1u64,
+            key_slot_gen: 1u64,
+            perm_epoch: 1u64,
+            keystore_revoke_pending: false,
+        };
+        reg.slots[free_idx] = installed;
+        reg.count = reg.count + 1usize;
+        revoke_all_leases_for_app(perms, pkg.app_id);
+        picker_table_revoke_app(pickers, pkg.app_id);
+        let notice: InstallRevokeNotice = InstallRevokeNotice.{
+            required: false,
+            app_id: pkg.app_id,
+            old_key_slot_gen: 0u64,
+            new_key_slot_gen: 1u64,
+        };
+        return Result.Ok(InstallOutcome.{
+            app: installed,
+            revoke_notice: notice,
+        });
+    }
+
+    let old: InstalledApp = reg.slots[existing_idx];
+    if ct_digest_eq_48(&old.signer_digest, &pkg.signer_digest) {
+        if !clean_data {
+            if pkg.version_code < old.version_code {
+                return Result.Err(LocalSecError.DowngradeRequiresCleanData);
+            }
+            if scheme_strength_rank(pkg.scheme_id) < scheme_strength_rank(old.scheme_id) {
+                return Result.Err(LocalSecError.SchemeDowngradeRequiresCleanData);
+            }
+            let updated: InstalledApp = InstalledApp.{
+                occupied: true,
+                app_id: pkg.app_id,
+                signer_digest: old.signer_digest,
+                version_code: pkg.version_code,
+                scheme_id: pkg.scheme_id,
+                data_dir_gen: old.data_dir_gen,
+                key_slot_gen: old.key_slot_gen,
+                perm_epoch: old.perm_epoch,
+                keystore_revoke_pending: old.keystore_revoke_pending,
+            };
+            reg.slots[existing_idx] = updated;
+            let notice: InstallRevokeNotice = InstallRevokeNotice.{
+                required: old.keystore_revoke_pending,
+                app_id: pkg.app_id,
+                old_key_slot_gen: old.key_slot_gen,
+                new_key_slot_gen: old.key_slot_gen,
+            };
+            return Result.Ok(InstallOutcome.{
+                app: updated,
+                revoke_notice: notice,
+            });
+        }
+        if old.data_dir_gen == MAX_GEN_U64
+            || old.key_slot_gen == MAX_GEN_U64
+            || old.perm_epoch == MAX_GEN_U64
+        {
+            return Result.Err(LocalSecError.EpochOverflow);
+        }
+        let next_key_gen: u64 = old.key_slot_gen + 1u64;
+        let rotated: InstalledApp = InstalledApp.{
+            occupied: true,
+            app_id: pkg.app_id,
+            signer_digest: pkg.signer_digest,
+            version_code: pkg.version_code,
+            scheme_id: pkg.scheme_id,
+            data_dir_gen: old.data_dir_gen + 1u64,
+            key_slot_gen: next_key_gen,
+            perm_epoch: old.perm_epoch + 1u64,
+            keystore_revoke_pending: true,
+        };
+        reg.slots[existing_idx] = rotated;
+        revoke_all_leases_for_app(perms, pkg.app_id);
+        picker_table_revoke_app(pickers, pkg.app_id);
+        let notice: InstallRevokeNotice = InstallRevokeNotice.{
+            required: true,
+            app_id: pkg.app_id,
+            old_key_slot_gen: old.key_slot_gen,
+            new_key_slot_gen: next_key_gen,
+        };
+        return Result.Ok(InstallOutcome.{
+            app: rotated,
+            revoke_notice: notice,
+        });
+    }
+
+    if !clean_data {
+        return Result.Err(LocalSecError.SignerMismatchRequiresCleanData);
+    }
+    if old.data_dir_gen == MAX_GEN_U64
+        || old.key_slot_gen == MAX_GEN_U64
+        || old.perm_epoch == MAX_GEN_U64
+    {
+        return Result.Err(LocalSecError.EpochOverflow);
+    }
+    let next_key_gen: u64 = old.key_slot_gen + 1u64;
+    let switched: InstalledApp = InstalledApp.{
+        occupied: true,
+        app_id: pkg.app_id,
+        signer_digest: pkg.signer_digest,
+        version_code: pkg.version_code,
+        scheme_id: pkg.scheme_id,
+        data_dir_gen: old.data_dir_gen + 1u64,
+        key_slot_gen: next_key_gen,
+        perm_epoch: old.perm_epoch + 1u64,
+        keystore_revoke_pending: true,
+    };
+    reg.slots[existing_idx] = switched;
+    revoke_all_leases_for_app(perms, pkg.app_id);
+    picker_table_revoke_app(pickers, pkg.app_id);
+    let notice: InstallRevokeNotice = InstallRevokeNotice.{
+        required: true,
+        app_id: pkg.app_id,
+        old_key_slot_gen: old.key_slot_gen,
+        new_key_slot_gen: next_key_gen,
+    };
+    return Result.Ok(InstallOutcome.{
+        app: switched,
+        revoke_notice: notice,
+    });
+}
+
+pub fn confirm_keystore_revoked(
+    reg: &mut LocalAppRegistry,
+    app_id: u32,
+    expected_key_slot_gen: u64
+) -> Result<(), LocalSecError> {
+    if app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    let mut idx: usize = MAX_LOCAL_APPS;
+    match find_app_slot(reg, app_id) {
+        Option.Some(i) => {
+            idx = i;
+        }
+        Option.None => {
+            return Result.Err(LocalSecError.AppNotInstalled);
+        }
+    }
+    let app: InstalledApp = reg.slots[idx];
+    if expected_key_slot_gen == 0u64 || app.key_slot_gen != expected_key_slot_gen {
+        return Result.Err(LocalSecError.InvalidGrantGen);
+    }
+    reg.slots[idx] = InstalledApp.{
+        occupied: app.occupied,
+        app_id: app.app_id,
+        signer_digest: app.signer_digest,
+        version_code: app.version_code,
+        scheme_id: app.scheme_id,
+        data_dir_gen: app.data_dir_gen,
+        key_slot_gen: app.key_slot_gen,
+        perm_epoch: app.perm_epoch,
+        keystore_revoke_pending: false,
+    };
+    return Result.Ok(());
+}
+
+pub fn local_uninstall_app(
+    reg: &mut LocalAppRegistry,
+    perms: &mut ScopedPermTable,
+    pickers: &mut PickerCapTable,
+    app_id: u32
+) -> Result<InstallRevokeNotice, LocalSecError> {
+    if app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    let mut idx: usize = MAX_LOCAL_APPS;
+    match find_app_slot(reg, app_id) {
+        Option.Some(i) => {
+            idx = i;
+        }
+        Option.None => {
+            return Result.Err(LocalSecError.AppNotInstalled);
+        }
+    }
+    let old_key_slot_gen: u64 = reg.slots[idx].key_slot_gen;
+    reg.slots[idx] = empty_installed_app();
+    if reg.count > 0usize {
+        reg.count = reg.count - 1usize;
+    }
+    revoke_all_leases_for_app(perms, app_id);
+    picker_table_revoke_app(pickers, app_id);
+    return Result.Ok(InstallRevokeNotice.{
+        required: true,
+        app_id: app_id,
+        old_key_slot_gen: old_key_slot_gen,
+        new_key_slot_gen: 0u64,
+    });
+}
+
+fn find_active_lease(tbl: &ScopedPermTable, app_id: u32, perm: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_PERM_LEASES {
+        if tbl.leases[i].active && tbl.leases[i].app_id == app_id && tbl.leases[i].perm == perm {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn find_free_lease_slot(tbl: &ScopedPermTable) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_PERM_LEASES {
+        if !tbl.leases[i].active {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn grant_scoped_perm(
+    tbl: &mut ScopedPermTable,
+    reg: &LocalAppRegistry,
+    app_id: u32,
+    perm: u32,
+    mode: u32,
+    app_state: u32
+) -> Result<u32, LocalSecError> {
+    if app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    if !is_valid_perm(perm) {
+        return Result.Err(LocalSecError.InvalidPermission);
+    }
+    if !is_valid_grant_mode(mode) {
+        return Result.Err(LocalSecError.InvalidGrantMode);
+    }
+    if !is_valid_app_state(app_state) {
+        return Result.Err(LocalSecError.InvalidAppState);
+    }
+    let mut app_idx: usize = MAX_LOCAL_APPS;
+    match find_app_slot(reg, app_id) {
+        Option.Some(i) => {
+            app_idx = i;
+        }
+        Option.None => {
+            return Result.Err(LocalSecError.AppNotInstalled);
+        }
+    }
+    let app: InstalledApp = reg.slots[app_idx];
+    if mode == GRANT_DENIED {
+        let _ = revoke_single_perm(tbl, app_id, perm);
+        return Result.Ok(0u32);
+    }
+    if app.keystore_revoke_pending {
+        return Result.Err(LocalSecError.KeystoreRevocationPending);
+    }
+    if app_state == APP_STATE_TERMINATED {
+        return Result.Err(LocalSecError.AppTerminated);
+    }
+    if is_fg_bound_sensor_perm(perm) && app_state != APP_STATE_FOREGROUND {
+        return Result.Err(LocalSecError.ForegroundRequired);
+    }
+    if tbl.next_lease_id == MAX_LEASE_ID_U32 {
+        return Result.Err(LocalSecError.EpochOverflow);
+    }
+
+    let mut target_idx: usize = MAX_PERM_LEASES;
+    let mut replacing: bool = false;
+    match find_active_lease(tbl, app_id, perm) {
+        Option.Some(idx) => {
+            target_idx = idx;
+            replacing = true;
+        }
+        Option.None => {
+            replacing = false;
+        }
+    }
+
+    if !replacing {
+        match find_free_lease_slot(tbl) {
+            Option.Some(idx) => {
+                target_idx = idx;
+            }
+            Option.None => {
+                return Result.Err(LocalSecError.PermTableFull);
+            }
+        }
+    }
+
+    let lease_id: u32 = tbl.next_lease_id;
+    tbl.next_lease_id = lease_id + 1u32;
+    tbl.leases[target_idx] = PermLease.{
+        active: true,
+        app_id: app_id,
+        perm: perm,
+        perm_epoch: app.perm_epoch,
+        mode: mode,
+        consumed: false,
+        suspended: false,
+        lease_id: lease_id,
+    };
+    if !replacing {
+        tbl.count = tbl.count + 1usize;
+    }
+    return Result.Ok(lease_id);
+}
+
+pub fn check_or_consume_perm(
+    tbl: &mut ScopedPermTable,
+    reg: &LocalAppRegistry,
+    app_id: u32,
+    lease_id: u32,
+    perm: u32,
+    app_state: u32
+) -> bool {
+    if app_id == 0u32 || lease_id == 0u32 {
+        return false;
+    }
+    if !is_valid_perm(perm) || !is_valid_app_state(app_state) {
+        return false;
+    }
+    if app_state == APP_STATE_TERMINATED {
+        revoke_all_leases_for_app(tbl, app_id);
+        return false;
+    }
+    if is_fg_bound_sensor_perm(perm) && app_state != APP_STATE_FOREGROUND {
+        return false;
+    }
+    let mut app_idx: usize = MAX_LOCAL_APPS;
+    match find_app_slot(reg, app_id) {
+        Option.Some(i) => {
+            app_idx = i;
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    let app: InstalledApp = reg.slots[app_idx];
+    if app.keystore_revoke_pending {
+        return false;
+    }
+    let mut idx: usize = MAX_PERM_LEASES;
+    match find_active_lease(tbl, app_id, perm) {
+        Option.Some(i) => {
+            idx = i;
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    let lease: PermLease = tbl.leases[idx];
+    if lease.perm_epoch != app.perm_epoch {
+        let _ = revoke_single_perm(tbl, app_id, perm);
+        return false;
+    }
+    if lease.lease_id != lease_id {
+        return false;
+    }
+    if lease.mode == GRANT_DENIED || lease.suspended || lease.consumed {
+        return false;
+    }
+    if lease.mode == GRANT_ONE_TIME {
+        tbl.leases[idx] = PermLease.{
+            active: false,
+            app_id: lease.app_id,
+            perm: lease.perm,
+            perm_epoch: lease.perm_epoch,
+            mode: GRANT_DENIED,
+            consumed: true,
+            suspended: true,
+            lease_id: lease.lease_id,
+        };
+        if tbl.count > 0usize {
+            tbl.count = tbl.count - 1usize;
+        }
+        return true;
+    }
+    if lease.mode == GRANT_WHILE_IN_USE {
+        return true;
+    }
+    return false;
+}
+
+pub fn on_app_lifecycle_change(
+    tbl: &mut ScopedPermTable,
+    app_id: u32,
+    new_state: u32
+) -> Result<(), LocalSecError> {
+    if !is_valid_app_state(new_state) {
+        return Result.Err(LocalSecError.InvalidAppState);
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_PERM_LEASES {
+        let lease: PermLease = tbl.leases[i];
+        if lease.active && lease.app_id == app_id {
+            if new_state == APP_STATE_FOREGROUND {
+                if lease.mode == GRANT_WHILE_IN_USE && !lease.consumed {
+                    tbl.leases[i] = PermLease.{
+                        active: true,
+                        app_id: lease.app_id,
+                        perm: lease.perm,
+                        perm_epoch: lease.perm_epoch,
+                        mode: lease.mode,
+                        consumed: false,
+                        suspended: false,
+                        lease_id: lease.lease_id,
+                    };
+                }
+            } else if new_state == APP_STATE_TERMINATED {
+                tbl.leases[i] = PermLease.{
+                    active: false,
+                    app_id: lease.app_id,
+                    perm: lease.perm,
+                    perm_epoch: lease.perm_epoch,
+                    mode: GRANT_DENIED,
+                    consumed: true,
+                    suspended: true,
+                    lease_id: lease.lease_id,
+                };
+                if tbl.count > 0usize {
+                    tbl.count = tbl.count - 1usize;
+                }
+            } else {
+                if lease.mode == GRANT_ONE_TIME {
+                    tbl.leases[i] = PermLease.{
+                        active: false,
+                        app_id: lease.app_id,
+                        perm: lease.perm,
+                        perm_epoch: lease.perm_epoch,
+                        mode: GRANT_DENIED,
+                        consumed: true,
+                        suspended: true,
+                        lease_id: lease.lease_id,
+                    };
+                    if tbl.count > 0usize {
+                        tbl.count = tbl.count - 1usize;
+                    }
+                } else if is_fg_bound_sensor_perm(lease.perm) {
+                    tbl.leases[i] = PermLease.{
+                        active: lease.active,
+                        app_id: lease.app_id,
+                        perm: lease.perm,
+                        perm_epoch: lease.perm_epoch,
+                        mode: lease.mode,
+                        consumed: lease.consumed,
+                        suspended: true,
+                        lease_id: lease.lease_id,
+                    };
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    return Result.Ok(());
+}
+
+fn mint_single_file_picker_cap(
+    cap_id: u64,
+    owner_app_id: u32,
+    inode_id: u64,
+    grant_gen: u64
+) -> PickerFileCap {
+    return PickerFileCap.{
+        valid: true,
+        cap_id: cap_id,
+        owner_app_id: owner_app_id,
+        inode_id: inode_id,
+        grant_gen: grant_gen,
+        can_write: false,
+    };
+}
+
+pub fn authorize_picker_access_at_gen(
+    cap: PickerFileCap,
+    caller_app_id: u32,
+    current_gen: u64,
+    req_inode: u64,
+    req_write: bool
+) -> bool {
+    if !cap.valid {
+        return false;
+    }
+    if caller_app_id == 0u32 || current_gen == 0u64 || req_inode == 0u64 {
+        return false;
+    }
+    if req_write || cap.can_write {
+        return false;
+    }
+    if cap.owner_app_id != caller_app_id {
+        return false;
+    }
+    if cap.grant_gen != current_gen {
+        return false;
+    }
+    return cap.inode_id == req_inode;
+}
+
+pub fn picker_table_insert(
+    tbl: &mut PickerCapTable,
+    reg: &LocalAppRegistry,
+    owner_app_id: u32,
+    inode_id: u64
+) -> Result<PickerFileCap, LocalSecError> {
+    if owner_app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    if inode_id == 0u64 {
+        return Result.Err(LocalSecError.InvalidInodeId);
+    }
+    let mut app_idx: usize = MAX_LOCAL_APPS;
+    match find_app_slot(reg, owner_app_id) {
+        Option.Some(i) => {
+            app_idx = i;
+        }
+        Option.None => {
+            return Result.Err(LocalSecError.AppNotInstalled);
+        }
+    }
+    let app: InstalledApp = reg.slots[app_idx];
+    if app.keystore_revoke_pending {
+        return Result.Err(LocalSecError.KeystoreRevocationPending);
+    }
+    if app.perm_epoch == 0u64 {
+        return Result.Err(LocalSecError.InvalidGrantGen);
+    }
+    let mut dup_i: usize = 0usize;
+    while dup_i < MAX_PICKER_CAPS {
+        let existing: PickerFileCap = tbl.caps[dup_i];
+        if existing.valid
+            && existing.owner_app_id == owner_app_id
+            && existing.inode_id == inode_id
+            && existing.grant_gen == app.perm_epoch
+            && !existing.can_write
+        {
+            return Result.Ok(existing);
+        }
+        dup_i = dup_i + 1usize;
+    }
+    if tbl.next_cap_id == MAX_GEN_U64 {
+        return Result.Err(LocalSecError.EpochOverflow);
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        if !tbl.caps[i].valid {
+            let cap_id: u64 = tbl.next_cap_id;
+            tbl.next_cap_id = cap_id + 1u64;
+            let cap: PickerFileCap = mint_single_file_picker_cap(cap_id, owner_app_id, inode_id, app.perm_epoch);
+            tbl.caps[i] = cap;
+            tbl.count = tbl.count + 1usize;
+            return Result.Ok(cap);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(LocalSecError.PickerTableFull);
+}
+
+pub fn authorize_picker_table_access(
+    tbl: &PickerCapTable,
+    reg: &LocalAppRegistry,
+    caller_app_id: u32,
+    cap: PickerFileCap,
+    req_inode: u64,
+    req_write: bool
+) -> bool {
+    if caller_app_id == 0u32 || req_inode == 0u64 || req_write {
+        return false;
+    }
+    let mut app_idx: usize = MAX_LOCAL_APPS;
+    match find_app_slot(reg, caller_app_id) {
+        Option.Some(i) => {
+            app_idx = i;
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    let app: InstalledApp = reg.slots[app_idx];
+    if app.keystore_revoke_pending {
+        return false;
+    }
+    if !authorize_picker_access_at_gen(cap, caller_app_id, app.perm_epoch, req_inode, req_write) {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        let entry: PickerFileCap = tbl.caps[i];
+        if entry.valid
+            && !entry.can_write
+            && entry.cap_id == cap.cap_id
+            && entry.owner_app_id == caller_app_id
+            && entry.grant_gen == app.perm_epoch
+            && entry.inode_id == req_inode
+        {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn rotr_u64(x: u64, n: u64) -> u64 {
+    return (x >> n) | (x << (64u64 - n));
+}
+
+fn rotl_u64(x: u64, n: u64) -> u64 {
+    return (x << n) | (x >> (64u64 - n));
+}
+
+fn write_be_u64_64(out: &mut [u8; 64], off: usize, v: u64) {
+    out[off] = (v >> 56u64) as% u8;
+    out[off + 1usize] = (v >> 48u64) as% u8;
+    out[off + 2usize] = (v >> 40u64) as% u8;
+    out[off + 3usize] = (v >> 32u64) as% u8;
+    out[off + 4usize] = (v >> 24u64) as% u8;
+    out[off + 5usize] = (v >> 16u64) as% u8;
+    out[off + 6usize] = (v >> 8u64) as% u8;
+    out[off + 7usize] = v as% u8;
+}
+
+fn write_be_u64_48(out: &mut [u8; 48], off: usize, v: u64) {
+    out[off] = (v >> 56u64) as% u8;
+    out[off + 1usize] = (v >> 48u64) as% u8;
+    out[off + 2usize] = (v >> 40u64) as% u8;
+    out[off + 3usize] = (v >> 32u64) as% u8;
+    out[off + 4usize] = (v >> 24u64) as% u8;
+    out[off + 5usize] = (v >> 16u64) as% u8;
+    out[off + 6usize] = (v >> 8u64) as% u8;
+    out[off + 7usize] = v as% u8;
+}
+
+fn sha512_compress(state: &mut [u64; 8], block: &[u8; 128]) {
+    let mut w: [u64; 80] = [0u64; 80];
+    let mut i: usize = 0usize;
+    while i < 16usize {
+        let j: usize = i * 8usize;
+        let b0: u64 = (block[j] as u64) << 56u64;
+        let b1: u64 = (block[j + 1usize] as u64) << 48u64;
+        let b2: u64 = (block[j + 2usize] as u64) << 40u64;
+        let b3: u64 = (block[j + 3usize] as u64) << 32u64;
+        let b4: u64 = (block[j + 4usize] as u64) << 24u64;
+        let b5: u64 = (block[j + 5usize] as u64) << 16u64;
+        let b6: u64 = (block[j + 6usize] as u64) << 8u64;
+        let b7: u64 = block[j + 7usize] as u64;
+        w[i] = b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7;
+        i = i + 1usize;
+    }
+    while i < 80usize {
+        let s0: u64 = rotr_u64(w[i - 15usize], 1u64) ^ rotr_u64(w[i - 15usize], 8u64) ^ (w[i - 15usize] >> 7u64);
+        let s1: u64 = rotr_u64(w[i - 2usize], 19u64) ^ rotr_u64(w[i - 2usize], 61u64) ^ (w[i - 2usize] >> 6u64);
+        w[i] = w[i - 16usize] +% s0 +% w[i - 7usize] +% s1;
+        i = i + 1usize;
+    }
+    let mut a: u64 = state[0usize];
+    let mut b: u64 = state[1usize];
+    let mut c: u64 = state[2usize];
+    let mut d: u64 = state[3usize];
+    let mut e: u64 = state[4usize];
+    let mut f: u64 = state[5usize];
+    let mut g: u64 = state[6usize];
+    let mut h: u64 = state[7usize];
+    let mut t: usize = 0usize;
+    while t < 80usize {
+        let big_s1: u64 = rotr_u64(e, 14u64) ^ rotr_u64(e, 18u64) ^ rotr_u64(e, 41u64);
+        let ch: u64 = (e & f) ^ ((~e) & g);
+        let temp1: u64 = h +% big_s1 +% ch +% SHA512_K[t] +% w[t];
+        let big_s0: u64 = rotr_u64(a, 28u64) ^ rotr_u64(a, 34u64) ^ rotr_u64(a, 39u64);
+        let maj: u64 = (a & b) ^ (a & c) ^ (b & c);
+        let temp2: u64 = big_s0 +% maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d +% temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 +% temp2;
+        t = t + 1usize;
+    }
+    state[0usize] = state[0usize] +% a;
+    state[1usize] = state[1usize] +% b;
+    state[2usize] = state[2usize] +% c;
+    state[3usize] = state[3usize] +% d;
+    state[4usize] = state[4usize] +% e;
+    state[5usize] = state[5usize] +% f;
+    state[6usize] = state[6usize] +% g;
+    state[7usize] = state[7usize] +% h;
+}
+
+struct Sha512Ctx {
+    state: [u64; 8],
+    block: [u8; 128],
+    block_len: usize,
+    total_len: u64,
+}
+
+fn sha512_init() -> Sha512Ctx {
+    return Sha512Ctx.{
+        state: [
+            0x6a09e667f3bcc908u64, 0xbb67ae8584caa73bu64,
+            0x3c6ef372fe94f82bu64, 0xa54ff53a5f1d36f1u64,
+            0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64,
+            0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64,
+        ],
+        block: [0u8; 128],
+        block_len: 0usize,
+        total_len: 0u64,
+    };
+}
+
+fn sha384_init() -> Sha512Ctx {
+    return Sha512Ctx.{
+        state: [
+            0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64,
+            0x9159015a3070dd17u64, 0x152fecd8f70e5939u64,
+            0x67332667ffc00b31u64, 0x8eb44a8768581511u64,
+            0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64,
+        ],
+        block: [0u8; 128],
+        block_len: 0usize,
+        total_len: 0u64,
+    };
+}
+
+fn sha512_update(ctx: &mut Sha512Ctx, data: &[u8]) {
+    ctx.total_len = ctx.total_len +% (data.len() as u64);
+    let mut i: usize = 0usize;
+    while i < data.len() {
+        ctx.block[ctx.block_len] = data[i];
+        ctx.block_len = ctx.block_len + 1usize;
+        if ctx.block_len == 128usize {
+            let blk: [u8; 128] = ctx.block;
+            sha512_compress(&mut ctx.state, &blk);
+            ctx.block_len = 0usize;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn sha512_finalize_state(ctx: &mut Sha512Ctx) {
+    ctx.block[ctx.block_len] = 0x80u8;
+    ctx.block_len = ctx.block_len + 1usize;
+    if ctx.block_len > 112usize {
+        while ctx.block_len < 128usize {
+            ctx.block[ctx.block_len] = 0u8;
+            ctx.block_len = ctx.block_len + 1usize;
+        }
+        let blk_pad: [u8; 128] = ctx.block;
+        sha512_compress(&mut ctx.state, &blk_pad);
+        ctx.block_len = 0usize;
+    }
+    while ctx.block_len < 112usize {
+        ctx.block[ctx.block_len] = 0u8;
+        ctx.block_len = ctx.block_len + 1usize;
+    }
+    let len_hi: u64 = ctx.total_len >> 61u64;
+    let len_lo: u64 = ctx.total_len << 3u64;
+    ctx.block[112usize] = (len_hi >> 56u64) as% u8;
+    ctx.block[113usize] = (len_hi >> 48u64) as% u8;
+    ctx.block[114usize] = (len_hi >> 40u64) as% u8;
+    ctx.block[115usize] = (len_hi >> 32u64) as% u8;
+    ctx.block[116usize] = (len_hi >> 24u64) as% u8;
+    ctx.block[117usize] = (len_hi >> 16u64) as% u8;
+    ctx.block[118usize] = (len_hi >> 8u64) as% u8;
+    ctx.block[119usize] = len_hi as% u8;
+    ctx.block[120usize] = (len_lo >> 56u64) as% u8;
+    ctx.block[121usize] = (len_lo >> 48u64) as% u8;
+    ctx.block[122usize] = (len_lo >> 40u64) as% u8;
+    ctx.block[123usize] = (len_lo >> 32u64) as% u8;
+    ctx.block[124usize] = (len_lo >> 24u64) as% u8;
+    ctx.block[125usize] = (len_lo >> 16u64) as% u8;
+    ctx.block[126usize] = (len_lo >> 8u64) as% u8;
+    ctx.block[127usize] = len_lo as% u8;
+    let blk_final: [u8; 128] = ctx.block;
+    sha512_compress(&mut ctx.state, &blk_final);
+}
+
+pub fn sha512_bytes(data: &[u8]) -> [u8; 64] {
+    let mut ctx: Sha512Ctx = sha512_init();
+    sha512_update(&mut ctx, data);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 64] = [0u8; 64];
+    let mut k: usize = 0usize;
+    while k < 8usize {
+        write_be_u64_64(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+pub fn sha384_bytes(data: &[u8]) -> [u8; 48] {
+    let mut ctx: Sha512Ctx = sha384_init();
+    sha512_update(&mut ctx, data);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+fn dsa_keccak_f1600(st: &mut [u64; 25]) {
+    let mut bc: [u64; 5] = [0u64; 5];
+    let mut round: usize = 0usize;
+    while round < 24usize {
+        let mut i: usize = 0usize;
+        while i < 5usize {
+            bc[i] = st[i] ^ st[i + 5usize] ^ st[i + 10usize] ^ st[i + 15usize] ^ st[i + 20usize];
+            i = i + 1usize;
+        }
+        let mut j: usize = 0usize;
+        while j < 5usize {
+            let t: u64 = bc[(j + 4usize) % 5usize] ^ rotl_u64(bc[(j + 1usize) % 5usize], 1u64);
+            st[j] = st[j] ^ t;
+            st[j + 5usize] = st[j + 5usize] ^ t;
+            st[j + 10usize] = st[j + 10usize] ^ t;
+            st[j + 15usize] = st[j + 15usize] ^ t;
+            st[j + 20usize] = st[j + 20usize] ^ t;
+            j = j + 1usize;
+        }
+        let mut cur: u64 = st[1usize];
+        let mut p: usize = 0usize;
+        while p < 24usize {
+            let dst: usize = DSA_KECCAK_PILN[p];
+            let tmp: u64 = st[dst];
+            st[dst] = rotl_u64(cur, DSA_KECCAK_ROT[p]);
+            cur = tmp;
+            p = p + 1usize;
+        }
+        let mut row: usize = 0usize;
+        while row < 25usize {
+            let b0: u64 = st[row];
+            let b1: u64 = st[row + 1usize];
+            let b2: u64 = st[row + 2usize];
+            let b3: u64 = st[row + 3usize];
+            let b4: u64 = st[row + 4usize];
+            st[row] = b0 ^ ((~b1) & b2);
+            st[row + 1usize] = b1 ^ ((~b2) & b3);
+            st[row + 2usize] = b2 ^ ((~b3) & b4);
+            st[row + 3usize] = b3 ^ ((~b4) & b0);
+            st[row + 4usize] = b4 ^ ((~b0) & b1);
+            row = row + 5usize;
+        }
+        st[0usize] = st[0usize] ^ DSA_KECCAK_RC[round];
+        round = round + 1usize;
+    }
+}
+
+struct DsaSponge {
+    st: [u64; 25],
+    rate: usize,
+    pos: usize,
+}
+
+fn dsa_sponge_init(rate: usize) -> DsaSponge {
+    return DsaSponge.{
+        st: [0u64; 25],
+        rate: rate,
+        pos: 0usize,
+    };
+}
+
+fn dsa_sponge_xor_byte(s: &mut DsaSponge, byte_idx: usize, val: u8) {
+    let lane: usize = byte_idx >> 3usize;
+    let shift: u64 = ((byte_idx & 7usize) as u64) << 3u64;
+    s.st[lane] = s.st[lane] ^ ((val as u64) << shift);
+}
+
+fn dsa_sponge_read_byte(s: &DsaSponge, byte_idx: usize) -> u8 {
+    let lane: usize = byte_idx >> 3usize;
+    let shift: u64 = ((byte_idx & 7usize) as u64) << 3u64;
+    return ((s.st[lane] >> shift) & 0xFFu64) as% u8;
+}
+
+fn dsa_sponge_absorb(s: &mut DsaSponge, data: &[u8]) {
+    let mut i: usize = 0usize;
+    while i < data.len() {
+        dsa_sponge_xor_byte(s, s.pos, data[i]);
+        s.pos = s.pos + 1usize;
+        if s.pos == s.rate {
+            dsa_keccak_f1600(&mut s.st);
+            s.pos = 0usize;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn dsa_sponge_finalize_shake(s: &mut DsaSponge) {
+    dsa_sponge_xor_byte(s, s.pos, 0x1Fu8);
+    dsa_sponge_xor_byte(s, s.rate - 1usize, 0x80u8);
+    dsa_keccak_f1600(&mut s.st);
+    s.pos = 0usize;
+}
+
+fn dsa_sponge_squeeze(s: &mut DsaSponge, out: &mut [u8]) {
+    let mut i: usize = 0usize;
+    while i < out.len() {
+        if s.pos == s.rate {
+            dsa_keccak_f1600(&mut s.st);
+            s.pos = 0usize;
+        }
+        out[i] = dsa_sponge_read_byte(s, s.pos);
+        s.pos = s.pos + 1usize;
+        i = i + 1usize;
+    }
+}
+
+fn dsa_mod_q(x: i64) -> i64 {
+    let r: i64 = x % ML_DSA_87_Q;
+    return if r < 0i64 then r + ML_DSA_87_Q else r;
+}
+
+fn dsa_add_mod_q(a: i64, b: i64) -> i64 {
+    let s: i64 = a + b;
+    return if s >= ML_DSA_87_Q then s - ML_DSA_87_Q else s;
+}
+
+fn dsa_sub_mod_q(a: i64, b: i64) -> i64 {
+    let d: i64 = a - b;
+    return if d < 0i64 then d + ML_DSA_87_Q else d;
+}
+
+fn dsa_mul_mod_q(a: i64, b: i64) -> i64 {
+    return dsa_mod_q(a * b);
+}
+
+fn dsa_ntt(w: &mut [i64; 256]) {
+    let mut m: usize = 0usize;
+    let mut len: usize = 128usize;
+    while len >= 1usize {
+        let mut start: usize = 0usize;
+        while start < ML_DSA_87_N {
+            m = m + 1usize;
+            let z: i64 = DSA_ZETAS[m];
+            let mut j: usize = start;
+            while j < start + len {
+                let t: i64 = dsa_mul_mod_q(z, w[j + len]);
+                let wj: i64 = w[j];
+                w[j + len] = dsa_sub_mod_q(wj, t);
+                w[j] = dsa_add_mod_q(wj, t);
+                j = j + 1usize;
+            }
+            start = start + (len << 1usize);
+        }
+        len = len >> 1usize;
+    }
+}
+
+fn dsa_inv_ntt(w: &mut [i64; 256]) {
+    let mut m: usize = 256usize;
+    let mut len: usize = 1usize;
+    while len <= 128usize {
+        let mut start: usize = 0usize;
+        while start < ML_DSA_87_N {
+            m = m - 1usize;
+            let z: i64 = ML_DSA_87_Q - DSA_ZETAS[m];
+            let mut j: usize = start;
+            while j < start + len {
+                let t: i64 = w[j];
+                let wl: i64 = w[j + len];
+                w[j] = dsa_add_mod_q(t, wl);
+                w[j + len] = dsa_mul_mod_q(z, dsa_sub_mod_q(t, wl));
+                j = j + 1usize;
+            }
+            start = start + (len << 1usize);
+        }
+        len = len << 1usize;
+    }
+    let mut i: usize = 0usize;
+    while i < ML_DSA_87_N {
+        w[i] = dsa_mul_mod_q(w[i], ML_DSA_INV_256);
+        i = i + 1usize;
+    }
+}
+
+fn dsa_expand_a_poly(rho: &[u8; 32], col: u8, row: u8, out: &mut [i64; 256]) {
+    let mut s: DsaSponge = dsa_sponge_init(168usize);
+    dsa_sponge_absorb(&mut s, rho);
+    let idx: [u8; 2] = [col, row];
+    dsa_sponge_absorb(&mut s, &idx);
+    dsa_sponge_finalize_shake(&mut s);
+    let mut buf: [u8; 3] = [0u8; 3];
+    let mut j: usize = 0usize;
+    while j < ML_DSA_87_N {
+        dsa_sponge_squeeze(&mut s, &mut buf);
+        let c: i64 = (buf[0usize] as i64)
+            | ((buf[1usize] as i64) << 8i64)
+            | (((buf[2usize] as i64) & 0x7Fi64) << 16i64);
+        if c < ML_DSA_87_Q {
+            out[j] = c;
+            j = j + 1usize;
+        }
+    }
+}
+
+fn dsa_sample_in_ball(c_tilde: &[u8; 64], out: &mut [i64; 256]) {
+    let mut i: usize = 0usize;
+    while i < ML_DSA_87_N {
+        out[i] = 0i64;
+        i = i + 1usize;
+    }
+    let mut s: DsaSponge = dsa_sponge_init(136usize);
+    dsa_sponge_absorb(&mut s, c_tilde);
+    dsa_sponge_finalize_shake(&mut s);
+    let mut sign_bytes: [u8; 8] = [0u8; 8];
+    dsa_sponge_squeeze(&mut s, &mut sign_bytes);
+    let mut signs: u64 = 0u64;
+    let mut k: usize = 0usize;
+    while k < 8usize {
+        signs = signs | ((sign_bytes[k] as u64) << ((k as u64) << 3u64));
+        k = k + 1usize;
+    }
+    let mut b: [u8; 1] = [0u8; 1];
+    let mut idx: usize = ML_DSA_87_N - ML_DSA_87_TAU;
+    while idx < ML_DSA_87_N {
+        let mut j: usize = ML_DSA_87_N;
+        while j > idx {
+            dsa_sponge_squeeze(&mut s, &mut b);
+            j = b[0usize] as usize;
+        }
+        out[idx] = out[j];
+        let sbit: i64 = (signs & 1u64) as i64;
+        out[j] = if sbit == 0i64 then 1i64 else (ML_DSA_87_Q - 1i64);
+        signs = signs >> 1u64;
+        idx = idx + 1usize;
+    }
+}
+
+pub fn ml_dsa_power2round_lo(r_in: i64) -> i64 {
+    let r: i64 = dsa_mod_q(r_in);
+    let two_d: i64 = 8192i64;
+    let half_d: i64 = 4096i64;
+    let t: i64 = r & (two_d - 1i64);
+    return if t > half_d then t - two_d else t;
+}
+
+pub fn ml_dsa_power2round_hi(r_in: i64) -> i64 {
+    let r: i64 = dsa_mod_q(r_in);
+    let lo: i64 = ml_dsa_power2round_lo(r);
+    return (r - lo) >> 13i64;
+}
+
+fn dsa_decompose_r1(r_in: i64) -> i64 {
+    let r: i64 = dsa_mod_q(r_in);
+    let step: i64 = 2i64 * ML_DSA_87_GAMMA2;
+    let t: i64 = r % step;
+    let r0: i64 = if t > ML_DSA_87_GAMMA2 then t - step else t;
+    if r - r0 == ML_DSA_87_Q - 1i64 {
+        return 0i64;
+    }
+    return (r - r0) / step;
+}
+
+fn dsa_decompose_r0(r_in: i64) -> i64 {
+    let r: i64 = dsa_mod_q(r_in);
+    let step: i64 = 2i64 * ML_DSA_87_GAMMA2;
+    let t: i64 = r % step;
+    let r0: i64 = if t > ML_DSA_87_GAMMA2 then t - step else t;
+    if r - r0 == ML_DSA_87_Q - 1i64 {
+        return r0 - 1i64;
+    }
+    return r0;
+}
+
+pub fn ml_dsa_use_hint(h: u8, r: i64) -> i64 {
+    let r1: i64 = dsa_decompose_r1(r);
+    let r0: i64 = dsa_decompose_r0(r);
+    if h == 1u8 {
+        if r0 > 0i64 {
+            return (r1 + 1i64) & 15i64;
+        }
+        return (r1 + 15i64) & 15i64;
+    }
+    return r1;
+}
+
+fn dsa_unpack_t1(pk: &[u8; 2592], poly_idx: usize, out: &mut [i64; 256]) {
+    let off: usize = 32usize + poly_idx * 320usize;
+    let mut i: usize = 0usize;
+    while i < 64usize {
+        let base: usize = off + i * 5usize;
+        let b0: i64 = pk[base] as i64;
+        let b1: i64 = pk[base + 1usize] as i64;
+        let b2: i64 = pk[base + 2usize] as i64;
+        let b3: i64 = pk[base + 3usize] as i64;
+        let b4: i64 = pk[base + 4usize] as i64;
+        let o: usize = i * 4usize;
+        out[o] = (b0 | (b1 << 8i64)) & 0x3FFi64;
+        out[o + 1usize] = ((b1 >> 2i64) | (b2 << 6i64)) & 0x3FFi64;
+        out[o + 2usize] = ((b2 >> 4i64) | (b3 << 4i64)) & 0x3FFi64;
+        out[o + 3usize] = ((b3 >> 6i64) | (b4 << 2i64)) & 0x3FFi64;
+        i = i + 1usize;
+    }
+}
+
+fn dsa_unpack_z_checked(sig: &[u8; 4627], poly_idx: usize, out: &mut [i64; 256]) -> bool {
+    let off: usize = ML_DSA_87_Z_OFF + poly_idx * 640usize;
+    let mut i: usize = 0usize;
+    while i < 128usize {
+        let base: usize = off + i * 5usize;
+        let b0: i64 = sig[base] as i64;
+        let b1: i64 = sig[base + 1usize] as i64;
+        let b2: i64 = sig[base + 2usize] as i64;
+        let b3: i64 = sig[base + 3usize] as i64;
+        let b4: i64 = sig[base + 4usize] as i64;
+        let v0: i64 = (b0 | (b1 << 8i64) | (b2 << 16i64)) & 0xFFFFFi64;
+        let v1: i64 = ((b2 >> 4i64) | (b3 << 4i64) | (b4 << 12i64)) & 0xFFFFFi64;
+        let z0: i64 = ML_DSA_87_GAMMA1 - v0;
+        let z1: i64 = ML_DSA_87_GAMMA1 - v1;
+        if z0 <= -ML_DSA_87_Z_BOUND || z0 >= ML_DSA_87_Z_BOUND {
+            return false;
+        }
+        if z1 <= -ML_DSA_87_Z_BOUND || z1 >= ML_DSA_87_Z_BOUND {
+            return false;
+        }
+        out[2usize * i] = dsa_mod_q(z0);
+        out[2usize * i + 1usize] = dsa_mod_q(z1);
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn ml_dsa_hint_bit_unpack(y: &[u8], h_out: &mut [u8; 2048]) -> bool {
+    if y.len() != ML_DSA_87_OMEGA + ML_DSA_87_K {
+        return false;
+    }
+    let mut z: usize = 0usize;
+    while z < 2048usize {
+        h_out[z] = 0u8;
+        z = z + 1usize;
+    }
+    let mut index: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < ML_DSA_87_K {
+        let end: usize = y[ML_DSA_87_OMEGA + i] as usize;
+        if end < index || end > ML_DSA_87_OMEGA {
+            return false;
+        }
+        let first: usize = index;
+        while index < end {
+            let pos: usize = y[index] as usize;
+            if index > first {
+                let prev: usize = y[index - 1usize] as usize;
+                if prev >= pos {
+                    return false;
+                }
+            }
+            h_out[i * ML_DSA_87_N + pos] = 1u8;
+            index = index + 1usize;
+        }
+        i = i + 1usize;
+    }
+    let mut pad: usize = index;
+    while pad < ML_DSA_87_OMEGA {
+        if y[pad] != 0u8 {
+            return false;
+        }
+        pad = pad + 1usize;
+    }
+    return true;
+}
+
+fn dsa_w1_encode(w1_poly: &[i64; 256], out: &mut [u8; 1024], poly_idx: usize) {
+    let off: usize = poly_idx * 128usize;
+    let mut i: usize = 0usize;
+    while i < 128usize {
+        let lo: u8 = (w1_poly[2usize * i] & 0x0Fi64) as% u8;
+        let hi: u8 = (w1_poly[2usize * i + 1usize] & 0x0Fi64) as% u8;
+        out[off + i] = lo | (hi << 4u8);
+        i = i + 1usize;
+    }
+}
+
+fn ml_dsa_87_verify_core(
+    pk: &[u8; 2592],
+    prefix: &[u8],
+    msg: &[u8],
+    sig: &[u8; 4627]
+) -> bool {
+    let mut c_tilde: [u8; 64] = [0u8; 64];
+    let mut ci: usize = 0usize;
+    while ci < ML_DSA_87_C_TILDE_LEN {
+        c_tilde[ci] = sig[ci];
+        ci = ci + 1usize;
+    }
+    let mut h_bits: [u8; 2048] = [0u8; 2048];
+    if !ml_dsa_hint_bit_unpack(&sig[ML_DSA_87_H_OFF..ML_DSA_87_SIG_LEN], &mut h_bits) {
+        return false;
+    }
+    let mut z_hat: [i64; 1792] = [0i64; 1792];
+    let mut poly: [i64; 256] = [0i64; 256];
+    let mut li: usize = 0usize;
+    while li < ML_DSA_87_L {
+        if !dsa_unpack_z_checked(sig, li, &mut poly) {
+            return false;
+        }
+        dsa_ntt(&mut poly);
+        let base: usize = li * ML_DSA_87_N;
+        let mut p: usize = 0usize;
+        while p < ML_DSA_87_N {
+            z_hat[base + p] = poly[p];
+            p = p + 1usize;
+        }
+        li = li + 1usize;
+    }
+    let mut rho: [u8; 32] = [0u8; 32];
+    let mut ri: usize = 0usize;
+    while ri < 32usize {
+        rho[ri] = pk[ri];
+        ri = ri + 1usize;
+    }
+    let mut tr_s: DsaSponge = dsa_sponge_init(136usize);
+    dsa_sponge_absorb(&mut tr_s, pk);
+    dsa_sponge_finalize_shake(&mut tr_s);
+    let mut tr: [u8; 64] = [0u8; 64];
+    dsa_sponge_squeeze(&mut tr_s, &mut tr);
+
+    let mut mu_s: DsaSponge = dsa_sponge_init(136usize);
+    dsa_sponge_absorb(&mut mu_s, &tr);
+    dsa_sponge_absorb(&mut mu_s, prefix);
+    dsa_sponge_absorb(&mut mu_s, msg);
+    dsa_sponge_finalize_shake(&mut mu_s);
+    let mut mu: [u8; 64] = [0u8; 64];
+    dsa_sponge_squeeze(&mut mu_s, &mut mu);
+
+    let mut c_hat: [i64; 256] = [0i64; 256];
+    dsa_sample_in_ball(&c_tilde, &mut c_hat);
+    dsa_ntt(&mut c_hat);
+
+    let mut w1_bytes: [u8; 1024] = [0u8; 1024];
+    let mut a_poly: [i64; 256] = [0i64; 256];
+    let mut t1_poly: [i64; 256] = [0i64; 256];
+    let mut w1_poly: [i64; 256] = [0i64; 256];
+    let mut row: usize = 0usize;
+    while row < ML_DSA_87_K {
+        let mut acc: [i64; 256] = [0i64; 256];
+        let mut col: usize = 0usize;
+        while col < ML_DSA_87_L {
+            dsa_expand_a_poly(&rho, col as% u8, row as% u8, &mut a_poly);
+            let zbase: usize = col * ML_DSA_87_N;
+            let mut p: usize = 0usize;
+            while p < ML_DSA_87_N {
+                acc[p] = dsa_add_mod_q(acc[p], dsa_mul_mod_q(a_poly[p], z_hat[zbase + p]));
+                p = p + 1usize;
+            }
+            col = col + 1usize;
+        }
+        dsa_unpack_t1(pk, row, &mut t1_poly);
+        let mut tp: usize = 0usize;
+        while tp < ML_DSA_87_N {
+            t1_poly[tp] = t1_poly[tp] << 13i64;
+            tp = tp + 1usize;
+        }
+        dsa_ntt(&mut t1_poly);
+        let mut sp: usize = 0usize;
+        while sp < ML_DSA_87_N {
+            acc[sp] = dsa_sub_mod_q(acc[sp], dsa_mul_mod_q(c_hat[sp], t1_poly[sp]));
+            sp = sp + 1usize;
+        }
+        dsa_inv_ntt(&mut acc);
+        let hbase: usize = row * ML_DSA_87_N;
+        let mut hp: usize = 0usize;
+        while hp < ML_DSA_87_N {
+            w1_poly[hp] = ml_dsa_use_hint(h_bits[hbase + hp], acc[hp]);
+            hp = hp + 1usize;
+        }
+        dsa_w1_encode(&w1_poly, &mut w1_bytes, row);
+        row = row + 1usize;
+    }
+
+    let mut ch_s: DsaSponge = dsa_sponge_init(136usize);
+    dsa_sponge_absorb(&mut ch_s, &mu);
+    dsa_sponge_absorb(&mut ch_s, &w1_bytes);
+    dsa_sponge_finalize_shake(&mut ch_s);
+    let mut c_tilde_prime: [u8; 64] = [0u8; 64];
+    dsa_sponge_squeeze(&mut ch_s, &mut c_tilde_prime);
+    return ct_digest_eq_64(&c_tilde, &c_tilde_prime);
+}
+
+pub fn ml_dsa_87_verify_internal_strict(pk: &[u8; 2592], m_prime: &[u8], sig: &[u8; 4627]) -> bool {
+    let empty: [u8; 0] = [];
+    return ml_dsa_87_verify_core(pk, &empty, m_prime, sig);
+}
+
+pub fn ml_dsa_87_verify_strict(pk: &[u8; 2592], msg: &[u8], sig: &[u8; 4627]) -> bool {
+    let pure_empty_ctx: [u8; 2] = [0u8, 0u8];
+    return ml_dsa_87_verify_core(pk, &pure_empty_ctx, msg, sig);
+}

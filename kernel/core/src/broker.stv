@@ -1,0 +1,209 @@
+import kernel_core.cap;
+
+pub const MAX_WAITERS: usize = 64usize;
+pub const MAX_PIPES: usize = 32usize;
+pub const MAX_WAIT_STATUS: usize = 32usize;
+
+pub struct FutexKey {
+    pub backing_obj_id: u64,
+    pub byte_offset: u64,
+}
+
+impl Copy for FutexKey {}
+
+pub struct FutexWaiter {
+    pub key: FutexKey,
+    pub tid: u32,
+    pub domain_id: u32,
+    pub active: bool,
+}
+
+impl Copy for FutexWaiter {}
+
+pub struct BrokerPipe {
+    pub pipe_id: u64,
+    pub src_domain: u32,
+    pub dst_domain: u32,
+    pub bytes_pending: u32,
+    pub open: bool,
+}
+
+impl Copy for BrokerPipe {}
+
+pub struct ExitNotice {
+    pub pid: u32,
+    pub domain_id: u32,
+    pub status: i32,
+    pub valid: bool,
+}
+
+impl Copy for ExitNotice {}
+
+pub enum BrokerError {
+    TableFull,
+    NotFound,
+    CapDenied,
+    CrossDomainDenied,
+}
+
+impl Copy for BrokerError {}
+
+pub struct BraceBroker {
+    pub waiters: [FutexWaiter; 64],
+    pub pipes: [BrokerPipe; 32],
+    pub exits: [ExitNotice; 32],
+    pub next_pipe_id: u64,
+}
+
+pub fn broker_new() -> BraceBroker {
+    let empty_waiter = FutexWaiter.{
+        key: FutexKey.{ backing_obj_id: 0u64, byte_offset: 0u64 },
+        tid: 0u32,
+        domain_id: 0u32,
+        active: false,
+    };
+    let empty_pipe = BrokerPipe.{
+        pipe_id: 0u64,
+        src_domain: 0u32,
+        dst_domain: 0u32,
+        bytes_pending: 0u32,
+        open: false,
+    };
+    let empty_exit = ExitNotice.{
+        pid: 0u32,
+        domain_id: 0u32,
+        status: 0i32,
+        valid: false,
+    };
+    return BraceBroker.{
+        waiters: [empty_waiter; 64],
+        pipes: [empty_pipe; 32],
+        exits: [empty_exit; 32],
+        next_pipe_id: 1u64,
+    };
+}
+
+pub fn futex_key_eq(a: FutexKey, b: FutexKey) -> bool {
+    return a.backing_obj_id == b.backing_obj_id && a.byte_offset == b.byte_offset;
+}
+
+pub fn broker_futex_wait(
+    broker: &mut BraceBroker,
+    key: FutexKey,
+    tid: u32,
+    domain_id: u32,
+) -> Result<(), BrokerError> {
+    let mut i: usize = 0usize;
+    while i < MAX_WAITERS {
+        if !broker.waiters[i].active {
+            broker.waiters[i] = FutexWaiter.{
+                key: key,
+                tid: tid,
+                domain_id: domain_id,
+                active: true,
+            };
+            return Result.Ok(());
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(BrokerError.TableFull);
+}
+
+pub fn broker_futex_wake(broker: &mut BraceBroker, key: FutexKey, max_wake: u32) -> u32 {
+    let mut woken: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_WAITERS && woken < max_wake {
+        if broker.waiters[i].active && futex_key_eq(broker.waiters[i].key, key) {
+            broker.waiters[i].active = false;
+            woken = woken +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    return woken;
+}
+
+pub fn broker_scm_rights_transfer(
+    cs: &mut cap.CSpace,
+    src: cap.CapHandle,
+    attenuated_rights: u32,
+    target_domain: u32,
+) -> Result<cap.CapHandle, BrokerError> {
+    match cap.cspace_attenuate(cs, src, attenuated_rights, target_domain) {
+        Result.Ok(h) => {
+            return Result.Ok(h);
+        }
+        Result.Err(_) => {
+            return Result.Err(BrokerError.CapDenied);
+        }
+    }
+}
+
+pub fn broker_pipe_open(
+    broker: &mut BraceBroker,
+    src_domain: u32,
+    dst_domain: u32,
+) -> Result<u64, BrokerError> {
+    let mut i: usize = 0usize;
+    while i < MAX_PIPES {
+        if !broker.pipes[i].open {
+            let pid = broker.next_pipe_id;
+            broker.next_pipe_id = pid +% 1u64;
+            broker.pipes[i] = BrokerPipe.{
+                pipe_id: pid,
+                src_domain: src_domain,
+                dst_domain: dst_domain,
+                bytes_pending: 0u32,
+                open: true,
+            };
+            return Result.Ok(pid);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(BrokerError.TableFull);
+}
+
+pub fn broker_kill_check(cs: &cap.CSpace, target_cap: cap.CapHandle, target_domain: u32) -> Result<(), BrokerError> {
+    let mut entry = cap.empty_entry();
+    match cap.cspace_lookup(cs, target_cap, cap.RIGHT_WRITE) {
+        Result.Ok(e) => {
+            entry = e;
+        }
+        Result.Err(_) => {
+            return Result.Err(BrokerError.CapDenied);
+        }
+    }
+    if entry.domain_id != target_domain {
+        return Result.Err(BrokerError.CrossDomainDenied);
+    }
+    return Result.Ok(());
+}
+
+pub fn broker_record_exit(broker: &mut BraceBroker, pid: u32, domain_id: u32, status: i32) -> Result<(), BrokerError> {
+    let mut i: usize = 0usize;
+    while i < MAX_WAIT_STATUS {
+        if !broker.exits[i].valid {
+            broker.exits[i] = ExitNotice.{
+                pid: pid,
+                domain_id: domain_id,
+                status: status,
+                valid: true,
+            };
+            return Result.Ok(());
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(BrokerError.TableFull);
+}
+
+pub fn broker_wait4_reap(broker: &mut BraceBroker, domain_id: u32, pid: u32) -> Option<i32> {
+    let mut i: usize = 0usize;
+    while i < MAX_WAIT_STATUS {
+        let e = broker.exits[i];
+        if e.valid && e.domain_id == domain_id && (pid == 0u32 || e.pid == pid) {
+            broker.exits[i].valid = false;
+            return Option.Some(e.status);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}

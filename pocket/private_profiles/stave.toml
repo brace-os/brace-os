@@ -1,0 +1,5 @@
+name = "private_profiles"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

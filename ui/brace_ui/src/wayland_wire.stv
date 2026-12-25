@@ -1,0 +1,514 @@
+pub const WL_DISPLAY_ID: u32 = 1u32;
+
+pub const WL_DISPLAY_SYNC: u16 = 0u16;
+pub const WL_DISPLAY_GET_REGISTRY: u16 = 1u16;
+pub const WL_REGISTRY_BIND: u16 = 0u16;
+pub const WL_COMPOSITOR_CREATE_SURFACE: u16 = 0u16;
+pub const WL_SHM_CREATE_POOL: u16 = 0u16;
+pub const WL_SHM_POOL_CREATE_BUFFER: u16 = 0u16;
+pub const WL_SURFACE_ATTACH: u16 = 1u16;
+pub const WL_SURFACE_DAMAGE: u16 = 2u16;
+pub const WL_SURFACE_COMMIT: u16 = 6u16;
+pub const WL_SURFACE_DAMAGE_BUFFER: u16 = 9u16;
+pub const XDG_WM_BASE_PONG: u16 = 3u16;
+pub const XDG_SURFACE_ACK_CONFIGURE: u16 = 4u16;
+pub const ZWP_LINUX_DMABUF_CREATE_PARAMS: u16 = 2u16;
+
+pub const WL_REGISTRY_EVENT_GLOBAL: u16 = 0u16;
+pub const WL_CALLBACK_EVENT_DONE: u16 = 0u16;
+pub const XDG_SURFACE_EVENT_CONFIGURE: u16 = 0u16;
+
+pub const WL_TOUCH_EVENT_DOWN: u16 = 0u16;
+pub const WL_TOUCH_EVENT_UP: u16 = 1u16;
+pub const WL_TOUCH_EVENT_MOTION: u16 = 2u16;
+pub const WL_TOUCH_EVENT_FRAME: u16 = 3u16;
+pub const WL_TOUCH_EVENT_CANCEL: u16 = 4u16;
+
+pub const WL_HEADER_BYTES: usize = 8usize;
+pub const WL_CALLBACK_DONE_BYTES: u16 = 12u16;
+pub const XDG_SURFACE_CONFIGURE_BYTES: u16 = 12u16;
+pub const WL_TOUCH_DOWN_BYTES: u16 = 32u16;
+pub const WL_TOUCH_UP_BYTES: u16 = 20u16;
+pub const WL_TOUCH_MOTION_BYTES: u16 = 24u16;
+pub const WL_TOUCH_FRAME_BYTES: u16 = 8u16;
+pub const WL_TOUCH_CANCEL_BYTES: u16 = 8u16;
+pub const WL_MAX_MSG_BYTES: usize = 65532usize;
+
+pub struct WlHeader {
+    pub object_id: u32,
+    pub size_bytes: u16,
+    pub opcode: u16,
+}
+
+impl Copy for WlHeader {}
+
+pub enum WlWireError {
+    TruncatedHeader,
+    SizeTooSmall,
+    UnalignedSize,
+    TruncatedPayload,
+    UnknownObject,
+    MissingScmRightsFd,
+    InvalidPoolBounds,
+    BufferTooSmall,
+}
+
+impl Copy for WlWireError {}
+
+pub struct ShmPoolBinding {
+    pub pool_id: u32,
+    pub backing_obj_id: u64,
+    pub byte_len: u64,
+    pub active: bool,
+}
+
+impl Copy for ShmPoolBinding {}
+
+pub struct DmabufBinding {
+    pub buffer_id: u32,
+    pub backing_obj_id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
+    pub active: bool,
+}
+
+impl Copy for DmabufBinding {}
+
+pub fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, WlWireError> {
+    if off > buf.len() || 4usize > buf.len() - off {
+        return Result.Err(WlWireError.TruncatedPayload);
+    }
+    let b0 = buf[off] as u32;
+    let b1 = (buf[off + 1usize] as u32) << 8;
+    let b2 = (buf[off + 2usize] as u32) << 16;
+    let b3 = (buf[off + 3usize] as u32) << 24;
+    return Result.Ok(b0 | b1 | b2 | b3);
+}
+
+pub fn write_u32_le(out: &mut [u8], off: usize, val: u32) -> Result<(), WlWireError> {
+    if off > out.len() || 4usize > out.len() - off {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    out[off] = (val & 0xFFu32) as% u8;
+    out[off + 1usize] = ((val >> 8) & 0xFFu32) as% u8;
+    out[off + 2usize] = ((val >> 16) & 0xFFu32) as% u8;
+    out[off + 3usize] = ((val >> 24) & 0xFFu32) as% u8;
+    return Result.Ok(());
+}
+
+pub fn parse_wl_header(buf: &[u8]) -> Result<WlHeader, WlWireError> {
+    if buf.len() < WL_HEADER_BYTES {
+        return Result.Err(WlWireError.TruncatedHeader);
+    }
+    let mut object_id: u32 = 0u32;
+    match read_u32_le(buf, 0usize) {
+        Result.Ok(v) => {
+            object_id = v;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if object_id == 0u32 {
+        return Result.Err(WlWireError.UnknownObject);
+    }
+    let mut word1: u32 = 0u32;
+    match read_u32_le(buf, 4usize) {
+        Result.Ok(v) => {
+            word1 = v;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let opcode = (word1 & 0xFFFFu32) as% u16;
+    let size_bytes = ((word1 >> 16) & 0xFFFFu32) as% u16;
+    if size_bytes < 8u16 {
+        return Result.Err(WlWireError.SizeTooSmall);
+    }
+    if (size_bytes & 3u16) != 0u16 {
+        return Result.Err(WlWireError.UnalignedSize);
+    }
+    if buf.len() < (size_bytes as usize) {
+        return Result.Err(WlWireError.TruncatedPayload);
+    }
+    return Result.Ok(WlHeader.{
+        object_id: object_id,
+        size_bytes: size_bytes,
+        opcode: opcode,
+    });
+}
+
+pub fn encode_wl_header(out: &mut [u8], hdr: WlHeader) -> Result<(), WlWireError> {
+    if hdr.object_id == 0u32 {
+        return Result.Err(WlWireError.UnknownObject);
+    }
+    if hdr.size_bytes < 8u16 {
+        return Result.Err(WlWireError.SizeTooSmall);
+    }
+    if (hdr.size_bytes & 3u16) != 0u16 {
+        return Result.Err(WlWireError.UnalignedSize);
+    }
+    let word1 = ((hdr.size_bytes as u32) << 16) | (hdr.opcode as u32);
+    match write_u32_le(out, 0usize, hdr.object_id) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return write_u32_le(out, 4usize, word1);
+}
+
+pub fn encode_wl_callback_done(
+    out: &mut [u8],
+    callback_obj: u32,
+    callback_data: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_CALLBACK_DONE_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: callback_obj,
+        size_bytes: WL_CALLBACK_DONE_BYTES,
+        opcode: WL_CALLBACK_EVENT_DONE,
+    };
+    match encode_wl_header(out, hdr) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 8usize, callback_data) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return Result.Ok(WL_CALLBACK_DONE_BYTES as usize);
+}
+
+pub fn encode_wl_registry_global(
+    out: &mut [u8],
+    registry_obj: u32,
+    name: u32,
+    iface_name: &[u8],
+    version: u32,
+) -> Result<usize, WlWireError> {
+    let raw_len = iface_name.len();
+    if raw_len == 0usize {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    if raw_len > WL_MAX_MSG_BYTES - 21usize {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let mut k: usize = 0usize;
+    while k < raw_len {
+        if iface_name[k] == 0u8 {
+            return Result.Err(WlWireError.InvalidPoolBounds);
+        }
+        k = k + 1usize;
+    }
+    let str_len = raw_len + 1usize;
+    let rem = str_len & 3usize;
+    let pad = if rem == 0usize then 0usize else 4usize - rem;
+    let padded_len = str_len + pad;
+    let total_bytes = WL_HEADER_BYTES + 4usize + 4usize + padded_len + 4usize;
+    if total_bytes > WL_MAX_MSG_BYTES || out.len() < total_bytes {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: registry_obj,
+        size_bytes: total_bytes as% u16,
+        opcode: WL_REGISTRY_EVENT_GLOBAL,
+    };
+    match encode_wl_header(out, hdr) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 8usize, name) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 12usize, str_len as% u32) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let mut i: usize = 0usize;
+    while i < raw_len {
+        out[16usize + i] = iface_name[i];
+        i = i + 1usize;
+    }
+    out[16usize + raw_len] = 0u8;
+    let mut p: usize = 0usize;
+    while p < pad {
+        out[16usize + str_len + p] = 0u8;
+        p = p + 1usize;
+    }
+    match write_u32_le(out, 16usize + padded_len, version) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return Result.Ok(total_bytes);
+}
+
+pub fn encode_xdg_surface_configure(
+    out: &mut [u8],
+    xdg_surface_obj: u32,
+    serial: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (XDG_SURFACE_CONFIGURE_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: xdg_surface_obj,
+        size_bytes: XDG_SURFACE_CONFIGURE_BYTES,
+        opcode: XDG_SURFACE_EVENT_CONFIGURE,
+    };
+    match encode_wl_header(out, hdr) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 8usize, serial) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return Result.Ok(XDG_SURFACE_CONFIGURE_BYTES as usize);
+}
+
+pub fn encode_wl_touch_down(
+    out: &mut [u8],
+    touch_obj: u32,
+    serial: u32,
+    time_ms: u32,
+    surface_id: u32,
+    slot_id: i32,
+    x_fixed_24_8: i32,
+    y_fixed_24_8: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_TOUCH_DOWN_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: touch_obj,
+        size_bytes: WL_TOUCH_DOWN_BYTES,
+        opcode: WL_TOUCH_EVENT_DOWN,
+    };
+    match encode_wl_header(out, hdr) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 8usize, serial) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 12usize, time_ms) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 16usize, surface_id) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 20usize, slot_id as% u32) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 24usize, x_fixed_24_8 as% u32) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 28usize, y_fixed_24_8 as% u32) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return Result.Ok(WL_TOUCH_DOWN_BYTES as usize);
+}
+
+pub fn encode_wl_touch_up(
+    out: &mut [u8],
+    touch_obj: u32,
+    serial: u32,
+    time_ms: u32,
+    slot_id: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_TOUCH_UP_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: touch_obj,
+        size_bytes: WL_TOUCH_UP_BYTES,
+        opcode: WL_TOUCH_EVENT_UP,
+    };
+    match encode_wl_header(out, hdr) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 8usize, serial) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 12usize, time_ms) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 16usize, slot_id as% u32) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return Result.Ok(WL_TOUCH_UP_BYTES as usize);
+}
+
+pub fn encode_wl_touch_motion(
+    out: &mut [u8],
+    touch_obj: u32,
+    time_ms: u32,
+    slot_id: i32,
+    x_fixed_24_8: i32,
+    y_fixed_24_8: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_TOUCH_MOTION_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: touch_obj,
+        size_bytes: WL_TOUCH_MOTION_BYTES,
+        opcode: WL_TOUCH_EVENT_MOTION,
+    };
+    match encode_wl_header(out, hdr) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 8usize, time_ms) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 12usize, slot_id as% u32) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 16usize, x_fixed_24_8 as% u32) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match write_u32_le(out, 20usize, y_fixed_24_8 as% u32) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return Result.Ok(WL_TOUCH_MOTION_BYTES as usize);
+}
+
+pub fn encode_wl_touch_frame(out: &mut [u8], touch_obj: u32) -> Result<usize, WlWireError> {
+    if out.len() < (WL_TOUCH_FRAME_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: touch_obj,
+        size_bytes: WL_TOUCH_FRAME_BYTES,
+        opcode: WL_TOUCH_EVENT_FRAME,
+    };
+    match encode_wl_header(out, hdr) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return Result.Ok(WL_TOUCH_FRAME_BYTES as usize);
+}
+
+pub fn validate_buffer_plane_bpp(
+    plane_bytes: u64,
+    offset: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+    bpp: u32,
+) -> Result<(), WlWireError> {
+    if width == 0u32 || height == 0u32 || stride == 0u32 || bpp == 0u32 {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    if bpp != 1u32 && bpp != 2u32 && bpp != 4u32 {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    let min_stride = (width as u64) * (bpp as u64);
+    let align_mask = bpp - 1u32;
+    if (stride as u64) < min_stride || (stride & align_mask) != 0u32 {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    let off64 = offset as u64;
+    if off64 > plane_bytes {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    let rem = plane_bytes - off64;
+    let h64 = height as u64;
+    let s64 = stride as u64;
+    if h64 > rem / s64 {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    return Result.Ok(());
+}
+
+pub fn validate_shm_buffer_slice(
+    pool_bytes: u64,
+    offset: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> Result<(), WlWireError> {
+    return validate_buffer_plane_bpp(pool_bytes, offset, width, height, stride, 4u32);
+}
+
+pub fn validate_dmabuf_plane(
+    plane_bytes: u64,
+    offset: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> Result<(), WlWireError> {
+    return validate_buffer_plane_bpp(plane_bytes, offset, width, height, stride, 4u32);
+}

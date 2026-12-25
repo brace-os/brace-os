@@ -1,0 +1,18 @@
+pub const LINUXD_ABI_VERSION: u32 = 2u32;
+pub const LINUXD_TIER1_SYSCALL_COUNT: usize = 124;
+
+pub fn linuxd_abi_version() -> u32 {
+    return LINUXD_ABI_VERSION;
+}
+
+pub fn linuxd_tier1_syscall_count() -> usize {
+    return LINUXD_TIER1_SYSCALL_COUNT;
+}
+
+extern "C" fn brace_linuxd_abi_version() -> u32 {
+    return LINUXD_ABI_VERSION;
+}
+
+extern "C" fn brace_linuxd_tier1_syscall_count() -> usize {
+    return LINUXD_TIER1_SYSCALL_COUNT;
+}

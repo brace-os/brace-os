@@ -1,0 +1,661 @@
+import hal.barriers;
+import hal.mmio;
+
+pub const SE_GENI_STATUS: usize = 0x40usize;
+pub const SE_UART_TX_TRANS_LEN: usize = 0x270usize;
+pub const SE_GENI_M_CMD0: usize = 0x600usize;
+pub const SE_GENI_M_IRQ_STATUS: usize = 0x610usize;
+pub const SE_GENI_M_IRQ_CLEAR: usize = 0x618usize;
+pub const SE_GENI_TX_FIFO0: usize = 0x700usize;
+pub const SE_GENI_RX_FIFO0: usize = 0x780usize;
+pub const SE_GENI_TX_FIFO_STATUS: usize = 0x800usize;
+pub const SE_GENI_RX_FIFO_STATUS: usize = 0x804usize;
+pub const SE_GENI_TX_WATERMARK: usize = 0x80Cusize;
+
+pub const GENI_STATUS_M_CMD_ACTIVE: u32 = 1u32 << 0;
+pub const TX_FIFO_WC_MASK: u32 = 0x0FFF_FFFFu32;
+pub const RX_FIFO_WC_MASK: u32 = 0x01FF_FFFFu32;
+pub const GENI_UART_CMD_TX: u32 = 1u32 << 27;
+pub const GENI_DEFAULT_TX_FIFO_DEPTH: u32 = 16u32;
+pub const GENI_POLL_LIMIT: u32 = 100000u32;
+
+pub const RCG2_CMD_RCGR: usize = 0x00usize;
+pub const RCG2_CFG_RCGR: usize = 0x04usize;
+pub const RCG2_UPDATE: u32 = 1u32 << 0;
+pub const RCG2_ROOT_OFF: u32 = 1u32 << 31;
+pub const RCG2_POLL_LIMIT: u32 = 100000u32;
+
+pub const GDSCR_OFFSET: usize = 0x00usize;
+pub const GDSCR_SW_COLLAPSE: u32 = 1u32 << 0;
+pub const GDSCR_PWR_ON: u32 = 1u32 << 31;
+pub const GDSCR_POLL_LIMIT: u32 = 100000u32;
+
+pub enum GeniError {
+    MmioFail,
+    TxTimeout,
+    TxBusy,
+    RxEmpty,
+    RxTimeout,
+    ClockUpdateTimeout,
+    ClockRootOff,
+    PowerTimeout,
+    InvalidParam,
+}
+
+impl Copy for GeniError {}
+
+pub struct WriteResult {
+    pub written: usize,
+    pub err: Option<GeniError>,
+}
+
+impl Copy for WriteResult {}
+
+pub struct GeniUart {
+    regs: mmio.MmioRegion,
+    tx_fifo_depth: u32,
+    rx_bytes_per_word: u8,
+    rx_pending_word: u32,
+    rx_pending_bytes: u8,
+}
+
+impl GeniUart {
+    pub fn from_region(regs: mmio.MmioRegion, tx_fifo_depth: u32) -> Result<GeniUart, GeniError> {
+        if regs.base() == 0usize || (regs.base() & 3usize) != 0usize || regs.size() < 0x1000usize || regs.base() > mmio.MMIO_MAX_ADDR - regs.size() || tx_fifo_depth == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        return Result.Ok(GeniUart.{
+            regs: regs,
+            tx_fifo_depth: tx_fifo_depth,
+            rx_bytes_per_word: 1u8,
+            rx_pending_word: 0u32,
+            rx_pending_bytes: 0u8,
+        });
+    }
+
+    pub fn new(
+        base: usize,
+        size: usize,
+        tx_fifo_depth: u32,
+    ) -> Result<GeniUart, GeniError> {
+        if size < 0x1000usize || tx_fifo_depth == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(regs) => {
+                return GeniUart.from_region(regs, tx_fifo_depth);
+            }
+            Option.None => {
+                return Result.Err(GeniError.InvalidParam);
+            }
+        }
+    }
+
+    pub fn set_rx_bytes_per_word(&mut self, bytes_per_word: u8) -> Result<(), GeniError> {
+        if bytes_per_word == 0u8 || bytes_per_word > 4u8 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        self.rx_bytes_per_word = bytes_per_word;
+        return Result.Ok(());
+    }
+
+    pub fn read_status(&self) -> Result<u32, GeniError> {
+        let mut val: u32 = 0u32;
+        match self.regs.read_u32(SE_GENI_STATUS) {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(val);
+    }
+
+    pub fn read_irq_status(&self) -> Result<u32, GeniError> {
+        let mut val: u32 = 0u32;
+        match self.regs.read_u32(SE_GENI_M_IRQ_STATUS) {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(val);
+    }
+
+    pub fn clear_irq(&self, mask: u32) -> Result<(), GeniError> {
+        match self.regs.write_u32(SE_GENI_M_IRQ_CLEAR, mask) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        barriers.dsb_oshst();
+        return Result.Ok(());
+    }
+
+    pub fn set_tx_watermark(&self, wm: u32) -> Result<(), GeniError> {
+        if wm > self.tx_fifo_depth {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        match self.regs.write_u32(SE_GENI_TX_WATERMARK, wm) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(());
+    }
+
+    pub fn issue_m_cmd0(&self, cmd0: u32) -> Result<(), GeniError> {
+        match self.regs.write_u32(SE_GENI_M_CMD0, cmd0) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        barriers.dsb_oshst();
+        return Result.Ok(());
+    }
+
+    pub fn start_tx_transfer(&self, byte_count: u32) -> Result<(), GeniError> {
+        if byte_count == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        let mut sts: u32 = 0u32;
+        match self.read_status() {
+            Result.Ok(v) => {
+                sts = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if (sts & GENI_STATUS_M_CMD_ACTIVE) != 0u32 {
+            return Result.Err(GeniError.TxBusy);
+        }
+        match self.regs.write_u32(SE_UART_TX_TRANS_LEN, byte_count) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        barriers.dsb_oshst();
+        return self.issue_m_cmd0(GENI_UART_CMD_TX);
+    }
+
+    pub fn tx_fifo_word_count(&self) -> Result<u32, GeniError> {
+        let mut val: u32 = 0u32;
+        match self.regs.read_u32(SE_GENI_TX_FIFO_STATUS) {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(val & TX_FIFO_WC_MASK);
+    }
+
+    pub fn rx_fifo_word_count(&self) -> Result<u32, GeniError> {
+        let mut val: u32 = 0u32;
+        match self.regs.read_u32(SE_GENI_RX_FIFO_STATUS) {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(val & RX_FIFO_WC_MASK);
+    }
+
+    pub fn wait_tx_ready(&self, max_polls: u32) -> Result<(), GeniError> {
+        if max_polls == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        let mut tries: u32 = 0u32;
+        while tries < max_polls {
+            let mut wc: u32 = 0u32;
+            match self.tx_fifo_word_count() {
+                Result.Ok(v) => {
+                    wc = v;
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            if wc < self.tx_fifo_depth {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            tries = tries +% 1u32;
+        }
+        return Result.Err(GeniError.TxTimeout);
+    }
+
+    pub fn write_byte(&self, byte: u8, max_polls: u32) -> Result<(), GeniError> {
+        if max_polls == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        let mut sts: u32 = 0u32;
+        match self.read_status() {
+            Result.Ok(v) => {
+                sts = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if (sts & GENI_STATUS_M_CMD_ACTIVE) == 0u32 {
+            match self.start_tx_transfer(1u32) {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+        }
+        match self.wait_tx_ready(max_polls) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        match self.regs.write_u32(SE_GENI_TX_FIFO0, byte as u32) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(());
+    }
+
+    pub fn write_bytes_partial(&self, data: &[u8], max_polls: u32) -> WriteResult {
+        if max_polls == 0u32 {
+            return WriteResult.{ written: 0usize, err: Option.Some(GeniError.InvalidParam) };
+        }
+        if data.len() == 0usize {
+            return WriteResult.{ written: 0usize, err: Option.None };
+        }
+        if data.len() > (0xFFFF_FFFFu32 as usize) {
+            return WriteResult.{ written: 0usize, err: Option.Some(GeniError.InvalidParam) };
+        }
+        let mut sts: u32 = 0u32;
+        match self.read_status() {
+            Result.Ok(v) => {
+                sts = v;
+            }
+            Result.Err(e) => {
+                return WriteResult.{ written: 0usize, err: Option.Some(e) };
+            }
+        }
+        if (sts & GENI_STATUS_M_CMD_ACTIVE) == 0u32 {
+            match self.start_tx_transfer(data.len() as% u32) {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return WriteResult.{ written: 0usize, err: Option.Some(e) };
+                }
+            }
+        }
+        let mut i: usize = 0usize;
+        while i < data.len() {
+            match self.wait_tx_ready(max_polls) {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return WriteResult.{ written: i, err: Option.Some(e) };
+                }
+            }
+            match self.regs.write_u32(SE_GENI_TX_FIFO0, data[i] as u32) {
+                Result.Ok(_) => {}
+                Result.Err(_) => {
+                    return WriteResult.{ written: i, err: Option.Some(GeniError.MmioFail) };
+                }
+            }
+            i = i + 1usize;
+        }
+        return WriteResult.{ written: i, err: Option.None };
+    }
+
+    pub fn write_bytes(&self, data: &[u8], max_polls: u32) -> Result<usize, GeniError> {
+        let res = self.write_bytes_partial(data, max_polls);
+        match res.err {
+            Option.None => {
+                return Result.Ok(res.written);
+            }
+            Option.Some(e) => {
+                return Result.Err(e);
+            }
+        }
+    }
+
+    pub fn try_read_word(&self) -> Result<u32, GeniError> {
+        let mut wc: u32 = 0u32;
+        match self.rx_fifo_word_count() {
+            Result.Ok(v) => {
+                wc = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if wc == 0u32 {
+            return Result.Err(GeniError.RxEmpty);
+        }
+        let mut raw: u32 = 0u32;
+        match self.regs.read_u32(SE_GENI_RX_FIFO0) {
+            Result.Ok(v) => {
+                raw = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(raw);
+    }
+
+    pub fn try_read_byte(&mut self) -> Result<u8, GeniError> {
+        if self.rx_pending_bytes > 0u8 {
+            let b = (self.rx_pending_word & 0xFFu32) as% u8;
+            self.rx_pending_word = self.rx_pending_word >>% 8u32;
+            self.rx_pending_bytes = self.rx_pending_bytes - 1u8;
+            return Result.Ok(b);
+        }
+        let mut raw: u32 = 0u32;
+        match self.try_read_word() {
+            Result.Ok(v) => {
+                raw = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let b0 = (raw & 0xFFu32) as% u8;
+        if self.rx_bytes_per_word > 1u8 {
+            self.rx_pending_word = raw >>% 8u32;
+            self.rx_pending_bytes = self.rx_bytes_per_word - 1u8;
+        }
+        return Result.Ok(b0);
+    }
+
+    pub fn read_byte_bounded(&mut self, max_polls: u32) -> Result<u8, GeniError> {
+        if max_polls == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        let mut tries: u32 = 0u32;
+        while tries < max_polls {
+            match self.try_read_byte() {
+                Result.Ok(b) => {
+                    return Result.Ok(b);
+                }
+                Result.Err(GeniError.RxEmpty) => {
+                    barriers.pause_spin();
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            tries = tries +% 1u32;
+        }
+        return Result.Err(GeniError.RxTimeout);
+    }
+}
+
+pub struct Rcg2Clock {
+    regs: mmio.MmioRegion,
+}
+
+impl Rcg2Clock {
+    pub fn from_region(regs: mmio.MmioRegion) -> Result<Rcg2Clock, GeniError> {
+        if regs.base() == 0usize || (regs.base() & 3usize) != 0usize || regs.size() < 8usize || regs.base() > mmio.MMIO_MAX_ADDR - regs.size() {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        return Result.Ok(Rcg2Clock.{ regs: regs });
+    }
+
+    pub fn new(
+        base: usize,
+        size: usize,
+    ) -> Result<Rcg2Clock, GeniError> {
+        if size < 8usize {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(regs) => {
+                return Rcg2Clock.from_region(regs);
+            }
+            Option.None => {
+                return Result.Err(GeniError.InvalidParam);
+            }
+        }
+    }
+
+    pub fn read_cmd(&self) -> Result<u32, GeniError> {
+        let mut val: u32 = 0u32;
+        match self.regs.read_u32(RCG2_CMD_RCGR) {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(val);
+    }
+
+    pub fn read_cfg(&self) -> Result<u32, GeniError> {
+        let mut val: u32 = 0u32;
+        match self.regs.read_u32(RCG2_CFG_RCGR) {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(val);
+    }
+
+    pub fn is_root_on(&self) -> Result<bool, GeniError> {
+        let mut cmd: u32 = 0u32;
+        match self.read_cmd() {
+            Result.Ok(v) => {
+                cmd = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        return Result.Ok((cmd & RCG2_ROOT_OFF) == 0u32);
+    }
+
+    pub fn configure_and_update(&self, cfg_val: u32, max_polls: u32) -> Result<(), GeniError> {
+        if max_polls == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        let mut cmd: u32 = 0u32;
+        match self.read_cmd() {
+            Result.Ok(v) => {
+                cmd = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if (cmd & RCG2_UPDATE) != 0u32 {
+            return Result.Err(GeniError.ClockUpdateTimeout);
+        }
+        match self.regs.write_u32(RCG2_CFG_RCGR, cfg_val) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        barriers.dsb_oshst();
+        match self.regs.write_u32(RCG2_CMD_RCGR, cmd | RCG2_UPDATE) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        barriers.dsb_oshst();
+        let mut tries: u32 = 0u32;
+        while tries < max_polls {
+            let mut cur: u32 = 0u32;
+            match self.read_cmd() {
+                Result.Ok(v) => {
+                    cur = v;
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            if (cur & RCG2_UPDATE) == 0u32 {
+                if (cur & RCG2_ROOT_OFF) != 0u32 {
+                    return Result.Err(GeniError.ClockRootOff);
+                }
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            tries = tries +% 1u32;
+        }
+        return Result.Err(GeniError.ClockUpdateTimeout);
+    }
+}
+
+pub struct GdscrDomain {
+    regs: mmio.MmioRegion,
+}
+
+impl GdscrDomain {
+    pub fn from_region(regs: mmio.MmioRegion) -> Result<GdscrDomain, GeniError> {
+        if regs.base() == 0usize || (regs.base() & 3usize) != 0usize || regs.size() < 4usize || regs.base() > mmio.MMIO_MAX_ADDR - regs.size() {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        return Result.Ok(GdscrDomain.{ regs: regs });
+    }
+
+    pub fn new(
+        base: usize,
+        size: usize,
+    ) -> Result<GdscrDomain, GeniError> {
+        if size < 4usize {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(regs) => {
+                return GdscrDomain.from_region(regs);
+            }
+            Option.None => {
+                return Result.Err(GeniError.InvalidParam);
+            }
+        }
+    }
+
+    pub fn read_raw(&self) -> Result<u32, GeniError> {
+        let mut val: u32 = 0u32;
+        match self.regs.read_u32(GDSCR_OFFSET) {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        return Result.Ok(val);
+    }
+
+    pub fn is_powered_on(&self) -> Result<bool, GeniError> {
+        let mut val: u32 = 0u32;
+        match self.read_raw() {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        return Result.Ok((val & GDSCR_PWR_ON) != 0u32);
+    }
+
+    pub fn enable(&self, max_polls: u32) -> Result<(), GeniError> {
+        if max_polls == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        let mut val: u32 = 0u32;
+        match self.read_raw() {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        match self.regs.write_u32(GDSCR_OFFSET, val & ~GDSCR_SW_COLLAPSE) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        barriers.dsb_oshst();
+        let mut tries: u32 = 0u32;
+        while tries < max_polls {
+            let mut cur: u32 = 0u32;
+            match self.read_raw() {
+                Result.Ok(v) => {
+                    cur = v;
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            if (cur & GDSCR_PWR_ON) != 0u32 {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            tries = tries +% 1u32;
+        }
+        return Result.Err(GeniError.PowerTimeout);
+    }
+
+    pub fn collapse(&self, max_polls: u32) -> Result<(), GeniError> {
+        if max_polls == 0u32 {
+            return Result.Err(GeniError.InvalidParam);
+        }
+        let mut val: u32 = 0u32;
+        match self.read_raw() {
+            Result.Ok(v) => {
+                val = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        match self.regs.write_u32(GDSCR_OFFSET, val | GDSCR_SW_COLLAPSE) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        barriers.dsb_oshst();
+        let mut tries: u32 = 0u32;
+        while tries < max_polls {
+            let mut cur: u32 = 0u32;
+            match self.read_raw() {
+                Result.Ok(v) => {
+                    cur = v;
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            if (cur & GDSCR_PWR_ON) == 0u32 {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            tries = tries +% 1u32;
+        }
+        return Result.Err(GeniError.PowerTimeout);
+    }
+}

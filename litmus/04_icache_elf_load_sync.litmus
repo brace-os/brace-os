@@ -1,0 +1,19 @@
+AArch64 04_icache_elf_load_sync
+{
+0:X1=code; 0:X3=ready;
+1:X1=ready; 1:X3=code;
+code=0;
+ready=0;
+}
+ P0             | P1             ;
+ MOV W0,#1      | LDAR W0,[X1]   ;
+ STR W0,[X1]    | ISB            ;
+ DC CVAU,X1     | IFETCH W2,[X3] ;
+ DSB ISH        |                ;
+ IC IVAU,X1     |                ;
+ DSB ISH        |                ;
+ ISB            |                ;
+ IFETCH W2,[X1] |                ;
+ MOV W4,#1      |                ;
+ STLR W4,[X3]   |                ;
+exists (0:X2=0 \/ (1:X0=1 /\ 1:X2=0))

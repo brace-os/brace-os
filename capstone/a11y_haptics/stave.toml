@@ -1,0 +1,5 @@
+name = "a11y_haptics"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

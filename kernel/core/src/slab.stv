@@ -1,0 +1,495 @@
+import hal.barriers;
+import hal.hw_state;
+
+pub const CACHE_PAD_BYTES: usize = 128usize;
+pub const N_SIZE_CLASSES: usize = 8usize;
+pub const MAX_SLAB_BYTES: usize = 4096usize;
+pub const PAGE_BYTES: usize = 4096usize;
+
+pub const PER_CORE_POOL_OFF: usize = 128usize;
+pub const POOL_FREE_COUNT_OFF: usize = 8usize;
+pub const POOL_ALLOC_COUNT_OFF: usize = 16usize;
+pub const POOL_CLASS_HEADS_OFF: usize = 24usize;
+pub const POOL_REMOTE_MPSC_OFF: usize = 128usize;
+
+pub const CLASS_SIZES: [usize; 8] = [
+    32usize,
+    64usize,
+    128usize,
+    256usize,
+    512usize,
+    1024usize,
+    2048usize,
+    4096usize,
+];
+
+pub struct FreeNode {
+    pub next: usize,
+    pub size_class: u32,
+    pub owner_core: u32,
+}
+
+impl Copy for FreeNode {}
+
+pub struct CpuFramePool {
+    pub head_free: usize,
+    pub free_count: usize,
+    pub alloc_count: u64,
+    pub class_heads: [usize; 8],
+    pub local_pad: [u64; 5],
+    pub remote_mpsc_head: usize,
+    pub remote_pad: [u64; 15],
+}
+
+pub struct PerCoreState {
+    pub core_id: u32,
+    pub irq_depth: u32,
+    pub current_asid: u16,
+    pub need_resched: u16,
+    pub flags: u32,
+    pub alt_stack_top: usize,
+    pub alt_stack_size: usize,
+    pub header_pad: [u64; 12],
+    pub pool: CpuFramePool,
+}
+
+pub fn class_for_request(size: usize, alignment: usize) -> Option<usize> {
+    let need = if size > alignment then size else alignment;
+    let mut i: usize = 0usize;
+    while i < N_SIZE_CLASSES {
+        if CLASS_SIZES[i] >= need {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+const MAX_ADDR_USIZE: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
+const MIN_PER_CORE_BYTES: usize = 264usize;
+
+fn pool_free_count_addr(state_addr: usize) -> Option<usize> {
+    if state_addr == 0usize || state_addr > MAX_ADDR_USIZE - MIN_PER_CORE_BYTES {
+        return Option.None;
+    }
+    return Option.Some(state_addr + (PER_CORE_POOL_OFF + POOL_FREE_COUNT_OFF));
+}
+
+fn pool_alloc_count_addr(state_addr: usize) -> Option<usize> {
+    if state_addr == 0usize || state_addr > MAX_ADDR_USIZE - MIN_PER_CORE_BYTES {
+        return Option.None;
+    }
+    return Option.Some(state_addr + (PER_CORE_POOL_OFF + POOL_ALLOC_COUNT_OFF));
+}
+
+fn pool_class_head_addr(state_addr: usize, cls: usize) -> Option<usize> {
+    if cls >= N_SIZE_CLASSES {
+        return Option.None;
+    }
+    let off = PER_CORE_POOL_OFF + POOL_CLASS_HEADS_OFF + cls * 8usize;
+    if state_addr == 0usize || state_addr > MAX_ADDR_USIZE - (off + 8usize) {
+        return Option.None;
+    }
+    return Option.Some(state_addr + off);
+}
+
+fn pool_remote_mpsc_addr(state_addr: usize) -> Option<usize> {
+    if state_addr == 0usize || state_addr > MAX_ADDR_USIZE - MIN_PER_CORE_BYTES {
+        return Option.None;
+    }
+    return Option.Some(state_addr + (PER_CORE_POOL_OFF + POOL_REMOTE_MPSC_OFF));
+}
+
+fn is_valid_alignment(alignment: usize) -> bool {
+    return alignment != 0usize && (alignment & (alignment - 1usize)) == 0usize;
+}
+
+pub fn bind_per_core(ptr: *mut PerCoreState) {
+    let _ = hw_state.bind_per_core_addr(ptr as usize);
+}
+
+pub fn current_per_core_addr() -> usize {
+    return hw_state.read_per_core_addr();
+}
+
+pub fn push_remote_mpsc(target: *mut PerCoreState, node_addr: usize, size_class: usize) -> bool {
+    let target_addr = target as usize;
+    if target_addr == 0usize || node_addr == 0usize || size_class >= N_SIZE_CLASSES {
+        return false;
+    }
+    if (node_addr & 7usize) != 0usize {
+        return false;
+    }
+    let Option.Some(mpsc_addr) = pool_remote_mpsc_addr(target_addr) else {
+        return false;
+    };
+    if node_addr > MAX_ADDR_USIZE - CLASS_SIZES[size_class] {
+        return false;
+    }
+    if !scrub_slab_range(node_addr, 12usize, CLASS_SIZES[size_class]) {
+        return false;
+    }
+    if !hw_state.slab_write_u32_checked(node_addr + 8usize, size_class as% u32) {
+        return false;
+    }
+    loop {
+        match hw_state.mpsc_load_head_relaxed(mpsc_addr) {
+            Option.Some(old_head) => {
+                if !hw_state.mpsc_write_next_link(node_addr, old_head) {
+                    return false;
+                }
+                match hw_state.mpsc_cas_head_acqrel(mpsc_addr, old_head, node_addr) {
+                    Option.Some(observed) => {
+                        if observed == old_head {
+                            return true;
+                        }
+                    }
+                    Option.None => {
+                        return false;
+                    }
+                }
+                barriers.pause_spin();
+            }
+            Option.None => {
+                return false;
+            }
+        }
+    }
+}
+
+fn scrub_slab_range(
+    base: usize,
+    start_off: usize,
+    end_off: usize,
+) -> bool {
+    if start_off >= end_off {
+        return true;
+    }
+    return hw_state.scrub_raw_range_checked(base, start_off, end_off);
+}
+
+fn drain_remote_mpsc(state: *mut PerCoreState) -> bool {
+    let state_addr = state as usize;
+    if state_addr == 0usize {
+        return false;
+    }
+    let Option.Some(mpsc_addr) = pool_remote_mpsc_addr(state_addr) else {
+        return false;
+    };
+    let Option.Some(fc_addr) = pool_free_count_addr(state_addr) else {
+        return false;
+    };
+    let mut list_head: usize = 0usize;
+    match hw_state.mpsc_swap_drain_acqrel(mpsc_addr) {
+        Option.Some(h) => {
+            list_head = h;
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    let mut ok: bool = true;
+    while list_head != 0usize {
+        let Option.Some(next_addr) = hw_state.mpsc_load_next_relaxed(list_head) else {
+            return false;
+        };
+        let Option.Some(raw_cls) = hw_state.slab_read_u32_checked(list_head +% 8usize) else {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        };
+        let cls: usize = raw_cls as usize;
+        if cls >= N_SIZE_CLASSES {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        }
+        if CLASS_SIZES[cls] < 16usize || list_head > MAX_ADDR_USIZE - CLASS_SIZES[cls] {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        }
+        if !hw_state.slab_write_u32_checked(list_head + 12usize, 0u32) {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        }
+        if !scrub_slab_range(list_head, 16usize, CLASS_SIZES[cls]) {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        }
+        let Option.Some(head_addr) = pool_class_head_addr(state_addr, cls) else {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        };
+        let Option.Some(cur_val) = hw_state.slab_read_u64_checked(head_addr) else {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        };
+        if !hw_state.slab_write_u64_checked(list_head, cur_val) {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        }
+        if !hw_state.slab_write_u64_checked(head_addr, list_head as u64) {
+            ok = false;
+            list_head = next_addr;
+            continue;
+        }
+        match hw_state.slab_read_u64_checked(fc_addr) {
+            Option.Some(fc) => {
+                if !hw_state.slab_write_u64_checked(fc_addr, fc +% 1u64) {
+                    ok = false;
+                }
+            }
+            Option.None => {
+                ok = false;
+            }
+        }
+        list_head = next_addr;
+    }
+    return ok;
+}
+
+fn copy_slab_bytes(src_addr: usize, dst_addr: usize, copy_len: usize) -> bool {
+    if src_addr == 0usize || dst_addr == 0usize {
+        return false;
+    }
+    if copy_len > MAX_ADDR_USIZE - src_addr || copy_len > MAX_ADDR_USIZE - dst_addr {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while copy_len - i >= 8usize && ((src_addr + i) & 7usize) == 0usize && ((dst_addr + i) & 7usize) == 0usize {
+        let Option.Some(word) = hw_state.slab_read_u64_checked(src_addr + i) else {
+            return false;
+        };
+        if !hw_state.slab_write_u64_checked(dst_addr + i, word) {
+            return false;
+        }
+        i = i + 8usize;
+    }
+    while i < copy_len {
+        let Option.Some(b) = hw_state.slab_read_u8_checked(src_addr + i) else {
+            return false;
+        };
+        if !hw_state.slab_write_u8_checked(dst_addr + i, b) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn try_alloc(size: usize, alignment: usize) -> *mut u8 {
+    if !is_valid_alignment(alignment) {
+        return 0usize as *mut u8;
+    }
+    if size == 0usize {
+        return alignment as *mut u8;
+    }
+    let state_addr = current_per_core_addr();
+    if state_addr == 0usize {
+        return 0usize as *mut u8;
+    }
+    let mut cls: usize = 0usize;
+    match class_for_request(size, alignment) {
+        Option.Some(c) => {
+            cls = c;
+        }
+        Option.None => {
+            return 0usize as *mut u8;
+        }
+    }
+    let state = state_addr as *mut PerCoreState;
+    let Option.Some(head_addr) = pool_class_head_addr(state_addr, cls) else {
+        return 0usize as *mut u8;
+    };
+    let Option.Some(fc_addr) = pool_free_count_addr(state_addr) else {
+        return 0usize as *mut u8;
+    };
+    let Option.Some(ac_addr) = pool_alloc_count_addr(state_addr) else {
+        return 0usize as *mut u8;
+    };
+    let irq = hw_state.irq_save_disable();
+    let mut node: usize = 0usize;
+    match hw_state.slab_read_u64_checked(head_addr) {
+        Option.Some(v) => {
+            node = v as usize;
+        }
+        Option.None => {}
+    }
+    if node == 0usize {
+        let _ = drain_remote_mpsc(state);
+        match hw_state.slab_read_u64_checked(head_addr) {
+            Option.Some(v) => {
+                node = v as usize;
+            }
+            Option.None => {}
+        }
+    }
+    if node != 0usize {
+        let mut next: usize = 0usize;
+        match hw_state.slab_read_u64_checked(node) {
+            Option.Some(n) => {
+                next = n as usize;
+            }
+            Option.None => {
+                hw_state.irq_restore_checked(irq);
+                return 0usize as *mut u8;
+            }
+        }
+        if !hw_state.slab_write_u64_checked(head_addr, next as u64) {
+            hw_state.irq_restore_checked(irq);
+            return 0usize as *mut u8;
+        }
+        match hw_state.slab_read_u64_checked(fc_addr) {
+            Option.Some(fc) => {
+                if fc > 0u64 {
+                    let _ = hw_state.slab_write_u64_checked(fc_addr, fc - 1u64);
+                }
+            }
+            Option.None => {}
+        }
+        match hw_state.slab_read_u64_checked(ac_addr) {
+            Option.Some(ac) => {
+                let _ = hw_state.slab_write_u64_checked(ac_addr, ac +% 1u64);
+            }
+            Option.None => {}
+        }
+        hw_state.irq_restore_checked(irq);
+        if !scrub_slab_range(node, 0usize, CLASS_SIZES[cls]) {
+            free(node as *mut u8, size, alignment);
+            return 0usize as *mut u8;
+        }
+        return node as *mut u8;
+    }
+    hw_state.irq_restore_checked(irq);
+    return 0usize as *mut u8;
+}
+
+pub fn try_realloc(
+    p: *mut u8,
+    old_size: usize,
+    alignment: usize,
+    new_size: usize,
+) -> *mut u8 {
+    if !is_valid_alignment(alignment) {
+        return 0usize as *mut u8;
+    }
+    if new_size == 0usize {
+        free(p, old_size, alignment);
+        return alignment as *mut u8;
+    }
+    if old_size == 0usize {
+        return try_alloc(new_size, alignment);
+    }
+    if (p as usize) == 0usize {
+        return 0usize as *mut u8;
+    }
+    let mut old_cls: usize = 0usize;
+    match class_for_request(old_size, alignment) {
+        Option.Some(c) => {
+            old_cls = c;
+        }
+        Option.None => {
+            return 0usize as *mut u8;
+        }
+    }
+    let mut new_cls: usize = 0usize;
+    match class_for_request(new_size, alignment) {
+        Option.Some(c) => {
+            new_cls = c;
+        }
+        Option.None => {
+            return 0usize as *mut u8;
+        }
+    }
+    if old_cls == new_cls {
+        if new_size < old_size {
+            if !scrub_slab_range(p as usize, new_size, old_size) {
+                return 0usize as *mut u8;
+            }
+        }
+        return p;
+    }
+    let dst = try_alloc(new_size, alignment);
+    if (dst as usize) == 0usize {
+        return 0usize as *mut u8;
+    }
+    let copy_len = if old_size < new_size then old_size else new_size;
+    if !copy_slab_bytes(p as usize, dst as usize, copy_len) {
+        free(dst, new_size, alignment);
+        return 0usize as *mut u8;
+    }
+    free(p, old_size, alignment);
+    return dst;
+}
+
+pub fn free(
+    p: *mut u8,
+    size: usize,
+    alignment: usize,
+) {
+    if !is_valid_alignment(alignment) {
+        return;
+    }
+    if size == 0usize || (p as usize) == 0usize {
+        return;
+    }
+    let mut cls: usize = 0usize;
+    match class_for_request(size, alignment) {
+        Option.Some(c) => {
+            cls = c;
+        }
+        Option.None => {
+            return;
+        }
+    }
+    let state_addr = current_per_core_addr();
+    if state_addr == 0usize {
+        return;
+    }
+    let Option.Some(head_addr) = pool_class_head_addr(state_addr, cls) else {
+        return;
+    };
+    let Option.Some(fc_addr) = pool_free_count_addr(state_addr) else {
+        return;
+    };
+    let node_addr = p as usize;
+    if CLASS_SIZES[cls] < 16usize || node_addr > MAX_ADDR_USIZE - CLASS_SIZES[cls] {
+        return;
+    }
+    if !hw_state.slab_write_u32_checked(node_addr + 12usize, 0u32) {
+        return;
+    }
+    if !scrub_slab_range(node_addr, 16usize, CLASS_SIZES[cls]) {
+        return;
+    }
+    let irq = hw_state.irq_save_disable();
+    let Option.Some(cur_val) = hw_state.slab_read_u64_checked(head_addr) else {
+        hw_state.irq_restore_checked(irq);
+        return;
+    };
+    if !hw_state.slab_write_u64_checked(node_addr, cur_val) {
+        hw_state.irq_restore_checked(irq);
+        return;
+    }
+    if !hw_state.slab_write_u32_checked(node_addr + 8usize, cls as% u32) {
+        hw_state.irq_restore_checked(irq);
+        return;
+    }
+    if !hw_state.slab_write_u64_checked(head_addr, node_addr as u64) {
+        hw_state.irq_restore_checked(irq);
+        return;
+    }
+    match hw_state.slab_read_u64_checked(fc_addr) {
+        Option.Some(fc) => {
+            let _ = hw_state.slab_write_u64_checked(fc_addr, fc +% 1u64);
+        }
+        Option.None => {}
+    }
+    hw_state.irq_restore_checked(irq);
+}

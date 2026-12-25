@@ -1,0 +1,5 @@
+name = "virtio_blk"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

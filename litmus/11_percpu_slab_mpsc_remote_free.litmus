@@ -1,0 +1,14 @@
+AArch64 11_percpu_slab_mpsc_remote_free
+{
+0:X1=remote_head; 0:X3=frame_poison;
+1:X1=frame_poison; 1:X3=remote_head;
+frame_poison=0;
+remote_head=0;
+}
+ P0           | P1           ;
+ LDAR W0,[X1] | MOV W0,#1    ;
+ DMB ISHLD    | STR W0,[X1]  ;
+ LDR W2,[X3]  | DMB ISHST    ;
+              | MOV W2,#1    ;
+              | STLR W2,[X3] ;
+exists (0:X0=1 /\ 0:X2=0)

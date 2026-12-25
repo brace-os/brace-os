@@ -1,0 +1,842 @@
+import hal.barriers;
+
+pub const USBC_THERMAL_BATTERY_ABI_VERSION: u32 = 1u32;
+
+pub const USB_MODE_CHARGE_ONLY: u32 = 0u32;
+pub const USB_MODE_DATA_ENABLED: u32 = 1u32;
+
+pub const TEMP_NORMAL_MAX_MC: u32 = 42000u32;
+pub const TEMP_THROTTLE_MC: u32 = 46000u32;
+pub const TEMP_CRITICAL_SHUTDOWN_MC: u32 = 85000u32;
+pub const TEMP_HYSTERESIS_MC: u32 = 3000u32;
+
+pub const BATTERY_LONGEVITY_CAP_PCT: u32 = 80u32;
+pub const BATTERY_FULL_PCT: u32 = 100u32;
+pub const BATTERY_CHARGE_MAX_TEMP_MC: u32 = 45000u32;
+
+pub const CORE_CLASS_LITTLE_A520: u32 = 0u32;
+pub const CORE_CLASS_BIG_A720: u32 = 1u32;
+pub const COMPOSITOR_MIN_QUOTA_US: u32 = 8333u32;
+
+pub const LOCK_STATE_BFU: u32 = 0u32;
+pub const LOCK_STATE_UNLOCKED: u32 = 1u32;
+pub const LOCK_STATE_SCREEN_LOCKED: u32 = 2u32;
+pub const LOCK_STATE_EMERGENCY_WIPED: u32 = 3u32;
+
+pub const THERMAL_CLEAR_THRESHOLD_MC: u32 = 43000u32;
+pub const FAIRPHONE6_LITTLE_CORES: u32 = 4u32;
+pub const FAIRPHONE6_BIG_CORES: u32 = 4u32;
+
+pub const THERMAL_LEVEL_NORMAL: u32 = 0u32;
+pub const THERMAL_LEVEL_THROTTLED: u32 = 1u32;
+pub const THERMAL_LEVEL_CRITICAL: u32 = 2u32;
+
+pub const CHARGE_DECISION_ALLOW: u32 = 0u32;
+pub const CHARGE_DECISION_CUTOFF_CAP: u32 = 1u32;
+pub const CHARGE_DECISION_CUTOFF_TEMP: u32 = 2u32;
+pub const CHARGE_DECISION_CUTOFF_FULL: u32 = 3u32;
+pub const CHARGE_DECISION_DISABLED: u32 = 4u32;
+pub const CHARGE_DECISION_CUTOFF_CRITICAL: u32 = 5u32;
+
+const MAX_U32: u32 = 0xFFFF_FFFFu32;
+const ALL_FOUR_CORES_MASK: u32 = 0x0Fu32;
+const THROTTLED_BIG_CORES_MASK: u32 = 0x03u32;
+const CRITICAL_LITTLE_CORES_MASK: u32 = 0x00u32;
+const BIG_CORE_DUTY_NORMAL_PCT: u32 = 100u32;
+const BIG_CORE_DUTY_THROTTLED_PCT: u32 = 50u32;
+const LITTLE_CORE_DUTY_NORMAL_PCT: u32 = 100u32;
+const LITTLE_CORE_DUTY_THROTTLED_PCT: u32 = 80u32;
+const LITTLE_CORE_DUTY_CRITICAL_PCT: u32 = 0u32;
+const DVFS_BIG_NORMAL_KHZ: u32 = 2500000u32;
+const DVFS_BIG_THROTTLED_KHZ: u32 = 1400000u32;
+const DVFS_LITTLE_NORMAL_KHZ: u32 = 1800000u32;
+const DVFS_LITTLE_THROTTLED_KHZ: u32 = 1200000u32;
+
+pub extern "C" fn brace_usbc_thermal_battery_abi_version() -> u32 {
+    return USBC_THERMAL_BATTERY_ABI_VERSION;
+}
+
+pub enum PowerError {
+    InvalidLockState,
+    InvalidUsbMode,
+    UsbDataBlockedWhileLocked,
+    UsbDataRequiresUserConsent,
+    UsbCableNotAttached,
+    UnlockNotVerified,
+    InvalidCoreClass,
+    InvalidBatteryPercent,
+    BatteryOverTemperature,
+    CompositorQuotaFloorViolation,
+    CriticalThermalShutdown,
+}
+
+impl Copy for PowerError {}
+
+pub struct UsbFirewallState {
+    lock_state: u32,
+    phy_mode: u32,
+    data_lines_enabled: bool,
+    user_data_authorized: bool,
+    cable_attached: bool,
+    blocked_data_attempts: u32,
+    generation: u32,
+}
+
+pub struct ThermalGovernorState {
+    soc_temp_mc: u32,
+    peak_temp_mc: u32,
+    latch_temp_mc: u32,
+    level: u32,
+    throttling_active: bool,
+    critical_shutdown_latched: bool,
+    compositor_quota_us: u32,
+    big_a720_online_mask: u32,
+    little_a520_online_mask: u32,
+    big_a720_duty_pct: u32,
+    little_a520_duty_pct: u32,
+    big_a720_freq_cap_khz: u32,
+    little_a520_freq_cap_khz: u32,
+    throttle_entries: u32,
+    throttle_clears: u32,
+}
+
+pub struct BatteryHealthState {
+    soc_pct: u32,
+    battery_temp_mc: u32,
+    longevity_cap_enabled: bool,
+    charger_connected: bool,
+    charging_active: bool,
+    critical_shutdown_latched: bool,
+    cutoff_reason: u32,
+    temp_cutoff_count: u32,
+    cap_cutoff_count: u32,
+}
+
+pub struct DvfsAllocation {
+    pub core_class: u32,
+    pub online_cores: u32,
+    pub duty_pct: u32,
+    pub freq_cap_khz: u32,
+    pub compositor_quota_us: u32,
+}
+
+impl Copy for DvfsAllocation {}
+
+pub struct PowerPolicySnapshot {
+    pub usb_mode: u32,
+    pub thermal_level: u32,
+    pub throttling_active: bool,
+    pub critical_shutdown: bool,
+    pub compositor_quota_us: u32,
+    pub charging_active: bool,
+    pub charge_cutoff_reason: u32,
+}
+
+impl Copy for PowerPolicySnapshot {}
+
+fn sat_inc_u32(val: u32) -> u32 without(unsafe, alloc, rec, block) {
+    if val < MAX_U32 {
+        return val + 1u32;
+    }
+    return MAX_U32;
+}
+
+fn popcount_low4(mask: u32) -> u32 without(unsafe, alloc, rec, block) {
+    let mut count: u32 = 0u32;
+    if (mask & 0x01u32) != 0u32 {
+        count = count + 1u32;
+    }
+    if (mask & 0x02u32) != 0u32 {
+        count = count + 1u32;
+    }
+    if (mask & 0x04u32) != 0u32 {
+        count = count + 1u32;
+    }
+    if (mask & 0x08u32) != 0u32 {
+        count = count + 1u32;
+    }
+    return count;
+}
+
+pub fn is_valid_lock_state(lock_state: u32) -> bool without(unsafe, alloc, rec, block) {
+    return lock_state == LOCK_STATE_BFU
+        || lock_state == LOCK_STATE_UNLOCKED
+        || lock_state == LOCK_STATE_SCREEN_LOCKED
+        || lock_state == LOCK_STATE_EMERGENCY_WIPED;
+}
+
+pub fn is_valid_usb_mode(mode: u32) -> bool without(unsafe, alloc, rec, block) {
+    return mode == USB_MODE_CHARGE_ONLY || mode == USB_MODE_DATA_ENABLED;
+}
+
+pub fn is_valid_core_class(core_class: u32) -> bool without(unsafe, alloc, rec, block) {
+    return core_class == CORE_CLASS_LITTLE_A520 || core_class == CORE_CLASS_BIG_A720;
+}
+
+pub fn thermal_total_core_capacity() -> u32 without(unsafe, alloc, rec, block) {
+    return FAIRPHONE6_LITTLE_CORES + FAIRPHONE6_BIG_CORES;
+}
+
+pub fn effective_usb_mode(lock_state: u32, requested_mode: u32, user_authorized: bool) -> u32 without(unsafe, alloc, rec, block) {
+    if lock_state != LOCK_STATE_UNLOCKED {
+        return USB_MODE_CHARGE_ONLY;
+    }
+    if !user_authorized {
+        return USB_MODE_CHARGE_ONLY;
+    }
+    if requested_mode == USB_MODE_DATA_ENABLED {
+        return USB_MODE_DATA_ENABLED;
+    }
+    return USB_MODE_CHARGE_ONLY;
+}
+
+pub fn usb_firewall_new(initial_lock_state: u32) -> UsbFirewallState without(unsafe, alloc, rec, block) {
+    let safe_lock: u32 = if is_valid_lock_state(initial_lock_state) then initial_lock_state else LOCK_STATE_BFU;
+    return UsbFirewallState.{
+        lock_state: safe_lock,
+        phy_mode: USB_MODE_CHARGE_ONLY,
+        data_lines_enabled: false,
+        user_data_authorized: false,
+        cable_attached: false,
+        blocked_data_attempts: 0u32,
+        generation: 0u32,
+    };
+}
+
+pub fn usb_firewall_lock_state(state: &UsbFirewallState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.lock_state;
+}
+
+pub fn usb_firewall_phy_mode(state: &UsbFirewallState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.phy_mode;
+}
+
+pub fn usb_firewall_data_lines_enabled(state: &UsbFirewallState) -> bool without(unsafe, alloc, rec, block) {
+    return state.data_lines_enabled;
+}
+
+pub fn usb_firewall_user_data_authorized(state: &UsbFirewallState) -> bool without(unsafe, alloc, rec, block) {
+    return state.user_data_authorized;
+}
+
+pub fn usb_firewall_cable_attached(state: &UsbFirewallState) -> bool without(unsafe, alloc, rec, block) {
+    return state.cable_attached;
+}
+
+pub fn usb_firewall_blocked_data_attempts(state: &UsbFirewallState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.blocked_data_attempts;
+}
+
+pub fn usb_firewall_generation(state: &UsbFirewallState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.generation;
+}
+
+fn force_usb_charge_only(state: &mut UsbFirewallState) {
+    state.phy_mode = USB_MODE_CHARGE_ONLY;
+    state.data_lines_enabled = false;
+    state.user_data_authorized = false;
+    state.generation = sat_inc_u32(state.generation);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn usb_firewall_is_data_allowed(state: &UsbFirewallState) -> bool without(unsafe, alloc, rec, block) {
+    return state.lock_state == LOCK_STATE_UNLOCKED
+        && state.phy_mode == USB_MODE_DATA_ENABLED
+        && state.data_lines_enabled
+        && state.user_data_authorized
+        && state.cable_attached;
+}
+
+pub fn usb_firewall_on_lock_change(
+    state: &mut UsbFirewallState,
+    new_lock_state: u32,
+    unlock_verified: bool
+) -> Result<u32, PowerError> {
+    if !is_valid_lock_state(new_lock_state) {
+        force_usb_charge_only(state);
+        return Result.Err(PowerError.InvalidLockState);
+    }
+    if state.lock_state == LOCK_STATE_EMERGENCY_WIPED {
+        force_usb_charge_only(state);
+        return Result.Ok(USB_MODE_CHARGE_ONLY);
+    }
+    if new_lock_state == LOCK_STATE_UNLOCKED {
+        if !unlock_verified {
+            force_usb_charge_only(state);
+            return Result.Err(PowerError.UnlockNotVerified);
+        }
+        if state.lock_state != LOCK_STATE_UNLOCKED {
+            state.lock_state = LOCK_STATE_UNLOCKED;
+            force_usb_charge_only(state);
+            return Result.Ok(USB_MODE_CHARGE_ONLY);
+        }
+        if !usb_firewall_is_data_allowed(state) {
+            force_usb_charge_only(state);
+            return Result.Ok(USB_MODE_CHARGE_ONLY);
+        }
+        state.generation = sat_inc_u32(state.generation);
+        barriers.compiler_fence();
+        return Result.Ok(USB_MODE_DATA_ENABLED);
+    }
+    state.lock_state = new_lock_state;
+    force_usb_charge_only(state);
+    return Result.Ok(USB_MODE_CHARGE_ONLY);
+}
+
+pub fn usb_firewall_on_cable_event(state: &mut UsbFirewallState, attached: bool) -> u32 {
+    state.cable_attached = attached;
+    force_usb_charge_only(state);
+    return USB_MODE_CHARGE_ONLY;
+}
+
+pub fn usb_firewall_request_mode(
+    state: &mut UsbFirewallState,
+    requested_mode: u32,
+    user_authorized: bool
+) -> Result<u32, PowerError> {
+    if !is_valid_usb_mode(requested_mode) {
+        force_usb_charge_only(state);
+        return Result.Err(PowerError.InvalidUsbMode);
+    }
+    if requested_mode == USB_MODE_CHARGE_ONLY {
+        force_usb_charge_only(state);
+        return Result.Ok(USB_MODE_CHARGE_ONLY);
+    }
+    if state.lock_state != LOCK_STATE_UNLOCKED {
+        state.blocked_data_attempts = sat_inc_u32(state.blocked_data_attempts);
+        force_usb_charge_only(state);
+        return Result.Err(PowerError.UsbDataBlockedWhileLocked);
+    }
+    if !state.cable_attached {
+        state.blocked_data_attempts = sat_inc_u32(state.blocked_data_attempts);
+        force_usb_charge_only(state);
+        return Result.Err(PowerError.UsbCableNotAttached);
+    }
+    if !user_authorized {
+        state.blocked_data_attempts = sat_inc_u32(state.blocked_data_attempts);
+        force_usb_charge_only(state);
+        return Result.Err(PowerError.UsbDataRequiresUserConsent);
+    }
+    state.phy_mode = USB_MODE_DATA_ENABLED;
+    state.data_lines_enabled = true;
+    state.user_data_authorized = true;
+    state.generation = sat_inc_u32(state.generation);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(USB_MODE_DATA_ENABLED);
+}
+
+pub fn usb_firewall_allow_xhci_packet(state: &UsbFirewallState, has_data_payload: bool) -> bool without(unsafe, alloc, rec, block) {
+    if !has_data_payload {
+        return true;
+    }
+    return usb_firewall_is_data_allowed(state);
+}
+
+pub fn thermal_clear_threshold_mc() -> u32 without(unsafe, alloc, rec, block) {
+    if TEMP_THROTTLE_MC >= TEMP_HYSTERESIS_MC {
+        let computed: u32 = TEMP_THROTTLE_MC - TEMP_HYSTERESIS_MC;
+        if computed == THERMAL_CLEAR_THRESHOLD_MC {
+            return THERMAL_CLEAR_THRESHOLD_MC;
+        }
+        return computed;
+    }
+    return 0u32;
+}
+
+pub fn clamp_compositor_quota_us(requested_quota_us: u32) -> u32 without(unsafe, alloc, rec, block) {
+    if requested_quota_us < COMPOSITOR_MIN_QUOTA_US {
+        return COMPOSITOR_MIN_QUOTA_US;
+    }
+    return requested_quota_us;
+}
+
+pub fn thermal_in_normal_envelope(temp_mc: u32) -> bool without(unsafe, alloc, rec, block) {
+    return temp_mc <= TEMP_NORMAL_MAX_MC;
+}
+
+pub fn thermal_in_headroom_band(temp_mc: u32) -> bool without(unsafe, alloc, rec, block) {
+    return temp_mc > TEMP_NORMAL_MAX_MC && temp_mc < TEMP_THROTTLE_MC;
+}
+
+pub fn thermal_should_shutdown(temp_mc: u32) -> bool without(unsafe, alloc, rec, block) {
+    return temp_mc >= TEMP_CRITICAL_SHUTDOWN_MC;
+}
+
+pub fn thermal_should_throttle(current_throttling: bool, temp_mc: u32) -> bool without(unsafe, alloc, rec, block) {
+    if temp_mc >= TEMP_CRITICAL_SHUTDOWN_MC {
+        return true;
+    }
+    if temp_mc >= TEMP_THROTTLE_MC {
+        return true;
+    }
+    if current_throttling {
+        return temp_mc >= thermal_clear_threshold_mc();
+    }
+    return false;
+}
+
+pub fn thermal_governor_new(initial_temp_mc: u32) -> ThermalGovernorState without(unsafe, alloc, rec, block) {
+    if initial_temp_mc >= TEMP_CRITICAL_SHUTDOWN_MC {
+        return ThermalGovernorState.{
+            soc_temp_mc: initial_temp_mc,
+            peak_temp_mc: initial_temp_mc,
+            latch_temp_mc: initial_temp_mc,
+            level: THERMAL_LEVEL_CRITICAL,
+            throttling_active: true,
+            critical_shutdown_latched: true,
+            compositor_quota_us: 0u32,
+            big_a720_online_mask: 0u32,
+            little_a520_online_mask: CRITICAL_LITTLE_CORES_MASK,
+            big_a720_duty_pct: 0u32,
+            little_a520_duty_pct: LITTLE_CORE_DUTY_CRITICAL_PCT,
+            big_a720_freq_cap_khz: 0u32,
+            little_a520_freq_cap_khz: 0u32,
+            throttle_entries: 1u32,
+            throttle_clears: 0u32,
+        };
+    }
+    if initial_temp_mc >= TEMP_THROTTLE_MC {
+        return ThermalGovernorState.{
+            soc_temp_mc: initial_temp_mc,
+            peak_temp_mc: initial_temp_mc,
+            latch_temp_mc: 0u32,
+            level: THERMAL_LEVEL_THROTTLED,
+            throttling_active: true,
+            critical_shutdown_latched: false,
+            compositor_quota_us: COMPOSITOR_MIN_QUOTA_US,
+            big_a720_online_mask: THROTTLED_BIG_CORES_MASK,
+            little_a520_online_mask: ALL_FOUR_CORES_MASK,
+            big_a720_duty_pct: BIG_CORE_DUTY_THROTTLED_PCT,
+            little_a520_duty_pct: LITTLE_CORE_DUTY_THROTTLED_PCT,
+            big_a720_freq_cap_khz: DVFS_BIG_THROTTLED_KHZ,
+            little_a520_freq_cap_khz: DVFS_LITTLE_THROTTLED_KHZ,
+            throttle_entries: 1u32,
+            throttle_clears: 0u32,
+        };
+    }
+    return ThermalGovernorState.{
+        soc_temp_mc: initial_temp_mc,
+        peak_temp_mc: initial_temp_mc,
+        latch_temp_mc: 0u32,
+        level: THERMAL_LEVEL_NORMAL,
+        throttling_active: false,
+        critical_shutdown_latched: false,
+        compositor_quota_us: COMPOSITOR_MIN_QUOTA_US,
+        big_a720_online_mask: ALL_FOUR_CORES_MASK,
+        little_a520_online_mask: ALL_FOUR_CORES_MASK,
+        big_a720_duty_pct: BIG_CORE_DUTY_NORMAL_PCT,
+        little_a520_duty_pct: LITTLE_CORE_DUTY_NORMAL_PCT,
+        big_a720_freq_cap_khz: DVFS_BIG_NORMAL_KHZ,
+        little_a520_freq_cap_khz: DVFS_LITTLE_NORMAL_KHZ,
+        throttle_entries: 0u32,
+        throttle_clears: 0u32,
+    };
+}
+
+pub fn thermal_soc_temp_mc(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.soc_temp_mc;
+}
+
+pub fn thermal_peak_temp_mc(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.peak_temp_mc;
+}
+
+pub fn thermal_latch_temp_mc(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.latch_temp_mc;
+}
+
+pub fn thermal_level(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.level;
+}
+
+pub fn thermal_is_throttling(state: &ThermalGovernorState) -> bool without(unsafe, alloc, rec, block) {
+    return state.throttling_active;
+}
+
+pub fn thermal_is_critical_latched(state: &ThermalGovernorState) -> bool without(unsafe, alloc, rec, block) {
+    return state.critical_shutdown_latched;
+}
+
+pub fn thermal_shutdown_requested(state: &ThermalGovernorState) -> bool without(unsafe, alloc, rec, block) {
+    return state.critical_shutdown_latched;
+}
+
+pub fn thermal_compositor_quota_us(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    if state.critical_shutdown_latched {
+        return 0u32;
+    }
+    return clamp_compositor_quota_us(state.compositor_quota_us);
+}
+
+pub fn thermal_big_online_mask(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.big_a720_online_mask;
+}
+
+pub fn thermal_little_online_mask(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.little_a520_online_mask;
+}
+
+pub fn thermal_big_duty_pct(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.big_a720_duty_pct;
+}
+
+pub fn thermal_little_duty_pct(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.little_a520_duty_pct;
+}
+
+pub fn thermal_big_freq_cap_khz(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.big_a720_freq_cap_khz;
+}
+
+pub fn thermal_little_freq_cap_khz(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.little_a520_freq_cap_khz;
+}
+
+pub fn thermal_throttle_entries(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.throttle_entries;
+}
+
+pub fn thermal_throttle_clears(state: &ThermalGovernorState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.throttle_clears;
+}
+
+pub fn thermal_governor_step(state: &mut ThermalGovernorState, temp_mc: u32) -> Result<u32, PowerError> {
+    let was_latched: bool = state.critical_shutdown_latched;
+    state.soc_temp_mc = temp_mc;
+    if temp_mc > state.peak_temp_mc {
+        state.peak_temp_mc = temp_mc;
+    }
+    state.compositor_quota_us = clamp_compositor_quota_us(state.compositor_quota_us);
+    if was_latched || thermal_should_shutdown(temp_mc) {
+        if !state.throttling_active {
+            state.throttle_entries = sat_inc_u32(state.throttle_entries);
+        }
+        if !was_latched {
+            state.latch_temp_mc = temp_mc;
+        }
+        state.critical_shutdown_latched = true;
+        state.throttling_active = true;
+        state.level = THERMAL_LEVEL_CRITICAL;
+        state.compositor_quota_us = 0u32;
+        state.big_a720_online_mask = 0u32;
+        state.little_a520_online_mask = CRITICAL_LITTLE_CORES_MASK;
+        state.big_a720_duty_pct = 0u32;
+        state.little_a520_duty_pct = LITTLE_CORE_DUTY_CRITICAL_PCT;
+        state.big_a720_freq_cap_khz = 0u32;
+        state.little_a520_freq_cap_khz = 0u32;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(PowerError.CriticalThermalShutdown);
+    }
+    let was_throttling: bool = state.throttling_active;
+    let next_throttling: bool = thermal_should_throttle(was_throttling, temp_mc);
+    state.throttling_active = next_throttling;
+    if next_throttling {
+        if !was_throttling {
+            state.throttle_entries = sat_inc_u32(state.throttle_entries);
+        }
+        state.level = THERMAL_LEVEL_THROTTLED;
+        state.big_a720_online_mask = THROTTLED_BIG_CORES_MASK;
+        state.little_a520_online_mask = ALL_FOUR_CORES_MASK;
+        state.big_a720_duty_pct = BIG_CORE_DUTY_THROTTLED_PCT;
+        state.little_a520_duty_pct = LITTLE_CORE_DUTY_THROTTLED_PCT;
+        state.big_a720_freq_cap_khz = DVFS_BIG_THROTTLED_KHZ;
+        state.little_a520_freq_cap_khz = DVFS_LITTLE_THROTTLED_KHZ;
+    } else {
+        if was_throttling {
+            state.throttle_clears = sat_inc_u32(state.throttle_clears);
+        }
+        state.level = THERMAL_LEVEL_NORMAL;
+        state.big_a720_online_mask = ALL_FOUR_CORES_MASK;
+        state.little_a520_online_mask = ALL_FOUR_CORES_MASK;
+        state.big_a720_duty_pct = BIG_CORE_DUTY_NORMAL_PCT;
+        state.little_a520_duty_pct = LITTLE_CORE_DUTY_NORMAL_PCT;
+        state.big_a720_freq_cap_khz = DVFS_BIG_NORMAL_KHZ;
+        state.little_a520_freq_cap_khz = DVFS_LITTLE_NORMAL_KHZ;
+    }
+    barriers.compiler_fence();
+    return Result.Ok(state.level);
+}
+
+pub fn thermal_set_compositor_quota(state: &mut ThermalGovernorState, requested_quota_us: u32) -> Result<u32, PowerError> {
+    if state.critical_shutdown_latched {
+        state.compositor_quota_us = 0u32;
+        barriers.compiler_fence();
+        return Result.Err(PowerError.CriticalThermalShutdown);
+    }
+    if requested_quota_us < COMPOSITOR_MIN_QUOTA_US {
+        state.compositor_quota_us = COMPOSITOR_MIN_QUOTA_US;
+        barriers.compiler_fence();
+        return Result.Err(PowerError.CompositorQuotaFloorViolation);
+    }
+    state.compositor_quota_us = requested_quota_us;
+    barriers.compiler_fence();
+    return Result.Ok(requested_quota_us);
+}
+
+pub fn thermal_query_core_class(state: &ThermalGovernorState, core_class: u32) -> Result<DvfsAllocation, PowerError> without(unsafe, alloc, rec, block) {
+    if !is_valid_core_class(core_class) {
+        return Result.Err(PowerError.InvalidCoreClass);
+    }
+    let floor_quota: u32 = if state.critical_shutdown_latched then 0u32 else clamp_compositor_quota_us(state.compositor_quota_us);
+    if core_class == CORE_CLASS_BIG_A720 {
+        let online_big: u32 = popcount_low4(state.big_a720_online_mask);
+        let bounded_big: u32 = if online_big <= FAIRPHONE6_BIG_CORES then online_big else FAIRPHONE6_BIG_CORES;
+        return Result.Ok(DvfsAllocation.{
+            core_class: CORE_CLASS_BIG_A720,
+            online_cores: bounded_big,
+            duty_pct: state.big_a720_duty_pct,
+            freq_cap_khz: state.big_a720_freq_cap_khz,
+            compositor_quota_us: floor_quota,
+        });
+    }
+    let online_little: u32 = popcount_low4(state.little_a520_online_mask);
+    let bounded_little: u32 = if online_little <= FAIRPHONE6_LITTLE_CORES then online_little else FAIRPHONE6_LITTLE_CORES;
+    return Result.Ok(DvfsAllocation.{
+        core_class: CORE_CLASS_LITTLE_A520,
+        online_cores: bounded_little,
+        duty_pct: state.little_a520_duty_pct,
+        freq_cap_khz: state.little_a520_freq_cap_khz,
+        compositor_quota_us: floor_quota,
+    });
+}
+
+pub fn effective_charge_cap_pct(longevity_cap_enabled: bool) -> u32 without(unsafe, alloc, rec, block) {
+    return if longevity_cap_enabled then BATTERY_LONGEVITY_CAP_PCT else BATTERY_FULL_PCT;
+}
+
+pub fn evaluate_charge_decision(
+    soc_pct: u32,
+    battery_temp_mc: u32,
+    longevity_cap_enabled: bool,
+    charger_connected: bool,
+    critical_shutdown_latched: bool
+) -> u32 without(unsafe, alloc, rec, block) {
+    if critical_shutdown_latched || battery_temp_mc >= TEMP_CRITICAL_SHUTDOWN_MC {
+        return CHARGE_DECISION_CUTOFF_CRITICAL;
+    }
+    if !charger_connected {
+        return CHARGE_DECISION_DISABLED;
+    }
+    if battery_temp_mc >= BATTERY_CHARGE_MAX_TEMP_MC {
+        return CHARGE_DECISION_CUTOFF_TEMP;
+    }
+    if longevity_cap_enabled && soc_pct >= BATTERY_LONGEVITY_CAP_PCT {
+        return CHARGE_DECISION_CUTOFF_CAP;
+    }
+    if soc_pct >= BATTERY_FULL_PCT {
+        return CHARGE_DECISION_CUTOFF_FULL;
+    }
+    return CHARGE_DECISION_ALLOW;
+}
+
+pub fn battery_can_charge(
+    soc_pct: u32,
+    battery_temp_mc: u32,
+    longevity_cap_enabled: bool,
+    charger_connected: bool,
+    critical_shutdown_latched: bool
+) -> bool without(unsafe, alloc, rec, block) {
+    return evaluate_charge_decision(
+        soc_pct,
+        battery_temp_mc,
+        longevity_cap_enabled,
+        charger_connected,
+        critical_shutdown_latched
+    ) == CHARGE_DECISION_ALLOW;
+}
+
+pub fn battery_state_new(longevity_cap_enabled: bool) -> BatteryHealthState without(unsafe, alloc, rec, block) {
+    return BatteryHealthState.{
+        soc_pct: 0u32,
+        battery_temp_mc: 0u32,
+        longevity_cap_enabled: longevity_cap_enabled,
+        charger_connected: false,
+        charging_active: false,
+        critical_shutdown_latched: false,
+        cutoff_reason: CHARGE_DECISION_DISABLED,
+        temp_cutoff_count: 0u32,
+        cap_cutoff_count: 0u32,
+    };
+}
+
+pub fn battery_soc_pct(state: &BatteryHealthState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.soc_pct;
+}
+
+pub fn battery_temp_mc(state: &BatteryHealthState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.battery_temp_mc;
+}
+
+pub fn battery_longevity_cap_enabled(state: &BatteryHealthState) -> bool without(unsafe, alloc, rec, block) {
+    return state.longevity_cap_enabled;
+}
+
+pub fn battery_charger_connected(state: &BatteryHealthState) -> bool without(unsafe, alloc, rec, block) {
+    return state.charger_connected;
+}
+
+pub fn battery_is_charging(state: &BatteryHealthState) -> bool without(unsafe, alloc, rec, block) {
+    return state.charging_active;
+}
+
+pub fn battery_critical_shutdown_latched(state: &BatteryHealthState) -> bool without(unsafe, alloc, rec, block) {
+    return state.critical_shutdown_latched;
+}
+
+pub fn battery_cutoff_reason(state: &BatteryHealthState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.cutoff_reason;
+}
+
+pub fn battery_temp_cutoff_count(state: &BatteryHealthState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.temp_cutoff_count;
+}
+
+pub fn battery_cap_cutoff_count(state: &BatteryHealthState) -> u32 without(unsafe, alloc, rec, block) {
+    return state.cap_cutoff_count;
+}
+
+fn is_temp_cutoff_reason(reason: u32) -> bool without(unsafe, alloc, rec, block) {
+    return reason == CHARGE_DECISION_CUTOFF_TEMP || reason == CHARGE_DECISION_CUTOFF_CRITICAL;
+}
+
+fn update_battery_cutoff_counters(state: &mut BatteryHealthState, prev_reason: u32, next_reason: u32) {
+    if next_reason == CHARGE_DECISION_CUTOFF_CAP && prev_reason != CHARGE_DECISION_CUTOFF_CAP {
+        state.cap_cutoff_count = sat_inc_u32(state.cap_cutoff_count);
+    }
+    if is_temp_cutoff_reason(next_reason) && !is_temp_cutoff_reason(prev_reason) {
+        state.temp_cutoff_count = sat_inc_u32(state.temp_cutoff_count);
+    }
+}
+
+pub fn battery_notify_critical_shutdown(state: &mut BatteryHealthState) {
+    let prev_reason: u32 = state.cutoff_reason;
+    state.critical_shutdown_latched = true;
+    state.charging_active = false;
+    state.cutoff_reason = CHARGE_DECISION_CUTOFF_CRITICAL;
+    update_battery_cutoff_counters(state, prev_reason, CHARGE_DECISION_CUTOFF_CRITICAL);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn battery_set_longevity_cap(state: &mut BatteryHealthState, enabled: bool) -> u32 {
+    let prev_reason: u32 = state.cutoff_reason;
+    state.longevity_cap_enabled = enabled;
+    let decision: u32 = evaluate_charge_decision(
+        state.soc_pct,
+        state.battery_temp_mc,
+        state.longevity_cap_enabled,
+        state.charger_connected,
+        state.critical_shutdown_latched
+    );
+    state.cutoff_reason = decision;
+    state.charging_active = decision == CHARGE_DECISION_ALLOW;
+    update_battery_cutoff_counters(state, prev_reason, decision);
+    if is_temp_cutoff_reason(decision) {
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+    } else {
+        barriers.compiler_fence();
+    }
+    return decision;
+}
+
+pub fn battery_governor_step(
+    state: &mut BatteryHealthState,
+    soc_pct: u32,
+    battery_temp_mc: u32,
+    charger_connected: bool,
+    critical_shutdown_latched: bool
+) -> Result<bool, PowerError> {
+    let prev_reason: u32 = state.cutoff_reason;
+    let effective_crit: bool = state.critical_shutdown_latched
+        || critical_shutdown_latched
+        || battery_temp_mc >= TEMP_CRITICAL_SHUTDOWN_MC;
+    if effective_crit {
+        state.critical_shutdown_latched = true;
+    }
+    state.battery_temp_mc = battery_temp_mc;
+    state.charger_connected = charger_connected;
+    if soc_pct > BATTERY_FULL_PCT {
+        state.charging_active = false;
+        let mut err_reason: u32 = CHARGE_DECISION_DISABLED;
+        if effective_crit {
+            err_reason = CHARGE_DECISION_CUTOFF_CRITICAL;
+        } else if battery_temp_mc >= BATTERY_CHARGE_MAX_TEMP_MC {
+            err_reason = CHARGE_DECISION_CUTOFF_TEMP;
+        }
+        state.cutoff_reason = err_reason;
+        update_battery_cutoff_counters(state, prev_reason, err_reason);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(PowerError.InvalidBatteryPercent);
+    }
+    state.soc_pct = soc_pct;
+    let decision: u32 = evaluate_charge_decision(
+        soc_pct,
+        battery_temp_mc,
+        state.longevity_cap_enabled,
+        charger_connected,
+        effective_crit
+    );
+    state.cutoff_reason = decision;
+    update_battery_cutoff_counters(state, prev_reason, decision);
+    if decision == CHARGE_DECISION_CUTOFF_CRITICAL {
+        state.charging_active = false;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(PowerError.CriticalThermalShutdown);
+    }
+    if decision == CHARGE_DECISION_CUTOFF_TEMP {
+        state.charging_active = false;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Err(PowerError.BatteryOverTemperature);
+    }
+    if decision == CHARGE_DECISION_ALLOW {
+        state.charging_active = true;
+        barriers.compiler_fence();
+        return Result.Ok(true);
+    }
+    state.charging_active = false;
+    barriers.compiler_fence();
+    return Result.Ok(false);
+}
+
+pub fn power_policy_snapshot(
+    usb: &UsbFirewallState,
+    thermal: &ThermalGovernorState,
+    battery: &BatteryHealthState
+) -> PowerPolicySnapshot without(unsafe, alloc, rec, block) {
+    let base_usb_mode: u32 = effective_usb_mode(usb.lock_state, usb.phy_mode, usb.user_data_authorized);
+    let safe_usb_mode: u32 = if base_usb_mode == USB_MODE_DATA_ENABLED && usb_firewall_is_data_allowed(usb)
+        then USB_MODE_DATA_ENABLED
+        else USB_MODE_CHARGE_ONLY;
+    let safe_quota: u32 = clamp_compositor_quota_us(thermal.compositor_quota_us);
+    let crit: bool = thermal.critical_shutdown_latched || battery.critical_shutdown_latched;
+    let safe_decision: u32 = evaluate_charge_decision(
+        battery.soc_pct,
+        battery.battery_temp_mc,
+        battery.longevity_cap_enabled,
+        battery.charger_connected,
+        crit
+    );
+    let safe_charging: bool = battery.charging_active && safe_decision == CHARGE_DECISION_ALLOW;
+    let mut safe_reason: u32 = battery.cutoff_reason;
+    if crit {
+        safe_reason = CHARGE_DECISION_CUTOFF_CRITICAL;
+    } else if safe_decision != CHARGE_DECISION_ALLOW {
+        safe_reason = safe_decision;
+    }
+    return PowerPolicySnapshot.{
+        usb_mode: safe_usb_mode,
+        thermal_level: thermal.level,
+        throttling_active: thermal.throttling_active,
+        critical_shutdown: crit,
+        compositor_quota_us: safe_quota,
+        charging_active: safe_charging,
+        charge_cutoff_reason: safe_reason,
+    };
+}

@@ -1,0 +1,248 @@
+import hal.intrinsics;
+
+pub const SCTLR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (1u32 << 7) | (0u32 << 3) | 0u32;
+pub const SCTLR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (1u32 << 7) | (0u32 << 3) | 0u32;
+pub const CPACR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (1u32 << 7) | (0u32 << 3) | 2u32;
+pub const HCR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (1u32 << 7) | (1u32 << 3) | 0u32;
+pub const TTBR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (0u32 << 3) | 0u32;
+pub const TTBR1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (0u32 << 3) | 1u32;
+pub const TCR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (0u32 << 3) | 2u32;
+pub const TTBR0_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (2u32 << 7) | (0u32 << 3) | 0u32;
+pub const TTBR1_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (2u32 << 7) | (0u32 << 3) | 1u32;
+pub const TCR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (2u32 << 7) | (0u32 << 3) | 2u32;
+pub const VTTBR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (2u32 << 7) | (1u32 << 3) | 0u32;
+pub const VTCR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (2u32 << 7) | (1u32 << 3) | 2u32;
+pub const AFSR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (5u32 << 7) | (1u32 << 3) | 0u32;
+pub const AFSR1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (5u32 << 7) | (1u32 << 3) | 1u32;
+pub const ESR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (5u32 << 7) | (2u32 << 3) | 0u32;
+pub const ESR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (5u32 << 7) | (2u32 << 3) | 0u32;
+pub const FAR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (6u32 << 7) | (0u32 << 3) | 0u32;
+pub const FAR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (6u32 << 7) | (0u32 << 3) | 0u32;
+pub const MAIR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (10u32 << 7) | (2u32 << 3) | 0u32;
+pub const MAIR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (10u32 << 7) | (2u32 << 3) | 0u32;
+pub const VBAR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (0u32 << 3) | 0u32;
+pub const VBAR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (12u32 << 7) | (0u32 << 3) | 0u32;
+pub const CONTEXTIDR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (13u32 << 7) | (0u32 << 3) | 1u32;
+pub const TPIDR_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (13u32 << 7) | (0u32 << 3) | 2u32;
+pub const TPIDRRO_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (13u32 << 7) | (0u32 << 3) | 3u32;
+pub const TPIDR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (13u32 << 7) | (0u32 << 3) | 4u32;
+pub const SPSR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (4u32 << 7) | (0u32 << 3) | 0u32;
+pub const ELR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (4u32 << 7) | (0u32 << 3) | 1u32;
+pub const SPSR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (4u32 << 7) | (0u32 << 3) | 0u32;
+pub const ELR_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (4u32 << 7) | (0u32 << 3) | 1u32;
+pub const SP_EL0: u32 = (3u32 << 14) | (0u32 << 11) | (4u32 << 7) | (1u32 << 3) | 0u32;
+pub const SP_EL1: u32 = (3u32 << 14) | (4u32 << 11) | (4u32 << 7) | (1u32 << 3) | 0u32;
+pub const CURRENT_EL: u32 = (3u32 << 14) | (0u32 << 11) | (4u32 << 7) | (2u32 << 3) | 2u32;
+
+pub const CNTFRQ_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (0u32 << 3) | 0u32;
+pub const CNTPCT_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (0u32 << 3) | 1u32;
+pub const CNTVCT_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (0u32 << 3) | 2u32;
+pub const CNTVOFF_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (14u32 << 7) | (0u32 << 3) | 3u32;
+pub const CNTKCTL_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (14u32 << 7) | (1u32 << 3) | 0u32;
+pub const CNTHCTL_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (14u32 << 7) | (1u32 << 3) | 0u32;
+pub const CNTP_TVAL_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (2u32 << 3) | 0u32;
+pub const CNTP_CTL_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (2u32 << 3) | 1u32;
+pub const CNTP_CVAL_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (2u32 << 3) | 2u32;
+pub const CNTV_TVAL_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (3u32 << 3) | 0u32;
+pub const CNTV_CTL_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (3u32 << 3) | 1u32;
+pub const CNTV_CVAL_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (3u32 << 3) | 2u32;
+pub const PMCR_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (9u32 << 7) | (12u32 << 3) | 0u32;
+pub const PMCNTENSET_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (9u32 << 7) | (12u32 << 3) | 1u32;
+pub const PMCCNTR_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (9u32 << 7) | (13u32 << 3) | 0u32;
+pub const PMUSERENR_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (9u32 << 7) | (14u32 << 3) | 0u32;
+pub const PMEVTYPER0_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (14u32 << 7) | (12u32 << 3) | 0u32;
+
+pub const ICC_PMR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (4u32 << 7) | (6u32 << 3) | 0u32;
+pub const ICC_IAR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (8u32 << 3) | 0u32;
+pub const ICC_EOIR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (8u32 << 3) | 1u32;
+pub const ICC_BPR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (8u32 << 3) | 3u32;
+pub const ICC_DIR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (11u32 << 3) | 1u32;
+pub const ICC_RPR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (11u32 << 3) | 3u32;
+pub const ICC_SGI1R_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (11u32 << 3) | 5u32;
+pub const ICC_IAR1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (12u32 << 3) | 0u32;
+pub const ICC_EOIR1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (12u32 << 3) | 1u32;
+pub const ICC_BPR1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (12u32 << 3) | 3u32;
+pub const ICC_CTLR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (12u32 << 3) | 4u32;
+pub const ICC_SRE_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (12u32 << 3) | 5u32;
+pub const ICC_IGRPEN0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (12u32 << 3) | 6u32;
+pub const ICC_IGRPEN1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (12u32 << 7) | (12u32 << 3) | 7u32;
+pub const ICC_SRE_EL2: u32 = (3u32 << 14) | (4u32 << 11) | (12u32 << 7) | (9u32 << 3) | 5u32;
+
+pub const MIDR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (0u32 << 3) | 0u32;
+pub const MPIDR_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (0u32 << 3) | 5u32;
+pub const CTR_EL0: u32 = (3u32 << 14) | (3u32 << 11) | (0u32 << 7) | (0u32 << 3) | 1u32;
+pub const CCSIDR_EL1: u32 = (3u32 << 14) | (1u32 << 11) | (0u32 << 7) | (0u32 << 3) | 0u32;
+pub const CLIDR_EL1: u32 = (3u32 << 14) | (1u32 << 11) | (0u32 << 7) | (0u32 << 3) | 1u32;
+pub const CSSELR_EL1: u32 = (3u32 << 14) | (2u32 << 11) | (0u32 << 7) | (0u32 << 3) | 0u32;
+pub const ID_AA64PFR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (4u32 << 3) | 0u32;
+pub const ID_AA64PFR1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (4u32 << 3) | 1u32;
+pub const ID_AA64DFR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (5u32 << 3) | 0u32;
+pub const ID_AA64ISAR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (6u32 << 3) | 0u32;
+pub const ID_AA64ISAR1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (6u32 << 3) | 1u32;
+pub const ID_AA64ISAR2_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (6u32 << 3) | 2u32;
+pub const ID_AA64MMFR0_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (7u32 << 3) | 0u32;
+pub const ID_AA64MMFR1_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (7u32 << 3) | 1u32;
+pub const ID_AA64MMFR2_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (0u32 << 7) | (7u32 << 3) | 2u32;
+
+pub const APIAKEYLO_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (1u32 << 3) | 0u32;
+pub const APIAKEYHI_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (1u32 << 3) | 1u32;
+pub const APIBKEYLO_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (1u32 << 3) | 2u32;
+pub const APIBKEYHI_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (1u32 << 3) | 3u32;
+pub const APDAKEYLO_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (2u32 << 3) | 0u32;
+pub const APDAKEYHI_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (2u32 << 3) | 1u32;
+pub const APDBKEYLO_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (2u32 << 3) | 2u32;
+pub const APDBKEYHI_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (2u32 << 3) | 3u32;
+pub const APGAKEYLO_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (3u32 << 3) | 0u32;
+pub const APGAKEYHI_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (3u32 << 3) | 1u32;
+
+pub const DAIF_F: u32 = 1u32;
+pub const DAIF_I: u32 = 2u32;
+pub const DAIF_A: u32 = 4u32;
+pub const DAIF_D: u32 = 8u32;
+
+pub const SCTLR_M: u64 = 1u64 << 0;
+pub const SCTLR_C: u64 = 1u64 << 2;
+pub const SCTLR_SA: u64 = 1u64 << 3;
+pub const SCTLR_I: u64 = 1u64 << 12;
+pub const SCTLR_WXN: u64 = 1u64 << 19;
+pub const SCTLR_SPAN: u64 = 1u64 << 23;
+
+pub fn read_sctlr_el1() -> u64 {
+    return unsafe("EL1 read of SCTLR_EL1 is non-destructive") intrinsics.raw_mrs_sys::<{ SCTLR_EL1 }>();
+}
+
+pub unsafe("caller ensures SCTLR_EL1 preserves M/WXN/SPAN invariants") fn write_sctlr_el1(val: u64) {
+    unsafe("caller validated SCTLR_EL1 value") {
+        intrinsics.raw_msr_sys::<{ SCTLR_EL1 }>(val);
+        intrinsics.raw_isb();
+    }
+}
+
+pub fn read_tpidr_el1() -> u64 {
+    return unsafe("EL1 read of own per-core pointer") intrinsics.raw_mrs_sys::<{ TPIDR_EL1 }>();
+}
+
+pub unsafe("caller ensures val points to valid PerCoreState") fn write_tpidr_el1(val: u64) {
+    unsafe("caller validated PerCoreState pointer") {
+        intrinsics.raw_msr_sys::<{ TPIDR_EL1 }>(val);
+    }
+}
+
+pub fn read_tpidr_el0() -> u64 {
+    return unsafe("EL1 saves untrusted EL0 TLS register") intrinsics.raw_mrs_sys::<{ TPIDR_EL0 }>();
+}
+
+pub unsafe("caller restores EL0 TLS context value") fn write_tpidr_el0(val: u64) {
+    unsafe("caller validated EL0 TLS switch") {
+        intrinsics.raw_msr_sys::<{ TPIDR_EL0 }>(val);
+    }
+}
+
+pub fn read_tpidrro_el0() -> u64 {
+    return unsafe("EL1 saves EL0 read-only TLS register") intrinsics.raw_mrs_sys::<{ TPIDRRO_EL0 }>();
+}
+
+pub unsafe("caller restores EL0 read-only TLS context value") fn write_tpidrro_el0(val: u64) {
+    unsafe("caller validated EL0 RO TLS switch") {
+        intrinsics.raw_msr_sys::<{ TPIDRRO_EL0 }>(val);
+    }
+}
+
+pub unsafe("caller ensures valid page-aligned TTBR0_EL1 with ASID") fn write_ttbr0_el1(val: u64) {
+    unsafe("caller validated TTBR0_EL1 root") {
+        intrinsics.raw_msr_sys::<{ TTBR0_EL1 }>(val);
+        intrinsics.raw_isb();
+    }
+}
+
+pub unsafe("caller ensures valid page-aligned TTBR1_EL1 kernel root") fn write_ttbr1_el1(val: u64) {
+    unsafe("caller validated TTBR1_EL1 root") {
+        intrinsics.raw_msr_sys::<{ TTBR1_EL1 }>(val);
+        intrinsics.raw_isb();
+    }
+}
+
+pub fn read_ctr_el0() -> u64 {
+    return unsafe("reading cache type register is safe") intrinsics.raw_mrs_sys::<{ CTR_EL0 }>();
+}
+
+pub fn read_mpidr_el1() -> u64 {
+    return unsafe("reading MPIDR_EL1 is safe") intrinsics.raw_mrs_sys::<{ MPIDR_EL1 }>();
+}
+
+pub fn read_esr_el1() -> u64 {
+    return unsafe("reading ESR_EL1 is safe") intrinsics.raw_mrs_sys::<{ ESR_EL1 }>();
+}
+
+pub fn read_far_el1() -> u64 {
+    return unsafe("reading FAR_EL1 is safe") intrinsics.raw_mrs_sys::<{ FAR_EL1 }>();
+}
+
+pub fn read_cntpct_el0() -> u64 {
+    return unsafe("reading physical counter is safe") intrinsics.raw_mrs_sys::<{ CNTPCT_EL0 }>();
+}
+
+pub fn read_cntvct_el0() -> u64 {
+    return unsafe("reading virtual counter is safe") intrinsics.raw_mrs_sys::<{ CNTVCT_EL0 }>();
+}
+
+pub fn read_cntfrq_el0() -> u64 {
+    return unsafe("reading counter frequency is safe") intrinsics.raw_mrs_sys::<{ CNTFRQ_EL0 }>();
+}
+
+pub fn read_id_isar2_el1() -> u64 {
+    return unsafe("reading feature register ID_AA64ISAR2_EL1 is safe") intrinsics.raw_mrs_sys::<{ ID_AA64ISAR2_EL1 }>();
+}
+
+pub fn has_feat_clrbhb() -> bool {
+    let isar2 = read_id_isar2_el1();
+    return ((isar2 >> 28) & 0xfu64) != 0u64;
+}
+
+pub fn cache_dline_bytes() -> usize {
+    let ctr = read_ctr_el0();
+    let dmin = (ctr >> 16) & 0xfu64;
+    return 4usize << (dmin as usize);
+}
+
+pub fn cache_iline_bytes() -> usize {
+    let ctr = read_ctr_el0();
+    let imin = ctr & 0xfu64;
+    return 4usize << (imin as usize);
+}
+
+pub fn ctr_dic_set() -> bool {
+    return ((read_ctr_el0() >> 29) & 1u64) != 0u64;
+}
+
+pub fn ctr_idc_set() -> bool {
+    return ((read_ctr_el0() >> 28) & 1u64) != 0u64;
+}
+
+pub fn irq_save_disable() -> u64 {
+    let prev = intrinsics.raw_daif_get();
+    unsafe("disabling IRQ masks asynchronous preemption only") {
+        intrinsics.raw_daif_set::<{ DAIF_I }>();
+    }
+    return prev;
+}
+
+pub unsafe("caller ensures saved DAIF corresponds to matching save") fn irq_restore(prev: u64) {
+    if (prev & ((DAIF_I as u64) << 6)) == 0u64 {
+        unsafe("caller verified interrupts may be re-enabled") {
+            intrinsics.raw_daif_clr::<{ DAIF_I }>();
+        }
+    }
+}
+
+pub fn enable_pan() {
+    unsafe("enabling PAN hardens EL1 against accidental EL0 access") {
+        intrinsics.raw_set_pan::<1u32>();
+    }
+}
+
+pub unsafe("caller ensures EL1 code intentionally accesses validated EL0 window") fn disable_pan_scoped() {
+    unsafe("scoped PAN drop authorized by caller") {
+        intrinsics.raw_set_pan::<0u32>();
+    }
+}

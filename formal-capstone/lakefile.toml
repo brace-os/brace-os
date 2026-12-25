@@ -1,0 +1,11 @@
+name = "bracecapstone"
+defaultTargets = ["BraceCapstone", "Axioms"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "BraceCapstone"
+
+[[lean_lib]]
+name = "Axioms"

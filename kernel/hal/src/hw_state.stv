@@ -1,0 +1,651 @@
+import hal.barriers;
+import hal.intrinsics;
+import hal.sysreg;
+
+pub const MAX_ADDR_USIZE: usize = 0xffff_ffff_ffff_ffffusize;
+pub const PAGE_MASK: usize = 0xfffusize;
+
+pub struct PteTableRegion {
+    base: usize,
+    entries: usize,
+}
+
+impl Copy for PteTableRegion {}
+
+impl PteTableRegion {
+    pub fn open(base: usize, entries: usize) -> Option<PteTableRegion> {
+        if base == 0usize || (base & PAGE_MASK) != 0usize || entries == 0usize {
+            return Option.None;
+        }
+        if entries > MAX_ADDR_USIZE / 8usize {
+            return Option.None;
+        }
+        let span = entries * 8usize;
+        if base > MAX_ADDR_USIZE - span {
+            return Option.None;
+        }
+        return Option.Some(PteTableRegion.{ base: base, entries: entries });
+    }
+
+    pub fn base(&self) -> usize {
+        return self.base;
+    }
+
+    pub fn entries(&self) -> usize {
+        return self.entries;
+    }
+
+    pub fn read_pte(&self, idx: usize) -> Option<u64> {
+        if idx >= self.entries {
+            return Option.None;
+        }
+        let addr = self.base + (idx * 8usize);
+        let val = unsafe("bounds and alignment checked PTE acquire load") intrinsics.raw_ldar_u64(addr);
+        return Option.Some(val);
+    }
+
+    pub fn clear_pte_bbm(&self, idx: usize) -> bool {
+        if idx >= self.entries {
+            return false;
+        }
+        let addr = self.base + (idx * 8usize);
+        unsafe("bounds and alignment checked BBM clear PTE store-release") {
+            intrinsics.raw_stlr_u64(addr, 0u64);
+        }
+        return true;
+    }
+
+    pub fn install_leaf_pte(&self, idx: usize, desc: u64) -> bool {
+        if idx >= self.entries {
+            return false;
+        }
+        if (desc & 1u64) == 0u64 {
+            return false;
+        }
+        let addr = self.base + (idx * 8usize);
+        unsafe("bounds and alignment checked validated leaf PTE store-release") {
+            intrinsics.raw_stlr_u64(addr, desc);
+        }
+        barriers.dsb_ishst();
+        return true;
+    }
+}
+
+pub struct PerCoreSlot {
+    addr: usize,
+    size: usize,
+}
+
+impl Copy for PerCoreSlot {}
+
+impl PerCoreSlot {
+    pub fn open(addr: usize, size: usize) -> Option<PerCoreSlot> {
+        if addr == 0usize || size == 0usize || (addr & 7usize) != 0usize {
+            return Option.None;
+        }
+        if addr > MAX_ADDR_USIZE - size {
+            return Option.None;
+        }
+        return Option.Some(PerCoreSlot.{ addr: addr, size: size });
+    }
+
+    pub fn addr(&self) -> usize {
+        return self.addr;
+    }
+
+    pub fn size(&self) -> usize {
+        return self.size;
+    }
+
+    pub fn bind(&self) {
+        unsafe("validated non-zero 8-byte aligned PerCoreSlot written to TPIDR_EL1") {
+            sysreg.write_tpidr_el1(self.addr as u64);
+        }
+    }
+}
+
+pub fn mcs_node_init(next_field: &usize, locked_field: &u64) {
+    let next_addr = (next_field as *const usize) as usize;
+    let locked_addr = (locked_field as *const u64) as usize;
+    unsafe("live aligned MCS node initialized via release stores") {
+        intrinsics.raw_stlr_u64(next_addr, 0u64);
+        intrinsics.raw_stlr_u64(locked_addr, 1u64);
+    }
+    barriers.dmb_ish();
+}
+
+pub fn mcs_tail_swap(tail_field: &usize, my_node_addr: usize) -> usize {
+    let tail_addr = (tail_field as *const usize) as usize;
+    return unsafe("live aligned MCS lock tail atomically swapped with acqrel ordering") intrinsics.raw_lse_swp_acqrel_u64(tail_addr, my_node_addr as u64) as usize;
+}
+
+pub fn mcs_link_pred(pred_node_addr: usize, my_node_addr: usize) -> bool {
+    if pred_node_addr == 0usize || (pred_node_addr & 7usize) != 0usize {
+        return false;
+    }
+    unsafe("validated predecessor MCS node next pointer published with dsb ishst before sev") {
+        intrinsics.raw_stlr_u64(pred_node_addr, my_node_addr as u64);
+    }
+    barriers.dsb_ishst();
+    barriers.sev();
+    return true;
+}
+
+pub fn mcs_load_locked(locked_field: &u64) -> u64 {
+    let locked_addr = (locked_field as *const u64) as usize;
+    return unsafe("live aligned MCS node locked flag acquire load") intrinsics.raw_ldar_u64(locked_addr);
+}
+
+pub fn mcs_load_next(next_field: &usize) -> usize {
+    let next_addr = (next_field as *const usize) as usize;
+    return unsafe("live aligned MCS node next pointer acquire load") intrinsics.raw_ldar_u64(next_addr) as usize;
+}
+
+pub fn mcs_cas_release(tail_field: &usize, my_node_addr: usize) -> bool {
+    let tail_addr = (tail_field as *const usize) as usize;
+    let observed = unsafe("live aligned MCS lock tail CAS release") intrinsics.raw_lse_cas_acqrel_u64(tail_addr, my_node_addr as u64, 0u64);
+    return observed == (my_node_addr as u64);
+}
+
+pub fn mcs_handoff_next(next_node_addr: usize) -> bool {
+    if next_node_addr == 0usize || (next_node_addr & 7usize) != 0usize {
+        return false;
+    }
+    if next_node_addr > MAX_ADDR_USIZE - 8usize {
+        return false;
+    }
+    unsafe("validated successor MCS node locked flag cleared with dsb ishst before sev") {
+        intrinsics.raw_stlr_u64(next_node_addr + 8usize, 0u64);
+    }
+    barriers.dsb_ishst();
+    barriers.sev();
+    return true;
+}
+
+pub struct McsNode {
+    next: usize,
+    locked: u64,
+}
+
+pub struct McsTail {
+    tail: usize,
+}
+
+impl McsNode {
+    pub fn new() -> McsNode {
+        return McsNode.{ next: 0usize, locked: 0u64 };
+    }
+}
+
+impl McsTail {
+    pub fn new() -> McsTail {
+        return McsTail.{ tail: 0usize };
+    }
+}
+
+pub fn mcs_lock_acquire_node(lock: &McsTail, node: &McsNode) {
+    mcs_lock_acquire(&lock.tail, &node.next, &node.locked);
+}
+
+pub fn mcs_lock_release_node(lock: &McsTail, node: &McsNode) {
+    mcs_lock_release(&lock.tail, &node.next, &node.locked);
+}
+
+pub fn mcs_lock_acquire(tail_field: &usize, my_next_field: &usize, my_locked_field: &u64) {
+    let my_addr = (my_next_field as *const usize) as usize;
+    mcs_node_init(my_next_field, my_locked_field);
+    let prev = mcs_tail_swap(tail_field, my_addr);
+    if prev != 0usize {
+        let _ = mcs_link_pred(prev, my_addr);
+        barriers.sevl();
+        loop {
+            if mcs_load_locked(my_locked_field) == 0u64 {
+                break;
+            }
+            barriers.wfe();
+        }
+    }
+}
+
+pub fn mcs_lock_release(tail_field: &usize, my_next_field: &usize, my_locked_field: &u64) {
+    let _ = my_locked_field;
+    let my_addr = (my_next_field as *const usize) as usize;
+    let mut next = mcs_load_next(my_next_field);
+    if next == 0usize {
+        if mcs_cas_release(tail_field, my_addr) {
+            return;
+        }
+        barriers.sevl();
+        loop {
+            next = mcs_load_next(my_next_field);
+            if next != 0usize {
+                break;
+            }
+            barriers.wfe();
+        }
+    }
+    let _ = mcs_handoff_next(next);
+}
+
+pub fn send_sgi_ipi_ordered(sgi_val: u64) {
+    barriers.dsb_sy();
+    unsafe("EL1 emits ICC_SGI1R_EL1 strictly after dsb sy ordering") {
+        intrinsics.raw_msr_sys::<{ sysreg.ICC_SGI1R_EL1 }>(sgi_val);
+    }
+    barriers.isb();
+}
+
+pub fn switch_el0_tls_and_ttbr0(
+    tpidr_el0: u64,
+    tpidrro_el0: u64,
+    ttbr0_pa: u64,
+    asid: u16,
+) -> bool {
+    if ttbr0_pa == 0u64 || (ttbr0_pa & 0xfffu64) != 0u64 {
+        return false;
+    }
+    if (ttbr0_pa & ~0x0000_ffff_ffff_f000u64) != 0u64 {
+        return false;
+    }
+    let root = (ttbr0_pa & 0x0000_ffff_ffff_f000u64) | ((asid as u64) << 48);
+    unsafe("validated EL0 TLS register switch during context switch") {
+        sysreg.write_tpidr_el0(tpidr_el0);
+        sysreg.write_tpidrro_el0(tpidrro_el0);
+    }
+    unsafe("validated page-aligned TTBR0_EL1 warm-ASID switch") {
+        sysreg.write_ttbr0_el1(root);
+    }
+    return true;
+}
+
+pub fn enforce_sctlr_wxn_pan() {
+    let sctlr = sysreg.read_sctlr_el1();
+    let hardened = (sctlr | sysreg.SCTLR_WXN | sysreg.SCTLR_M | sysreg.SCTLR_C | sysreg.SCTLR_I) & ~sysreg.SCTLR_SPAN;
+    unsafe("enforcing WXN=1 and SPAN=0 in EL1 SCTLR_EL1") {
+        sysreg.write_sctlr_el1(hardened);
+    }
+    sysreg.enable_pan();
+}
+
+pub fn bbm_clear_pte_addr(pte_addr: usize) -> bool {
+    if pte_addr == 0usize || (pte_addr & 7usize) != 0usize {
+        return false;
+    }
+    unsafe("alignment-checked BBM clear PTE store-release") {
+        intrinsics.raw_stlr_u64(pte_addr, 0u64);
+    }
+    return true;
+}
+
+pub fn bbm_install_pte_addr(pte_addr: usize, desc: u64) -> bool {
+    if pte_addr == 0usize || (pte_addr & 7usize) != 0usize {
+        return false;
+    }
+    if (desc & 1u64) == 0u64 {
+        return false;
+    }
+    unsafe("alignment-checked validated leaf PTE store-release") {
+        intrinsics.raw_stlr_u64(pte_addr, desc);
+    }
+    barriers.dsb_ishst();
+    return true;
+}
+
+pub fn tlbi_vae1is_leaf(asid: u16, va: u64) {
+    let operand = ((asid as u64) << 48) | ((va >> 12) & 0x0000_0fff_ffff_ffffu64);
+    unsafe("inner-shareable TLBI for broken leaf PTE followed by dsb ish and isb") {
+        intrinsics.raw_tlbi_vae1is(operand);
+    }
+    barriers.dsb_ish();
+    barriers.isb();
+}
+
+pub fn tlbi_vmalle1is_all() {
+    unsafe("ASID rollover inner-shareable TLBI followed by dsb ish and isb") {
+        intrinsics.raw_tlbi_vmalle1is();
+    }
+    barriers.dsb_ish();
+    barriers.isb();
+}
+
+pub fn tlbi_aside1is_single(asid: u16) {
+    let operand = (asid as u64) << 48;
+    unsafe("single-ASID inner-shareable TLBI followed by dsb ish and isb") {
+        intrinsics.raw_tlbi_aside1is(operand);
+    }
+    barriers.dsb_ish();
+    barriers.isb();
+}
+
+pub fn sync_icache_pou_range(va: usize, len: usize) -> bool {
+    if len == 0usize {
+        return true;
+    }
+    if va == 0usize || len > MAX_ADDR_USIZE - va {
+        return false;
+    }
+    let dic = sysreg.ctr_dic_set();
+    let idc = sysreg.ctr_idc_set();
+    if !idc {
+        let dline = sysreg.cache_dline_bytes();
+        unsafe("validated executable range clean D-cache to PoU") {
+            barriers.dc_cvau_range(va, len, dline);
+        }
+        barriers.dsb_ish();
+    }
+    if !dic {
+        let iline = sysreg.cache_iline_bytes();
+        unsafe("validated executable range invalidate I-cache to PoU") {
+            barriers.ic_ivau_range(va, len, iline);
+        }
+        barriers.dsb_ish();
+    }
+    barriers.isb();
+    return true;
+}
+
+pub fn bind_per_core_addr(addr: usize) -> bool {
+    if addr == 0usize || (addr & 7usize) != 0usize {
+        return false;
+    }
+    unsafe("validated non-zero 8-byte aligned per-core slot written to TPIDR_EL1") {
+        sysreg.write_tpidr_el1(addr as u64);
+    }
+    return true;
+}
+
+pub fn read_per_core_addr() -> usize {
+    return sysreg.read_tpidr_el1() as usize;
+}
+
+pub struct IrqMaskToken {
+    raw: u64,
+}
+
+pub fn irq_save_disable_token() -> IrqMaskToken {
+    return IrqMaskToken.{ raw: sysreg.irq_save_disable() };
+}
+
+pub fn irq_restore_token(tok: IrqMaskToken) {
+    unsafe("restoring DAIF IRQ mask bit captured by irq_save_disable_token") {
+        sysreg.irq_restore(tok.raw);
+    }
+}
+
+pub fn irq_save_disable() -> u64 {
+    return sysreg.irq_save_disable();
+}
+
+pub fn irq_restore_checked(prev: u64) {
+    unsafe("restoring DAIF IRQ mask bit captured by irq_save_disable") {
+        sysreg.irq_restore(prev);
+    }
+}
+
+pub fn scrub_raw_range_checked(base: usize, start_off: usize, end_off: usize) -> bool {
+    if base == 0usize || start_off > end_off {
+        return false;
+    }
+    if end_off > MAX_ADDR_USIZE - base {
+        return false;
+    }
+    if start_off == end_off {
+        return true;
+    }
+    let mut cur = start_off;
+    while cur < end_off && ((base +% cur) & 7usize) != 0usize {
+        unsafe("volatile head byte scrub in validated owned range") {
+            intrinsics.raw_write_once_u8((base +% cur) as *mut u8, 0u8);
+        }
+        cur = cur + 1usize;
+    }
+    while end_off - cur >= 8usize {
+        unsafe("volatile aligned u64 scrub in validated owned range") {
+            intrinsics.raw_write_once_u64((base +% cur) as *mut u64, 0u64);
+        }
+        cur = cur + 8usize;
+    }
+    while cur < end_off {
+        unsafe("volatile trailing byte scrub in validated owned range") {
+            intrinsics.raw_write_once_u8((base +% cur) as *mut u8, 0u8);
+        }
+        cur = cur + 1usize;
+    }
+    barriers.compiler_fence();
+    return true;
+}
+
+pub fn mpsc_load_head_relaxed(mpsc_addr: usize) -> Option<usize> {
+    if mpsc_addr == 0usize || (mpsc_addr & 7usize) != 0usize {
+        return Option.None;
+    }
+    let val = unsafe("alignment-checked relaxed load of remote MPSC head") intrinsics.raw_atomic_load_relaxed_u64(mpsc_addr);
+    return Option.Some(val as usize);
+}
+
+pub fn mpsc_write_next_link(node_addr: usize, next_addr: usize) -> bool {
+    if node_addr == 0usize || (node_addr & 7usize) != 0usize {
+        return false;
+    }
+    unsafe("alignment-checked intrusive next link store inside MPSC node") {
+        intrinsics.raw_write_once_u64(node_addr as *mut u64, next_addr as u64);
+    }
+    return true;
+}
+
+pub fn mpsc_cas_head_acqrel(mpsc_addr: usize, expected: usize, desired: usize) -> Option<usize> {
+    if mpsc_addr == 0usize || (mpsc_addr & 7usize) != 0usize {
+        return Option.None;
+    }
+    let prev = unsafe("alignment-checked acqrel CAS on remote MPSC head") intrinsics.raw_lse_cas_acqrel_u64(mpsc_addr, expected as u64, desired as u64);
+    return Option.Some(prev as usize);
+}
+
+pub fn mpsc_swap_drain_acqrel(mpsc_addr: usize) -> Option<usize> {
+    if mpsc_addr == 0usize || (mpsc_addr & 7usize) != 0usize {
+        return Option.None;
+    }
+    let prev = unsafe("alignment-checked acqrel swap draining remote MPSC list") intrinsics.raw_lse_swp_acqrel_u64(mpsc_addr, 0u64);
+    return Option.Some(prev as usize);
+}
+
+pub fn mpsc_load_next_relaxed(node_addr: usize) -> Option<usize> {
+    if node_addr == 0usize || (node_addr & 7usize) != 0usize {
+        return Option.None;
+    }
+    let val = unsafe("alignment-checked single-fetch read of MPSC next link") intrinsics.raw_read_once_u64(node_addr as *const u64);
+    return Option.Some(val as usize);
+}
+
+pub fn slab_read_u8_checked(addr: usize) -> Option<u8> {
+    if addr == 0usize {
+        return Option.None;
+    }
+    let val = unsafe("non-null checked single-fetch u8 slab read") intrinsics.raw_read_once_u8(addr as *const u8);
+    return Option.Some(val);
+}
+
+pub fn slab_write_u8_checked(addr: usize, val: u8) -> bool {
+    if addr == 0usize {
+        return false;
+    }
+    unsafe("non-null checked single-store u8 slab write") {
+        intrinsics.raw_write_once_u8(addr as *mut u8, val);
+    }
+    return true;
+}
+
+pub fn slab_read_u32_checked(addr: usize) -> Option<u32> {
+    if addr == 0usize || (addr & 3usize) != 0usize {
+        return Option.None;
+    }
+    let val = unsafe("non-null aligned single-fetch u32 slab read") intrinsics.raw_read_once_u32(addr as *const u32);
+    return Option.Some(val);
+}
+
+pub fn slab_write_u32_checked(addr: usize, val: u32) -> bool {
+    if addr == 0usize || (addr & 3usize) != 0usize {
+        return false;
+    }
+    unsafe("non-null aligned single-store u32 slab write") {
+        intrinsics.raw_write_once_u32(addr as *mut u32, val);
+    }
+    return true;
+}
+
+pub fn slab_read_u64_checked(addr: usize) -> Option<u64> {
+    if addr == 0usize || (addr & 7usize) != 0usize {
+        return Option.None;
+    }
+    let val = unsafe("non-null aligned single-fetch u64 slab read") intrinsics.raw_read_once_u64(addr as *const u64);
+    return Option.Some(val);
+}
+
+pub fn slab_write_u64_checked(addr: usize, val: u64) -> bool {
+    if addr == 0usize || (addr & 7usize) != 0usize {
+        return false;
+    }
+    unsafe("non-null aligned single-store u64 slab write") {
+        intrinsics.raw_write_once_u64(addr as *mut u64, val);
+    }
+    return true;
+}
+
+pub fn dma_clean_range_checked(base: usize, len: usize, line_bytes: usize) -> bool {
+    if len == 0usize {
+        return true;
+    }
+    if base == 0usize || len > MAX_ADDR_USIZE - base {
+        return false;
+    }
+    unsafe("validated non-wrapping DMA range for clean to PoC") {
+        barriers.dc_cvac_range(base, len, line_bytes);
+    }
+    return true;
+}
+
+pub fn dma_clean_inval_range_checked(base: usize, len: usize, line_bytes: usize) -> bool {
+    if len == 0usize {
+        return true;
+    }
+    if base == 0usize || len > MAX_ADDR_USIZE - base {
+        return false;
+    }
+    unsafe("validated non-wrapping DMA range for clean+invalidate to PoC") {
+        barriers.dc_civac_range(base, len, line_bytes);
+    }
+    return true;
+}
+
+pub fn ring_prod_publish_checked(
+    desc_base: usize,
+    desc_bytes: usize,
+    prod_head_addr: usize,
+    next_head: u64,
+    coherent: bool,
+    dline_bytes: usize,
+) -> bool {
+    if prod_head_addr == 0usize || (prod_head_addr & 7usize) != 0usize {
+        return false;
+    }
+    if coherent {
+        barriers.dmb_ishst();
+        unsafe("publishing producer head with release semantics") {
+            intrinsics.raw_stlr_u64(prod_head_addr, next_head);
+        }
+        return true;
+    }
+    if desc_bytes > 0usize && (desc_base == 0usize || desc_bytes > MAX_ADDR_USIZE - desc_base) {
+        return false;
+    }
+    if desc_bytes > 0usize {
+        unsafe("cleaning descriptor payload lines before publishing head") {
+            barriers.dc_cvac_range(desc_base, desc_bytes, dline_bytes);
+        }
+    }
+    barriers.dsb_oshst();
+    unsafe("publishing producer head with release semantics") {
+        intrinsics.raw_stlr_u64(prod_head_addr, next_head);
+    }
+    unsafe("cleaning updated producer head line after stlr for non-coherent DRAM") {
+        barriers.dc_cvac_range(prod_head_addr, 8usize, dline_bytes);
+    }
+    barriers.dsb_oshst();
+    return true;
+}
+
+pub fn ring_prod_publish_u16_checked(
+    desc_base: usize,
+    desc_bytes: usize,
+    prod_idx_addr: usize,
+    next_idx: u16,
+    coherent: bool,
+    dline_bytes: usize,
+) -> bool {
+    if prod_idx_addr == 0usize || (prod_idx_addr & 1usize) != 0usize {
+        return false;
+    }
+    if coherent {
+        barriers.dmb_ishst();
+        unsafe("publishing producer u16 index with release semantics") {
+            intrinsics.raw_stlr_u16(prod_idx_addr, next_idx);
+        }
+        return true;
+    }
+    if desc_bytes > 0usize && (desc_base == 0usize || desc_bytes > MAX_ADDR_USIZE - desc_base) {
+        return false;
+    }
+    if desc_bytes > 0usize {
+        unsafe("cleaning descriptor payload lines before publishing u16 index") {
+            barriers.dc_cvac_range(desc_base, desc_bytes, dline_bytes);
+        }
+    }
+    barriers.dsb_oshst();
+    unsafe("publishing producer u16 index with release semantics") {
+        intrinsics.raw_stlr_u16(prod_idx_addr, next_idx);
+    }
+    unsafe("cleaning updated producer u16 index line after stlr for non-coherent DRAM") {
+        barriers.dc_cvac_range(prod_idx_addr, 2usize, dline_bytes);
+    }
+    barriers.dsb_oshst();
+    return true;
+}
+
+pub fn ring_prod_head_load_checked(
+    prod_head_addr: usize,
+    coherent: bool,
+    dline_bytes: usize,
+) -> Option<u64> {
+    if prod_head_addr == 0usize || (prod_head_addr & 7usize) != 0usize {
+        return Option.None;
+    }
+    if !coherent {
+        unsafe("invalidating non-coherent producer head line prior to read") {
+            barriers.dc_civac_range(prod_head_addr, 8usize, dline_bytes);
+        }
+        barriers.dsb_osh();
+    }
+    let val = unsafe("acquire load of validated producer head index") intrinsics.raw_ldar_u64(prod_head_addr);
+    return Option.Some(val);
+}
+
+pub fn ring_cons_arm_checked(
+    cons_armed_addr: usize,
+    armed_val: u64,
+    coherent: bool,
+    dline_bytes: usize,
+) -> bool {
+    if cons_armed_addr == 0usize || (cons_armed_addr & 7usize) != 0usize {
+        return false;
+    }
+    unsafe("release store updating consumer IRQ armed flag") {
+        intrinsics.raw_stlr_u64(cons_armed_addr, armed_val);
+    }
+    if !coherent {
+        unsafe("cleaning non-coherent cons_armed line after update") {
+            barriers.dc_cvac_range(cons_armed_addr, 8usize, dline_bytes);
+        }
+        barriers.dsb_oshst();
+    }
+    return true;
+}

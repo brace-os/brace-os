@@ -1,0 +1,11 @@
+name = "bracesec"
+defaultTargets = ["BraceSec", "Axioms"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "BraceSec"
+
+[[lean_lib]]
+name = "Axioms"

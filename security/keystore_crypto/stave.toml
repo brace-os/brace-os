@@ -1,0 +1,5 @@
+name = "keystore_crypto"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

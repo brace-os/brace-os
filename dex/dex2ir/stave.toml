@@ -1,0 +1,5 @@
+name = "dex2ir"
+kind = "lib"
+
+[dependencies]
+dex_verify = { path = "../dex_verify" }

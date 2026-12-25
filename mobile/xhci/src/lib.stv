@@ -1,0 +1,779 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.mmio;
+
+pub const XHCI_PCI_VENDOR_QEMU: u16 = 0x1B36u16;
+pub const XHCI_PCI_DEVICE_QEMU: u16 = 0x000Du16;
+
+pub const CAP_CAPLENGTH: usize = 0x00usize;
+pub const CAP_HCIVERSION: usize = 0x02usize;
+pub const CAP_HCSPARAMS1: usize = 0x04usize;
+pub const CAP_HCCPARAMS1: usize = 0x10usize;
+pub const CAP_DBOFF: usize = 0x14usize;
+pub const CAP_RTSOFF: usize = 0x18usize;
+
+pub const OP_USBCMD: usize = 0x00usize;
+pub const OP_USBSTS: usize = 0x04usize;
+pub const OP_PAGESIZE: usize = 0x08usize;
+pub const OP_DNCTRL: usize = 0x14usize;
+pub const OP_CRCR: usize = 0x18usize;
+pub const OP_DCBAAP: usize = 0x30usize;
+pub const OP_CONFIG: usize = 0x38usize;
+
+pub const OP_MIN_SPAN: usize = 0x40usize;
+pub const RT_MIN_SPAN: usize = 0x40usize;
+pub const MIN_CAPLENGTH: usize = 0x20usize;
+pub const MIN_HCIVERSION: u16 = 0x0100u16;
+
+pub const DBOFF_MASK: u32 = ~0x3u32;
+pub const RTSOFF_MASK: u32 = ~0x1Fu32;
+
+pub const USBCMD_RS: u32 = 1u32 << 0u32;
+pub const USBCMD_HCRST: u32 = 1u32 << 1u32;
+pub const USBCMD_INTE: u32 = 1u32 << 2u32;
+pub const USBCMD_HSEE: u32 = 1u32 << 3u32;
+
+pub const USBSTS_HCH: u32 = 1u32 << 0u32;
+pub const USBSTS_HSE: u32 = 1u32 << 2u32;
+pub const USBSTS_EINT: u32 = 1u32 << 3u32;
+pub const USBSTS_PCD: u32 = 1u32 << 4u32;
+pub const USBSTS_CNR: u32 = 1u32 << 11u32;
+
+pub const HCCPARAMS1_AC64: u32 = 1u32 << 0u32;
+pub const CRCR_RCS_BIT: u64 = 1u64 << 0u64;
+
+pub const RT_IMAN: usize = 0x20usize;
+pub const RT_IMOD: usize = 0x24usize;
+pub const RT_ERSTSZ: usize = 0x28usize;
+pub const RT_ERSTBA: usize = 0x30usize;
+pub const RT_ERDP: usize = 0x38usize;
+
+pub const IMAN_IP: u32 = 1u32 << 0u32;
+pub const IMAN_IE: u32 = 1u32 << 1u32;
+
+pub const ERDP_EHB: u64 = 1u64 << 3u64;
+pub const ERDP_PTR_MASK: u64 = ~0xFu64;
+
+pub const TRB_BYTES: usize = 16usize;
+pub const TRB_CYCLE_BIT: u32 = 1u32 << 0u32;
+pub const LINK_TC_BIT: u32 = 1u32 << 1u32;
+pub const TRB_TYPE_SHIFT: u32 = 10u32;
+pub const TRB_TYPE_MASK: u32 = 0x3Fu32 << 10u32;
+
+pub const TRB_TYPE_LINK: u32 = 6u32;
+pub const TRB_TYPE_ENABLE_SLOT: u32 = 9u32;
+pub const TRB_TYPE_ADDRESS_DEVICE: u32 = 11u32;
+pub const TRB_TYPE_NOOP_CMD: u32 = 23u32;
+pub const TRB_TYPE_TRANSFER_EVENT: u32 = 32u32;
+pub const TRB_TYPE_CMD_COMPLETION: u32 = 33u32;
+pub const TRB_TYPE_PORT_STATUS_CHANGE: u32 = 34u32;
+
+pub const TRB_CC_SHIFT: u32 = 24u32;
+pub const TRB_CC_SUCCESS: u32 = 1u32;
+
+pub const DEFAULT_POLL_LIMIT: u32 = 100_000u32;
+
+pub enum XhciFault {
+    OffsetOutOfRange,
+    Unaligned,
+    InvalidCapRegs,
+    UnsupportedVersion,
+    NoDeviceSlots,
+    HaltTimeout,
+    ResetTimeout,
+    NotReadyTimeout,
+    BadRingSize,
+    BadSlotId,
+    InvalidInterrupter,
+    AddressingUnsupported,
+}
+
+impl Copy for XhciFault {}
+
+pub struct XhciBar<const DOM: u32> {
+    inner: mmio.MmioRegion,
+}
+
+fn map_mmio_err(e: mmio.MmioError) -> XhciFault {
+    match e {
+        mmio.MmioError.Unaligned => {
+            return XhciFault.Unaligned;
+        }
+        mmio.MmioError.OutOfBounds => {
+            return XhciFault.OffsetOutOfRange;
+        }
+    }
+}
+
+impl<const DOM: u32> XhciBar<DOM> {
+    pub fn from_region(inner: mmio.MmioRegion) -> XhciBar<DOM> {
+        return XhciBar::<DOM>.{ inner: inner };
+    }
+
+    pub fn new(base: usize, size: usize) -> Option<XhciBar<DOM>> {
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(inner) => {
+                return Option.Some(XhciBar::<DOM>.from_region(inner));
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn base(&self) -> usize {
+        return self.inner.base();
+    }
+
+    pub fn size(&self) -> usize {
+        return self.inner.size();
+    }
+
+    pub fn read_u8(&self, off: usize) -> Result<u8, XhciFault> {
+        match self.inner.read_u8(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+    }
+
+    pub fn read_u16(&self, off: usize) -> Result<u16, XhciFault> {
+        match self.inner.read_u16(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+    }
+
+    pub fn read_u32(&self, off: usize) -> Result<u32, XhciFault> {
+        match self.inner.read_u32(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+    }
+
+    pub fn write_u32(&self, off: usize, val: u32) -> Result<(), XhciFault> {
+        match self.inner.write_u32(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+    }
+
+    pub fn read_u64_split(&self, off: usize) -> Result<u64, XhciFault> {
+        if (off & 7usize) != 0usize {
+            return Result.Err(XhciFault.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(XhciFault.OffsetOutOfRange);
+        }
+        let lo = self.read_u32(off)?;
+        let hi = self.read_u32(off + 4usize)?;
+        return Result.Ok(((hi as u64) << 32u64) | (lo as u64));
+    }
+
+    pub fn write_u64_split(&self, off: usize, val: u64) -> Result<(), XhciFault> {
+        if (off & 7usize) != 0usize {
+            return Result.Err(XhciFault.Unaligned);
+        }
+        if off > self.size || self.size - off < 8usize {
+            return Result.Err(XhciFault.OffsetOutOfRange);
+        }
+        let lo = val as% u32;
+        let hi = (val >>% 32u64) as% u32;
+        self.write_u32(off, lo)?;
+        self.write_u32(off + 4usize, hi)?;
+        return Result.Ok(());
+    }
+}
+
+pub struct XhciTrb {
+    pub param_lo: u32,
+    pub param_hi: u32,
+    pub status: u32,
+    pub control: u32,
+}
+
+impl Copy for XhciTrb {}
+
+pub struct XhciErstEntry {
+    pub seg_base_lo: u32,
+    pub seg_base_hi: u32,
+    pub seg_size: u32,
+    pub reserved: u32,
+}
+
+impl Copy for XhciErstEntry {}
+
+fn read_trb_once(trb: &XhciTrb) -> XhciTrb {
+    return mmio.read_once_flat::<XhciTrb>(trb, trb_zero());
+}
+
+pub fn trb_zero() -> XhciTrb {
+    return XhciTrb.{ param_lo: 0u32, param_hi: 0u32, status: 0u32, control: 0u32 };
+}
+
+pub fn trb_type(control: u32) -> u32 {
+    return (control & TRB_TYPE_MASK) >>% TRB_TYPE_SHIFT;
+}
+
+pub fn trb_completion_code(status: u32) -> u32 {
+    return (status >>% TRB_CC_SHIFT) & 0xFFu32;
+}
+
+pub fn make_link_trb(target_iova: u64, pcs: u32, toggle_cycle: bool) -> XhciTrb {
+    let tc = if toggle_cycle then LINK_TC_BIT else 0u32;
+    let ctrl = (TRB_TYPE_LINK << TRB_TYPE_SHIFT) | tc | (pcs & TRB_CYCLE_BIT);
+    return XhciTrb.{
+        param_lo: (target_iova & 0xFFFF_FFF0u64) as% u32,
+        param_hi: (target_iova >>% 32u64) as% u32,
+        status: 0u32,
+        control: ctrl,
+    };
+}
+
+pub fn make_noop_cmd_trb() -> XhciTrb {
+    return XhciTrb.{
+        param_lo: 0u32,
+        param_hi: 0u32,
+        status: 0u32,
+        control: TRB_TYPE_NOOP_CMD << TRB_TYPE_SHIFT,
+    };
+}
+
+pub fn make_enable_slot_trb() -> XhciTrb {
+    return XhciTrb.{
+        param_lo: 0u32,
+        param_hi: 0u32,
+        status: 0u32,
+        control: TRB_TYPE_ENABLE_SLOT << TRB_TYPE_SHIFT,
+    };
+}
+
+pub fn compute_erdp_write(deq_iova: u64, clear_ehb: bool) -> u64 {
+    let base = deq_iova & ERDP_PTR_MASK;
+    if clear_ehb {
+        return base | ERDP_EHB;
+    }
+    return base;
+}
+
+pub fn write_trb_ordered_dma(
+    ring: &dma_ring.DmaRegion,
+    slot_off: usize,
+    trb: XhciTrb,
+    pcs: u32,
+    coherent: bool,
+) -> Result<(), XhciFault> {
+    let ctrl = (trb.control & ~TRB_CYCLE_BIT) | (pcs & TRB_CYCLE_BIT);
+    match ring.write_once_u32(slot_off, trb.param_lo) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_mmio_err(e)); } }
+    match ring.write_once_u32(slot_off +% 4usize, trb.param_hi) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_mmio_err(e)); } }
+    match ring.write_once_u32(slot_off +% 8usize, trb.status) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_mmio_err(e)); } }
+    if coherent {
+        barriers.dmb_ishst();
+    } else {
+        match ring.clean_cache_range(slot_off, TRB_BYTES, barriers.DEFAULT_CACHE_LINE) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+        barriers.dsb_oshst();
+    }
+    match ring.write_once_u32(slot_off +% 12usize, ctrl) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_mmio_err(e)); } }
+    if coherent {
+        barriers.dmb_ishst();
+    } else {
+        match ring.clean_cache_range(slot_off, TRB_BYTES, barriers.DEFAULT_CACHE_LINE) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+        barriers.dsb_oshst();
+    }
+    return Result.Ok(());
+}
+
+pub fn write_trb_ordered(trb_addr: usize, trb: XhciTrb, pcs: u32, coherent: bool) {
+    if (trb_addr & 3usize) != 0usize {
+        return;
+    }
+    match dma_ring.claim_dma_region(0u32, trb_addr, TRB_BYTES, 1u64, 0u64, 0u32) {
+        Option.Some(reg) => {
+            let _ = write_trb_ordered_dma(&reg, 0usize, trb, pcs, coherent);
+        }
+        Option.None => {}
+    }
+}
+
+pub struct XhciProdRing {
+    region: dma_ring.DmaRegion,
+    ring_len: u32,
+    enq_idx: u32,
+    pcs: u32,
+    coherent: bool,
+}
+
+impl XhciProdRing {
+    pub fn from_dma_region(region: dma_ring.DmaRegion, ring_len: u32, coherent: bool) -> Result<XhciProdRing, XhciFault> {
+        if ring_len < 2u32 || (region.iova() & 0xFu64) != 0u64 || (region.base() & 0xFusize) != 0usize {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        if (ring_len as usize) > (region.size() / TRB_BYTES) {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        return Result.Ok(XhciProdRing.{
+            region: region,
+            ring_len: ring_len,
+            enq_idx: 0u32,
+            pcs: 1u32,
+            coherent: coherent,
+        });
+    }
+
+    pub fn new(base_va: usize, base_iova: u64, ring_len: u32, coherent: bool) -> Result<XhciProdRing, XhciFault> {
+        if ring_len < 2u32 || (base_iova & 0xFu64) != 0u64 || (base_va & 0xFusize) != 0usize {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        let ring_bytes = (ring_len as usize) * TRB_BYTES;
+        match dma_ring.claim_dma_region(0u32, base_va, ring_bytes, 1u64, base_iova, 0u32) {
+            Option.Some(region) => {
+                return XhciProdRing.from_dma_region(region, ring_len, coherent);
+            }
+            Option.None => {
+                return Result.Err(XhciFault.BadRingSize);
+            }
+        }
+    }
+
+    pub fn base_iova(&self) -> u64 {
+        return self.region.iova();
+    }
+
+    pub fn enq_idx(&self) -> u32 {
+        return self.enq_idx;
+    }
+
+    pub fn pcs(&self) -> u32 {
+        return self.pcs;
+    }
+
+    pub fn ring_len(&self) -> u32 {
+        return self.ring_len;
+    }
+
+    pub fn enqueue(&mut self, trb: XhciTrb) -> Result<u32, XhciFault> {
+        if self.ring_len < 2u32 || self.enq_idx >= self.ring_len - 1u32 {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        let slot = self.enq_idx;
+        let slot_off = (slot as usize) * TRB_BYTES;
+        let link_idx = self.ring_len - 1u32;
+        if trb_type(trb.control) == TRB_TYPE_LINK {
+            let target_iova = ((trb.param_lo & 0xFFFF_FFF0u32) as u64) | ((trb.param_hi as u64) <<% 32u64);
+            if target_iova != self.region.iova() {
+                return Result.Err(XhciFault.BadRingSize);
+            }
+            write_trb_ordered_dma(&self.region, slot_off, trb, self.pcs, self.coherent)?;
+            self.enq_idx = 0u32;
+            if (trb.control & LINK_TC_BIT) != 0u32 {
+                self.pcs = self.pcs ^ 1u32;
+            }
+            return Result.Ok(slot);
+        }
+
+        write_trb_ordered_dma(&self.region, slot_off, trb, self.pcs, self.coherent)?;
+        let next = slot +% 1u32;
+        if next == link_idx {
+            let link_off = (link_idx as usize) * TRB_BYTES;
+            let link_trb = make_link_trb(self.region.iova(), self.pcs, true);
+            write_trb_ordered_dma(&self.region, link_off, link_trb, self.pcs, self.coherent)?;
+            self.enq_idx = 0u32;
+            if (link_trb.control & LINK_TC_BIT) != 0u32 {
+                self.pcs = self.pcs ^ 1u32;
+            }
+        } else {
+            self.enq_idx = next;
+        }
+        return Result.Ok(slot);
+    }
+}
+
+pub struct XhciEventRing {
+    region: dma_ring.DmaRegion,
+    ring_len: u32,
+    deq_idx: u32,
+    ccs: u32,
+    coherent: bool,
+}
+
+impl XhciEventRing {
+    pub fn from_dma_region(region: dma_ring.DmaRegion, ring_len: u32, coherent: bool) -> Result<XhciEventRing, XhciFault> {
+        if ring_len == 0u32 || (region.iova() & 0xFu64) != 0u64 || (region.base() & 0xFusize) != 0usize {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        if (ring_len as usize) > (region.size() / TRB_BYTES) {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        return Result.Ok(XhciEventRing.{
+            region: region,
+            ring_len: ring_len,
+            deq_idx: 0u32,
+            ccs: 1u32,
+            coherent: coherent,
+        });
+    }
+
+    pub fn new(base_va: usize, base_iova: u64, ring_len: u32, coherent: bool) -> Result<XhciEventRing, XhciFault> {
+        if ring_len == 0u32 || (base_iova & 0xFu64) != 0u64 || (base_va & 0xFusize) != 0usize {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        let ring_bytes = (ring_len as usize) * TRB_BYTES;
+        match dma_ring.claim_dma_region(0u32, base_va, ring_bytes, 1u64, base_iova, 0u32) {
+            Option.Some(region) => {
+                return XhciEventRing.from_dma_region(region, ring_len, coherent);
+            }
+            Option.None => {
+                return Result.Err(XhciFault.BadRingSize);
+            }
+        }
+    }
+
+    pub fn deq_idx(&self) -> u32 {
+        return self.deq_idx;
+    }
+
+    pub fn ccs(&self) -> u32 {
+        return self.ccs;
+    }
+
+    pub fn deq_iova(&self) -> u64 {
+        let off = (self.deq_idx as u64) * (TRB_BYTES as u64);
+        return (self.region.iova() +% off) & ERDP_PTR_MASK;
+    }
+
+    pub fn erdp_value(&self) -> u64 {
+        return compute_erdp_write(self.deq_iova(), true);
+    }
+
+    pub fn poll_event(&mut self) -> Option<XhciTrb> {
+        let slot_off = (self.deq_idx as usize) * TRB_BYTES;
+        if !self.coherent {
+            match self.region.clean_inval_cache_range(slot_off, TRB_BYTES, barriers.DEFAULT_CACHE_LINE) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {
+                    return Option.None;
+                }
+            }
+            barriers.dsb_osh();
+        }
+        let mut ctrl: u32 = 0u32;
+        match self.region.read_once_u32(slot_off +% 12usize) {
+            Result.Ok(v) => {
+                ctrl = v;
+            }
+            Result.Err(_) => {
+                return Option.None;
+            }
+        }
+        if (ctrl & TRB_CYCLE_BIT) != (self.ccs & TRB_CYCLE_BIT) {
+            return Option.None;
+        }
+        barriers.dmb_ishld();
+        let mut param_lo: u32 = 0u32;
+        match self.region.read_once_u32(slot_off) {
+            Result.Ok(v) => {
+                param_lo = v;
+            }
+            Result.Err(_) => {
+                return Option.None;
+            }
+        }
+        let mut param_hi: u32 = 0u32;
+        match self.region.read_once_u32(slot_off +% 4usize) {
+            Result.Ok(v) => {
+                param_hi = v;
+            }
+            Result.Err(_) => {
+                return Option.None;
+            }
+        }
+        let mut status: u32 = 0u32;
+        match self.region.read_once_u32(slot_off +% 8usize) {
+            Result.Ok(v) => {
+                status = v;
+            }
+            Result.Err(_) => {
+                return Option.None;
+            }
+        }
+        let next = self.deq_idx +% 1u32;
+        if next >= self.ring_len {
+            self.deq_idx = 0u32;
+            self.ccs = self.ccs ^ 1u32;
+        } else {
+            self.deq_idx = next;
+        }
+        return Option.Some(XhciTrb.{
+            param_lo: param_lo,
+            param_hi: param_hi,
+            status: status,
+            control: ctrl,
+        });
+    }
+}
+
+pub fn tier_b_trb_summary(trbs: &[XhciTrb], out_types: &mut [u32], head: u32, n: u32, cap: u32) -> u32
+    without(alloc, rec, block)
+    requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
+    requires(n <= cap && trbs.len() >= (cap as usize))
+    requires(out_types.len() >= (n as usize))
+{
+    let mask = cap - 1u32;
+    let mut i: u32 = 0u32;
+    while i < n {
+        let raw_slot = (head +% i) & mask;
+        let slot = barriers.spec_index_mask_u32(raw_slot, mask);
+        let t = read_trb_once(&trbs[slot as usize]);
+        out_types[i as usize] = trb_type(t.control);
+        i = i +% 1u32;
+    }
+    return i;
+}
+
+pub struct XhciController<const DOM: u32> {
+    bar: XhciBar<DOM>,
+    caplength: usize,
+    op_off: usize,
+    rt_off: usize,
+    db_off: usize,
+    hciversion: u16,
+    max_slots: u32,
+    max_ports: u32,
+    pagesize: u32,
+    ac64: bool,
+    coherent: bool,
+}
+
+impl<const DOM: u32> XhciController<DOM> {
+    pub fn probe(bar: XhciBar<DOM>, coherent: bool) -> Result<XhciController<DOM>, XhciFault> {
+        let caplength = bar.read_u8(CAP_CAPLENGTH)? as usize;
+        if caplength < MIN_CAPLENGTH || caplength > bar.size() || bar.size() - caplength < OP_MIN_SPAN {
+            return Result.Err(XhciFault.InvalidCapRegs);
+        }
+        let hciversion = bar.read_u16(CAP_HCIVERSION)?;
+        if hciversion < MIN_HCIVERSION {
+            return Result.Err(XhciFault.UnsupportedVersion);
+        }
+        let hcsparams1 = bar.read_u32(CAP_HCSPARAMS1)?;
+        let hccparams1 = bar.read_u32(CAP_HCCPARAMS1)?;
+        let max_slots = hcsparams1 & 0xFFu32;
+        let max_ports = (hcsparams1 >>% 24u32) & 0xFFu32;
+        if max_slots == 0u32 {
+            return Result.Err(XhciFault.NoDeviceSlots);
+        }
+        let dboff = (bar.read_u32(CAP_DBOFF)? & DBOFF_MASK) as usize;
+        if dboff > bar.size() || bar.size() - dboff < 4usize {
+            return Result.Err(XhciFault.InvalidCapRegs);
+        }
+        let rtsoff = (bar.read_u32(CAP_RTSOFF)? & RTSOFF_MASK) as usize;
+        if rtsoff > bar.size() || bar.size() - rtsoff < RT_MIN_SPAN {
+            return Result.Err(XhciFault.InvalidCapRegs);
+        }
+        let pagesize = bar.read_u32(caplength + OP_PAGESIZE)?;
+        let ac64 = (hccparams1 & HCCPARAMS1_AC64) != 0u32;
+        return Result.Ok(XhciController::<DOM>.{
+            bar: bar,
+            caplength: caplength,
+            op_off: caplength,
+            rt_off: rtsoff,
+            db_off: dboff,
+            hciversion: hciversion,
+            max_slots: max_slots,
+            max_ports: max_ports,
+            pagesize: pagesize,
+            ac64: ac64,
+            coherent: coherent,
+        });
+    }
+
+    pub fn hciversion(&self) -> u16 {
+        return self.hciversion;
+    }
+
+    pub fn max_slots(&self) -> u32 {
+        return self.max_slots;
+    }
+
+    pub fn max_ports(&self) -> u32 {
+        return self.max_ports;
+    }
+
+    pub fn ac64(&self) -> bool {
+        return self.ac64;
+    }
+
+    pub fn pagesize(&self) -> u32 {
+        return self.pagesize;
+    }
+
+    pub fn op_off(&self) -> usize {
+        return self.op_off;
+    }
+
+    pub fn rt_off(&self) -> usize {
+        return self.rt_off;
+    }
+
+    pub fn db_off(&self) -> usize {
+        return self.db_off;
+    }
+
+    pub fn wait_not_ready(&self, max_polls: u32) -> Result<(), XhciFault> {
+        let mut i: u32 = 0u32;
+        while i < max_polls {
+            let sts = self.bar.read_u32(self.op_off + OP_USBSTS)?;
+            if (sts & USBSTS_CNR) == 0u32 {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            i = i +% 1u32;
+        }
+        return Result.Err(XhciFault.NotReadyTimeout);
+    }
+
+    pub fn halt(&self, max_polls: u32) -> Result<(), XhciFault> {
+        let cmd = self.bar.read_u32(self.op_off + OP_USBCMD)?;
+        self.bar.write_u32(self.op_off + OP_USBCMD, cmd & ~USBCMD_RS)?;
+        let mut i: u32 = 0u32;
+        while i < max_polls {
+            let sts = self.bar.read_u32(self.op_off + OP_USBSTS)?;
+            if (sts & USBSTS_HCH) != 0u32 {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            i = i +% 1u32;
+        }
+        return Result.Err(XhciFault.HaltTimeout);
+    }
+
+    pub fn reset(&self, max_polls: u32) -> Result<(), XhciFault> {
+        self.wait_not_ready(max_polls)?;
+        self.halt(max_polls)?;
+        let cmd = self.bar.read_u32(self.op_off + OP_USBCMD)?;
+        self.bar.write_u32(self.op_off + OP_USBCMD, cmd | USBCMD_HCRST)?;
+        let mut i: u32 = 0u32;
+        while i < max_polls {
+            let cur_cmd = self.bar.read_u32(self.op_off + OP_USBCMD)?;
+            let cur_sts = self.bar.read_u32(self.op_off + OP_USBSTS)?;
+            if (cur_cmd & USBCMD_HCRST) == 0u32 && (cur_sts & USBSTS_CNR) == 0u32 {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            i = i +% 1u32;
+        }
+        return Result.Err(XhciFault.ResetTimeout);
+    }
+
+    pub fn configure_rings(
+        &self,
+        enabled_slots: u32,
+        dcbaap_iova: u64,
+        crcr_iova: u64,
+        erst_iova: u64,
+        erst_size: u32,
+        erdp_iova: u64,
+        imod: u32,
+    ) -> Result<(), XhciFault> {
+        if enabled_slots == 0u32 || enabled_slots > self.max_slots {
+            return Result.Err(XhciFault.BadSlotId);
+        }
+        if erst_size != 1u32 {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        if (dcbaap_iova & 0x3Fu64) != 0u64 || (crcr_iova & 0x3Fu64) != 0u64 || (erst_iova & 0x3Fu64) != 0u64 || (erdp_iova & 0xFu64) != 0u64 {
+            return Result.Err(XhciFault.Unaligned);
+        }
+        if !self.ac64 && ((dcbaap_iova >>% 32u64) != 0u64 || (crcr_iova >>% 32u64) != 0u64 || (erst_iova >>% 32u64) != 0u64 || (erdp_iova >>% 32u64) != 0u64) {
+            return Result.Err(XhciFault.AddressingUnsupported);
+        }
+        self.bar.write_u32(self.op_off + OP_CONFIG, enabled_slots)?;
+        self.bar.write_u64_split(self.op_off + OP_DCBAAP, dcbaap_iova)?;
+        self.bar.write_u64_split(self.op_off + OP_CRCR, crcr_iova | CRCR_RCS_BIT)?;
+        self.bar.write_u32(self.rt_off + RT_IMOD, imod)?;
+        self.bar.write_u32(self.rt_off + RT_ERSTSZ, erst_size)?;
+        self.bar.write_u64_split(self.rt_off + RT_ERDP, compute_erdp_write(erdp_iova, true))?;
+        self.bar.write_u64_split(self.rt_off + RT_ERSTBA, erst_iova)?;
+        let iman = self.bar.read_u32(self.rt_off + RT_IMAN)?;
+        self.bar.write_u32(self.rt_off + RT_IMAN, iman | IMAN_IE | IMAN_IP)?;
+        barriers.dsb_oshst();
+        return Result.Ok(());
+    }
+
+    pub fn start(&self) -> Result<(), XhciFault> {
+        let cmd = self.bar.read_u32(self.op_off + OP_USBCMD)?;
+        self.bar.write_u32(self.op_off + OP_USBCMD, cmd | USBCMD_RS | USBCMD_INTE)?;
+        barriers.dsb_oshst();
+        return Result.Ok(());
+    }
+
+    pub fn ring_doorbell(&self, slot_id: u32, target: u32) -> Result<(), XhciFault> {
+        if slot_id > self.max_slots {
+            return Result.Err(XhciFault.BadSlotId);
+        }
+        let max_size = self.bar.size();
+        if self.db_off > max_size {
+            return Result.Err(XhciFault.OffsetOutOfRange);
+        }
+        let byte_off = (slot_id as usize) * 4usize;
+        if byte_off > max_size - self.db_off || (max_size - self.db_off - byte_off) < 4usize {
+            return Result.Err(XhciFault.OffsetOutOfRange);
+        }
+        if self.coherent {
+            barriers.dmb_ishst();
+        } else {
+            barriers.dsb_oshst();
+        }
+        self.bar.write_u32(self.db_off + byte_off, target)?;
+        return Result.Ok(());
+    }
+
+    pub fn update_erdp(&self, er: &XhciEventRing) -> Result<(), XhciFault> {
+        let val = er.erdp_value();
+        self.bar.write_u64_split(self.rt_off + RT_ERDP, val)?;
+        return Result.Ok(());
+    }
+
+    pub fn ack_irq0(&self) -> Result<u32, XhciFault> {
+        let sts = self.bar.read_u32(self.op_off + OP_USBSTS)?;
+        if (sts & USBSTS_EINT) != 0u32 {
+            self.bar.write_u32(self.op_off + OP_USBSTS, USBSTS_EINT)?;
+        }
+        let iman = self.bar.read_u32(self.rt_off + RT_IMAN)?;
+        if (iman & IMAN_IP) != 0u32 {
+            self.bar.write_u32(self.rt_off + RT_IMAN, iman | IMAN_IP)?;
+        }
+        barriers.dsb_oshst();
+        return Result.Ok(sts);
+    }
+
+    pub fn ack_irq0_and_update_erdp(&self, er: &XhciEventRing) -> Result<u32, XhciFault> {
+        let sts = self.ack_irq0()?;
+        self.update_erdp(er)?;
+        return Result.Ok(sts);
+    }
+}

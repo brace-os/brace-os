@@ -1,0 +1,300 @@
+pub const SHELL_NAV_ABI_VERSION: u32 = 1u32;
+
+pub const MAX_NAV_DEPTH: usize = 32usize;
+pub const COMMIT_THRESHOLD_PERMILLE: u32 = 350u32;
+pub const COMMIT_THRESHOLD_STRICT_PERMILLE: u32 = 500u32;
+pub const FLING_VEL_THRESHOLD: i64 = 600i64;
+pub const BACK_CANCEL_VEL_THRESHOLD: i64 = -250i64;
+pub const PREVIEW_MIN_SCALE_PERMILLE: u32 = 850u32;
+pub const PREVIEW_MAX_SCALE_PERMILLE: u32 = 1000u32;
+
+pub const SPLIT_DIVIDER_DP: u32 = 8u32;
+pub const SPLIT_MIN_PANE_DP: u32 = 220u32;
+pub const IME_GAP_DP: u32 = 8u32;
+
+pub const HOME_THROW_HORIZON_MS: i64 = 150i64;
+pub const HOME_CANCEL_DOWN_VEL_THRESHOLD: i64 = -300i64;
+pub const HOME_VEL_CLAMP_ABS: i64 = 4000i64;
+pub const HOME_SWITCHER_DWELL_MS: u32 = 180u32;
+pub const HOME_SWITCHER_MIN_PROGRESS_PERMILLE: u32 = 150u32;
+
+pub extern "C" fn brace_ux_shell_nav_abi_version() -> u32 {
+    return SHELL_NAV_ABI_VERSION;
+}
+
+pub enum NavPushError {
+    StackFull,
+}
+
+impl Copy for NavPushError {}
+
+pub struct NavStack {
+    pub root_dest: u32,
+    pub entries: [u32; 32],
+    pub tail_len: usize,
+}
+
+impl Copy for NavStack {}
+
+pub struct PredictiveBackSession {
+    pub active: bool,
+    pub progress_permille: u32,
+    pub scale_permille: u32,
+    pub nav: NavStack,
+}
+
+impl Copy for PredictiveBackSession {}
+
+pub enum HomeMorphAction {
+    StayInApp,
+    ReturnHomeToIcon,
+    OpenAppSwitcher,
+}
+
+impl Copy for HomeMorphAction {}
+
+pub enum SplitRatio {
+    OneThird,
+    Half,
+    TwoThirds,
+}
+
+impl Copy for SplitRatio {}
+
+pub struct SplitPanes {
+    pub primary_top: u32,
+    pub primary_bottom: u32,
+    pub divider_top: u32,
+    pub divider_bottom: u32,
+    pub secondary_top: u32,
+    pub secondary_bottom: u32,
+}
+
+impl Copy for SplitPanes {}
+
+fn clamp_permille(val: u32) -> u32 without(unsafe, alloc, rec, block) {
+    return if val > PREVIEW_MAX_SCALE_PERMILLE then PREVIEW_MAX_SCALE_PERMILLE else val;
+}
+
+fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64 without(unsafe, alloc, rec, block) {
+    if val < lo {
+        return lo;
+    }
+    if val > hi {
+        return hi;
+    }
+    return val;
+}
+
+pub fn nav_stack_init(root_dest: u32) -> NavStack without(unsafe, alloc, rec, block) {
+    return NavStack.{
+        root_dest: root_dest,
+        entries: [0u32; 32],
+        tail_len: 0usize,
+    };
+}
+
+pub fn nav_depth(stack: &NavStack) -> usize without(unsafe, alloc, rec, block) {
+    let clamped_tail = if stack.tail_len > MAX_NAV_DEPTH then MAX_NAV_DEPTH else stack.tail_len;
+    return 1usize + clamped_tail;
+}
+
+pub fn nav_at_root(stack: &NavStack) -> bool without(unsafe, alloc, rec, block) {
+    return stack.tail_len == 0usize;
+}
+
+pub fn nav_top(stack: &NavStack) -> u32 without(unsafe, alloc, rec, block) {
+    if stack.tail_len == 0usize {
+        return stack.root_dest;
+    }
+    let clamped_tail = if stack.tail_len > MAX_NAV_DEPTH then MAX_NAV_DEPTH else stack.tail_len;
+    let idx = clamped_tail - 1usize;
+    return stack.entries[idx];
+}
+
+pub fn nav_push(stack: NavStack, dest: u32) -> Result<NavStack, NavPushError> without(unsafe, alloc, rec, block) {
+    if stack.tail_len >= MAX_NAV_DEPTH {
+        return Result.Err(NavPushError.StackFull);
+    }
+    let mut next_entries = stack.entries;
+    let idx = stack.tail_len;
+    next_entries[idx] = dest;
+    return Result.Ok(NavStack.{
+        root_dest: stack.root_dest,
+        entries: next_entries,
+        tail_len: idx + 1usize,
+    });
+}
+
+pub fn nav_pop(stack: NavStack) -> NavStack without(unsafe, alloc, rec, block) {
+    if stack.tail_len == 0usize {
+        return stack;
+    }
+    let clamped_tail = if stack.tail_len > MAX_NAV_DEPTH then MAX_NAV_DEPTH else stack.tail_len;
+    let new_tail = clamped_tail - 1usize;
+    let mut next_entries = stack.entries;
+    next_entries[new_tail] = 0u32;
+    return NavStack.{
+        root_dest: stack.root_dest,
+        entries: next_entries,
+        tail_len: new_tail,
+    };
+}
+
+pub fn preview_scale_permille(progress: u32) -> u32 without(unsafe, alloc, rec, block) {
+    let p = clamp_permille(progress);
+    let max_u64 = PREVIEW_MAX_SCALE_PERMILLE as u64;
+    let min_u64 = PREVIEW_MIN_SCALE_PERMILLE as u64;
+    let span_u64 = max_u64 - min_u64;
+    let shrink_u64 = (span_u64 * (p as u64)) / max_u64;
+    let raw_u64 = if shrink_u64 >= span_u64 then min_u64 else max_u64 - shrink_u64;
+    let clamped_u64 = if raw_u64 < min_u64 then min_u64 else raw_u64;
+    return clamped_u64 as% u32;
+}
+
+pub fn begin_edge_back(nav: NavStack) -> PredictiveBackSession without(unsafe, alloc, rec, block) {
+    return PredictiveBackSession.{
+        active: true,
+        progress_permille: 0u32,
+        scale_permille: PREVIEW_MAX_SCALE_PERMILLE,
+        nav: nav,
+    };
+}
+
+pub fn update_edge_back(sess: PredictiveBackSession, progress: u32) -> PredictiveBackSession without(unsafe, alloc, rec, block) {
+    if !sess.active {
+        return sess;
+    }
+    let p = clamp_permille(progress);
+    let scale = preview_scale_permille(p);
+    return PredictiveBackSession.{
+        active: true,
+        progress_permille: p,
+        scale_permille: scale,
+        nav: sess.nav,
+    };
+}
+
+pub fn cancel_edge_back(sess: PredictiveBackSession) -> NavStack without(unsafe, alloc, rec, block) {
+    return sess.nav;
+}
+
+pub fn commit_edge_back(sess: PredictiveBackSession, fling_vel: i64) -> NavStack without(unsafe, alloc, rec, block) {
+    if !sess.active {
+        return sess.nav;
+    }
+    if fling_vel <= BACK_CANCEL_VEL_THRESHOLD {
+        return sess.nav;
+    }
+    let should_commit = sess.progress_permille >= COMMIT_THRESHOLD_PERMILLE || fling_vel >= FLING_VEL_THRESHOLD;
+    if should_commit {
+        return nav_pop(sess.nav);
+    }
+    return sess.nav;
+}
+
+pub fn commit_edge_back_session(sess: PredictiveBackSession, fling_vel: i64) -> PredictiveBackSession without(unsafe, alloc, rec, block) {
+    let next_nav = commit_edge_back(sess, fling_vel);
+    return PredictiveBackSession.{
+        active: false,
+        progress_permille: 0u32,
+        scale_permille: PREVIEW_MAX_SCALE_PERMILLE,
+        nav: next_nav,
+    };
+}
+
+pub fn classify_home_bar_throw(progress_permille: u32, vel_up: i64, dwell_ms: u32) -> HomeMorphAction without(unsafe, alloc, rec, block) {
+    let p_u32 = clamp_permille(progress_permille);
+    let p_i64 = p_u32 as i64;
+    let v_clamped = clamp_i64(vel_up, 0i64 - HOME_VEL_CLAMP_ABS, HOME_VEL_CLAMP_ABS);
+    if v_clamped <= HOME_CANCEL_DOWN_VEL_THRESHOLD {
+        return HomeMorphAction.StayInApp;
+    }
+    let proj_delta = (v_clamped * HOME_THROW_HORIZON_MS) / (PREVIEW_MAX_SCALE_PERMILLE as i64);
+    let proj_raw = p_i64 + proj_delta;
+    let proj_clamped = clamp_i64(proj_raw, 0i64, PREVIEW_MAX_SCALE_PERMILLE as i64);
+    if v_clamped >= FLING_VEL_THRESHOLD && proj_clamped >= (COMMIT_THRESHOLD_PERMILLE as i64) {
+        return HomeMorphAction.ReturnHomeToIcon;
+    }
+    if dwell_ms >= HOME_SWITCHER_DWELL_MS && p_u32 >= HOME_SWITCHER_MIN_PROGRESS_PERMILLE {
+        return HomeMorphAction.OpenAppSwitcher;
+    }
+    if proj_clamped >= (COMMIT_THRESHOLD_PERMILLE as i64) && v_clamped >= 0i64 {
+        return HomeMorphAction.ReturnHomeToIcon;
+    }
+    return HomeMorphAction.StayInApp;
+}
+
+pub fn compute_split_panes(usable_h: u32, divider_h: u32, min_pane_h: u32, ratio: SplitRatio) -> Option<SplitPanes> without(unsafe, alloc, rec, block) {
+    if min_pane_h == 0u32 {
+        return Option.None;
+    }
+    let usable_u64 = usable_h as u64;
+    let div_u64 = divider_h as u64;
+    let min_u64 = min_pane_h as u64;
+    let required_u64 = min_u64 + min_u64 + div_u64;
+    if usable_u64 < required_u64 {
+        return Option.None;
+    }
+    let content_u64 = usable_u64 - div_u64;
+    let mut target_primary: u64 = content_u64 / 2u64;
+    match ratio {
+        SplitRatio.OneThird => {
+            target_primary = content_u64 / 3u64;
+        }
+        SplitRatio.Half => {
+            target_primary = content_u64 / 2u64;
+        }
+        SplitRatio.TwoThirds => {
+            target_primary = (content_u64 * 2u64) / 3u64;
+        }
+    }
+    let max_primary = content_u64 - min_u64;
+    let clamped_low = if target_primary < min_u64 then min_u64 else target_primary;
+    let primary_h = if clamped_low > max_primary then max_primary else clamped_low;
+    let divider_top = primary_h;
+    let divider_bottom = divider_top + div_u64;
+    let secondary_top = divider_bottom;
+    let secondary_bottom = usable_u64;
+    return Option.Some(SplitPanes.{
+        primary_top: 0u32,
+        primary_bottom: primary_h as% u32,
+        divider_top: divider_top as% u32,
+        divider_bottom: divider_bottom as% u32,
+        secondary_top: secondary_top as% u32,
+        secondary_bottom: secondary_bottom as% u32,
+    });
+}
+
+pub fn compute_ime_avoidance_scroll(screen_h: u32, ime_h: u32, field_top: u32, field_bottom: u32) -> u32 without(unsafe, alloc, rec, block) {
+    if ime_h == 0u32 || ime_h >= screen_h {
+        return 0u32;
+    }
+    let visible_bottom = screen_h - ime_h;
+    let effective_bottom = if field_bottom < field_top then field_top else field_bottom;
+    if effective_bottom <= visible_bottom {
+        return 0u32;
+    }
+    let needed = effective_bottom - visible_bottom;
+    return if needed > field_top then field_top else needed;
+}
+
+pub fn compute_ime_avoidance_scroll_with_gap(
+    screen_h: u32,
+    ime_h: u32,
+    field_top: u32,
+    field_bottom: u32,
+    gap_px: u32,
+) -> u32 without(unsafe, alloc, rec, block) {
+    if ime_h == 0u32 || ime_h >= screen_h {
+        return 0u32;
+    }
+    let visible_bottom = screen_h - ime_h;
+    let effective_bottom = if field_bottom < field_top then field_top else field_bottom;
+    let padded_bottom = effective_bottom +| gap_px;
+    if padded_bottom <= visible_bottom {
+        return 0u32;
+    }
+    let needed = padded_bottom - visible_bottom;
+    return if needed > field_top then field_top else needed;
+}

@@ -1,0 +1,515 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.hw_state;
+import hal.mmio;
+
+pub const VIRTIO_MMIO_MAGIC: u32 = 0x7472_6976u32;
+pub const VIRTIO_VERSION_MODERN: u32 = 2u32;
+pub const VIRTIO_DEV_NET: u32 = 1u32;
+
+pub const REG_MAGIC_VALUE: usize = 0x000;
+pub const REG_VERSION: usize = 0x004;
+pub const REG_DEVICE_ID: usize = 0x008;
+pub const REG_DEVICE_FEATURES: usize = 0x010;
+pub const REG_DEVICE_FEATURES_SEL: usize = 0x014;
+pub const REG_DRIVER_FEATURES: usize = 0x020;
+pub const REG_DRIVER_FEATURES_SEL: usize = 0x024;
+pub const REG_QUEUE_SEL: usize = 0x030;
+pub const REG_QUEUE_NUM_MAX: usize = 0x034;
+pub const REG_QUEUE_NUM: usize = 0x038;
+pub const REG_QUEUE_READY: usize = 0x044;
+pub const REG_QUEUE_NOTIFY: usize = 0x050;
+pub const REG_INTERRUPT_STATUS: usize = 0x060;
+pub const REG_INTERRUPT_ACK: usize = 0x064;
+pub const REG_STATUS: usize = 0x070;
+pub const REG_QUEUE_DESC_LOW: usize = 0x080;
+pub const REG_QUEUE_DESC_HIGH: usize = 0x084;
+pub const REG_QUEUE_DRIVER_LOW: usize = 0x090;
+pub const REG_QUEUE_DRIVER_HIGH: usize = 0x094;
+pub const REG_QUEUE_DEVICE_LOW: usize = 0x0A0;
+pub const REG_QUEUE_DEVICE_HIGH: usize = 0x0A4;
+pub const REG_CONFIG_BASE: usize = 0x100;
+
+pub const STATUS_ACK: u32 = 1u32;
+pub const STATUS_DRIVER: u32 = 2u32;
+pub const STATUS_DRIVER_OK: u32 = 4u32;
+pub const STATUS_FEATURES_OK: u32 = 8u32;
+pub const STATUS_FAILED: u32 = 128u32;
+
+pub const FEAT_MAC_BIT: u32 = 1u32 << 5;
+pub const FEAT_STATUS_BIT: u32 = 1u32 << 16;
+pub const FEAT_VERSION_1_BIT: u32 = 1u32 << 0;
+
+pub const QUEUE_RX: u32 = 0u32;
+pub const QUEUE_TX: u32 = 1u32;
+
+pub const VIRTIO_NET_HDR_BYTES: u32 = 12u32;
+pub const RX_POLL_BATCH: u32 = 64u32;
+pub const RX_EMPTY_POLL_THRESHOLD: u32 = 64u32;
+
+pub enum NetFault {
+    BadMagic,
+    UnsupportedVersion,
+    WrongDeviceId,
+    FeaturesRejected,
+    BadQueueSize,
+    OffsetOutOfRange,
+    QueueFull,
+    DoorbellFaultNeedReset,
+    PacketTooLarge,
+}
+
+impl Copy for NetFault {}
+
+pub struct MmioBar<const DOM: u32> {
+    region: mmio.MmioRegion,
+}
+
+impl<const DOM: u32> MmioBar<DOM> {
+    pub fn new(region: mmio.MmioRegion) -> MmioBar<DOM> {
+        return MmioBar::<DOM>.{ region: region };
+    }
+
+    pub fn open(base: usize, size: usize) -> Option<MmioBar<DOM>> {
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(reg) => {
+                return Option.Some(MmioBar::<DOM>.{ region: reg });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn claim(claims: &mut mmio.BoardClaims, slot: u32, base: usize, size: usize) -> Option<MmioBar<DOM>> {
+        match claims.claim_mmio(slot, base, size) {
+            Option.Some(reg) => {
+                return Option.Some(MmioBar::<DOM>.{ region: reg });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn base(&self) -> usize {
+        return self.region.base();
+    }
+
+    pub fn size(&self) -> usize {
+        return self.region.size();
+    }
+
+    pub fn read_u32(&self, off: usize) -> Result<u32, NetFault> {
+        match self.region.read_u32(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(_) => {
+                return Result.Err(NetFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn read_u8(&self, off: usize) -> Result<u8, NetFault> {
+        match self.region.read_u8(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(_) => {
+                return Result.Err(NetFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn write_u32(&self, off: usize, val: u32) -> Result<(), NetFault> {
+        match self.region.write_u32(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(_) => {
+                return Result.Err(NetFault.OffsetOutOfRange);
+            }
+        }
+    }
+}
+
+pub struct NetDesc {
+    pub offset: u32,
+    pub len_bytes: u32,
+    pub flags: u32,
+    pub cookie: u32,
+}
+
+impl Copy for NetDesc {}
+
+pub struct VirtioNetHdr {
+    pub flags: u8,
+    pub gso_kind: u8,
+    pub hdr_len: u16,
+    pub gso_size: u16,
+    pub csum_start: u16,
+    pub csum_offset: u16,
+    pub num_buffers: u16,
+}
+
+impl Copy for VirtioNetHdr {}
+
+pub struct DmaBuf<T: Flat, const DOM: u32> {
+    region: dma_ring.DmaRegion,
+}
+
+impl<T: Flat, const DOM: u32> DmaBuf<T, DOM> {
+    pub fn from_region(region: dma_ring.DmaRegion) -> Option<DmaBuf<T, DOM>> {
+        if region.size() == 0usize || region.size() > 0xFFFF_FFFFusize {
+            return Option.None;
+        }
+        return Option.Some(DmaBuf::<T, DOM>.{ region: region });
+    }
+
+    pub fn claim(
+        slot_id: u32,
+        base: usize,
+        size: usize,
+        epoch: u64,
+        iova: u64,
+        stream_id: u32,
+    ) -> Option<DmaBuf<T, DOM>> {
+        if size == 0usize || size > 0xFFFF_FFFFusize {
+            return Option.None;
+        }
+        match dma_ring.claim_dma_region(slot_id, base, size, epoch, iova, stream_id) {
+            Option.Some(reg) => {
+                return Option.Some(DmaBuf::<T, DOM>.{ region: reg });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn region(&self) -> dma_ring.DmaRegion {
+        return self.region;
+    }
+
+    pub fn slot_id(&self) -> u32 {
+        return self.region.slot_id();
+    }
+
+    pub fn len_bytes(&self) -> u32 {
+        return self.region.size() as% u32;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.region.epoch();
+    }
+
+    pub fn iova(&self) -> u64 {
+        return self.region.iova();
+    }
+
+    pub fn stream_id(&self) -> u32 {
+        return self.region.stream_id();
+    }
+
+    pub fn release(self) -> u32 {
+        return self.region.slot_id();
+    }
+}
+
+pub struct DmaTicket<const DOM: u32> {
+    slot_id: u32,
+    epoch: u64,
+    gen: u32,
+}
+
+impl<const DOM: u32> Copy for DmaTicket<DOM> {}
+
+pub struct VirtioNet<const DOM: u32> {
+    bar: MmioBar<DOM>,
+    mac: [u8; 6],
+    coherent: bool,
+    queue_size: u32,
+    queue_mask: u32,
+    rx_head: u32,
+    tx_tail: u32,
+    tx_cons: u32,
+    empty_polls: u32,
+    cons_armed_addr: usize,
+    head_prod_addr: usize,
+    dev_gen: u32,
+}
+
+pub fn tier_b_rx_drain(
+    descs: &[NetDesc],
+    out_idx: &mut [u32],
+    out_len: &mut [u32],
+    head: u32,
+    n: u32,
+    cap: u32,
+    buf_bytes: u32,
+) -> u32
+    without(alloc, rec, block)
+    requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
+    requires(n <= cap && descs.len() >= (cap as usize))
+    requires(out_idx.len() >= (n as usize) && out_len.len() >= (n as usize))
+{
+    let mask = cap - 1u32;
+    let zero_desc = NetDesc.{ offset: 0u32, len_bytes: 0u32, flags: 0u32, cookie: 0u32 };
+    let mut i: u32 = 0u32;
+    let mut accepted: u32 = 0u32;
+    while i < n {
+        let raw_slot = (head +% i) & mask;
+        let slot = barriers.spec_index_mask_u32(raw_slot, mask);
+        let d = mmio.read_once_flat::<NetDesc>(&descs[slot as usize], zero_desc);
+        if d.offset <= buf_bytes && d.len_bytes <= buf_bytes - d.offset {
+            out_idx[accepted as usize] = slot;
+            out_len[accepted as usize] = d.len_bytes;
+            accepted = accepted +% 1u32;
+        }
+        i = i +% 1u32;
+    }
+    return accepted;
+}
+
+impl<const DOM: u32> VirtioNet<DOM> {
+    pub fn probe_and_init(
+        bar: MmioBar<DOM>,
+        coherent: bool,
+        queue_size: u32,
+        rx_desc_iova: u64,
+        rx_avail_iova: u64,
+        rx_used_iova: u64,
+        tx_desc_iova: u64,
+        tx_avail_iova: u64,
+        tx_used_iova: u64,
+        cons_armed_addr: usize,
+        head_prod_addr: usize,
+    ) -> Result<VirtioNet<DOM>, NetFault> {
+        if bar.read_u32(REG_MAGIC_VALUE)? != VIRTIO_MMIO_MAGIC {
+            return Result.Err(NetFault.BadMagic);
+        }
+        if bar.read_u32(REG_VERSION)? != VIRTIO_VERSION_MODERN {
+            return Result.Err(NetFault.UnsupportedVersion);
+        }
+        if bar.read_u32(REG_DEVICE_ID)? != VIRTIO_DEV_NET {
+            return Result.Err(NetFault.WrongDeviceId);
+        }
+        if queue_size < 2u32 || (queue_size & (queue_size - 1u32)) != 0u32 {
+            return Result.Err(NetFault.BadQueueSize);
+        }
+
+        bar.write_u32(REG_STATUS, 0u32)?;
+        bar.write_u32(REG_STATUS, STATUS_ACK)?;
+        bar.write_u32(REG_STATUS, STATUS_ACK | STATUS_DRIVER)?;
+
+        bar.write_u32(REG_DEVICE_FEATURES_SEL, 0u32)?;
+        let feat_lo = bar.read_u32(REG_DEVICE_FEATURES)?;
+        let drv_lo = feat_lo & (FEAT_MAC_BIT | FEAT_STATUS_BIT);
+        bar.write_u32(REG_DRIVER_FEATURES_SEL, 0u32)?;
+        bar.write_u32(REG_DRIVER_FEATURES, drv_lo)?;
+
+        bar.write_u32(REG_DEVICE_FEATURES_SEL, 1u32)?;
+        let feat_hi = bar.read_u32(REG_DEVICE_FEATURES)?;
+        if (feat_hi & FEAT_VERSION_1_BIT) == 0u32 {
+            bar.write_u32(REG_STATUS, STATUS_FAILED)?;
+            return Result.Err(NetFault.FeaturesRejected);
+        }
+        bar.write_u32(REG_DRIVER_FEATURES_SEL, 1u32)?;
+        bar.write_u32(REG_DRIVER_FEATURES, FEAT_VERSION_1_BIT)?;
+
+        bar.write_u32(REG_STATUS, STATUS_ACK | STATUS_DRIVER | STATUS_FEATURES_OK)?;
+        if (bar.read_u32(REG_STATUS)? & STATUS_FEATURES_OK) == 0u32 {
+            bar.write_u32(REG_STATUS, STATUS_FAILED)?;
+            return Result.Err(NetFault.FeaturesRejected);
+        }
+
+        let mut mac: [u8; 6] = [0u8; 6];
+        if (drv_lo & FEAT_MAC_BIT) != 0u32 {
+            for k in 0usize..6usize {
+                mac[k] = bar.read_u8(REG_CONFIG_BASE + k)?;
+            }
+        }
+
+        bar.write_u32(REG_QUEUE_SEL, QUEUE_RX)?;
+        let rx_max = bar.read_u32(REG_QUEUE_NUM_MAX)?;
+        if rx_max == 0u32 || queue_size > rx_max {
+            return Result.Err(NetFault.BadQueueSize);
+        }
+        bar.write_u32(REG_QUEUE_NUM, queue_size)?;
+        bar.write_u32(REG_QUEUE_DESC_LOW, rx_desc_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DESC_HIGH, (rx_desc_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_DRIVER_LOW, rx_avail_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DRIVER_HIGH, (rx_avail_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_DEVICE_LOW, rx_used_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DEVICE_HIGH, (rx_used_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_READY, 1u32)?;
+
+        bar.write_u32(REG_QUEUE_SEL, QUEUE_TX)?;
+        let tx_max = bar.read_u32(REG_QUEUE_NUM_MAX)?;
+        if tx_max == 0u32 || queue_size > tx_max {
+            return Result.Err(NetFault.BadQueueSize);
+        }
+        bar.write_u32(REG_QUEUE_NUM, queue_size)?;
+        bar.write_u32(REG_QUEUE_DESC_LOW, tx_desc_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DESC_HIGH, (tx_desc_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_DRIVER_LOW, tx_avail_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DRIVER_HIGH, (tx_avail_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_DEVICE_LOW, tx_used_iova as% u32)?;
+        bar.write_u32(REG_QUEUE_DEVICE_HIGH, (tx_used_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_QUEUE_READY, 1u32)?;
+
+        bar.write_u32(REG_STATUS, STATUS_ACK | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK)?;
+        barriers.dsb_oshst();
+
+        return Result.Ok(VirtioNet::<DOM>.{
+            bar: bar,
+            mac: mac,
+            coherent: coherent,
+            queue_size: queue_size,
+            queue_mask: queue_size - 1u32,
+            rx_head: 0u32,
+            tx_tail: 0u32,
+            tx_cons: 0u32,
+            empty_polls: 0u32,
+            cons_armed_addr: cons_armed_addr,
+            head_prod_addr: head_prod_addr,
+            dev_gen: 1u32,
+        });
+    }
+
+    pub fn mac(&self) -> [u8; 6] {
+        return self.mac;
+    }
+
+    pub fn queue_size(&self) -> u32 {
+        return self.queue_size;
+    }
+
+    pub fn rx_poll_or_arm(&mut self) -> bool {
+        let mut head_prod: u32 = 0u32;
+        match hw_state.ring_prod_head_load_checked(
+            self.head_prod_addr,
+            self.coherent,
+            barriers.DEFAULT_CACHE_LINE,
+        ) {
+            Option.Some(v) => {
+                head_prod = v as% u32;
+            }
+            Option.None => {
+                return false;
+            }
+        }
+        if head_prod != self.rx_head {
+            self.empty_polls = 0u32;
+            return true;
+        }
+        self.empty_polls = self.empty_polls +% 1u32;
+        if self.empty_polls >= RX_EMPTY_POLL_THRESHOLD {
+            let _ = hw_state.ring_cons_arm_checked(
+                self.cons_armed_addr,
+                1u64,
+                self.coherent,
+                barriers.DEFAULT_CACHE_LINE,
+            );
+            barriers.dmb_ish();
+            let mut recheck: u32 = 0u32;
+            match hw_state.ring_prod_head_load_checked(
+                self.head_prod_addr,
+                self.coherent,
+                barriers.DEFAULT_CACHE_LINE,
+            ) {
+                Option.Some(v) => {
+                    recheck = v as% u32;
+                }
+                Option.None => {
+                    return false;
+                }
+            }
+            if recheck != self.rx_head {
+                let _ = hw_state.ring_cons_arm_checked(
+                    self.cons_armed_addr,
+                    0u64,
+                    self.coherent,
+                    barriers.DEFAULT_CACHE_LINE,
+                );
+                self.empty_polls = 0u32;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn advance_rx(&mut self, consumed: u32) {
+        self.rx_head = self.rx_head +% consumed;
+    }
+
+    pub fn submit_tx_region(&mut self, buf: DmaBuf<u8, DOM>, tx_ring: dma_ring.DmaRegion, tx_bytes: u32) -> Result<DmaTicket<DOM>, NetFault> {
+        if tx_bytes == 0u32 || tx_bytes > buf.len_bytes() {
+            let _ = buf.release();
+            return Result.Err(NetFault.PacketTooLarge);
+        }
+        if (self.tx_tail -% self.tx_cons) >= self.queue_size {
+            let _ = buf.release();
+            return Result.Err(NetFault.QueueFull);
+        }
+        let slot = self.tx_tail & self.queue_mask;
+        let desc = NetDesc.{ offset: 0u32, len_bytes: tx_bytes, flags: 1u32, cookie: buf.slot_id() };
+        let desc_off = (slot as usize) * 16usize;
+        match tx_ring.write_flat_at::<NetDesc>(desc_off, &desc) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                let _ = buf.release();
+                return Result.Err(NetFault.OffsetOutOfRange);
+            }
+        }
+        let next_tail = self.tx_tail +% 1u32;
+        if self.coherent {
+            barriers.dmb_ishst();
+        } else {
+            let _ = tx_ring.clean_cache_range(desc_off, 16usize, barriers.DEFAULT_CACHE_LINE);
+            barriers.dsb_oshst();
+        }
+        let notify = self.bar.write_u32(REG_QUEUE_NOTIFY, QUEUE_TX);
+        match notify {
+            Result.Ok(()) => {
+                self.tx_tail = next_tail;
+                let ticket = DmaTicket::<DOM>.{ slot_id: buf.slot_id(), epoch: buf.epoch(), gen: self.dev_gen };
+                let _ = buf.release();
+                return Result.Ok(ticket);
+            }
+            Result.Err(_) => {
+                self.dev_gen = self.dev_gen +% 1u32;
+                let _ = buf.release();
+                return Result.Err(NetFault.DoorbellFaultNeedReset);
+            }
+        }
+    }
+
+    pub fn submit_tx(&mut self, buf: DmaBuf<u8, DOM>, tx_desc_base: usize, tx_bytes: u32) -> Result<DmaTicket<DOM>, NetFault> {
+        let q_sz = self.queue_size as usize;
+        if q_sz > dma_ring.MAX_ADDR_USIZE / 16usize {
+            let _ = buf.release();
+            return Result.Err(NetFault.OffsetOutOfRange);
+        }
+        let ring_bytes = q_sz * 16usize;
+        let epoch_val = if buf.epoch() == 0u64 then 1u64 else buf.epoch();
+        match dma_ring.claim_dma_region(buf.slot_id(), tx_desc_base, ring_bytes, epoch_val, 0u64, DOM) {
+            Option.Some(tx_ring) => {
+                return self.submit_tx_region(buf, tx_ring, tx_bytes);
+            }
+            Option.None => {
+                let _ = buf.release();
+                return Result.Err(NetFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn ack_irq(&self) -> Result<u32, NetFault> {
+        let isr = self.bar.read_u32(REG_INTERRUPT_STATUS)?;
+        if isr != 0u32 {
+            self.bar.write_u32(REG_INTERRUPT_ACK, isr)?;
+        }
+        return Result.Ok(isr);
+    }
+}

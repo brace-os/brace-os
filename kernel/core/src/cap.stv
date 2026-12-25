@@ -1,0 +1,259 @@
+pub const RIGHT_READ: u32 = 1u32 << 0;
+pub const RIGHT_WRITE: u32 = 1u32 << 1;
+pub const RIGHT_EXEC: u32 = 1u32 << 2;
+pub const RIGHT_GRANT: u32 = 1u32 << 3;
+pub const RIGHT_REVOKE: u32 = 1u32 << 4;
+pub const RIGHT_DMA: u32 = 1u32 << 5;
+pub const RIGHT_IRQ: u32 = 1u32 << 6;
+pub const RIGHT_MMIO_ADMIN: u32 = 1u32 << 7;
+pub const ALL_RIGHTS: u32 = 0xFFu32;
+pub const MAX_CAP_GEN: u32 = 0xFFFF_FFFFu32;
+
+pub const MAX_CAPS: usize = 64usize;
+
+pub enum CapKind {
+    Empty,
+    Frame,
+    VSpace,
+    SmmuDomain,
+    IrqLine,
+    MmioWindow,
+    Endpoint,
+    BrokerObject,
+}
+
+impl Copy for CapKind {}
+
+pub enum CapError {
+    TableFull,
+    InvalidSlot,
+    Revoked,
+    InsufficientRights,
+    RightsEscalation,
+    GenExhausted,
+    InvalidRights,
+    WxViolation,
+}
+
+impl Copy for CapError {}
+
+pub struct CapEntry {
+    pub kind: CapKind,
+    pub obj_id: u64,
+    pub rights: u32,
+    pub gen: u32,
+    pub parent_slot: u32,
+    pub parent_gen: u32,
+    pub domain_id: u32,
+    pub revoked: bool,
+}
+
+impl Copy for CapEntry {}
+
+pub struct CapHandle {
+    pub slot: u32,
+    pub gen: u32,
+}
+
+impl Copy for CapHandle {}
+
+pub struct CSpace {
+    pub entries: [CapEntry; 64],
+    pub next_gen: u32,
+}
+
+pub fn empty_entry() -> CapEntry {
+    return CapEntry.{
+        kind: CapKind.Empty,
+        obj_id: 0u64,
+        rights: 0u32,
+        gen: 0u32,
+        parent_slot: 0xffffffffu32,
+        parent_gen: 0u32,
+        domain_id: 0u32,
+        revoked: false,
+    };
+}
+
+fn validate_cap_rights(kind: CapKind, rights: u32) -> Result<(), CapError> {
+    if (rights & (~ALL_RIGHTS)) != 0u32 {
+        return Result.Err(CapError.InvalidRights);
+    }
+    let is_mem = match kind {
+        CapKind.Frame => true,
+        CapKind.VSpace => true,
+        _ => false,
+    };
+    if is_mem && (rights & (RIGHT_WRITE | RIGHT_EXEC)) == (RIGHT_WRITE | RIGHT_EXEC) {
+        return Result.Err(CapError.WxViolation);
+    }
+    return Result.Ok(());
+}
+
+pub fn cspace_new() -> CSpace {
+    return CSpace.{
+        entries: [empty_entry(); 64],
+        next_gen: 1u32,
+    };
+}
+
+pub fn cspace_lookup(cs: &CSpace, h: CapHandle, required_rights: u32) -> Result<CapEntry, CapError> {
+    if h.gen == 0u32 {
+        return Result.Err(CapError.Revoked);
+    }
+    let idx = h.slot as usize;
+    if idx >= MAX_CAPS {
+        return Result.Err(CapError.InvalidSlot);
+    }
+    let e = cs.entries[idx];
+    if e.gen != h.gen || e.revoked {
+        return Result.Err(CapError.Revoked);
+    }
+    match e.kind {
+        CapKind.Empty => {
+            return Result.Err(CapError.InvalidSlot);
+        }
+        _ => {}
+    }
+    if (e.rights & required_rights) != required_rights {
+        return Result.Err(CapError.InsufficientRights);
+    }
+    return Result.Ok(e);
+}
+
+pub fn cspace_insert(
+    cs: &mut CSpace,
+    kind: CapKind,
+    obj_id: u64,
+    rights: u32,
+    domain_id: u32,
+) -> Result<CapHandle, CapError> {
+    match validate_cap_rights(kind, rights) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if cs.next_gen == MAX_CAP_GEN {
+        return Result.Err(CapError.GenExhausted);
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_CAPS {
+        let is_empty = match cs.entries[i].kind {
+            CapKind.Empty => true,
+            _ => false,
+        };
+        if is_empty {
+            let gen = cs.next_gen;
+            cs.next_gen = gen + 1u32;
+            cs.entries[i] = CapEntry.{
+                kind: kind,
+                obj_id: obj_id,
+                rights: rights,
+                gen: gen,
+                parent_slot: 0xffffffffu32,
+                parent_gen: 0u32,
+                domain_id: domain_id,
+                revoked: false,
+            };
+            return Result.Ok(CapHandle.{ slot: i as% u32, gen: gen });
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(CapError.TableFull);
+}
+
+pub fn cspace_attenuate(
+    cs: &mut CSpace,
+    src: CapHandle,
+    new_rights: u32,
+    target_domain: u32,
+) -> Result<CapHandle, CapError> {
+    let mut parent = empty_entry();
+    match cspace_lookup(cs, src, RIGHT_GRANT) {
+        Result.Ok(e) => {
+            parent = e;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match validate_cap_rights(parent.kind, new_rights) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if (new_rights & ~parent.rights) != 0u32 {
+        return Result.Err(CapError.RightsEscalation);
+    }
+    if cs.next_gen == MAX_CAP_GEN {
+        return Result.Err(CapError.GenExhausted);
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_CAPS {
+        let is_empty = match cs.entries[i].kind {
+            CapKind.Empty => true,
+            _ => false,
+        };
+        if is_empty {
+            let gen = cs.next_gen;
+            cs.next_gen = gen + 1u32;
+            cs.entries[i] = CapEntry.{
+                kind: parent.kind,
+                obj_id: parent.obj_id,
+                rights: new_rights,
+                gen: gen,
+                parent_slot: src.slot,
+                parent_gen: src.gen,
+                domain_id: target_domain,
+                revoked: false,
+            };
+            return Result.Ok(CapHandle.{ slot: i as% u32, gen: gen });
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(CapError.TableFull);
+}
+
+pub fn cspace_revoke_subtree(cs: &mut CSpace, root: CapHandle) -> Result<u32, CapError> {
+    match cspace_lookup(cs, root, RIGHT_REVOKE) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let mut stack_slot: [u32; 64] = [0u32; 64];
+    let mut stack_gen: [u32; 64] = [0u32; 64];
+    let mut sp: usize = 0usize;
+    stack_slot[sp] = root.slot;
+    stack_gen[sp] = root.gen;
+    sp = sp + 1usize;
+    let mut revoked_count: u32 = 0u32;
+    while sp > 0usize {
+        sp = sp - 1usize;
+        let cur_slot = stack_slot[sp];
+        let cur_gen = stack_gen[sp];
+        let idx = cur_slot as usize;
+        if idx < MAX_CAPS && !cs.entries[idx].revoked && cs.entries[idx].gen == cur_gen {
+            cs.entries[idx].revoked = true;
+            cs.entries[idx].kind = CapKind.Empty;
+            revoked_count = revoked_count +% 1u32;
+            let mut j: usize = 0usize;
+            while j < MAX_CAPS {
+                if cs.entries[j].parent_slot == cur_slot
+                    && cs.entries[j].parent_gen == cur_gen
+                    && !cs.entries[j].revoked
+                {
+                    if sp < MAX_CAPS {
+                        stack_slot[sp] = j as% u32;
+                        stack_gen[sp] = cs.entries[j].gen;
+                        sp = sp + 1usize;
+                    }
+                }
+                j = j + 1usize;
+            }
+        }
+    }
+    return Result.Ok(revoked_count);
+}

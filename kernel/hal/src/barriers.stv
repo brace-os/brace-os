@@ -1,0 +1,250 @@
+import hal.intrinsics;
+
+pub const DEFAULT_CACHE_LINE: usize = 64usize;
+
+pub fn compiler_fence() {
+    intrinsics.raw_compiler_fence();
+}
+
+pub fn dmb_ish() {
+    intrinsics.raw_dmb_ish();
+}
+
+pub fn dmb_ishld() {
+    intrinsics.raw_dmb_ishld();
+}
+
+pub fn dmb_ishst() {
+    intrinsics.raw_dmb_ishst();
+}
+
+pub fn dmb_osh() {
+    intrinsics.raw_dmb_osh();
+}
+
+pub fn dmb_oshld() {
+    intrinsics.raw_dmb_oshld();
+}
+
+pub fn dmb_oshst() {
+    intrinsics.raw_dmb_oshst();
+}
+
+pub fn dmb_sy() {
+    intrinsics.raw_dmb_sy();
+}
+
+pub fn dsb_ish() {
+    intrinsics.raw_dsb_ish();
+}
+
+pub fn dsb_ishld() {
+    intrinsics.raw_dsb_ishld();
+}
+
+pub fn dsb_ishst() {
+    intrinsics.raw_dsb_ishst();
+}
+
+pub fn dsb_osh() {
+    intrinsics.raw_dsb_osh();
+}
+
+pub fn dsb_oshld() {
+    intrinsics.raw_dsb_oshld();
+}
+
+pub fn dsb_oshst() {
+    intrinsics.raw_dsb_oshst();
+}
+
+pub fn dsb_sy() {
+    intrinsics.raw_dsb_sy();
+}
+
+pub fn isb() {
+    intrinsics.raw_isb();
+}
+
+pub fn csdb() {
+    intrinsics.raw_csdb();
+}
+
+pub fn sb() {
+    intrinsics.raw_sb();
+}
+
+pub fn ssbb() {
+    intrinsics.raw_ssbb();
+}
+
+pub fn pssbb() {
+    intrinsics.raw_pssbb();
+}
+
+pub fn clrbhb() {
+    intrinsics.raw_clrbhb();
+}
+
+pub fn spec_index_mask_u32(idx: u32, cap_pow2_mask: u32) -> u32 {
+    return intrinsics.raw_spec_index_mask_u32(idx, cap_pow2_mask);
+}
+
+pub fn spec_index_mask_u64(idx: u64, cap_pow2_mask: u64) -> u64 {
+    return intrinsics.raw_spec_index_mask_u64(idx, cap_pow2_mask);
+}
+
+pub unsafe("caller ensures mapped cacheable range for clean to PoC") fn dc_cvac_range(base: usize, len: usize, line_bytes: usize) {
+    if len == 0usize {
+        return;
+    }
+    let raw_stride = if line_bytes == 0usize then DEFAULT_CACHE_LINE else line_bytes;
+    let stride = if (raw_stride & (raw_stride - 1usize)) == 0usize then raw_stride else DEFAULT_CACHE_LINE;
+    let start = base & ~(stride - 1usize);
+    let max_addr: usize = 0xffff_ffff_ffff_ffffusize;
+    let end = if len > max_addr - base then max_addr else base + len;
+    let mut va = start;
+    while va < end {
+        unsafe("cache line inside caller-validated range") {
+            intrinsics.raw_dc_cvac(va);
+        }
+        if max_addr - va < stride {
+            break;
+        }
+        va = va + stride;
+    }
+}
+
+pub unsafe("caller ensures mapped cacheable range for clean to PoU") fn dc_cvau_range(base: usize, len: usize, line_bytes: usize) {
+    if len == 0usize {
+        return;
+    }
+    let raw_stride = if line_bytes == 0usize then DEFAULT_CACHE_LINE else line_bytes;
+    let stride = if (raw_stride & (raw_stride - 1usize)) == 0usize then raw_stride else DEFAULT_CACHE_LINE;
+    let start = base & ~(stride - 1usize);
+    let max_addr: usize = 0xffff_ffff_ffff_ffffusize;
+    let end = if len > max_addr - base then max_addr else base + len;
+    let mut va = start;
+    while va < end {
+        unsafe("cache line inside caller-validated range") {
+            intrinsics.raw_dc_cvau(va);
+        }
+        if max_addr - va < stride {
+            break;
+        }
+        va = va + stride;
+    }
+}
+
+pub unsafe("caller ensures mapped cacheable range for clean+invalidate to PoC") fn dc_civac_range(base: usize, len: usize, line_bytes: usize) {
+    if len == 0usize {
+        return;
+    }
+    let raw_stride = if line_bytes == 0usize then DEFAULT_CACHE_LINE else line_bytes;
+    let stride = if (raw_stride & (raw_stride - 1usize)) == 0usize then raw_stride else DEFAULT_CACHE_LINE;
+    let start = base & ~(stride - 1usize);
+    let max_addr: usize = 0xffff_ffff_ffff_ffffusize;
+    let end = if len > max_addr - base then max_addr else base + len;
+    let mut va = start;
+    while va < end {
+        unsafe("cache line inside caller-validated range") {
+            intrinsics.raw_dc_civac(va);
+        }
+        if max_addr - va < stride {
+            break;
+        }
+        va = va + stride;
+    }
+}
+
+pub unsafe("caller ensures mapped executable range for icache invalidation") fn ic_ivau_range(base: usize, len: usize, line_bytes: usize) {
+    if len == 0usize {
+        return;
+    }
+    let raw_stride = if line_bytes == 0usize then DEFAULT_CACHE_LINE else line_bytes;
+    let stride = if (raw_stride & (raw_stride - 1usize)) == 0usize then raw_stride else DEFAULT_CACHE_LINE;
+    let start = base & ~(stride - 1usize);
+    let max_addr: usize = 0xffff_ffff_ffff_ffffusize;
+    let end = if len > max_addr - base then max_addr else base + len;
+    let mut va = start;
+    while va < end {
+        unsafe("icache line inside caller-validated range") {
+            intrinsics.raw_ic_ivau(va);
+        }
+        if max_addr - va < stride {
+            break;
+        }
+        va = va + stride;
+    }
+}
+
+pub fn wfe_backoff(spins: u32) {
+    let mut i: u32 = 0u32;
+    intrinsics.raw_sevl();
+    while i < spins {
+        intrinsics.raw_wfe();
+        i = i +% 1u32;
+    }
+}
+
+pub fn pause_spin() {
+    intrinsics.raw_yield_hint();
+}
+
+pub fn strip_pac(ptr: usize) -> usize {
+    return intrinsics.raw_xpaci(ptr);
+}
+
+pub fn wfi() {
+    intrinsics.raw_wfi();
+}
+
+pub fn wfe() {
+    intrinsics.raw_wfe();
+}
+
+pub fn sev() {
+    intrinsics.raw_sev();
+}
+
+pub fn sevl() {
+    intrinsics.raw_sevl();
+}
+
+pub fn dc_civac_ref<T>(target: &T, line_bytes: usize) {
+    let base = (target as *const T) as usize;
+    let len = size_of::<T>();
+    unsafe("borrowed reference covers live mapped cacheable object") {
+        dc_civac_range(base, len, line_bytes);
+    }
+}
+
+pub fn dc_cvac_ref<T>(target: &T, line_bytes: usize) {
+    let base = (target as *const T) as usize;
+    let len = size_of::<T>();
+    unsafe("borrowed reference covers live mapped cacheable object") {
+        dc_cvac_range(base, len, line_bytes);
+    }
+}
+
+pub fn dc_civac_slice(buf: &[u8], line_bytes: usize) {
+    let len = buf.len();
+    if len == 0usize {
+        return;
+    }
+    let base = (&buf[0] as *const u8) as usize;
+    unsafe("borrowed slice covers live mapped cacheable byte range") {
+        dc_civac_range(base, len, line_bytes);
+    }
+}
+
+pub fn dc_cvac_slice(buf: &[u8], line_bytes: usize) {
+    let len = buf.len();
+    if len == 0usize {
+        return;
+    }
+    let base = (&buf[0] as *const u8) as usize;
+    unsafe("borrowed slice covers live mapped cacheable byte range") {
+        dc_cvac_range(base, len, line_bytes);
+    }
+}

@@ -1,0 +1,14 @@
+AArch64 09_mcs_lock_handoff_stlr_ldar
+{
+0:X1=shared_data; 0:X3=node_locked;
+1:X1=node_locked; 1:X3=shared_data;
+shared_data=0;
+node_locked=1;
+}
+ P0           | P1           ;
+ MOV W0,#1    | LDAR W0,[X1] ;
+ STR W0,[X1]  | DMB ISHLD    ;
+ DMB ISHST    | LDR W2,[X3]  ;
+ MOV W2,#0    |              ;
+ STLR W2,[X3] |              ;
+exists (1:X0=0 /\ 1:X2=0)

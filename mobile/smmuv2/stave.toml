@@ -1,0 +1,5 @@
+name = "smmuv2"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

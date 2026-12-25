@@ -1,0 +1,579 @@
+import nr;
+
+pub const AF_UNIX: u32 = 1u32;
+pub const SOCK_STREAM: u32 = 1u32;
+pub const SOCK_DGRAM: u32 = 2u32;
+pub const SOCK_NONBLOCK: u32 = 2048u32;
+pub const SOCK_CLOEXEC: u32 = 524288u32;
+
+pub const SOL_SOCKET: u32 = 1u32;
+pub const SCM_RIGHTS: u32 = 1u32;
+pub const SCM_MAX_FD: usize = 16;
+
+pub const MSG_CTRUNC: u32 = 8u32;
+pub const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000u32;
+
+pub const RIGHT_READ: u32 = 1u32 << 0;
+pub const RIGHT_WRITE: u32 = 1u32 << 1;
+pub const RIGHT_GRANT: u32 = 1u32 << 3;
+
+pub const UNIX_SOCK_BUF: usize = 2048;
+pub const PTY_BUF: usize = 1024;
+
+pub const TIOCGPGRP: u64 = 0x540Fu64;
+pub const TIOCSPGRP: u64 = 0x5410u64;
+pub const TIOCGWINSZ: u64 = 0x5413u64;
+pub const TIOCSWINSZ: u64 = 0x5414u64;
+pub const TIOCSPTLCK: u64 = 0x4004_5431u64;
+pub const TIOCGPTN: u64 = 0x8004_5430u64;
+pub const TCGETS: u64 = 0x5401u64;
+pub const TCSETS: u64 = 0x5402u64;
+
+pub const LFLAG_ISIG: u32 = 1u32;
+pub const LFLAG_ICANON: u32 = 2u32;
+pub const LFLAG_ECHO: u32 = 8u32;
+
+pub struct CapFdTransfer {
+    pub active: bool,
+    pub src_fd: i32,
+    pub ofd_id: u64,
+    pub obj_id: u64,
+    pub src_rights: u32,
+    pub transferred_rights: u32,
+    pub cloexec: bool,
+    pub src_domain: u32,
+    pub dst_domain: u32,
+}
+
+impl Copy for CapFdTransfer {}
+
+pub struct ScmRightsResult {
+    pub sent_fds: usize,
+    pub msg_flags: u32,
+    pub transfers: [CapFdTransfer; 16],
+}
+
+pub fn empty_cap_transfer() -> CapFdTransfer {
+    return CapFdTransfer.{
+        active: false,
+        src_fd: -1i32,
+        ofd_id: 0u64,
+        obj_id: 0u64,
+        src_rights: 0u32,
+        transferred_rights: 0u32,
+        cloexec: false,
+        src_domain: 0u32,
+        dst_domain: 0u32,
+    };
+}
+
+pub fn validate_and_transfer_scm_rights(
+    cmsg_level: u32,
+    cmsg_type: u32,
+    fds: &[i32],
+    active_mask: &[bool],
+    ofd_ids: &[u64],
+    obj_ids: &[u64],
+    src_rights: &[u32],
+    requested_rights: &[u32],
+    msg_flags: u32,
+    src_domain: u32,
+    dst_domain: u32,
+) -> Result<ScmRightsResult, isize> {
+    if cmsg_level != SOL_SOCKET || cmsg_type != SCM_RIGHTS {
+        return Result.Err(-nr.EINVAL);
+    }
+    if fds.len() > SCM_MAX_FD {
+        return Result.Err(-nr.EINVAL);
+    }
+    if requested_rights.len() < fds.len() {
+        return Result.Err(-nr.EINVAL);
+    }
+    let mut transfers: [CapFdTransfer; 16] = [empty_cap_transfer(); 16];
+    for i in 0usize..fds.len() {
+        let fd = fds[i];
+        if fd < 0i32 {
+            return Result.Err(-nr.EBADF);
+        }
+        let idx = fd as% usize;
+        if idx >= active_mask.len() || idx >= ofd_ids.len() || idx >= obj_ids.len() || idx >= src_rights.len() {
+            return Result.Err(-nr.EBADF);
+        }
+        if !active_mask[idx] {
+            return Result.Err(-nr.EBADF);
+        }
+        let parent_r = src_rights[idx];
+        if (parent_r & RIGHT_GRANT) == 0u32 {
+            return Result.Err(-nr.EACCES);
+        }
+        let req_r = requested_rights[i];
+        if (req_r & (~parent_r)) != 0u32 {
+            return Result.Err(-nr.EPERM);
+        }
+        transfers[i] = CapFdTransfer.{
+            active: true,
+            src_fd: fd,
+            ofd_id: ofd_ids[idx],
+            obj_id: obj_ids[idx],
+            src_rights: parent_r,
+            transferred_rights: req_r,
+            cloexec: false,
+            src_domain: src_domain,
+            dst_domain: dst_domain,
+        };
+    }
+    return Result.Ok(ScmRightsResult.{
+        sent_fds: fds.len(),
+        msg_flags: msg_flags & (~MSG_CMSG_CLOEXEC),
+        transfers: transfers,
+    });
+}
+
+pub const MAX_DGRAM_QUEUE: usize = 64;
+
+pub struct UnixSockEnd {
+    pub active: bool,
+    pub is_dgram: bool,
+    pub peer_id: u64,
+    pub ofd_id: u64,
+    pub nonblock: bool,
+    pub cloexec: bool,
+    pub rx_buf: [u8; 2048],
+    pub rx_len: usize,
+    pub dgram_lens: [usize; 64],
+    pub dgram_head: usize,
+    pub dgram_tail: usize,
+    pub dgram_count: usize,
+    pub pending_rights: [CapFdTransfer; 16],
+    pub pending_rights_count: usize,
+}
+
+pub fn empty_unix_sock() -> UnixSockEnd {
+    return UnixSockEnd.{
+        active: false,
+        is_dgram: false,
+        peer_id: 0u64,
+        ofd_id: 0u64,
+        nonblock: false,
+        cloexec: false,
+        rx_buf: [0u8; 2048],
+        rx_len: 0usize,
+        dgram_lens: [0usize; 64],
+        dgram_head: 0usize,
+        dgram_tail: 0usize,
+        dgram_count: 0usize,
+        pending_rights: [empty_cap_transfer(); 16],
+        pending_rights_count: 0usize,
+    };
+}
+
+pub fn socketpair_unix(
+    domain: u32,
+    sock_type: u32,
+    protocol: u32,
+    ofd_a: u64,
+    ofd_b: u64,
+) -> Result<(UnixSockEnd, UnixSockEnd), isize> {
+    if domain != AF_UNIX {
+        return Result.Err(-nr.EAFNOSUPPORT);
+    }
+    if protocol != 0u32 {
+        return Result.Err(-nr.EOPNOTSUPP);
+    }
+    let kind = sock_type & 0xFu32;
+    let flags = sock_type & (~0xFu32);
+    if kind != SOCK_STREAM && kind != SOCK_DGRAM {
+        return Result.Err(-nr.EOPNOTSUPP);
+    }
+    if (flags & (~(SOCK_NONBLOCK | SOCK_CLOEXEC))) != 0u32 {
+        return Result.Err(-nr.EINVAL);
+    }
+    let nonblock = (flags & SOCK_NONBLOCK) != 0u32;
+    let cloexec = (flags & SOCK_CLOEXEC) != 0u32;
+    let is_dgram = kind == SOCK_DGRAM;
+    let a = UnixSockEnd.{
+        active: true,
+        is_dgram: is_dgram,
+        peer_id: ofd_b,
+        ofd_id: ofd_a,
+        nonblock: nonblock,
+        cloexec: cloexec,
+        rx_buf: [0u8; 2048],
+        rx_len: 0usize,
+        dgram_lens: [0usize; 64],
+        dgram_head: 0usize,
+        dgram_tail: 0usize,
+        dgram_count: 0usize,
+        pending_rights: [empty_cap_transfer(); 16],
+        pending_rights_count: 0usize,
+    };
+    let b = UnixSockEnd.{
+        active: true,
+        is_dgram: is_dgram,
+        peer_id: ofd_a,
+        ofd_id: ofd_b,
+        nonblock: nonblock,
+        cloexec: cloexec,
+        rx_buf: [0u8; 2048],
+        rx_len: 0usize,
+        dgram_lens: [0usize; 64],
+        dgram_head: 0usize,
+        dgram_tail: 0usize,
+        dgram_count: 0usize,
+        pending_rights: [empty_cap_transfer(); 16],
+        pending_rights_count: 0usize,
+    };
+    return Result.Ok((a, b));
+}
+
+pub fn unix_send_msg(
+    dst: &mut UnixSockEnd,
+    payload: &[u8],
+    rights: Option<ScmRightsResult>,
+) -> Result<usize, isize> {
+    if !dst.active {
+        return Result.Err(-nr.EPIPE);
+    }
+    match rights {
+        Option.Some(scm) => {
+            if scm.sent_fds > SCM_MAX_FD {
+                return Result.Err(-nr.EINVAL);
+            }
+            if scm.sent_fds > SCM_MAX_FD - dst.pending_rights_count {
+                return Result.Err(-nr.EAGAIN);
+            }
+        }
+        Option.None => {}
+    }
+    let free = UNIX_SOCK_BUF - dst.rx_len;
+    if dst.is_dgram {
+        if payload.len() > UNIX_SOCK_BUF {
+            return Result.Err(-nr.EMSGSIZE);
+        }
+        if payload.len() > free || dst.dgram_count >= MAX_DGRAM_QUEUE {
+            return Result.Err(-nr.EAGAIN);
+        }
+    } else if payload.len() > 0usize && free == 0usize {
+        return Result.Err(-nr.EAGAIN);
+    }
+    let to_copy = if payload.len() < free then payload.len() else free;
+    if !dst.is_dgram && to_copy < payload.len() {
+        match rights {
+            Option.Some(scm) => {
+                if scm.sent_fds > 0usize {
+                    return Result.Err(-nr.EAGAIN);
+                }
+            }
+            Option.None => {}
+        }
+    }
+    for i in 0usize..to_copy {
+        dst.rx_buf[dst.rx_len + i] = payload[i];
+    }
+    dst.rx_len = dst.rx_len + to_copy;
+    if dst.is_dgram {
+        dst.dgram_lens[dst.dgram_tail] = to_copy;
+        dst.dgram_tail = (dst.dgram_tail + 1usize) & (MAX_DGRAM_QUEUE - 1usize);
+        dst.dgram_count = dst.dgram_count + 1usize;
+    }
+    match rights {
+        Option.Some(scm) => {
+            for i in 0usize..scm.sent_fds {
+                dst.pending_rights[dst.pending_rights_count] = scm.transfers[i];
+                dst.pending_rights_count = dst.pending_rights_count + 1usize;
+            }
+        }
+        Option.None => {}
+    }
+    return Result.Ok(to_copy);
+}
+
+pub fn unix_recv_msg(
+    src: &mut UnixSockEnd,
+    out: &mut [u8],
+    msg_flags: u32,
+    out_fds: &mut [CapFdTransfer],
+) -> Result<(usize, u32, usize), isize> {
+    if !src.active {
+        return Result.Err(-nr.EBADF);
+    }
+    if src.is_dgram {
+        if src.dgram_count == 0usize && src.pending_rights_count == 0usize {
+            return Result.Err(-nr.EAGAIN);
+        }
+    } else if src.rx_len == 0usize && src.pending_rights_count == 0usize {
+        return Result.Err(-nr.EAGAIN);
+    }
+    let mut to_copy: usize = 0usize;
+    let mut consume_len: usize = 0usize;
+    if src.is_dgram && src.dgram_count > 0usize {
+        let dlen = src.dgram_lens[src.dgram_head];
+        src.dgram_head = (src.dgram_head + 1usize) & (MAX_DGRAM_QUEUE - 1usize);
+        src.dgram_count = src.dgram_count - 1usize;
+        consume_len = if dlen <= src.rx_len then dlen else src.rx_len;
+        to_copy = if out.len() < consume_len then out.len() else consume_len;
+    } else {
+        to_copy = if out.len() < src.rx_len then out.len() else src.rx_len;
+        consume_len = to_copy;
+    }
+    for i in 0usize..to_copy {
+        out[i] = src.rx_buf[i];
+    }
+    let remain = src.rx_len - consume_len;
+    for i in 0usize..remain {
+        src.rx_buf[i] = src.rx_buf[consume_len + i];
+    }
+    src.rx_len = remain;
+    let mut out_flags: u32 = 0u32;
+    let apply_cloexec = (msg_flags & MSG_CMSG_CLOEXEC) != 0u32;
+    let recv_fds_cap = out_fds.len();
+    let avail_fds = src.pending_rights_count;
+    let delivered_fds = if avail_fds <= recv_fds_cap then avail_fds else recv_fds_cap;
+    if avail_fds > recv_fds_cap {
+        out_flags = out_flags | MSG_CTRUNC;
+    }
+    for i in 0usize..delivered_fds {
+        let mut xfer = src.pending_rights[i];
+        if apply_cloexec {
+            xfer.cloexec = true;
+        }
+        out_fds[i] = xfer;
+    }
+    let rem_fds = avail_fds - delivered_fds;
+    for i in 0usize..rem_fds {
+        src.pending_rights[i] = src.pending_rights[delivered_fds + i];
+    }
+    for i in rem_fds..SCM_MAX_FD {
+        src.pending_rights[i] = empty_cap_transfer();
+    }
+    src.pending_rights_count = rem_fds;
+    return Result.Ok((to_copy, out_flags, delivered_fds));
+}
+
+pub struct WinSize {
+    pub rows: u16,
+    pub cols: u16,
+    pub xpixel: u16,
+    pub ypixel: u16,
+}
+
+impl Copy for WinSize {}
+
+pub struct PtyTermios {
+    pub lflag: u32,
+}
+
+impl Copy for PtyTermios {}
+
+pub struct PtyPair {
+    pub active: bool,
+    pub pts_index: u32,
+    pub locked: bool,
+    pub pgrp: i32,
+    pub winsz: WinSize,
+    pub termios: PtyTermios,
+    pub master_to_slave: [u8; 1024],
+    pub m2s_len: usize,
+    pub slave_to_master: [u8; 1024],
+    pub s2m_len: usize,
+    pub line_ready: bool,
+}
+
+pub fn pty_open_ptmx(pts_index: u32) -> PtyPair {
+    return PtyPair.{
+        active: true,
+        pts_index: pts_index,
+        locked: true,
+        pgrp: 0i32,
+        winsz: WinSize.{ rows: 24u16, cols: 80u16, xpixel: 0u16, ypixel: 0u16 },
+        termios: PtyTermios.{ lflag: LFLAG_ISIG | LFLAG_ICANON | LFLAG_ECHO },
+        master_to_slave: [0u8; 1024],
+        m2s_len: 0usize,
+        slave_to_master: [0u8; 1024],
+        s2m_len: 0usize,
+        line_ready: false,
+    };
+}
+
+pub fn pty_open_slave(pty: &PtyPair) -> Result<u32, isize> {
+    if !pty.active {
+        return Result.Err(-nr.ENOENT);
+    }
+    if pty.locked {
+        return Result.Err(-nr.EIO);
+    }
+    return Result.Ok(pty.pts_index);
+}
+
+pub fn pty_is_canonical(pty: &PtyPair) -> bool {
+    return (pty.termios.lflag & LFLAG_ICANON) != 0u32;
+}
+
+pub fn pty_is_echo(pty: &PtyPair) -> bool {
+    return (pty.termios.lflag & LFLAG_ECHO) != 0u32;
+}
+
+pub enum PtyIoctlArg {
+    Empty,
+    Lock(i32),
+    WinSizeVal(WinSize),
+    Pgrp(i32),
+    TermiosVal(PtyTermios),
+}
+
+impl Copy for PtyIoctlArg {}
+
+pub enum PtyIoctlOut {
+    Unit,
+    Ptn(u32),
+    WinSizeVal(WinSize),
+    Pgrp(i32),
+    TermiosVal(PtyTermios),
+}
+
+impl Copy for PtyIoctlOut {}
+
+pub fn pty_ioctl_typed(pty: &mut PtyPair, cmd: u64, arg: PtyIoctlArg) -> Result<PtyIoctlOut, isize> {
+    if !pty.active {
+        return Result.Err(-nr.EBADF);
+    }
+    if cmd == TIOCSPTLCK {
+        match arg {
+            PtyIoctlArg.Lock(v) => {
+                pty.locked = v != 0i32;
+                return Result.Ok(PtyIoctlOut.Unit);
+            }
+            _ => {
+                return Result.Err(-nr.EINVAL);
+            }
+        }
+    } else if cmd == TIOCGPTN {
+        return Result.Ok(PtyIoctlOut.Ptn(pty.pts_index));
+    } else if cmd == TIOCGWINSZ {
+        return Result.Ok(PtyIoctlOut.WinSizeVal(pty.winsz));
+    } else if cmd == TIOCSWINSZ {
+        match arg {
+            PtyIoctlArg.WinSizeVal(ws) => {
+                pty.winsz = ws;
+                return Result.Ok(PtyIoctlOut.Unit);
+            }
+            _ => {
+                return Result.Err(-nr.EINVAL);
+            }
+        }
+    } else if cmd == TIOCGPGRP {
+        return Result.Ok(PtyIoctlOut.Pgrp(pty.pgrp));
+    } else if cmd == TIOCSPGRP {
+        match arg {
+            PtyIoctlArg.Pgrp(pg) => {
+                pty.pgrp = pg;
+                return Result.Ok(PtyIoctlOut.Unit);
+            }
+            _ => {
+                return Result.Err(-nr.EINVAL);
+            }
+        }
+    } else if cmd == TCGETS {
+        return Result.Ok(PtyIoctlOut.TermiosVal(pty.termios));
+    } else if cmd == TCSETS {
+        match arg {
+            PtyIoctlArg.TermiosVal(tm) => {
+                pty.termios = tm;
+                if !pty_is_canonical(pty) && pty.m2s_len > 0usize {
+                    pty.line_ready = true;
+                }
+                return Result.Ok(PtyIoctlOut.Unit);
+            }
+            _ => {
+                return Result.Err(-nr.EINVAL);
+            }
+        }
+    } else {
+        return Result.Err(-nr.ENOTTY);
+    }
+}
+
+pub fn pty_ioctl(pty: &mut PtyPair, cmd: u64, arg: u64) -> Result<u64, isize> {
+    if !pty.active {
+        return Result.Err(-nr.EBADF);
+    }
+    if cmd == TIOCSPTLCK || cmd == TIOCGPTN || cmd == TIOCGWINSZ || cmd == TIOCSWINSZ || cmd == TIOCGPGRP || cmd == TIOCSPGRP || cmd == TCGETS || cmd == TCSETS {
+        if arg == 0u64 {
+            return Result.Err(-nr.EFAULT);
+        }
+        return Result.Err(-nr.EINVAL);
+    }
+    return Result.Err(-nr.ENOTTY);
+}
+
+pub fn pty_write_master(pty: &mut PtyPair, data: &[u8]) -> isize {
+    if !pty.active {
+        return -nr.EBADF;
+    }
+    let echo = pty_is_echo(pty);
+    let canon = pty_is_canonical(pty);
+    let mut written: usize = 0usize;
+    for i in 0usize..data.len() {
+        if pty.m2s_len >= PTY_BUF {
+            return if written == 0usize then -nr.EAGAIN else (written as% isize);
+        }
+        if echo && pty.s2m_len >= PTY_BUF {
+            return if written == 0usize then -nr.EAGAIN else (written as% isize);
+        }
+        let ch = data[i];
+        pty.master_to_slave[pty.m2s_len] = ch;
+        pty.m2s_len = pty.m2s_len + 1usize;
+        if echo {
+            pty.slave_to_master[pty.s2m_len] = ch;
+            pty.s2m_len = pty.s2m_len + 1usize;
+        }
+        if !canon || ch == 10u8 {
+            pty.line_ready = true;
+        }
+        written = written + 1usize;
+    }
+    return written as% isize;
+}
+
+pub fn pty_read_slave(pty: &mut PtyPair, out: &mut [u8]) -> isize {
+    if !pty.active {
+        return -nr.EBADF;
+    }
+    if pty.m2s_len == 0usize {
+        return -nr.EAGAIN;
+    }
+    let canon = pty_is_canonical(pty);
+    if canon && !pty.line_ready {
+        return -nr.EAGAIN;
+    }
+    let mut limit = pty.m2s_len;
+    if canon {
+        for i in 0usize..pty.m2s_len {
+            if pty.master_to_slave[i] == 10u8 {
+                limit = i + 1usize;
+                break;
+            }
+        }
+    }
+    let to_read = if out.len() < limit then out.len() else limit;
+    for i in 0usize..to_read {
+        out[i] = pty.master_to_slave[i];
+    }
+    let rem = pty.m2s_len - to_read;
+    for i in 0usize..rem {
+        pty.master_to_slave[i] = pty.master_to_slave[to_read + i];
+    }
+    pty.m2s_len = rem;
+    if canon {
+        let mut has_nl = false;
+        for i in 0usize..pty.m2s_len {
+            if pty.master_to_slave[i] == 10u8 {
+                has_nl = true;
+            }
+        }
+        pty.line_ready = has_nl;
+    } else {
+        pty.line_ready = pty.m2s_len > 0usize;
+    }
+    return to_read as% isize;
+}

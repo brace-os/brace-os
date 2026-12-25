@@ -1,0 +1,6 @@
+name = "nvme_tierc"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }
+kernel_core = { path = "../../kernel/core" }

@@ -1,0 +1,254 @@
+import hal.dma_ring;
+
+pub const DRM_FORMAT_XRGB8888: u32 = 0x34325258u32;
+pub const DRM_FORMAT_ARGB8888: u32 = 0x34325241u32;
+
+pub const MAX_SURFACE_DIM: u32 = 8192u32;
+pub const MAX_STRIDE_BYTES: u32 = 65536u32;
+pub const RING_CAPACITY: u32 = 64u32;
+pub const RING_MASK: u32 = 63u32;
+pub const TOUCH_MAX_SLOTS: u32 = 10u32;
+
+pub const TOUCH_DOWN: u32 = 1u32;
+pub const TOUCH_UP: u32 = 2u32;
+pub const TOUCH_MOTION: u32 = 3u32;
+pub const TOUCH_FRAME: u32 = 4u32;
+
+pub struct DamageRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Copy for DamageRect {}
+
+pub struct NativeFrameCommit {
+    pub surface_id: u32,
+    pub backing_obj_id: u64,
+    pub dma_slot: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride_bytes: u32,
+    pub format: u32,
+    pub damage: DamageRect,
+    pub acquire_fence_seq: u64,
+    pub opaque: bool,
+}
+
+impl Copy for NativeFrameCommit {}
+
+pub struct TouchEvent {
+    pub kind: u32,
+    pub slot: u32,
+    pub x_px: u32,
+    pub y_px: u32,
+    pub timestamp_ns: u64,
+}
+
+impl Copy for TouchEvent {}
+
+pub enum UiProtoError {
+    ZeroDimension,
+    DimensionTooLarge,
+    UnsupportedFormat,
+    BadStride,
+    DamageOutOfBounds,
+    RingFull,
+    InvalidHandle,
+    InvalidTouchEvent,
+}
+
+impl Copy for UiProtoError {}
+
+pub struct NativeUiRing {
+    pub head_prod: dma_ring.AtomicCellU64,
+    pub pad_head: [u64; 7],
+    pub tail_cons: dma_ring.AtomicCellU64,
+    pub pad_tail: [u64; 7],
+    pub cons_armed: dma_ring.AtomicCellU64,
+    pub pad_armed: [u64; 7],
+    pub entries: [NativeFrameCommit; 64],
+}
+
+pub struct TouchEventRing {
+    pub head_prod: dma_ring.AtomicCellU64,
+    pub pad_head: [u64; 7],
+    pub tail_cons: dma_ring.AtomicCellU64,
+    pub pad_tail: [u64; 7],
+    pub cons_armed: dma_ring.AtomicCellU64,
+    pub pad_armed: [u64; 7],
+    pub entries: [TouchEvent; 64],
+}
+
+pub fn empty_commit() -> NativeFrameCommit {
+    return NativeFrameCommit.{
+        surface_id: 0u32,
+        backing_obj_id: 0u64,
+        dma_slot: 0u32,
+        width: 0u32,
+        height: 0u32,
+        stride_bytes: 0u32,
+        format: DRM_FORMAT_XRGB8888,
+        damage: DamageRect.{ x: 0u32, y: 0u32, w: 0u32, h: 0u32 },
+        acquire_fence_seq: 0u64,
+        opaque: true,
+    };
+}
+
+pub fn empty_touch_event() -> TouchEvent {
+    return TouchEvent.{
+        kind: 0u32,
+        slot: 0u32,
+        x_px: 0u32,
+        y_px: 0u32,
+        timestamp_ns: 0u64,
+    };
+}
+
+pub fn ring_init() -> NativeUiRing {
+    return NativeUiRing.{
+        head_prod: dma_ring.AtomicCellU64.new(0u64),
+        pad_head: [0u64; 7],
+        tail_cons: dma_ring.AtomicCellU64.new(0u64),
+        pad_tail: [0u64; 7],
+        cons_armed: dma_ring.AtomicCellU64.new(0u64),
+        pad_armed: [0u64; 7],
+        entries: [empty_commit(); 64],
+    };
+}
+
+pub fn touch_ring_init() -> TouchEventRing {
+    return TouchEventRing.{
+        head_prod: dma_ring.AtomicCellU64.new(0u64),
+        pad_head: [0u64; 7],
+        tail_cons: dma_ring.AtomicCellU64.new(0u64),
+        pad_tail: [0u64; 7],
+        cons_armed: dma_ring.AtomicCellU64.new(0u64),
+        pad_armed: [0u64; 7],
+        entries: [empty_touch_event(); 64],
+    };
+}
+
+pub fn is_supported_format(fmt: u32) -> bool {
+    return fmt == DRM_FORMAT_XRGB8888 || fmt == DRM_FORMAT_ARGB8888;
+}
+
+pub fn validate_damage(width: u32, height: u32, rect: DamageRect) -> Result<(), UiProtoError> {
+    if rect.w == 0u32 || rect.h == 0u32 {
+        return Result.Err(UiProtoError.ZeroDimension);
+    }
+    if rect.x > width || rect.w > width - rect.x {
+        return Result.Err(UiProtoError.DamageOutOfBounds);
+    }
+    if rect.y > height || rect.h > height - rect.y {
+        return Result.Err(UiProtoError.DamageOutOfBounds);
+    }
+    return Result.Ok(());
+}
+
+pub fn validate_frame_commit(commit: NativeFrameCommit) -> Result<(), UiProtoError> {
+    if commit.backing_obj_id == 0u64 || commit.surface_id == 0u32 {
+        return Result.Err(UiProtoError.InvalidHandle);
+    }
+    if !is_supported_format(commit.format) {
+        return Result.Err(UiProtoError.UnsupportedFormat);
+    }
+    if commit.width == 0u32 || commit.height == 0u32 {
+        return Result.Err(UiProtoError.ZeroDimension);
+    }
+    if commit.width > MAX_SURFACE_DIM || commit.height > MAX_SURFACE_DIM {
+        return Result.Err(UiProtoError.DimensionTooLarge);
+    }
+    let min_stride = commit.width * 4u32;
+    if commit.stride_bytes < min_stride || commit.stride_bytes > MAX_STRIDE_BYTES || (commit.stride_bytes & 3u32) != 0u32 {
+        return Result.Err(UiProtoError.BadStride);
+    }
+    return validate_damage(commit.width, commit.height, commit.damage);
+}
+
+pub fn validate_touch_event(ev: TouchEvent) -> Result<(), UiProtoError> {
+    if ev.kind == TOUCH_FRAME {
+        if ev.slot != 0u32 {
+            return Result.Err(UiProtoError.InvalidTouchEvent);
+        }
+        return Result.Ok(());
+    }
+    if ev.kind != TOUCH_DOWN && ev.kind != TOUCH_UP && ev.kind != TOUCH_MOTION {
+        return Result.Err(UiProtoError.InvalidTouchEvent);
+    }
+    if ev.slot >= TOUCH_MAX_SLOTS {
+        return Result.Err(UiProtoError.InvalidTouchEvent);
+    }
+    return Result.Ok(());
+}
+
+pub fn arm_commit_consumer(ring: &NativeUiRing) -> bool {
+    return dma_ring.arm_consumer_check_cells(&ring.head_prod, &ring.tail_cons, &ring.cons_armed);
+}
+
+pub fn arm_touch_consumer(ring: &TouchEventRing) -> bool {
+    return dma_ring.arm_consumer_check_cells(&ring.head_prod, &ring.tail_cons, &ring.cons_armed);
+}
+
+pub fn push_commit(ring: &mut NativeUiRing, commit: NativeFrameCommit) -> Result<bool, UiProtoError> {
+    match validate_frame_commit(commit) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let head = ring.head_prod.load_relaxed();
+    let tail = ring.tail_cons.load_acquire();
+    let used = head -% tail;
+    if used >= (RING_CAPACITY as u64) {
+        return Result.Err(UiProtoError.RingFull);
+    }
+    let slot = ((head as% u32) & RING_MASK) as usize;
+    ring.entries[slot] = commit;
+    let armed = dma_ring.spsc_prod_advance_cells(&ring.head_prod, &ring.cons_armed, head +% 1u64);
+    return Result.Ok(armed);
+}
+
+pub fn pop_commit(ring: &mut NativeUiRing) -> Option<NativeFrameCommit> {
+    let head = ring.head_prod.load_acquire();
+    let tail = ring.tail_cons.load_relaxed();
+    if head == tail {
+        return Option.None;
+    }
+    let slot = ((tail as% u32) & RING_MASK) as usize;
+    let item = ring.entries[slot];
+    dma_ring.spsc_cons_advance_cells(&ring.tail_cons, tail +% 1u64);
+    return Option.Some(item);
+}
+
+pub fn push_touch(ring: &mut TouchEventRing, ev: TouchEvent) -> Result<bool, UiProtoError> {
+    match validate_touch_event(ev) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let head = ring.head_prod.load_relaxed();
+    let tail = ring.tail_cons.load_acquire();
+    let used = head -% tail;
+    if used >= (RING_CAPACITY as u64) {
+        return Result.Err(UiProtoError.RingFull);
+    }
+    let slot = ((head as% u32) & RING_MASK) as usize;
+    ring.entries[slot] = ev;
+    let armed = dma_ring.spsc_prod_advance_cells(&ring.head_prod, &ring.cons_armed, head +% 1u64);
+    return Result.Ok(armed);
+}
+
+pub fn pop_touch(ring: &mut TouchEventRing) -> Option<TouchEvent> {
+    let head = ring.head_prod.load_acquire();
+    let tail = ring.tail_cons.load_relaxed();
+    if head == tail {
+        return Option.None;
+    }
+    let slot = ((tail as% u32) & RING_MASK) as usize;
+    let item = ring.entries[slot];
+    dma_ring.spsc_cons_advance_cells(&ring.tail_cons, tail +% 1u64);
+    return Option.Some(item);
+}

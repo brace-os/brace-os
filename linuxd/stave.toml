@@ -1,0 +1,5 @@
+name = "linuxd"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../kernel/hal" }

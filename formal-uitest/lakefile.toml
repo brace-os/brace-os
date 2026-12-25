@@ -1,0 +1,15 @@
+name = "braceuitest"
+defaultTargets = ["BraceUiTest", "Axioms", "braceuioracle"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "BraceUiTest"
+
+[[lean_lib]]
+name = "Axioms"
+
+[[lean_exe]]
+name = "braceuioracle"
+root = "BraceUiOracleMain"

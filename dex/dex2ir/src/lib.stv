@@ -1,0 +1,956 @@
+import std.mem;
+import dex_verify;
+
+pub const INT32_MIN_BITS: u32 = 0x8000_0000u32;
+pub const INT64_MIN_BITS: u64 = 0x8000_0000_0000_0000u64;
+
+pub const EXC_NONE: u32 = 0u32;
+pub const EXC_NULL_PTR: u32 = 1u32;
+pub const EXC_BOUNDS: u32 = 2u32;
+pub const EXC_ARITHMETIC: u32 = 3u32;
+pub const EXC_CLASS_CAST: u32 = 4u32;
+pub const EXC_USER_THROW: u32 = 5u32;
+
+pub const NULL_OBJ_HANDLE: u64 = 0u64;
+pub const IR_BUF_CAP: usize = 8192usize;
+
+pub const OP_NOP: u8 = 0x00u8;
+pub const OP_MOVE: u8 = 0x01u8;
+pub const OP_RETURN: u8 = 0x0Fu8;
+pub const OP_CONST_I32: u8 = 0x12u8;
+pub const OP_GOTO: u8 = 0x28u8;
+pub const OP_ADD_I32: u8 = 0x90u8;
+pub const OP_SUB_I32: u8 = 0x91u8;
+pub const OP_MUL_I32: u8 = 0x92u8;
+pub const OP_DIV_I32: u8 = 0x93u8;
+pub const OP_REM_I32: u8 = 0x94u8;
+pub const OP_SHL_I32: u8 = 0x98u8;
+pub const OP_SHR_I32: u8 = 0x99u8;
+pub const OP_USHR_I32: u8 = 0x9Au8;
+
+pub const TID_U32: u32 = 0u32;
+pub const TID_U64: u32 = 1u32;
+pub const TID_USIZE: u32 = 2u32;
+pub const TID_I32: u32 = 3u32;
+pub const TID_BOOL: u32 = 4u32;
+pub const TID_SLICE_I32: u32 = 5u32;
+pub const TID_REF_SLICE_I32: u32 = 6u32;
+pub const TID_REF_MUT_U32: u32 = 7u32;
+pub const TID_PTR_CONST_I32: u32 = 8u32;
+pub const TID_FN_BIN_I32: u32 = 9u32;
+
+pub extern "C" fn brace_dex2ir_abi_version() -> u32 {
+    return 1u32;
+}
+
+pub fn max_basic_blocks() -> usize {
+    return dex_verify.MAX_BASIC_BLOCKS;
+}
+
+pub fn max_try_items() -> usize {
+    return dex_verify.MAX_TRY_ITEMS;
+}
+
+pub enum IrError {
+    BufferFull,
+    InvalidRegister,
+    InvalidType,
+    InvalidCfg,
+    FuelExhausted,
+    BadOpcode,
+    MissingReturn,
+    VerifyFailed,
+}
+
+impl Copy for IrError {}
+
+pub struct IrBuf {
+    data: [u8; 8192],
+    len: usize,
+    overflow: bool,
+}
+
+pub struct DexInsn {
+    pub opcode: u8,
+    pub dst: u8,
+    pub src_a: u8,
+    pub src_b: u8,
+    pub imm: i32,
+}
+
+impl Copy for DexInsn {}
+
+pub struct InterpOutcome {
+    pub value: i32,
+    pub exc: u32,
+    pub steps_used: u32,
+}
+
+impl Copy for InterpOutcome {}
+
+pub fn new_ir_buf() -> IrBuf {
+    return IrBuf.{
+        data: [0u8; 8192],
+        len: 0usize,
+        overflow: false,
+    };
+}
+
+pub fn ir_buf_len(buf: &IrBuf) -> usize {
+    return if buf.overflow then 0usize else buf.len;
+}
+
+pub fn ir_buf_overflow(buf: &IrBuf) -> bool {
+    return buf.overflow;
+}
+
+pub fn finalize_ir(buf: &IrBuf) -> Result<&[u8], IrError> from buf {
+    if buf.overflow {
+        return Result.Err(IrError.BufferFull);
+    }
+    return Result.Ok(&buf.data[0usize..buf.len]);
+}
+
+pub fn validate_method_limits(block_count: usize, try_count: usize) -> Result<(), IrError> {
+    if block_count > dex_verify.MAX_BASIC_BLOCKS || try_count > dex_verify.MAX_TRY_ITEMS {
+        return Result.Err(IrError.VerifyFailed);
+    }
+    return Result.Ok(());
+}
+
+pub fn push_byte(buf: &mut IrBuf, b: u8) -> bool {
+    if buf.overflow || buf.len >= IR_BUF_CAP {
+        buf.overflow = true;
+        buf.len = 0usize;
+        return false;
+    }
+    buf.data[buf.len] = b;
+    buf.len = buf.len + 1usize;
+    return true;
+}
+
+pub fn push_bytes(buf: &mut IrBuf, bytes: &[u8]) -> bool {
+    if buf.overflow {
+        buf.len = 0usize;
+        return false;
+    }
+    if bytes.len() > IR_BUF_CAP - buf.len {
+        buf.overflow = true;
+        buf.len = 0usize;
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < bytes.len() {
+        buf.data[buf.len + i] = bytes[i];
+        i = i + 1usize;
+    }
+    buf.len = buf.len + bytes.len();
+    return true;
+}
+
+pub fn push_str(buf: &mut IrBuf, s: &str) -> bool {
+    return push_bytes(buf, mem.str_bytes(s));
+}
+
+pub fn push_u64_dec(buf: &mut IrBuf, val: u64) -> bool {
+    if val == 0u64 {
+        return push_byte(buf, 48u8);
+    }
+    let mut digits = [0u8; 20];
+    let mut n: usize = 0usize;
+    let mut cur = val;
+    while cur > 0u64 {
+        let rem = (cur % 10u64) as% u8;
+        digits[n] = 48u8 + rem;
+        n = n + 1usize;
+        cur = cur / 10u64;
+    }
+    let mut i: usize = n;
+    while i > 0usize {
+        i = i - 1usize;
+        if !push_byte(buf, digits[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn push_val(buf: &mut IrBuf, vid: u32) -> bool {
+    if !push_byte(buf, 37u8) {
+        return false;
+    }
+    return push_u64_dec(buf, vid as u64);
+}
+
+pub fn push_tid(buf: &mut IrBuf, tid: u32) -> bool {
+    if !push_byte(buf, 116u8) {
+        return false;
+    }
+    return push_u64_dec(buf, tid as u64);
+}
+
+pub fn push_bid(buf: &mut IrBuf, bid: u32) -> bool {
+    if !push_byte(buf, 98u8) {
+        return false;
+    }
+    return push_u64_dec(buf, bid as u64);
+}
+
+pub fn push_site_at(buf: &mut IrBuf, site_row: u32) -> bool {
+    if !push_str(buf, " !") {
+        return false;
+    }
+    return push_u64_dec(buf, site_row as u64);
+}
+
+fn ids_all_distinct(ids: &[u32]) -> bool {
+    let mut i: usize = 0usize;
+    while i < ids.len() {
+        let mut j: usize = i + 1usize;
+        while j < ids.len() {
+            if ids[i] == ids[j] {
+                return false;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+fn blocks_valid_nonzero_distinct(bids: &[u32]) -> bool {
+    let mut i: usize = 0usize;
+    while i < bids.len() {
+        if bids[i] == 0u32 {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return ids_all_distinct(bids);
+}
+
+pub fn validate_and_lower_header(dex_bytes: &[u8]) -> Result<dex_verify.DexHeader, IrError> {
+    match dex_verify.parse_dex_header(dex_bytes) {
+        Result.Ok(hdr) => {
+            return Result.Ok(hdr);
+        }
+        Result.Err(_) => {
+            return Result.Err(IrError.VerifyFailed);
+        }
+    }
+}
+
+pub fn emit_module_header(buf: &mut IrBuf) -> bool {
+    return push_str(buf, "stave.ir 4 \"aarch64-linux\" release lowered\n");
+}
+
+pub fn emit_standard_types(buf: &mut IrBuf) -> bool {
+    let mut ok = push_str(buf, "type t0 int u 32\n");
+    ok = ok && push_str(buf, "type t1 int u 64\n");
+    ok = ok && push_str(buf, "type t2 int u size\n");
+    ok = ok && push_str(buf, "type t3 int s 32\n");
+    ok = ok && push_str(buf, "type t4 bool\n");
+    ok = ok && push_str(buf, "type t5 slice t3\n");
+    ok = ok && push_str(buf, "type t6 ref t5\n");
+    ok = ok && push_str(buf, "type t7 ref mut t0\n");
+    ok = ok && push_str(buf, "type t8 ptr const t3\n");
+    ok = ok && push_str(buf, "type t9 fntype t3 t3 -> t3\n");
+    return ok;
+}
+
+pub fn emit_standard_sites(buf: &mut IrBuf) -> bool {
+    let mut ok = push_str(buf, "site 0 \"dex_aot.stv\" 1 1 dex.cha_target\n");
+    ok = ok && push_str(buf, "site 1 \"dex_aot.stv\" 10 3 dex.arith_div_rem\n");
+    ok = ok && push_str(buf, "site 2 \"dex_aot.stv\" 20 3 dex.array_get\n");
+    ok = ok && push_str(buf, "site 3 \"dex_aot.stv\" 30 3 dex.dispatch_loop\n");
+    return ok;
+}
+
+pub fn emit_fn_header(
+    buf: &mut IrBuf,
+    inst_id: u32,
+    name: &str,
+    param_tids: &[u32],
+    ret_tid: Option<u32>,
+    site_row: u32
+) -> bool {
+    let mut ok = push_str(buf, "fn @");
+    ok = ok && push_u64_dec(buf, inst_id as u64);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_str(buf, name);
+    ok = ok && push_byte(buf, 40u8);
+    let mut i: usize = 0usize;
+    while i < param_tids.len() {
+        if i > 0usize {
+            ok = ok && push_str(buf, ", ");
+        }
+        ok = ok && push_tid(buf, param_tids[i]);
+        i = i + 1usize;
+    }
+    ok = ok && push_byte(buf, 41u8);
+    match ret_tid {
+        Option.Some(rt) => {
+            ok = ok && push_str(buf, " -> ");
+            ok = ok && push_tid(buf, rt);
+        }
+        Option.None => {}
+    }
+    ok = ok && push_str(buf, " site ");
+    ok = ok && push_u64_dec(buf, site_row as u64);
+    ok = ok && push_str(buf, " {\n");
+    return ok;
+}
+
+pub fn emit_block_header(buf: &mut IrBuf, bid: u32, param_vals: &[u32], param_tids: &[u32]) -> bool {
+    if param_vals.len() != param_tids.len() {
+        return false;
+    }
+    let mut ok = push_bid(buf, bid);
+    ok = ok && push_byte(buf, 40u8);
+    let mut i: usize = 0usize;
+    while i < param_vals.len() {
+        if i > 0usize {
+            ok = ok && push_str(buf, ", ");
+        }
+        ok = ok && push_val(buf, param_vals[i]);
+        ok = ok && push_str(buf, ": ");
+        ok = ok && push_tid(buf, param_tids[i]);
+        i = i + 1usize;
+    }
+    ok = ok && push_str(buf, "):\n");
+    return ok;
+}
+
+pub fn emit_slot(buf: &mut IrBuf, dst: u32, ptr_tid: u32) -> bool {
+    let mut ok = push_str(buf, "  ");
+    ok = ok && push_val(buf, dst);
+    ok = ok && push_str(buf, " = slot ");
+    ok = ok && push_tid(buf, ptr_tid);
+    ok = ok && push_byte(buf, 10u8);
+    return ok;
+}
+
+pub fn emit_slot_i32(buf: &mut IrBuf, dst: u32, ptr_tid: u32) -> bool {
+    return emit_slot(buf, dst, ptr_tid);
+}
+
+pub fn emit_slot_i64(buf: &mut IrBuf, dst: u32, ptr_tid: u32) -> bool {
+    return emit_slot(buf, dst, ptr_tid);
+}
+
+fn emit_cast_wrap(buf: &mut IrBuf, dst: u32, dst_tid: u32, src: u32) -> bool {
+    let mut ok = push_str(buf, "  ");
+    ok = ok && push_val(buf, dst);
+    ok = ok && push_str(buf, " = cast.wrap ");
+    ok = ok && push_tid(buf, dst_tid);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, src);
+    ok = ok && push_byte(buf, 10u8);
+    return ok;
+}
+
+fn emit_binop_wrap(buf: &mut IrBuf, op: &str, dst: u32, tid: u32, a: u32, b: u32) -> bool {
+    let mut ok = push_str(buf, "  ");
+    ok = ok && push_val(buf, dst);
+    ok = ok && push_str(buf, " = ");
+    ok = ok && push_str(buf, op);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_tid(buf, tid);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, a);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, b);
+    ok = ok && push_byte(buf, 10u8);
+    return ok;
+}
+
+pub fn emit_dex_add_wrap(buf: &mut IrBuf, dst: u32, tid: u32, a: u32, b: u32) -> bool {
+    return emit_binop_wrap(buf, "add.wrap", dst, tid, a, b);
+}
+
+pub fn emit_dex_sub_wrap(buf: &mut IrBuf, dst: u32, tid: u32, a: u32, b: u32) -> bool {
+    return emit_binop_wrap(buf, "sub.wrap", dst, tid, a, b);
+}
+
+pub fn emit_dex_mul_wrap(buf: &mut IrBuf, dst: u32, tid: u32, a: u32, b: u32) -> bool {
+    return emit_binop_wrap(buf, "mul.wrap", dst, tid, a, b);
+}
+
+pub fn emit_dex_shift_wrap(
+    buf: &mut IrBuf,
+    is_right: bool,
+    is_wide: bool,
+    dst: u32,
+    tid: u32,
+    a: u32,
+    b: u32,
+    mask_val: u32
+) -> bool {
+    let mask_const: u64 = if is_wide then 63u64 else 31u64;
+    let op = if is_right then "shr.wrap" else "shl.wrap";
+    let mut ok = push_str(buf, "  ");
+    ok = ok && push_val(buf, mask_val);
+    ok = ok && push_str(buf, " = and ");
+    ok = ok && push_tid(buf, tid);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, b);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_u64_dec(buf, mask_const);
+    ok = ok && push_byte(buf, 10u8);
+    ok = ok && emit_binop_wrap(buf, op, dst, tid, a, mask_val);
+    return ok;
+}
+
+pub fn emit_dex_ushr_wrap(
+    buf: &mut IrBuf,
+    is_wide: bool,
+    s_tid: u32,
+    u_tid: u32,
+    dst: u32,
+    a: u32,
+    b: u32,
+    tmp_a_u: u32,
+    tmp_b_u: u32,
+    tmp_mask_u: u32,
+    tmp_res_u: u32
+) -> bool {
+    let ids: [u32; 5] = [dst, tmp_a_u, tmp_b_u, tmp_mask_u, tmp_res_u];
+    if !ids_all_distinct(&ids) {
+        return false;
+    }
+    let mask_const: u64 = if is_wide then 63u64 else 31u64;
+    let mut ok = emit_cast_wrap(buf, tmp_a_u, u_tid, a);
+    ok = ok && emit_cast_wrap(buf, tmp_b_u, u_tid, b);
+    ok = ok && push_str(buf, "  ");
+    ok = ok && push_val(buf, tmp_mask_u);
+    ok = ok && push_str(buf, " = and ");
+    ok = ok && push_tid(buf, u_tid);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, tmp_b_u);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_u64_dec(buf, mask_const);
+    ok = ok && push_byte(buf, 10u8);
+    ok = ok && emit_binop_wrap(buf, "shr.wrap", tmp_res_u, u_tid, tmp_a_u, tmp_mask_u);
+    ok = ok && emit_cast_wrap(buf, dst, s_tid, tmp_res_u);
+    return ok;
+}
+
+pub fn emit_dex_div_rem_guarded(
+    buf: &mut IrBuf,
+    is_rem: bool,
+    is_wide: bool,
+    tid: u32,
+    a: u32,
+    b: u32,
+    exc_slot: u32,
+    tmp_zero: u32,
+    tmp_min: u32,
+    tmp_neg1: u32,
+    tmp_both: u32,
+    tmp_res: u32,
+    blk_div_zero: u32,
+    blk_chk_ovf: u32,
+    blk_ovf: u32,
+    blk_safe: u32,
+    blk_join: u32,
+    site_row: u32
+) -> bool {
+    let blks: [u32; 5] = [blk_div_zero, blk_chk_ovf, blk_ovf, blk_safe, blk_join];
+    if !blocks_valid_nonzero_distinct(&blks) {
+        return false;
+    }
+    let vals: [u32; 8] = [a, b, exc_slot, tmp_zero, tmp_min, tmp_neg1, tmp_both, tmp_res];
+    if !ids_all_distinct(&vals) {
+        return false;
+    }
+    let min_str = if is_wide then "-9223372036854775808" else "-2147483648";
+    let ovf_val = if is_rem then "0" else min_str;
+    let div_op = if is_rem then "rem" else "div";
+    let mut ok = push_str(buf, "  ");
+    ok = ok && push_val(buf, tmp_zero);
+    ok = ok && push_str(buf, " = eq ");
+    ok = ok && push_tid(buf, TID_BOOL);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, b);
+    ok = ok && push_str(buf, " 0\n  cbr ");
+    ok = ok && push_val(buf, tmp_zero);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_bid(buf, blk_div_zero);
+    ok = ok && push_str(buf, "() ");
+    ok = ok && push_bid(buf, blk_chk_ovf);
+    ok = ok && push_str(buf, "()\n");
+
+    ok = ok && push_bid(buf, blk_div_zero);
+    ok = ok && push_str(buf, "():\n  store () ");
+    ok = ok && push_val(buf, exc_slot);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_u64_dec(buf, EXC_ARITHMETIC as u64);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_str(buf, "\n  br ");
+    ok = ok && push_bid(buf, blk_join);
+    ok = ok && push_str(buf, "(0, ");
+    ok = ok && push_u64_dec(buf, EXC_ARITHMETIC as u64);
+    ok = ok && push_str(buf, ")\n");
+
+    ok = ok && push_bid(buf, blk_chk_ovf);
+    ok = ok && push_str(buf, "():\n  ");
+    ok = ok && push_val(buf, tmp_min);
+    ok = ok && push_str(buf, " = eq ");
+    ok = ok && push_tid(buf, TID_BOOL);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, a);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_str(buf, min_str);
+    ok = ok && push_str(buf, "\n  ");
+    ok = ok && push_val(buf, tmp_neg1);
+    ok = ok && push_str(buf, " = eq ");
+    ok = ok && push_tid(buf, TID_BOOL);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, b);
+    ok = ok && push_str(buf, " -1\n  ");
+    ok = ok && push_val(buf, tmp_both);
+    ok = ok && push_str(buf, " = and ");
+    ok = ok && push_tid(buf, TID_BOOL);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, tmp_min);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, tmp_neg1);
+    ok = ok && push_str(buf, "\n  cbr ");
+    ok = ok && push_val(buf, tmp_both);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_bid(buf, blk_ovf);
+    ok = ok && push_str(buf, "() ");
+    ok = ok && push_bid(buf, blk_safe);
+    ok = ok && push_str(buf, "()\n");
+
+    ok = ok && push_bid(buf, blk_ovf);
+    ok = ok && push_str(buf, "():\n  br ");
+    ok = ok && push_bid(buf, blk_join);
+    ok = ok && push_byte(buf, 40u8);
+    ok = ok && push_str(buf, ovf_val);
+    ok = ok && push_str(buf, ", 0)\n");
+
+    ok = ok && push_bid(buf, blk_safe);
+    ok = ok && push_str(buf, "():\n  ");
+    ok = ok && push_val(buf, tmp_res);
+    ok = ok && push_str(buf, " = ");
+    ok = ok && push_str(buf, div_op);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_tid(buf, tid);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, a);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, b);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_str(buf, "\n  br ");
+    ok = ok && push_bid(buf, blk_join);
+    ok = ok && push_byte(buf, 40u8);
+    ok = ok && push_val(buf, tmp_res);
+    ok = ok && push_str(buf, ", 0)\n");
+    return ok;
+}
+
+pub fn emit_dex_array_get_guarded(
+    buf: &mut IrBuf,
+    slice_ref_val: u32,
+    handle_val: u32,
+    idx_val: u32,
+    exc_slot: u32,
+    tmp_null: u32,
+    tmp_len: u32,
+    tmp_oob: u32,
+    tmp_ptr: u32,
+    tmp_elem_ptr: u32,
+    tmp_loaded: u32,
+    blk_null: u32,
+    blk_chk_bounds: u32,
+    blk_oob: u32,
+    blk_ok: u32,
+    blk_join: u32,
+    site_row: u32
+) -> bool {
+    let blks: [u32; 5] = [blk_null, blk_chk_bounds, blk_oob, blk_ok, blk_join];
+    if !blocks_valid_nonzero_distinct(&blks) {
+        return false;
+    }
+    let vals: [u32; 10] = [
+        slice_ref_val, handle_val, idx_val, exc_slot,
+        tmp_null, tmp_len, tmp_oob, tmp_ptr, tmp_elem_ptr, tmp_loaded,
+    ];
+    if !ids_all_distinct(&vals) {
+        return false;
+    }
+    let mut ok = push_str(buf, "  ");
+    ok = ok && push_val(buf, tmp_null);
+    ok = ok && push_str(buf, " = eq ");
+    ok = ok && push_tid(buf, TID_BOOL);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, handle_val);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_u64_dec(buf, NULL_OBJ_HANDLE);
+    ok = ok && push_str(buf, "\n  cbr ");
+    ok = ok && push_val(buf, tmp_null);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_bid(buf, blk_null);
+    ok = ok && push_str(buf, "() ");
+    ok = ok && push_bid(buf, blk_chk_bounds);
+    ok = ok && push_str(buf, "()\n");
+
+    ok = ok && push_bid(buf, blk_null);
+    ok = ok && push_str(buf, "():\n  store () ");
+    ok = ok && push_val(buf, exc_slot);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_u64_dec(buf, EXC_NULL_PTR as u64);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_str(buf, "\n  br ");
+    ok = ok && push_bid(buf, blk_join);
+    ok = ok && push_str(buf, "(0, ");
+    ok = ok && push_u64_dec(buf, EXC_NULL_PTR as u64);
+    ok = ok && push_str(buf, ")\n");
+
+    ok = ok && push_bid(buf, blk_chk_bounds);
+    ok = ok && push_str(buf, "():\n  ");
+    ok = ok && push_val(buf, tmp_len);
+    ok = ok && push_str(buf, " = slice.len ");
+    ok = ok && push_tid(buf, TID_USIZE);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, slice_ref_val);
+    ok = ok && push_str(buf, "\n  ");
+    ok = ok && push_val(buf, tmp_oob);
+    ok = ok && push_str(buf, " = ge ");
+    ok = ok && push_tid(buf, TID_BOOL);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, idx_val);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, tmp_len);
+    ok = ok && push_str(buf, "\n  cbr ");
+    ok = ok && push_val(buf, tmp_oob);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_bid(buf, blk_oob);
+    ok = ok && push_str(buf, "() ");
+    ok = ok && push_bid(buf, blk_ok);
+    ok = ok && push_str(buf, "()\n");
+
+    ok = ok && push_bid(buf, blk_oob);
+    ok = ok && push_str(buf, "():\n  store () ");
+    ok = ok && push_val(buf, exc_slot);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_u64_dec(buf, EXC_BOUNDS as u64);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_str(buf, "\n  br ");
+    ok = ok && push_bid(buf, blk_join);
+    ok = ok && push_str(buf, "(0, ");
+    ok = ok && push_u64_dec(buf, EXC_BOUNDS as u64);
+    ok = ok && push_str(buf, ")\n");
+
+    ok = ok && push_bid(buf, blk_ok);
+    ok = ok && push_str(buf, "():\n  check.bounds () ");
+    ok = ok && push_val(buf, idx_val);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, tmp_len);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_str(buf, "\n  ");
+    ok = ok && push_val(buf, tmp_ptr);
+    ok = ok && push_str(buf, " = slice.ptr ");
+    ok = ok && push_tid(buf, TID_PTR_CONST_I32);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, slice_ref_val);
+    ok = ok && push_str(buf, "\n  ");
+    ok = ok && push_val(buf, tmp_elem_ptr);
+    ok = ok && push_str(buf, " = addr.elem ");
+    ok = ok && push_tid(buf, TID_PTR_CONST_I32);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, tmp_ptr);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, idx_val);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_str(buf, "\n  ");
+    ok = ok && push_val(buf, tmp_loaded);
+    ok = ok && push_str(buf, " = load ");
+    ok = ok && push_tid(buf, TID_I32);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, tmp_elem_ptr);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_str(buf, "\n  br ");
+    ok = ok && push_bid(buf, blk_join);
+    ok = ok && push_byte(buf, 40u8);
+    ok = ok && push_val(buf, tmp_loaded);
+    ok = ok && push_str(buf, ", 0)\n");
+    return ok;
+}
+
+pub fn emit_invoke_cha_or_vtable(
+    buf: &mut IrBuf,
+    is_cha_single_target: bool,
+    dst: u32,
+    ret_tid: u32,
+    callee_inst: u32,
+    fn_val: u32,
+    arg0: u32,
+    arg1: u32,
+    site_row: u32
+) -> bool {
+    let mut ok = push_str(buf, "  ");
+    ok = ok && push_val(buf, dst);
+    if is_cha_single_target {
+        ok = ok && push_str(buf, " = call ");
+        ok = ok && push_tid(buf, ret_tid);
+        ok = ok && push_str(buf, " @");
+        ok = ok && push_u64_dec(buf, callee_inst as u64);
+    } else {
+        ok = ok && push_str(buf, " = call.ind ");
+        ok = ok && push_tid(buf, ret_tid);
+        ok = ok && push_byte(buf, 32u8);
+        ok = ok && push_val(buf, fn_val);
+    }
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, arg0);
+    ok = ok && push_byte(buf, 32u8);
+    ok = ok && push_val(buf, arg1);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_byte(buf, 10u8);
+    return ok;
+}
+
+pub fn emit_safepoint_poll(buf: &mut IrBuf, safepoint_inst: u32, site_row: u32) -> bool {
+    let mut ok = push_str(buf, "  call () @");
+    ok = ok && push_u64_dec(buf, safepoint_inst as u64);
+    ok = ok && push_site_at(buf, site_row);
+    ok = ok && push_byte(buf, 10u8);
+    return ok;
+}
+
+pub fn emit_golden_demo_module(buf: &mut IrBuf) -> bool {
+    match validate_method_limits(6usize, 0usize) {
+        Result.Ok(()) => {}
+        Result.Err(_) => { return false; }
+    }
+    let mut ok = emit_module_header(buf);
+    ok = ok && emit_standard_types(buf);
+    ok = ok && emit_standard_sites(buf);
+
+    let p0 = [TID_I32, TID_I32];
+    let v0 = [0u32, 1u32];
+    ok = ok && emit_fn_header(buf, 0u32, "dex.cha_target", &p0, Option.Some(TID_I32), 0u32);
+    ok = ok && emit_block_header(buf, 0u32, &v0, &p0);
+    ok = ok && emit_dex_add_wrap(buf, 2u32, TID_I32, 0u32, 1u32);
+    ok = ok && emit_dex_sub_wrap(buf, 3u32, TID_I32, 2u32, 1u32);
+    ok = ok && emit_dex_mul_wrap(buf, 4u32, TID_I32, 3u32, 0u32);
+    ok = ok && emit_dex_shift_wrap(buf, false, false, 6u32, TID_I32, 4u32, 1u32, 5u32);
+    ok = ok && emit_binop_wrap(buf, "shr.wrap", 7u32, TID_I32, 6u32, 5u32);
+    ok = ok && emit_dex_ushr_wrap(
+        buf, false, TID_I32, TID_U32, 12u32, 7u32, 1u32,
+        8u32, 9u32, 10u32, 11u32
+    );
+    ok = ok && push_str(buf, "  ret %12\n}\n");
+
+    let empty_t: [u32; 0] = [];
+    let empty_v: [u32; 0] = [];
+    ok = ok && emit_fn_header(buf, 1u32, "dex.safepoint_poll", &empty_t, Option.None, 0u32);
+    ok = ok && emit_block_header(buf, 0u32, &empty_v, &empty_t);
+    ok = ok && push_str(buf, "  ret\n}\n");
+
+    ok = ok && emit_fn_header(buf, 2u32, "dex.arith_div_rem", &p0, Option.Some(TID_I32), 1u32);
+    ok = ok && emit_block_header(buf, 0u32, &v0, &p0);
+    ok = ok && emit_slot(buf, 2u32, TID_REF_MUT_U32);
+    ok = ok && emit_dex_div_rem_guarded(
+        buf, false, false, TID_I32, 0u32, 1u32, 2u32,
+        3u32, 4u32, 5u32, 6u32, 7u32,
+        1u32, 2u32, 3u32, 4u32, 5u32, 1u32
+    );
+    let j2_v = [8u32, 9u32];
+    let j2_t = [TID_I32, TID_U32];
+    ok = ok && emit_block_header(buf, 5u32, &j2_v, &j2_t);
+    ok = ok && push_str(buf, "  store () %2 %9 !1\n  ret %8\n}\n");
+
+    let p3 = [TID_REF_SLICE_I32, TID_U64, TID_USIZE];
+    let v3 = [0u32, 1u32, 2u32];
+    ok = ok && emit_fn_header(buf, 3u32, "dex.array_get", &p3, Option.Some(TID_I32), 2u32);
+    ok = ok && emit_block_header(buf, 0u32, &v3, &p3);
+    ok = ok && emit_slot(buf, 3u32, TID_REF_MUT_U32);
+    ok = ok && emit_dex_array_get_guarded(
+        buf, 0u32, 1u32, 2u32, 3u32,
+        4u32, 5u32, 6u32, 7u32, 8u32, 9u32,
+        1u32, 2u32, 3u32, 4u32, 5u32, 2u32
+    );
+    let j3_v = [10u32, 11u32];
+    let j3_t = [TID_I32, TID_U32];
+    ok = ok && emit_block_header(buf, 5u32, &j3_v, &j3_t);
+    ok = ok && push_str(buf, "  store () %3 %11 !2\n  ret %10\n}\n");
+
+    let p4 = [TID_I32, TID_I32, TID_FN_BIN_I32];
+    let v4 = [0u32, 1u32, 2u32];
+    ok = ok && emit_fn_header(buf, 4u32, "dex.dispatch_loop", &p4, Option.Some(TID_I32), 3u32);
+    ok = ok && emit_block_header(buf, 0u32, &v4, &p4);
+    ok = ok && emit_invoke_cha_or_vtable(buf, true, 3u32, TID_I32, 0u32, 2u32, 0u32, 1u32, 3u32);
+    ok = ok && emit_invoke_cha_or_vtable(buf, false, 4u32, TID_I32, 0u32, 2u32, 3u32, 1u32, 3u32);
+    ok = ok && push_str(buf, "  br b1(%4, 0)\n");
+    let h4_v = [5u32, 6u32];
+    let h4_t = [TID_I32, TID_I32];
+    ok = ok && emit_block_header(buf, 1u32, &h4_v, &h4_t);
+    ok = ok && push_str(buf, "  %7 = lt t4 %6 %1\n  cbr %7 b2() b3()\nb2():\n");
+    ok = ok && emit_safepoint_poll(buf, 1u32, 3u32);
+    ok = ok && emit_dex_add_wrap(buf, 8u32, TID_I32, 5u32, 6u32);
+    ok = ok && push_str(buf, "  %9 = add.wrap t3 %6 1\n  br b1(%8, %9)\nb3():\n  ret %5\n}\n");
+    return ok && !buf.overflow;
+}
+
+fn wrap_add_i32(a: i32, b: i32) -> i32 {
+    return ((a as% u32) +% (b as% u32)) as% i32;
+}
+
+fn wrap_sub_i32(a: i32, b: i32) -> i32 {
+    return ((a as% u32) -% (b as% u32)) as% i32;
+}
+
+fn wrap_mul_i32(a: i32, b: i32) -> i32 {
+    return ((a as% u32) *% (b as% u32)) as% i32;
+}
+
+fn wrap_shl_i32(a: i32, b: i32) -> i32 {
+    let sh = (b as% u32) & 0x1Fu32;
+    return ((a as% u32) <<% sh) as% i32;
+}
+
+fn wrap_ushr_i32(a: i32, b: i32) -> i32 {
+    let sh = (b as% u32) & 0x1Fu32;
+    return ((a as% u32) >>% sh) as% i32;
+}
+
+fn wrap_shr_i32(a: i32, b: i32) -> i32 {
+    let sh = b & 0x1Fi32;
+    return a >>% sh;
+}
+
+pub fn interp_dex_method(insns: &[DexInsn], regs_in: &[i32], fuel: u32) -> Result<InterpOutcome, IrError> {
+    if regs_in.len() > dex_verify.MAX_DEX_REGS {
+        return Result.Err(IrError.InvalidRegister);
+    }
+    let mut regs = [0i32; 64];
+    let mut init_i: usize = 0usize;
+    while init_i < regs_in.len() {
+        regs[init_i] = regs_in[init_i];
+        init_i = init_i + 1usize;
+    }
+    let mut pc: usize = 0usize;
+    let mut remaining: u32 = fuel;
+    let mut steps: u32 = 0u32;
+    while pc < insns.len() {
+        if remaining == 0u32 {
+            return Result.Err(IrError.FuelExhausted);
+        }
+        remaining = remaining - 1u32;
+        steps = steps +% 1u32;
+        let insn = insns[pc];
+        let op = insn.opcode;
+        let dst = insn.dst as usize;
+        let sa = insn.src_a as usize;
+        let sb = insn.src_b as usize;
+        if op == OP_NOP {
+            pc = pc + 1usize;
+        } else if op == OP_MOVE {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            regs[dst] = regs[sa];
+            pc = pc + 1usize;
+        } else if op == OP_CONST_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            regs[dst] = insn.imm;
+            pc = pc + 1usize;
+        } else if op == OP_RETURN {
+            if sa >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            return Result.Ok(InterpOutcome.{
+                value: regs[sa],
+                exc: EXC_NONE,
+                steps_used: steps,
+            });
+        } else if op == OP_GOTO {
+            if insn.imm < 0i32 || (insn.imm as% usize) >= insns.len() {
+                return Result.Err(IrError.BadOpcode);
+            }
+            pc = insn.imm as% usize;
+        } else if op == OP_ADD_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS || sb >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            regs[dst] = wrap_add_i32(regs[sa], regs[sb]);
+            pc = pc + 1usize;
+        } else if op == OP_SUB_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS || sb >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            regs[dst] = wrap_sub_i32(regs[sa], regs[sb]);
+            pc = pc + 1usize;
+        } else if op == OP_MUL_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS || sb >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            regs[dst] = wrap_mul_i32(regs[sa], regs[sb]);
+            pc = pc + 1usize;
+        } else if op == OP_DIV_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS || sb >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            let a = regs[sa];
+            let b = regs[sb];
+            if b == 0i32 {
+                return Result.Ok(InterpOutcome.{
+                    value: 0i32,
+                    exc: EXC_ARITHMETIC,
+                    steps_used: steps,
+                });
+            }
+            if (a as% u32) == INT32_MIN_BITS && b == -1i32 {
+                regs[dst] = a;
+            } else {
+                regs[dst] = a / b;
+            }
+            pc = pc + 1usize;
+        } else if op == OP_REM_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS || sb >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            let a = regs[sa];
+            let b = regs[sb];
+            if b == 0i32 {
+                return Result.Ok(InterpOutcome.{
+                    value: 0i32,
+                    exc: EXC_ARITHMETIC,
+                    steps_used: steps,
+                });
+            }
+            if (a as% u32) == INT32_MIN_BITS && b == -1i32 {
+                regs[dst] = 0i32;
+            } else {
+                regs[dst] = a % b;
+            }
+            pc = pc + 1usize;
+        } else if op == OP_SHL_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS || sb >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            regs[dst] = wrap_shl_i32(regs[sa], regs[sb]);
+            pc = pc + 1usize;
+        } else if op == OP_SHR_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS || sb >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            regs[dst] = wrap_shr_i32(regs[sa], regs[sb]);
+            pc = pc + 1usize;
+        } else if op == OP_USHR_I32 {
+            if dst >= dex_verify.MAX_DEX_REGS || sa >= dex_verify.MAX_DEX_REGS || sb >= dex_verify.MAX_DEX_REGS {
+                return Result.Err(IrError.InvalidRegister);
+            }
+            regs[dst] = wrap_ushr_i32(regs[sa], regs[sb]);
+            pc = pc + 1usize;
+        } else {
+            return Result.Err(IrError.BadOpcode);
+        }
+    }
+    return Result.Err(IrError.MissingReturn);
+}

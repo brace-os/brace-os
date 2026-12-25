@@ -1,0 +1,150 @@
+import hal.barriers;
+import hal.hw_state;
+import hal.sysreg;
+
+pub const MAX_THREADS: usize = 32usize;
+pub const BHB_SW_LOOP_ITERS: u32 = 32u32;
+
+pub struct SchedContext {
+    pub id: u32,
+    pub budget_ns: u64,
+    pub remaining_ns: u64,
+    pub period_ns: u64,
+    pub next_replenish_ns: u64,
+    pub priority: u32,
+    pub runnable: bool,
+    pub fp_dirty: bool,
+    pub domain_id: u32,
+    pub asid: u16,
+    pub tpidr_el0: u64,
+    pub tpidrro_el0: u64,
+    pub elr_el1: u64,
+    pub spsr_el1: u64,
+}
+
+impl Copy for SchedContext {}
+
+pub struct McsScheduler {
+    pub tasks: [SchedContext; 32],
+    pub active_idx: usize,
+    pub use_hw_clrbhb: bool,
+}
+
+pub fn mcs_init() -> McsScheduler {
+    let empty = SchedContext.{
+        id: 0u32,
+        budget_ns: 0u64,
+        remaining_ns: 0u64,
+        period_ns: 0u64,
+        next_replenish_ns: 0u64,
+        priority: 0u32,
+        runnable: false,
+        fp_dirty: false,
+        domain_id: 0u32,
+        asid: 0u16,
+        tpidr_el0: 0u64,
+        tpidrro_el0: 0u64,
+        elr_el1: 0u64,
+        spsr_el1: 0u64,
+    };
+    return McsScheduler.{
+        tasks: [empty; 32],
+        active_idx: 0usize,
+        use_hw_clrbhb: sysreg.has_feat_clrbhb(),
+    };
+}
+
+pub fn mcs_replenish(sched: &mut McsScheduler, now_ns: u64) {
+    let mut i: usize = 0usize;
+    while i < MAX_THREADS {
+        if sched.tasks[i].period_ns > 0u64 && now_ns >= sched.tasks[i].next_replenish_ns {
+            sched.tasks[i].remaining_ns = sched.tasks[i].budget_ns;
+            sched.tasks[i].next_replenish_ns = now_ns +% sched.tasks[i].period_ns;
+        }
+        i = i + 1usize;
+    }
+}
+
+pub fn mcs_charge(sched: &mut McsScheduler, elapsed_ns: u64) {
+    let idx = sched.active_idx;
+    if idx < MAX_THREADS {
+        if elapsed_ns >= sched.tasks[idx].remaining_ns {
+            sched.tasks[idx].remaining_ns = 0u64;
+        } else {
+            sched.tasks[idx].remaining_ns = sched.tasks[idx].remaining_ns - elapsed_ns;
+        }
+    }
+}
+
+pub fn mcs_pick_next(sched: &mut McsScheduler, now_ns: u64) -> Option<usize> {
+    mcs_replenish(sched, now_ns);
+    let mut best: Option<usize> = Option.None;
+    let mut best_prio: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_THREADS {
+        let t = sched.tasks[i];
+        if t.runnable && t.remaining_ns > 0u64 {
+            let take = match best {
+                Option.None => true,
+                Option.Some(_) => t.priority > best_prio,
+            };
+            if take {
+                best = Option.Some(i);
+                best_prio = t.priority;
+            }
+        }
+        i = i + 1usize;
+    }
+    match best {
+        Option.Some(idx) => {
+            sched.active_idx = idx;
+        }
+        Option.None => {}
+    }
+    return best;
+}
+
+pub fn clear_bhb(use_hw_clrbhb: bool) {
+    if use_hw_clrbhb {
+        barriers.clrbhb();
+        barriers.isb();
+        return;
+    }
+    let mut i: u32 = 0u32;
+    while i < BHB_SW_LOOP_ITERS {
+        barriers.sb();
+        i = i +% 1u32;
+    }
+    barriers.isb();
+}
+
+pub fn rmode_switch_context(
+    sched: &mut McsScheduler,
+    from_idx: usize,
+    to_idx: usize,
+    next_ttbr0: u64,
+) {
+    if from_idx >= MAX_THREADS || to_idx >= MAX_THREADS {
+        return;
+    }
+    let saved_tpidr = sysreg.read_tpidr_el0();
+    let saved_tpidrro = sysreg.read_tpidrro_el0();
+    sched.tasks[from_idx].tpidr_el0 = saved_tpidr;
+    sched.tasks[from_idx].tpidrro_el0 = saved_tpidrro;
+    let cross_domain = sched.tasks[from_idx].domain_id != sched.tasks[to_idx].domain_id;
+    if cross_domain {
+        clear_bhb(sched.use_hw_clrbhb);
+        if sched.tasks[from_idx].fp_dirty {
+            sched.tasks[from_idx].fp_dirty = false;
+        }
+    }
+    if !hw_state.switch_el0_tls_and_ttbr0(
+        sched.tasks[to_idx].tpidr_el0,
+        sched.tasks[to_idx].tpidrro_el0,
+        next_ttbr0,
+        sched.tasks[to_idx].asid,
+    ) {
+        return;
+    }
+    sched.active_idx = to_idx;
+}

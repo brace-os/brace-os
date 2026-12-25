@@ -1,0 +1,191 @@
+import hal.hw_state;
+
+pub const PTE_VALID: u64 = 1u64 << 0;
+pub const PTE_TABLE: u64 = 1u64 << 1;
+pub const PTE_PAGE: u64 = 1u64 << 1;
+pub const PTE_AF: u64 = 1u64 << 10;
+pub const PTE_NG: u64 = 1u64 << 11;
+pub const PTE_PXN: u64 = 1u64 << 53;
+pub const PTE_UXN: u64 = 1u64 << 54;
+pub const PTE_ADDR_MASK: u64 = 0x0000_ffff_ffff_f000u64;
+
+pub const MAIR_IDX_DEVICE_NGNRNE: u64 = 0u64;
+pub const MAIR_IDX_NORMAL_NC: u64 = 1u64;
+pub const MAIR_IDX_NORMAL_WB: u64 = 2u64;
+
+pub const MAIR_EL1_VALUE: u64 =
+    (0x00u64 << 0) |
+    (0x44u64 << 8) |
+    (0xffu64 << 16);
+
+pub enum MemAttr {
+    DeviceNGnRnE,
+    NormalNC,
+    NormalWB,
+}
+
+impl Copy for MemAttr {}
+
+pub enum PteState {
+    Invalid,
+    Live,
+    Breaking,
+}
+
+impl Copy for PteState {}
+
+pub enum VmsaError {
+    InvalidTransition,
+    UnalignedPa,
+    MissingQuiescence,
+    AsidExhausted,
+}
+
+impl Copy for VmsaError {}
+
+pub struct PteSlot {
+    pub state: PteState,
+    pub pa: u64,
+    pub attr: MemAttr,
+    pub ap: u8,
+    pub uxn: bool,
+    pub pxn: bool,
+    pub tlbi_done: bool,
+    pub dsb_done: bool,
+    pub isb_done: bool,
+}
+
+impl Copy for PteSlot {}
+
+pub struct AsidAllocator {
+    pub next_asid: u16,
+    pub generation: u64,
+    pub max_asid: u16,
+}
+
+impl Copy for AsidAllocator {}
+
+pub fn mair_index(attr: MemAttr) -> u64 {
+    return match attr {
+        MemAttr.DeviceNGnRnE => MAIR_IDX_DEVICE_NGNRNE,
+        MemAttr.NormalNC => MAIR_IDX_NORMAL_NC,
+        MemAttr.NormalWB => MAIR_IDX_NORMAL_WB,
+    };
+}
+
+pub fn encode_leaf_pte(pa: u64, attr: MemAttr, ap: u8, uxn: bool, pxn: bool) -> u64 {
+    let mut desc = (pa & PTE_ADDR_MASK) | PTE_VALID | PTE_PAGE | PTE_AF;
+    desc = desc | (mair_index(attr) << 2);
+    desc = desc | (((ap & 3u8) as u64) << 6);
+    if pxn {
+        desc = desc | PTE_PXN;
+    }
+    if uxn {
+        desc = desc | PTE_UXN;
+    }
+    return desc;
+}
+
+pub fn enforce_kernel_wxn_and_pan() {
+    hw_state.enforce_sctlr_wxn_pan();
+}
+
+pub fn bbm_break(slot: &mut PteSlot, pte_addr: usize) -> Result<(), VmsaError> {
+    match slot.state {
+        PteState.Live => {}
+        PteState.Invalid => {
+            return Result.Err(VmsaError.InvalidTransition);
+        }
+        PteState.Breaking => {
+            return Result.Err(VmsaError.InvalidTransition);
+        }
+    }
+    if !hw_state.bbm_clear_pte_addr(pte_addr) {
+        return Result.Err(VmsaError.UnalignedPa);
+    }
+    slot.state = PteState.Breaking;
+    slot.tlbi_done = false;
+    slot.dsb_done = false;
+    slot.isb_done = false;
+    return Result.Ok(());
+}
+
+pub fn bbm_tlbi_and_sync(slot: &mut PteSlot, asid: u16, va: u64) -> Result<(), VmsaError> {
+    match slot.state {
+        PteState.Breaking => {}
+        PteState.Invalid => {
+            return Result.Err(VmsaError.InvalidTransition);
+        }
+        PteState.Live => {
+            return Result.Err(VmsaError.InvalidTransition);
+        }
+    }
+    hw_state.tlbi_vae1is_leaf(asid, va);
+    slot.tlbi_done = true;
+    slot.dsb_done = true;
+    slot.isb_done = true;
+    slot.state = PteState.Invalid;
+    return Result.Ok(());
+}
+
+pub fn bbm_make(
+    slot: &mut PteSlot,
+    pte_addr: usize,
+    new_pa: u64,
+    attr: MemAttr,
+    ap: u8,
+    uxn: bool,
+    pxn: bool,
+) -> Result<(), VmsaError> {
+    match slot.state {
+        PteState.Invalid => {}
+        PteState.Live => {
+            return Result.Err(VmsaError.InvalidTransition);
+        }
+        PteState.Breaking => {
+            return Result.Err(VmsaError.MissingQuiescence);
+        }
+    }
+    if (new_pa & 0xfffu64) != 0u64 {
+        return Result.Err(VmsaError.UnalignedPa);
+    }
+    let desc = encode_leaf_pte(new_pa, attr, ap, uxn, pxn);
+    if !hw_state.bbm_install_pte_addr(pte_addr, desc) {
+        return Result.Err(VmsaError.UnalignedPa);
+    }
+    slot.state = PteState.Live;
+    slot.pa = new_pa;
+    slot.attr = attr;
+    slot.ap = ap;
+    slot.uxn = uxn;
+    slot.pxn = pxn;
+    return Result.Ok(());
+}
+
+pub fn sync_icache_for_range(va: usize, len: usize) {
+    let _ = hw_state.sync_icache_pou_range(va, len);
+}
+
+pub fn asid_alloc_init() -> AsidAllocator {
+    return AsidAllocator.{
+        next_asid: 1u16,
+        generation: 1u64,
+        max_asid: 65535u16,
+    };
+}
+
+pub fn asid_alloc_next(alloc: &mut AsidAllocator) -> (u16, u64, bool) {
+    if alloc.next_asid < alloc.max_asid {
+        let asid = alloc.next_asid;
+        alloc.next_asid = asid +% 1u16;
+        return (asid, alloc.generation, false);
+    }
+    hw_state.tlbi_vmalle1is_all();
+    alloc.generation = alloc.generation +% 1u64;
+    alloc.next_asid = 2u16;
+    return (1u16, alloc.generation, true);
+}
+
+pub fn flush_asid(asid: u16) {
+    hw_state.tlbi_aside1is_single(asid);
+}

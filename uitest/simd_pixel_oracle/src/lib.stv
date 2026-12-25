@@ -1,0 +1,880 @@
+pub const SIMD_PIXEL_ORACLE_ABI_VERSION: u32 = 1u32;
+
+pub const DIV255_MAX_EXACT: u32 = 65534u32;
+pub const ALPHA_TRANSPARENT: u8 = 0u8;
+pub const ALPHA_OPAQUE: u8 = 255u8;
+pub const SIMD_FAST_SKIP_PIXELS: usize = 16usize;
+pub const BOX_BLUR_PASSES: usize = 3usize;
+pub const MAX_TEST_FB_WIDTH: usize = 128usize;
+pub const MAX_TEST_FB_HEIGHT: usize = 128usize;
+pub const PNG_MAGIC_HI: u32 = 0x8950_4E47u32;
+pub const PNG_MAGIC_LO: u32 = 0x0D0A_1A0Au32;
+pub const Z_SPLIT_DIVIDER: u32 = 300u32;
+pub const Z_SYSTEM_HUD: u32 = 1000u32;
+pub const Z_HARDWARE_OVERLAY: u32 = 1100u32;
+
+const MAX_SCRATCH_LINE_BYTES: usize = 512usize;
+const FNV1A_OFFSET_BASIS_64: u64 = 0xCBF2_9CE4_8422_2325u64;
+const FNV1A_PRIME_64: u64 = 0x0000_0100_0000_01B3u64;
+const CRC32_POLY_REFLECTED: u32 = 0xEDB8_8320u32;
+const ADLER32_MOD: u32 = 65521u32;
+const DEFLATE_MAX_STORED_BLOCK: usize = 65535usize;
+const PNG_IHDR_DATA_LEN: u32 = 13u32;
+const PNG_BIT_DEPTH_8: u8 = 8u8;
+const PNG_COLOR_TYPE_RGBA: u8 = 6u8;
+const ZLIB_CMF_DEFLATE_32K: u8 = 0x78u8;
+const ZLIB_FLG_NO_DICT_FAST: u8 = 0x01u8;
+
+pub extern "C" fn brace_simd_pixel_oracle_abi_version() -> u32 {
+    return SIMD_PIXEL_ORACLE_ABI_VERSION;
+}
+
+pub struct Rgba8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Copy for Rgba8 {}
+
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Copy for Rect {}
+
+pub enum OracleError {
+    InvalidDimensions,
+    InvalidSpan,
+    BufferTooSmall,
+    OutOfRange,
+    UnauthorizedZLevel,
+    OpaqueAlphaRequired,
+    RectClipped,
+}
+
+impl Copy for OracleError {}
+
+struct ClipBounds {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
+impl Copy for ClipBounds {}
+
+pub fn div255_u32(x: u32) -> u32 without(unsafe, alloc, rec, block) {
+    return ((x +% 1u32) +% (x >> 8u32)) >> 8u32;
+}
+
+pub fn div255_checked_u8(x: u32) -> Result<u8, OracleError> without(unsafe, alloc, rec, block) {
+    if x > 65279u32 {
+        return Result.Err(OracleError.OutOfRange);
+    }
+    return Result.Ok(div255_u32(x) as% u8);
+}
+
+pub fn blend_channel_exact(src: u8, dst: u8, ea: u8) -> u8 without(unsafe, alloc, rec, block) {
+    let e = ea as u32;
+    let inv = 255u32 - e;
+    return div255_u32((src as u32) * e + (dst as u32) * inv) as% u8;
+}
+
+fn effective_alpha(src_a: u8, cov_px: u8) -> u8 without(unsafe, alloc, rec, block) {
+    if src_a == ALPHA_TRANSPARENT || cov_px == ALPHA_TRANSPARENT {
+        return ALPHA_TRANSPARENT;
+    }
+    if src_a == ALPHA_OPAQUE {
+        return cov_px;
+    }
+    if cov_px == ALPHA_OPAQUE {
+        return src_a;
+    }
+    return div255_u32((src_a as u32) * (cov_px as u32)) as% u8;
+}
+
+pub fn accept_layer_z(is_trusted_system: bool, z: u32) -> bool without(unsafe, alloc, rec, block) {
+    if is_trusted_system {
+        return z <= Z_HARDWARE_OVERLAY;
+    }
+    return z < Z_SPLIT_DIVIDER;
+}
+
+pub fn rect_fully_in_fb(fb_w: usize, fb_h: usize, r: Rect) -> bool without(unsafe, alloc, rec, block) {
+    if r.w == 0u32 || r.h == 0u32 {
+        return false;
+    }
+    let rx = r.x as usize;
+    let ry = r.y as usize;
+    let rw = r.w as usize;
+    let rh = r.h as usize;
+    if rx >= fb_w || ry >= fb_h {
+        return false;
+    }
+    return rw <= fb_w - rx && rh <= fb_h - ry;
+}
+
+fn validate_span_buffers(dst_len: usize, cov_len: usize, start_px: usize, end_px: usize) -> Result<(), OracleError> without(unsafe, alloc, rec, block) {
+    if start_px > end_px {
+        return Result.Err(OracleError.InvalidSpan);
+    }
+    if end_px > cov_len {
+        return Result.Err(OracleError.BufferTooSmall);
+    }
+    if end_px > dst_len / 4usize {
+        return Result.Err(OracleError.BufferTooSmall);
+    }
+    return Result.Ok(());
+}
+
+fn validate_fb_dims(fb_w: usize, fb_h: usize) -> Result<usize, OracleError> without(unsafe, alloc, rec, block) {
+    if fb_w == 0usize || fb_h == 0usize {
+        return Result.Err(OracleError.InvalidDimensions);
+    }
+    if fb_w > MAX_TEST_FB_WIDTH || fb_h > MAX_TEST_FB_HEIGHT {
+        return Result.Err(OracleError.InvalidDimensions);
+    }
+    return Result.Ok(fb_w * fb_h);
+}
+
+fn clip_rect_to_fb(fb_w: usize, fb_h: usize, r: Rect) -> ClipBounds without(unsafe, alloc, rec, block) {
+    let rx = r.x as usize;
+    let ry = r.y as usize;
+    let rw = r.w as usize;
+    let rh = r.h as usize;
+    let x0 = if rx >= fb_w then fb_w else rx;
+    let y0 = if ry >= fb_h then fb_h else ry;
+    let rem_w = fb_w - x0;
+    let rem_h = fb_h - y0;
+    let x1 = if rw >= rem_w then fb_w else x0 + rw;
+    let y1 = if rh >= rem_h then fb_h else y0 + rh;
+    return ClipBounds.{ x0: x0, y0: y0, x1: x1, y1: y1 };
+}
+
+fn store_pixel_raw(dst: &mut [u8], off: usize, color: Rgba8) without(unsafe, alloc, rec, block) {
+    dst[off] = color.r;
+    dst[off + 1usize] = color.g;
+    dst[off + 2usize] = color.b;
+    dst[off + 3usize] = color.a;
+}
+
+fn store_opaque_pixel(dst: &mut [u8], off: usize, color: Rgba8) without(unsafe, alloc, rec, block) {
+    dst[off] = color.r;
+    dst[off + 1usize] = color.g;
+    dst[off + 2usize] = color.b;
+    dst[off + 3usize] = ALPHA_OPAQUE;
+}
+
+pub fn blend_span_scalar(
+    dst_rgba: &mut [u8],
+    cov: &[u8],
+    start_px: usize,
+    end_px: usize,
+    color: Rgba8,
+) -> Result<(), OracleError> without(unsafe, alloc, rec, block) {
+    match validate_span_buffers(dst_rgba.len(), cov.len(), start_px, end_px) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if color.a == ALPHA_TRANSPARENT || start_px == end_px {
+        return Result.Ok(());
+    }
+    let mut x: usize = start_px;
+    while x < end_px {
+        let ea = effective_alpha(color.a, cov[x]);
+        if ea != ALPHA_TRANSPARENT {
+            let off = x * 4usize;
+            if ea == ALPHA_OPAQUE {
+                store_opaque_pixel(dst_rgba, off, color);
+            } else {
+                dst_rgba[off] = blend_channel_exact(color.r, dst_rgba[off], ea);
+                dst_rgba[off + 1usize] = blend_channel_exact(color.g, dst_rgba[off + 1usize], ea);
+                dst_rgba[off + 2usize] = blend_channel_exact(color.b, dst_rgba[off + 2usize], ea);
+                dst_rgba[off + 3usize] = blend_channel_exact(ALPHA_OPAQUE, dst_rgba[off + 3usize], ea);
+            }
+        }
+        x = x + 1usize;
+    }
+    return Result.Ok(());
+}
+
+pub fn blend_span_simd16(
+    dst_rgba: &mut [u8],
+    cov: &[u8],
+    start_px: usize,
+    end_px: usize,
+    color: Rgba8,
+) -> Result<(), OracleError> without(unsafe, alloc, rec, block) {
+    match validate_span_buffers(dst_rgba.len(), cov.len(), start_px, end_px) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if color.a == ALPHA_TRANSPARENT || start_px == end_px {
+        return Result.Ok(());
+    }
+    let mut ea_lane: [u8; 16] = [0u8; 16];
+    let mut x: usize = start_px;
+    while x < end_px {
+        let rem = end_px - x;
+        let m = if rem < SIMD_FAST_SKIP_PIXELS then rem else SIMD_FAST_SKIP_PIXELS;
+        let mut cov_or: u8 = 0u8;
+        let mut k: usize = 0usize;
+        while k < m {
+            cov_or = cov_or | cov[x + k];
+            k = k + 1usize;
+        }
+        if cov_or == ALPHA_TRANSPARENT {
+            x = x + m;
+            continue;
+        }
+        let mut ea_and: u8 = ALPHA_OPAQUE;
+        k = 0usize;
+        while k < m {
+            let ea = effective_alpha(color.a, cov[x + k]);
+            ea_lane[k] = ea;
+            ea_and = ea_and & ea;
+            k = k + 1usize;
+        }
+        let mut off = x * 4usize;
+        if m == SIMD_FAST_SKIP_PIXELS && ea_and == ALPHA_OPAQUE {
+            let mut g: usize = 0usize;
+            while g < 4usize {
+                store_opaque_pixel(dst_rgba, off, color);
+                store_opaque_pixel(dst_rgba, off + 4usize, color);
+                store_opaque_pixel(dst_rgba, off + 8usize, color);
+                store_opaque_pixel(dst_rgba, off + 12usize, color);
+                off = off + 16usize;
+                g = g + 1usize;
+            }
+            x = x + m;
+            continue;
+        }
+        k = 0usize;
+        while k < m {
+            let ea = ea_lane[k];
+            if ea != ALPHA_TRANSPARENT {
+                if ea == ALPHA_OPAQUE {
+                    store_opaque_pixel(dst_rgba, off, color);
+                } else {
+                    dst_rgba[off] = blend_channel_exact(color.r, dst_rgba[off], ea);
+                    dst_rgba[off + 1usize] = blend_channel_exact(color.g, dst_rgba[off + 1usize], ea);
+                    dst_rgba[off + 2usize] = blend_channel_exact(color.b, dst_rgba[off + 2usize], ea);
+                    dst_rgba[off + 3usize] = blend_channel_exact(ALPHA_OPAQUE, dst_rgba[off + 3usize], ea);
+                }
+            }
+            off = off + 4usize;
+            k = k + 1usize;
+        }
+        x = x + m;
+    }
+    return Result.Ok(());
+}
+
+pub fn verify_simd_matches_scalar_span(
+    width_px: usize,
+    start_px: usize,
+    end_px: usize,
+    dst_init: &[u8],
+    cov: &[u8],
+    color: Rgba8,
+) -> bool without(unsafe, alloc, rec, block) {
+    if width_px > MAX_TEST_FB_WIDTH {
+        return false;
+    }
+    if start_px > end_px || end_px > width_px {
+        return false;
+    }
+    if width_px > cov.len() {
+        return false;
+    }
+    if width_px > dst_init.len() / 4usize {
+        return false;
+    }
+    let byte_len = width_px * 4usize;
+    let mut scalar_buf: [u8; 512] = [0u8; 512];
+    let mut simd_buf: [u8; 512] = [0u8; 512];
+    let mut i: usize = 0usize;
+    while i < byte_len {
+        scalar_buf[i] = dst_init[i];
+        simd_buf[i] = dst_init[i];
+        i = i + 1usize;
+    }
+    match blend_span_scalar(&mut scalar_buf, cov, start_px, end_px, color) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            return false;
+        }
+    }
+    match blend_span_simd16(&mut simd_buf, cov, start_px, end_px, color) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            return false;
+        }
+    }
+    i = 0usize;
+    while i < byte_len {
+        if scalar_buf[i] != simd_buf[i] {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn verify_simd_matches_scalar_row(
+    width_px: usize,
+    dst_init: &[u8],
+    cov: &[u8],
+    color: Rgba8,
+) -> bool without(unsafe, alloc, rec, block) {
+    return verify_simd_matches_scalar_span(width_px, 0usize, width_px, dst_init, cov, color);
+}
+
+fn clamp_box_index(pos: usize, radius: usize, len: usize) -> usize without(unsafe, alloc, rec, block) {
+    if pos <= radius {
+        return 0usize;
+    }
+    let shifted = pos - radius;
+    if shifted >= len {
+        return len - 1usize;
+    }
+    return shifted;
+}
+
+fn box_blur_line_rgba(src_line: &[u8], dst_line: &mut [u8], count: usize, radius: usize) without(unsafe, alloc, rec, block) {
+    let win_usize = radius * 2usize + 1usize;
+    let win = win_usize as% u32;
+    let mut sum_r: u32 = 0u32;
+    let mut sum_g: u32 = 0u32;
+    let mut sum_b: u32 = 0u32;
+    let mut sum_a: u32 = 0u32;
+    let mut d: usize = 0usize;
+    while d < win_usize {
+        let idx = clamp_box_index(d, radius, count);
+        let o = idx * 4usize;
+        sum_r = sum_r + (src_line[o] as u32);
+        sum_g = sum_g + (src_line[o + 1usize] as u32);
+        sum_b = sum_b + (src_line[o + 2usize] as u32);
+        sum_a = sum_a + (src_line[o + 3usize] as u32);
+        d = d + 1usize;
+    }
+    dst_line[0usize] = (sum_r / win) as% u8;
+    dst_line[1usize] = (sum_g / win) as% u8;
+    dst_line[2usize] = (sum_b / win) as% u8;
+    dst_line[3usize] = (sum_a / win) as% u8;
+    let mut x: usize = 0usize;
+    while x + 1usize < count {
+        let out_idx = clamp_box_index(x, radius, count);
+        let in_pos = x + 1usize + radius;
+        let in_idx = if in_pos >= count then count - 1usize else in_pos;
+        let oo = out_idx * 4usize;
+        let io = in_idx * 4usize;
+        sum_r = sum_r + (src_line[io] as u32) - (src_line[oo] as u32);
+        sum_g = sum_g + (src_line[io + 1usize] as u32) - (src_line[oo + 1usize] as u32);
+        sum_b = sum_b + (src_line[io + 2usize] as u32) - (src_line[oo + 2usize] as u32);
+        sum_a = sum_a + (src_line[io + 3usize] as u32) - (src_line[oo + 3usize] as u32);
+        let wo = (x + 1usize) * 4usize;
+        dst_line[wo] = (sum_r / win) as% u8;
+        dst_line[wo + 1usize] = (sum_g / win) as% u8;
+        dst_line[wo + 2usize] = (sum_b / win) as% u8;
+        dst_line[wo + 3usize] = (sum_a / win) as% u8;
+        x = x + 1usize;
+    }
+}
+
+pub fn blur_frosted_capsule_box3(
+    src_rgba: &[u8],
+    dst_rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+) -> Result<(), OracleError> without(unsafe, alloc, rec, block) {
+    let mut total_px: usize = 0usize;
+    match validate_fb_dims(width, height) {
+        Result.Ok(n) => {
+            total_px = n;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if src_rgba.len() / 4usize < total_px || dst_rgba.len() / 4usize < total_px {
+        return Result.Err(OracleError.BufferTooSmall);
+    }
+    let total_bytes = total_px * 4usize;
+    let mut i: usize = 0usize;
+    while i < total_bytes {
+        dst_rgba[i] = src_rgba[i];
+        i = i + 1usize;
+    }
+    if radius == 0usize {
+        return Result.Ok(());
+    }
+    let eff_r = if radius > MAX_TEST_FB_WIDTH then MAX_TEST_FB_WIDTH else radius;
+    let row_bytes = width * 4usize;
+    let mut line_in: [u8; 512] = [0u8; 512];
+    let mut line_out: [u8; 512] = [0u8; 512];
+    let mut pass: usize = 0usize;
+    while pass < BOX_BLUR_PASSES {
+        let mut y: usize = 0usize;
+        while y < height {
+            let row_off = y * row_bytes;
+            let mut k: usize = 0usize;
+            while k < row_bytes {
+                line_in[k] = dst_rgba[row_off + k];
+                k = k + 1usize;
+            }
+            box_blur_line_rgba(&line_in, &mut line_out, width, eff_r);
+            k = 0usize;
+            while k < row_bytes {
+                dst_rgba[row_off + k] = line_out[k];
+                k = k + 1usize;
+            }
+            y = y + 1usize;
+        }
+        let mut x: usize = 0usize;
+        while x < width {
+            let mut yc: usize = 0usize;
+            while yc < height {
+                let fb_off = (yc * width + x) * 4usize;
+                let lo = yc * 4usize;
+                line_in[lo] = dst_rgba[fb_off];
+                line_in[lo + 1usize] = dst_rgba[fb_off + 1usize];
+                line_in[lo + 2usize] = dst_rgba[fb_off + 2usize];
+                line_in[lo + 3usize] = dst_rgba[fb_off + 3usize];
+                yc = yc + 1usize;
+            }
+            box_blur_line_rgba(&line_in, &mut line_out, height, eff_r);
+            yc = 0usize;
+            while yc < height {
+                let fb_off = (yc * width + x) * 4usize;
+                let lo = yc * 4usize;
+                dst_rgba[fb_off] = line_out[lo];
+                dst_rgba[fb_off + 1usize] = line_out[lo + 1usize];
+                dst_rgba[fb_off + 2usize] = line_out[lo + 2usize];
+                dst_rgba[fb_off + 3usize] = line_out[lo + 3usize];
+                yc = yc + 1usize;
+            }
+            x = x + 1usize;
+        }
+        pass = pass + 1usize;
+    }
+    return Result.Ok(());
+}
+
+pub fn blit_damage_rect_clipped(
+    dst_rgba: &mut [u8],
+    src_rgba: &[u8],
+    fb_w: usize,
+    fb_h: usize,
+    dirty: Rect,
+) -> Result<usize, OracleError> without(unsafe, alloc, rec, block) {
+    let mut total_px: usize = 0usize;
+    match validate_fb_dims(fb_w, fb_h) {
+        Result.Ok(n) => {
+            total_px = n;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if dst_rgba.len() / 4usize < total_px || src_rgba.len() / 4usize < total_px {
+        return Result.Err(OracleError.BufferTooSmall);
+    }
+    let clip = clip_rect_to_fb(fb_w, fb_h, dirty);
+    let mut y: usize = clip.y0;
+    while y < clip.y1 {
+        let mut x: usize = clip.x0;
+        while x < clip.x1 {
+            let off = (y * fb_w + x) * 4usize;
+            dst_rgba[off] = src_rgba[off];
+            dst_rgba[off + 1usize] = src_rgba[off + 1usize];
+            dst_rgba[off + 2usize] = src_rgba[off + 2usize];
+            dst_rgba[off + 3usize] = src_rgba[off + 3usize];
+            x = x + 1usize;
+        }
+        y = y + 1usize;
+    }
+    return Result.Ok((clip.x1 - clip.x0) * (clip.y1 - clip.y0));
+}
+
+pub fn blit_damage_rect_with_privacy_mask(
+    dst_rgba: &mut [u8],
+    src_rgba: &[u8],
+    fb_w: usize,
+    fb_h: usize,
+    dirty: Rect,
+    privacy_rect: Rect,
+    privacy_active: bool,
+    is_trusted_system: bool,
+    caller_z: u32,
+) -> Result<usize, OracleError> without(unsafe, alloc, rec, block) {
+    let mut total_px: usize = 0usize;
+    match validate_fb_dims(fb_w, fb_h) {
+        Result.Ok(n) => {
+            total_px = n;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if dst_rgba.len() / 4usize < total_px || src_rgba.len() / 4usize < total_px {
+        return Result.Err(OracleError.BufferTooSmall);
+    }
+    if !accept_layer_z(is_trusted_system, caller_z) {
+        return Result.Err(OracleError.UnauthorizedZLevel);
+    }
+    let clip = clip_rect_to_fb(fb_w, fb_h, dirty);
+    let pclip = clip_rect_to_fb(fb_w, fb_h, privacy_rect);
+    let protect_capsule = privacy_active && caller_z < Z_SYSTEM_HUD;
+    let mut written: usize = 0usize;
+    let mut y: usize = clip.y0;
+    while y < clip.y1 {
+        let mut x: usize = clip.x0;
+        while x < clip.x1 {
+            let in_privacy = x >= pclip.x0 && x < pclip.x1 && y >= pclip.y0 && y < pclip.y1;
+            if !(protect_capsule && in_privacy) {
+                let off = (y * fb_w + x) * 4usize;
+                dst_rgba[off] = src_rgba[off];
+                dst_rgba[off + 1usize] = src_rgba[off + 1usize];
+                dst_rgba[off + 2usize] = src_rgba[off + 2usize];
+                dst_rgba[off + 3usize] = src_rgba[off + 3usize];
+                written = written + 1usize;
+            }
+            x = x + 1usize;
+        }
+        y = y + 1usize;
+    }
+    return Result.Ok(written);
+}
+
+pub fn assert_outside_damage_untouched(
+    before_rgba: &[u8],
+    after_rgba: &[u8],
+    fb_w: usize,
+    fb_h: usize,
+    dirty: Rect,
+) -> bool without(unsafe, alloc, rec, block) {
+    let mut total_px: usize = 0usize;
+    match validate_fb_dims(fb_w, fb_h) {
+        Result.Ok(n) => {
+            total_px = n;
+        }
+        Result.Err(_) => {
+            return false;
+        }
+    }
+    if before_rgba.len() / 4usize < total_px || after_rgba.len() / 4usize < total_px {
+        return false;
+    }
+    let clip = clip_rect_to_fb(fb_w, fb_h, dirty);
+    let mut y: usize = 0usize;
+    while y < fb_h {
+        let mut x: usize = 0usize;
+        while x < fb_w {
+            let inside = x >= clip.x0 && x < clip.x1 && y >= clip.y0 && y < clip.y1;
+            if !inside {
+                let off = (y * fb_w + x) * 4usize;
+                if before_rgba[off] != after_rgba[off]
+                    || before_rgba[off + 1usize] != after_rgba[off + 1usize]
+                    || before_rgba[off + 2usize] != after_rgba[off + 2usize]
+                    || before_rgba[off + 3usize] != after_rgba[off + 3usize]
+                {
+                    return false;
+                }
+            }
+            x = x + 1usize;
+        }
+        y = y + 1usize;
+    }
+    return true;
+}
+
+pub fn render_privacy_capsule_overlay(
+    dst_rgba: &mut [u8],
+    fb_w: usize,
+    fb_h: usize,
+    capsule: Rect,
+    color: Rgba8,
+    privacy_active: bool,
+) -> Result<(), OracleError> without(unsafe, alloc, rec, block) {
+    let mut total_px: usize = 0usize;
+    match validate_fb_dims(fb_w, fb_h) {
+        Result.Ok(n) => {
+            total_px = n;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if dst_rgba.len() / 4usize < total_px {
+        return Result.Err(OracleError.BufferTooSmall);
+    }
+    if !privacy_active {
+        return Result.Ok(());
+    }
+    if color.a != ALPHA_OPAQUE {
+        return Result.Err(OracleError.OpaqueAlphaRequired);
+    }
+    if !rect_fully_in_fb(fb_w, fb_h, capsule) {
+        return Result.Err(OracleError.RectClipped);
+    }
+    let clip = clip_rect_to_fb(fb_w, fb_h, capsule);
+    let mut y: usize = clip.y0;
+    while y < clip.y1 {
+        let mut x: usize = clip.x0;
+        while x < clip.x1 {
+            let off = (y * fb_w + x) * 4usize;
+            store_pixel_raw(dst_rgba, off, color);
+            x = x + 1usize;
+        }
+        y = y + 1usize;
+    }
+    return Result.Ok(());
+}
+
+pub fn render_privacy_capsule_overlay_z(
+    dst_rgba: &mut [u8],
+    fb_w: usize,
+    fb_h: usize,
+    app_z: u32,
+    capsule: Rect,
+    color: Rgba8,
+    privacy_active: bool,
+) -> Result<(), OracleError> without(unsafe, alloc, rec, block) {
+    if !accept_layer_z(false, app_z) {
+        return Result.Err(OracleError.UnauthorizedZLevel);
+    }
+    return render_privacy_capsule_overlay(dst_rgba, fb_w, fb_h, capsule, color, privacy_active);
+}
+
+pub fn assert_privacy_capsule_pixels_intact(
+    fb_rgba: &[u8],
+    fb_w: usize,
+    fb_h: usize,
+    capsule: Rect,
+    expected: Rgba8,
+) -> bool without(unsafe, alloc, rec, block) {
+    let mut total_px: usize = 0usize;
+    match validate_fb_dims(fb_w, fb_h) {
+        Result.Ok(n) => {
+            total_px = n;
+        }
+        Result.Err(_) => {
+            return false;
+        }
+    }
+    if fb_rgba.len() / 4usize < total_px {
+        return false;
+    }
+    if expected.a != ALPHA_OPAQUE {
+        return false;
+    }
+    if !rect_fully_in_fb(fb_w, fb_h, capsule) {
+        return false;
+    }
+    let clip = clip_rect_to_fb(fb_w, fb_h, capsule);
+    let mut y: usize = clip.y0;
+    while y < clip.y1 {
+        let mut x: usize = clip.x0;
+        while x < clip.x1 {
+            let off = (y * fb_w + x) * 4usize;
+            if fb_rgba[off] != expected.r
+                || fb_rgba[off + 1usize] != expected.g
+                || fb_rgba[off + 2usize] != expected.b
+                || fb_rgba[off + 3usize] != expected.a
+            {
+                return false;
+            }
+            x = x + 1usize;
+        }
+        y = y + 1usize;
+    }
+    return true;
+}
+
+pub fn fnv1a_pixel_hash64(rgba: &[u8]) -> u64 without(unsafe, alloc, rec, block) {
+    let mut h: u64 = FNV1A_OFFSET_BASIS_64;
+    let n = rgba.len();
+    let mut i: usize = 0usize;
+    while i < n {
+        h = h ^ (rgba[i] as u64);
+        h = h *% FNV1A_PRIME_64;
+        i = i + 1usize;
+    }
+    return h;
+}
+
+fn crc32_range(data: &[u8], start: usize, end: usize) -> u32 without(unsafe, alloc, rec, block) {
+    let mut crc: u32 = 0xFFFF_FFFFu32;
+    let mut i: usize = start;
+    while i < end {
+        crc = crc ^ (data[i] as u32);
+        let mut bit: u32 = 0u32;
+        while bit < 8u32 {
+            let mask = if (crc & 1u32) != 0u32 then CRC32_POLY_REFLECTED else 0u32;
+            crc = (crc >> 1u32) ^ mask;
+            bit = bit + 1u32;
+        }
+        i = i + 1usize;
+    }
+    return crc ^ 0xFFFF_FFFFu32;
+}
+
+pub fn crc32_ieee(data: &[u8]) -> u32 without(unsafe, alloc, rec, block) {
+    return crc32_range(data, 0usize, data.len());
+}
+
+pub fn adler32_sum(data: &[u8]) -> u32 without(unsafe, alloc, rec, block) {
+    let mut a: u32 = 1u32;
+    let mut b: u32 = 0u32;
+    let n = data.len();
+    let mut i: usize = 0usize;
+    while i < n {
+        a = (a + (data[i] as u32)) % ADLER32_MOD;
+        b = (b + a) % ADLER32_MOD;
+        i = i + 1usize;
+    }
+    return (b << 16u32) | a;
+}
+
+fn write_be32(out: &mut [u8], pos: usize, val: u32) without(unsafe, alloc, rec, block) {
+    out[pos] = ((val >> 24u32) & 0xFFu32) as% u8;
+    out[pos + 1usize] = ((val >> 16u32) & 0xFFu32) as% u8;
+    out[pos + 2usize] = ((val >> 8u32) & 0xFFu32) as% u8;
+    out[pos + 3usize] = (val & 0xFFu32) as% u8;
+}
+
+fn write_le16(out: &mut [u8], pos: usize, val: u16) without(unsafe, alloc, rec, block) {
+    out[pos] = (val & 0xFFu16) as% u8;
+    out[pos + 1usize] = ((val >> 8u16) & 0xFFu16) as% u8;
+}
+
+fn write_chunk_tag(out: &mut [u8], pos: usize, b0: u8, b1: u8, b2: u8, b3: u8) without(unsafe, alloc, rec, block) {
+    out[pos] = b0;
+    out[pos + 1usize] = b1;
+    out[pos + 2usize] = b2;
+    out[pos + 3usize] = b3;
+}
+
+pub fn encode_golden_png_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    out_png: &mut [u8],
+) -> Result<usize, OracleError> without(unsafe, alloc, rec, block) {
+    let w = width as usize;
+    let h = height as usize;
+    let mut total_px: usize = 0usize;
+    match validate_fb_dims(w, h) {
+        Result.Ok(n) => {
+            total_px = n;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let row_bytes = w * 4usize;
+    let raw_rgba_len = total_px * 4usize;
+    if rgba.len() < raw_rgba_len {
+        return Result.Err(OracleError.BufferTooSmall);
+    }
+    let filtered_row_len = row_bytes + 1usize;
+    let filtered_len = filtered_row_len * h;
+    let num_blocks = (filtered_len + (DEFLATE_MAX_STORED_BLOCK - 1usize)) / DEFLATE_MAX_STORED_BLOCK;
+    let deflate_len = num_blocks * 5usize + filtered_len;
+    let idat_payload_len = 2usize + deflate_len + 4usize;
+    let total_png_len = 8usize + 25usize + 12usize + idat_payload_len + 12usize;
+    if out_png.len() < total_png_len {
+        return Result.Err(OracleError.BufferTooSmall);
+    }
+    let mut pos: usize = 0usize;
+    write_be32(out_png, pos, PNG_MAGIC_HI);
+    pos = pos + 4usize;
+    write_be32(out_png, pos, PNG_MAGIC_LO);
+    pos = pos + 4usize;
+    write_be32(out_png, pos, PNG_IHDR_DATA_LEN);
+    pos = pos + 4usize;
+    let ihdr_crc_start = pos;
+    write_chunk_tag(out_png, pos, 73u8, 72u8, 68u8, 82u8);
+    pos = pos + 4usize;
+    write_be32(out_png, pos, width);
+    pos = pos + 4usize;
+    write_be32(out_png, pos, height);
+    pos = pos + 4usize;
+    out_png[pos] = PNG_BIT_DEPTH_8;
+    out_png[pos + 1usize] = PNG_COLOR_TYPE_RGBA;
+    out_png[pos + 2usize] = 0u8;
+    out_png[pos + 3usize] = 0u8;
+    out_png[pos + 4usize] = 0u8;
+    pos = pos + 5usize;
+    let ihdr_crc = crc32_range(out_png, ihdr_crc_start, pos);
+    write_be32(out_png, pos, ihdr_crc);
+    pos = pos + 4usize;
+    write_be32(out_png, pos, idat_payload_len as% u32);
+    pos = pos + 4usize;
+    let idat_crc_start = pos;
+    write_chunk_tag(out_png, pos, 73u8, 68u8, 65u8, 84u8);
+    pos = pos + 4usize;
+    out_png[pos] = ZLIB_CMF_DEFLATE_32K;
+    out_png[pos + 1usize] = ZLIB_FLG_NO_DICT_FAST;
+    pos = pos + 2usize;
+    let mut adler_a: u32 = 1u32;
+    let mut adler_b: u32 = 0u32;
+    let mut remaining: usize = filtered_len;
+    let mut src_row: usize = 0usize;
+    let mut src_col: usize = 0usize;
+    while remaining > 0usize {
+        let blen = if remaining > DEFLATE_MAX_STORED_BLOCK then DEFLATE_MAX_STORED_BLOCK else remaining;
+        let is_last = blen == remaining;
+        let blen16 = blen as% u16;
+        let nlen16 = blen16 ^ 0xFFFFu16;
+        out_png[pos] = if is_last then 1u8 else 0u8;
+        pos = pos + 1usize;
+        write_le16(out_png, pos, blen16);
+        pos = pos + 2usize;
+        write_le16(out_png, pos, nlen16);
+        pos = pos + 2usize;
+        let mut emitted: usize = 0usize;
+        while emitted < blen {
+            let byte = if src_col == 0usize
+                then 0u8
+                else rgba[src_row * row_bytes + (src_col - 1usize)];
+            out_png[pos] = byte;
+            pos = pos + 1usize;
+            adler_a = (adler_a + (byte as u32)) % ADLER32_MOD;
+            adler_b = (adler_b + adler_a) % ADLER32_MOD;
+            src_col = src_col + 1usize;
+            if src_col == filtered_row_len {
+                src_col = 0usize;
+                src_row = src_row + 1usize;
+            }
+            emitted = emitted + 1usize;
+        }
+        remaining = remaining - blen;
+    }
+    let adler = (adler_b << 16u32) | adler_a;
+    write_be32(out_png, pos, adler);
+    pos = pos + 4usize;
+    let idat_crc = crc32_range(out_png, idat_crc_start, pos);
+    write_be32(out_png, pos, idat_crc);
+    pos = pos + 4usize;
+    write_be32(out_png, pos, 0u32);
+    pos = pos + 4usize;
+    let iend_crc_start = pos;
+    write_chunk_tag(out_png, pos, 73u8, 69u8, 78u8, 68u8);
+    pos = pos + 4usize;
+    let iend_crc = crc32_range(out_png, iend_crc_start, pos);
+    write_be32(out_png, pos, iend_crc);
+    pos = pos + 4usize;
+    return Result.Ok(pos);
+}

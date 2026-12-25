@@ -1,0 +1,5 @@
+name = "qcom_geni"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

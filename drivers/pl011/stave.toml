@@ -1,0 +1,5 @@
+name = "pl011"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

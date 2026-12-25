@@ -1,0 +1,337 @@
+import nr;
+
+pub const MAX_MEMFDS: usize = 64;
+pub const MAX_FDS: usize = 256;
+
+pub enum SpecialNode {
+    Unrecognized,
+    DevNull,
+    DevPtmx,
+    DevPts(u32),
+    ProcSelfDir,
+    ProcSelfFdDir,
+    ProcSelfFdLink(i32),
+    ProcSelfExe,
+    ProcSelfMaps,
+    ProcSelfStatus,
+    ProcSelfCmdline,
+    Memfd(usize),
+}
+
+impl Copy for SpecialNode {}
+
+pub enum ProcfsError {
+    NotFound,
+    BadFd,
+    NotSymlink,
+    BufferTooSmall,
+    TableFull,
+    InvalidName,
+}
+
+impl Copy for ProcfsError {}
+
+pub struct MemfdEntry {
+    pub active: bool,
+    pub sealed: bool,
+    pub exec_allowed: bool,
+    pub size: u64,
+    pub backing_obj_id: u64,
+}
+
+impl Copy for MemfdEntry {}
+
+pub struct FdSlot {
+    pub active: bool,
+    pub cloexec: bool,
+    pub is_dev_null: bool,
+    pub memfd_idx: i32,
+}
+
+impl Copy for FdSlot {}
+
+pub struct ProcfsState {
+    pub memfds: [MemfdEntry; 64],
+    pub fds: [FdSlot; 256],
+    pub next_obj_id: u64,
+}
+
+pub fn init_procfs() -> ProcfsState {
+    let m0 = MemfdEntry.{ active: false, sealed: false, exec_allowed: false, size: 0u64, backing_obj_id: 0u64 };
+    let f0 = FdSlot.{ active: false, cloexec: false, is_dev_null: false, memfd_idx: -1i32 };
+    return ProcfsState.{ memfds: [m0; 64], fds: [f0; 256], next_obj_id: 1u64 };
+}
+
+fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for i in 0usize..a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn starts_with(a: &[u8], prefix: &[u8]) -> bool {
+    if a.len() < prefix.len() {
+        return false;
+    }
+    for i in 0usize..prefix.len() {
+        if a[i] != prefix[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn parse_u32_decimal(digits: &[u8]) -> Option<i32> {
+    if digits.len() == 0usize || digits.len() > 9usize {
+        return Option.None;
+    }
+    if digits.len() > 1usize && digits[0] == 48u8 {
+        return Option.None;
+    }
+    let mut acc: u64 = 0u64;
+    for i in 0usize..digits.len() {
+        let ch = digits[i];
+        if ch < 48u8 || ch > 57u8 {
+            return Option.None;
+        }
+        acc = (acc * 10u64) + ((ch - 48u8) as u64);
+        if acc > 2147483647u64 {
+            return Option.None;
+        }
+    }
+    return Option.Some(acc as% i32);
+}
+
+pub fn classify_path(path: &[u8]) -> SpecialNode {
+    let dev_null: [u8; 9] = [47u8, 100u8, 101u8, 118u8, 47u8, 110u8, 117u8, 108u8, 108u8];
+    if eq_bytes(path, &dev_null) {
+        return SpecialNode.DevNull;
+    }
+    let dev_ptmx: [u8; 9] = [47u8, 100u8, 101u8, 118u8, 47u8, 112u8, 116u8, 109u8, 120u8];
+    if eq_bytes(path, &dev_ptmx) {
+        return SpecialNode.DevPtmx;
+    }
+    let dev_pts_slash: [u8; 9] = [47u8, 100u8, 101u8, 118u8, 47u8, 112u8, 116u8, 115u8, 47u8];
+    if starts_with(path, &dev_pts_slash) {
+        let pts_digits = &path[9usize..path.len()];
+        match parse_u32_decimal(pts_digits) {
+            Option.Some(idx) => {
+                return SpecialNode.DevPts(idx as% u32);
+            }
+            Option.None => {
+                return SpecialNode.Unrecognized;
+            }
+        }
+    }
+    let proc_self: [u8; 10] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 115u8, 101u8, 108u8, 102u8];
+    if eq_bytes(path, &proc_self) {
+        return SpecialNode.ProcSelfDir;
+    }
+    let proc_fd: [u8; 13] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 115u8, 101u8, 108u8, 102u8, 47u8, 102u8, 100u8];
+    if eq_bytes(path, &proc_fd) {
+        return SpecialNode.ProcSelfFdDir;
+    }
+    let proc_fd_slash: [u8; 14] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 115u8, 101u8, 108u8, 102u8, 47u8, 102u8, 100u8, 47u8];
+    if starts_with(path, &proc_fd_slash) {
+        let fd_digits = &path[14usize..path.len()];
+        match parse_u32_decimal(fd_digits) {
+            Option.Some(fd) => {
+                return SpecialNode.ProcSelfFdLink(fd);
+            }
+            Option.None => {
+                return SpecialNode.Unrecognized;
+            }
+        }
+    }
+    let proc_exe: [u8; 14] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 115u8, 101u8, 108u8, 102u8, 47u8, 101u8, 120u8, 101u8];
+    if eq_bytes(path, &proc_exe) {
+        return SpecialNode.ProcSelfExe;
+    }
+    let proc_maps: [u8; 15] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 115u8, 101u8, 108u8, 102u8, 47u8, 109u8, 97u8, 112u8, 115u8];
+    if eq_bytes(path, &proc_maps) {
+        return SpecialNode.ProcSelfMaps;
+    }
+    let proc_status: [u8; 17] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 115u8, 101u8, 108u8, 102u8, 47u8, 115u8, 116u8, 97u8, 116u8, 117u8, 115u8];
+    if eq_bytes(path, &proc_status) {
+        return SpecialNode.ProcSelfStatus;
+    }
+    let proc_cmdline: [u8; 18] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 115u8, 101u8, 108u8, 102u8, 47u8, 99u8, 109u8, 100u8, 108u8, 105u8, 110u8, 101u8];
+    if eq_bytes(path, &proc_cmdline) {
+        return SpecialNode.ProcSelfCmdline;
+    }
+    return SpecialNode.Unrecognized;
+}
+
+impl ProcfsState {
+    fn alloc_fd(&mut self, cloexec: bool, is_dev_null: bool, memfd_idx: i32) -> Result<i32, ProcfsError> {
+        for i in 3usize..MAX_FDS {
+            if !self.fds[i].active {
+                self.fds[i] = FdSlot.{
+                    active: true,
+                    cloexec: cloexec,
+                    is_dev_null: is_dev_null,
+                    memfd_idx: memfd_idx,
+                };
+                return Result.Ok(i as% i32);
+            }
+        }
+        return Result.Err(ProcfsError.TableFull);
+    }
+
+    pub fn memfd_create(&mut self, flags: u32) -> Result<i32, ProcfsError> {
+        let valid_mask = nr.MFD_CLOEXEC | nr.MFD_ALLOW_SEALING | nr.MFD_NOEXEC_SEAL | nr.MFD_EXEC;
+        if (flags & (~valid_mask)) != 0u32 {
+            return Result.Err(ProcfsError.InvalidName);
+        }
+        if (flags & nr.MFD_EXEC) != 0u32 && (flags & nr.MFD_NOEXEC_SEAL) != 0u32 {
+            return Result.Err(ProcfsError.InvalidName);
+        }
+        for i in 0usize..MAX_MEMFDS {
+            if !self.memfds[i].active {
+                let obj_id = self.next_obj_id;
+                self.next_obj_id = self.next_obj_id +% 1u64;
+                self.memfds[i] = MemfdEntry.{
+                    active: true,
+                    sealed: (flags & nr.MFD_NOEXEC_SEAL) != 0u32,
+                    exec_allowed: (flags & nr.MFD_NOEXEC_SEAL) == 0u32,
+                    size: 0u64,
+                    backing_obj_id: obj_id,
+                };
+                let cloexec = (flags & nr.MFD_CLOEXEC) != 0u32;
+                let fd_res = self.alloc_fd(cloexec, false, i as% i32);
+                match fd_res {
+                    Result.Ok(fd) => {
+                        return Result.Ok(fd);
+                    }
+                    Result.Err(e) => {
+                        self.memfds[i].active = false;
+                        return Result.Err(e);
+                    }
+                }
+            }
+        }
+        return Result.Err(ProcfsError.TableFull);
+    }
+
+    pub fn open_dev_null(&mut self, flags: u32) -> Result<i32, ProcfsError> {
+        let cloexec = (flags & nr.O_CLOEXEC) != 0u32;
+        return self.alloc_fd(cloexec, true, -1i32);
+    }
+
+    pub fn open_generic_fd(&mut self, cloexec: bool) -> Result<i32, ProcfsError> {
+        return self.alloc_fd(cloexec, false, -1i32);
+    }
+
+    pub fn read_cmdline(&self, cmdline: &[u8], out: &mut [u8]) -> Result<usize, ProcfsError> {
+        let n = if cmdline.len() < out.len() then cmdline.len() else out.len();
+        for i in 0usize..n {
+            out[i] = cmdline[i];
+        }
+        return Result.Ok(n);
+    }
+
+    pub fn resolve_magic_fd(&self, path: &[u8]) -> Result<FdSlot, ProcfsError> {
+        match classify_path(path) {
+            SpecialNode.ProcSelfFdLink(fd) => {
+                if fd < 0i32 || (fd as% usize) >= MAX_FDS {
+                    return Result.Err(ProcfsError.BadFd);
+                }
+                let slot = self.fds[fd as% usize];
+                if !slot.active {
+                    return Result.Err(ProcfsError.BadFd);
+                }
+                return Result.Ok(slot);
+            }
+            _ => {
+                return Result.Err(ProcfsError.NotFound);
+            }
+        }
+    }
+
+    pub fn resolve_exec_memfd(&self, path: &[u8]) -> Result<u64, ProcfsError> {
+        let slot = self.resolve_magic_fd(path)?;
+        if slot.memfd_idx < 0i32 || (slot.memfd_idx as% usize) >= MAX_MEMFDS {
+            return Result.Err(ProcfsError.NotFound);
+        }
+        let m = self.memfds[slot.memfd_idx as% usize];
+        if !m.active {
+            return Result.Err(ProcfsError.BadFd);
+        }
+        if !m.exec_allowed {
+            return Result.Err(ProcfsError.NotFound);
+        }
+        return Result.Ok(m.backing_obj_id);
+    }
+
+    pub fn dev_null_read(&self) -> isize {
+        return 0isize;
+    }
+
+    pub fn dev_null_write(&self, len: usize) -> isize {
+        return len as% isize;
+    }
+
+    pub fn close_fd(&mut self, fd: i32) -> Result<(), ProcfsError> {
+        if fd < 0i32 || (fd as% usize) >= MAX_FDS {
+            return Result.Err(ProcfsError.BadFd);
+        }
+        let idx = fd as% usize;
+        if !self.fds[idx].active {
+            return Result.Err(ProcfsError.BadFd);
+        }
+        let m_idx = self.fds[idx].memfd_idx;
+        self.fds[idx].active = false;
+        self.fds[idx].is_dev_null = false;
+        self.fds[idx].memfd_idx = -1i32;
+        if m_idx >= 0i32 && (m_idx as% usize) < MAX_MEMFDS {
+            let mut still_ref: bool = false;
+            for j in 0usize..MAX_FDS {
+                if self.fds[j].active && self.fds[j].memfd_idx == m_idx {
+                    still_ref = true;
+                }
+            }
+            if !still_ref {
+                self.memfds[m_idx as% usize].active = false;
+            }
+        }
+        return Result.Ok(());
+    }
+
+    pub fn close_cloexec(&mut self) {
+        for i in 0usize..MAX_FDS {
+            if self.fds[i].active && self.fds[i].cloexec {
+                let _ = self.close_fd(i as% i32);
+            }
+        }
+    }
+
+    pub fn readlink_magic(&self, path: &[u8], out: &mut [u8]) -> Result<usize, ProcfsError> {
+        let slot = self.resolve_magic_fd(path)?;
+        if slot.is_dev_null {
+            let target: [u8; 9] = [47u8, 100u8, 101u8, 118u8, 47u8, 110u8, 117u8, 108u8, 108u8];
+            if out.len() < target.len() {
+                return Result.Err(ProcfsError.BufferTooSmall);
+            }
+            for i in 0usize..target.len() {
+                out[i] = target[i];
+            }
+            return Result.Ok(target.len());
+        }
+        if slot.memfd_idx >= 0i32 {
+            let target: [u8; 16] = [47u8, 109u8, 101u8, 109u8, 102u8, 100u8, 58u8, 101u8, 120u8, 101u8, 99u8, 45u8, 115u8, 116u8, 98u8, 49u8];
+            if out.len() < target.len() {
+                return Result.Err(ProcfsError.BufferTooSmall);
+            }
+            for i in 0usize..target.len() {
+                out[i] = target[i];
+            }
+            return Result.Ok(target.len());
+        }
+        return Result.Err(ProcfsError.NotSymlink);
+    }
+}

@@ -1,0 +1,22 @@
+AArch64 05_bbm_tlbi_dsb_isb
+{
+0:X1=pte; 0:X2=va; 0:X4=done;
+1:X1=done; 1:X3=va;
+pte=1;
+va=0x1000;
+done=0;
+}
+ P0             | P1           ;
+ MOV W0,#0      | LDAR W0,[X1] ;
+ STR W0,[X1]    | ISB          ;
+ DSB ISHST      | LDR W2,[X3]  ;
+ LSR X6,X2,#12  |              ;
+ TLBI VAE1IS,X6 |              ;
+ DSB ISH        |              ;
+ ISB            |              ;
+ MOV W3,#2      |              ;
+ STR W3,[X1]    |              ;
+ LDR W7,[X2]    |              ;
+ MOV W5,#1      |              ;
+ STLR W5,[X4]   |              ;
+exists (0:X7=1 \/ (1:X0=1 /\ 1:X2=1))

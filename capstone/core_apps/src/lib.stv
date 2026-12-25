@@ -1,0 +1,1266 @@
+import hal.barriers;
+
+pub const CORE_APPS_ABI_VERSION: u32 = 1u32;
+
+pub const APP_ID_HOME_LAUNCHER: u32 = 1u32;
+pub const APP_ID_SYSTEM_SETTINGS: u32 = 2u32;
+pub const APP_ID_DIALER_SMS: u32 = 3u32;
+pub const APP_ID_CAMERA_VIEWER: u32 = 4u32;
+pub const APP_ID_FILES_CLEF_VIEWER: u32 = 5u32;
+pub const APP_ID_LOCAL_APK_INSTALLER: u32 = 6u32;
+pub const MAX_LAUNCHER_SLOTS: usize = 32usize;
+pub const VIEWER_ALLOWED_NET_CAPS: u32 = 0u32;
+pub const INSTALLER_CONFIRM_DWELL_MS: u32 = 250u32;
+pub const Z_SYSTEM_HUD: u32 = 1000u32;
+
+const MAX_INSTALLED_APPS: usize = 32usize;
+const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+const MAX_U32_VAL: u32 = 0xFFFF_FFFFu32;
+const MAX_SMS_PAYLOAD_BYTES: u32 = 160u32;
+const MAX_VIEWER_PAGES: u32 = 4096u32;
+const EMERGENCY_CODE_112: u32 = 112u32;
+const EMERGENCY_CODE_911: u32 = 911u32;
+const EMERGENCY_CODE_999: u32 = 999u32;
+const PERSONAL_PROFILE_ID: u32 = 0u32;
+
+pub extern "C" fn brace_core_apps_abi_version() -> u32 {
+    return CORE_APPS_ABI_VERSION;
+}
+
+pub fn is_core_app_id(app_id: u32) -> bool without(unsafe, alloc, rec, block) {
+    return app_id == APP_ID_HOME_LAUNCHER
+        || app_id == APP_ID_SYSTEM_SETTINGS
+        || app_id == APP_ID_DIALER_SMS
+        || app_id == APP_ID_CAMERA_VIEWER
+        || app_id == APP_ID_FILES_CLEF_VIEWER
+        || app_id == APP_ID_LOCAL_APK_INSTALLER;
+}
+
+pub enum CoreAppError {
+    InvalidAppId,
+    LauncherFull,
+    LauncherDuplicateSlot,
+    LauncherSlotNotFound,
+    LauncherProfileMismatch,
+    LauncherPrivateSpaceLocked,
+    LauncherUnlockAuthRequired,
+    LauncherUnlockDwellTooShort,
+    SettingsWrongApp,
+    SettingsAuthRequired,
+    SettingsDwellTooShort,
+    SettingsPolicyImmutable,
+    SettingsRemoteStoreForbidden,
+    DialerWrongApp,
+    DialerPrivateSpaceLocked,
+    DialerDeviceLocked,
+    DialerInvalidTarget,
+    DialerCallAlreadyActive,
+    DialerSmsPayloadInvalid,
+    CameraWrongApp,
+    CameraNotForeground,
+    CameraLeaseInactive,
+    CameraHudNotVisible,
+    CameraHudZOrderTooLow,
+    CameraInvalidSensor,
+    ViewerNetCapDenied,
+    ViewerNetworkRequested,
+    ViewerInvalidHandle,
+    ViewerCapRevoked,
+    ViewerCapNotGranted,
+    ViewerWriteDenied,
+    ViewerMultiFileDenied,
+    ViewerFileMismatch,
+    ViewerUnsupportedFormat,
+    ViewerInvalidPageCount,
+    ViewerNoDocumentOpen,
+    ViewerPageOutOfRange,
+    InstallerMarketplaceForbidden,
+    InstallerCoreAppProtected,
+    InstallerTableFull,
+    InstallerInvalidPackage,
+    InstallerInvalidSigner,
+    InstallerUnconfirmed,
+    InstallerDwellTooShort,
+    InstallerSignerSwitchRequiresCleanData,
+    InstallerVersionDowngrade,
+}
+
+impl Copy for CoreAppError {}
+
+pub struct LauncherSlot {
+    pub app_id: u32,
+    pub profile_id: u32,
+    pub is_private_space: bool,
+    pub has_badge: bool,
+    pub badge_count: u32,
+    pub active: bool,
+}
+
+impl Copy for LauncherSlot {}
+
+pub struct HomeLauncher {
+    slots: [LauncherSlot; 32],
+    slot_count: usize,
+    private_space_unlocked: bool,
+    blocked_private_launches: u64,
+    lock_transitions: u64,
+}
+
+pub struct SystemSettings {
+    usb_data_enabled: bool,
+    battery_longevity_cap_enabled: bool,
+    a11y_sideload_blocked: bool,
+    webview_jit_enabled: bool,
+    private_space_locked: bool,
+    privacy_hud_enabled: bool,
+    local_sideload_only: bool,
+    settings_revision: u64,
+    blocked_policy_changes: u64,
+}
+
+pub struct DialRequest {
+    pub target_code: u32,
+    pub device_unlocked: bool,
+}
+
+impl Copy for DialRequest {}
+
+pub struct SmsRequest {
+    pub recipient_id: u32,
+    pub payload_len: u32,
+    pub device_unlocked: bool,
+}
+
+impl Copy for SmsRequest {}
+
+pub struct DialerSms {
+    active_call: bool,
+    active_call_is_emergency: bool,
+    active_target_code: u32,
+    unread_sms_count: u32,
+    emergency_calls_placed: u64,
+    normal_calls_placed: u64,
+    sms_sent_count: u64,
+    blocked_actions: u64,
+}
+
+pub struct CameraViewer {
+    owner_app_id: u32,
+    foreground: bool,
+    lease_active: bool,
+    hud_visible: bool,
+    hud_z_order: u32,
+    active_sensor_id: u32,
+    capture_frames: u64,
+    blocked_capture_attempts: u64,
+}
+
+pub struct ViewerOpenRequest {
+    pub requested_net_caps: u32,
+    pub requested_network: bool,
+    pub picker_handle: u64,
+    pub cap_file_id: u64,
+    pub requested_file_id: u64,
+    pub cap_revoked: bool,
+    pub cap_user_granted: bool,
+    pub read_only: bool,
+    pub requested_write: bool,
+    pub single_file: bool,
+    pub is_pdf_or_image: bool,
+    pub page_count: u32,
+}
+
+impl Copy for ViewerOpenRequest {}
+
+pub struct FilesClefViewer {
+    net_caps: u32,
+    picker_handle: u64,
+    file_id: u64,
+    read_only: bool,
+    single_file: bool,
+    cap_revoked: bool,
+    page_count: u32,
+    current_page: u32,
+    pages_rendered: u64,
+    blocked_requests: u64,
+}
+
+pub struct InstallRequest {
+    pub target_app_id: u32,
+    pub is_local_file: bool,
+    pub is_remote_store: bool,
+    pub has_marketplace_endpoint: bool,
+    pub package_handle: u64,
+    pub signer_digest: u64,
+    pub version_code: u32,
+    pub confirm_dwell_ms: u32,
+    pub physical_confirm: bool,
+    pub clean_data_consent: bool,
+}
+
+impl Copy for InstallRequest {}
+
+pub struct InstalledAppRecord {
+    pub target_app_id: u32,
+    pub signer_digest: u64,
+    pub version_code: u32,
+    pub has_data: bool,
+    pub wiped_prev_data: bool,
+    pub active: bool,
+}
+
+impl Copy for InstalledAppRecord {}
+
+pub struct LocalApkInstaller {
+    records: [InstalledAppRecord; 32],
+    record_count: usize,
+    install_count: u64,
+    clean_data_installs: u64,
+    data_wipe_events: u64,
+    blocked_install_attempts: u64,
+}
+
+fn sat_inc_u64(v: u64) -> u64 without(unsafe, alloc, rec, block) {
+    if v < MAX_U64_VAL {
+        return v + 1u64;
+    }
+    return v;
+}
+
+fn sat_inc_u32(v: u32) -> u32 without(unsafe, alloc, rec, block) {
+    if v < MAX_U32_VAL {
+        return v + 1u32;
+    }
+    return v;
+}
+
+pub fn empty_launcher_slot() -> LauncherSlot without(unsafe, alloc, rec, block) {
+    return LauncherSlot.{
+        app_id: 0u32,
+        profile_id: PERSONAL_PROFILE_ID,
+        is_private_space: false,
+        has_badge: false,
+        badge_count: 0u32,
+        active: false,
+    };
+}
+
+pub fn empty_installed_app_record() -> InstalledAppRecord without(unsafe, alloc, rec, block) {
+    return InstalledAppRecord.{
+        target_app_id: 0u32,
+        signer_digest: 0u64,
+        version_code: 0u32,
+        has_data: false,
+        wiped_prev_data: false,
+        active: false,
+    };
+}
+
+pub fn home_launcher_init(launcher: &mut HomeLauncher) {
+    let mut i: usize = 0usize;
+    while i < MAX_LAUNCHER_SLOTS {
+        launcher.slots[i] = empty_launcher_slot();
+        i = i + 1usize;
+    }
+    launcher.slot_count = 0usize;
+    launcher.private_space_unlocked = false;
+    launcher.blocked_private_launches = 0u64;
+    launcher.lock_transitions = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn launcher_slot_count(launcher: &HomeLauncher) -> usize without(unsafe, alloc, rec, block) {
+    return launcher.slot_count;
+}
+
+pub fn launcher_private_space_unlocked(launcher: &HomeLauncher) -> bool without(unsafe, alloc, rec, block) {
+    return launcher.private_space_unlocked;
+}
+
+pub fn launcher_blocked_private_launches(launcher: &HomeLauncher) -> u64 without(unsafe, alloc, rec, block) {
+    return launcher.blocked_private_launches;
+}
+
+pub fn launcher_lock_transitions(launcher: &HomeLauncher) -> u64 without(unsafe, alloc, rec, block) {
+    return launcher.lock_transitions;
+}
+
+pub fn launcher_lock_private_space(launcher: &mut HomeLauncher) {
+    launcher.private_space_unlocked = false;
+    launcher.lock_transitions = sat_inc_u64(launcher.lock_transitions);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn launcher_set_private_space_unlocked(
+    launcher: &mut HomeLauncher,
+    unlocked: bool,
+    user_authenticated: bool,
+    confirm_dwell_ms: u32
+) -> Result<(), CoreAppError> {
+    if !unlocked {
+        launcher.private_space_unlocked = false;
+        launcher.lock_transitions = sat_inc_u64(launcher.lock_transitions);
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return Result.Ok(());
+    }
+    if !user_authenticated {
+        launcher.blocked_private_launches = sat_inc_u64(launcher.blocked_private_launches);
+        return Result.Err(CoreAppError.LauncherUnlockAuthRequired);
+    }
+    if confirm_dwell_ms < INSTALLER_CONFIRM_DWELL_MS {
+        launcher.blocked_private_launches = sat_inc_u64(launcher.blocked_private_launches);
+        return Result.Err(CoreAppError.LauncherUnlockDwellTooShort);
+    }
+    launcher.private_space_unlocked = true;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn sync_private_space_lock_state(
+    launcher: &mut HomeLauncher,
+    settings: &mut SystemSettings,
+    unlocked: bool,
+    user_authenticated: bool,
+    confirm_dwell_ms: u32
+) -> Result<(), CoreAppError> {
+    match launcher_set_private_space_unlocked(launcher, unlocked, user_authenticated, confirm_dwell_ms) {
+        Result.Ok(_) => {
+            settings.private_space_locked = !unlocked;
+            settings.settings_revision = sat_inc_u64(settings.settings_revision);
+            barriers.compiler_fence();
+            barriers.dsb_ish();
+            return Result.Ok(());
+        }
+        Result.Err(err) => {
+            settings.blocked_policy_changes = sat_inc_u64(settings.blocked_policy_changes);
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn launcher_register_slot(
+    launcher: &mut HomeLauncher,
+    app_id: u32,
+    profile_id: u32,
+    is_private_space: bool,
+    badge_count: u32
+) -> Result<usize, CoreAppError> {
+    if app_id == 0u32 {
+        return Result.Err(CoreAppError.InvalidAppId);
+    }
+    if is_private_space && profile_id == PERSONAL_PROFILE_ID {
+        return Result.Err(CoreAppError.LauncherProfileMismatch);
+    }
+    if !is_private_space && profile_id != PERSONAL_PROFILE_ID {
+        return Result.Err(CoreAppError.LauncherProfileMismatch);
+    }
+    let mut free_idx: usize = MAX_LAUNCHER_SLOTS;
+    let mut i: usize = 0usize;
+    while i < MAX_LAUNCHER_SLOTS {
+        if launcher.slots[i].active {
+            if launcher.slots[i].app_id == app_id && launcher.slots[i].profile_id == profile_id {
+                return Result.Err(CoreAppError.LauncherDuplicateSlot);
+            }
+        } else if free_idx == MAX_LAUNCHER_SLOTS {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if free_idx >= MAX_LAUNCHER_SLOTS {
+        return Result.Err(CoreAppError.LauncherFull);
+    }
+    launcher.slots[free_idx] = LauncherSlot.{
+        app_id: app_id,
+        profile_id: profile_id,
+        is_private_space: is_private_space,
+        has_badge: badge_count > 0u32,
+        badge_count: badge_count,
+        active: true,
+    };
+    launcher.slot_count = launcher.slot_count + 1usize;
+    barriers.compiler_fence();
+    return Result.Ok(free_idx);
+}
+
+pub fn launcher_remove_slot(
+    launcher: &mut HomeLauncher,
+    app_id: u32,
+    profile_id: u32
+) -> Result<(), CoreAppError> {
+    let mut i: usize = 0usize;
+    while i < MAX_LAUNCHER_SLOTS {
+        if launcher.slots[i].active
+            && launcher.slots[i].app_id == app_id
+            && launcher.slots[i].profile_id == profile_id {
+            launcher.slots[i] = empty_launcher_slot();
+            if launcher.slot_count > 0usize {
+                launcher.slot_count = launcher.slot_count - 1usize;
+            }
+            barriers.compiler_fence();
+            return Result.Ok(());
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(CoreAppError.LauncherSlotNotFound);
+}
+
+pub fn launcher_is_slot_visible(launcher: &HomeLauncher, idx: usize) -> bool without(unsafe, alloc, rec, block) {
+    if idx >= MAX_LAUNCHER_SLOTS {
+        return false;
+    }
+    let slot: LauncherSlot = launcher.slots[idx];
+    if !slot.active {
+        return false;
+    }
+    if slot.is_private_space && !launcher.private_space_unlocked {
+        return false;
+    }
+    return true;
+}
+
+pub fn launcher_is_badge_visible(launcher: &HomeLauncher, idx: usize) -> bool without(unsafe, alloc, rec, block) {
+    if !launcher_is_slot_visible(launcher, idx) {
+        return false;
+    }
+    return launcher.slots[idx].has_badge && launcher.slots[idx].badge_count > 0u32;
+}
+
+pub fn launcher_visible_icon_count(launcher: &HomeLauncher) -> usize without(unsafe, alloc, rec, block) {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_LAUNCHER_SLOTS {
+        if launcher_is_slot_visible(launcher, i) {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn launcher_visible_badge_count(launcher: &HomeLauncher) -> usize without(unsafe, alloc, rec, block) {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_LAUNCHER_SLOTS {
+        if launcher_is_badge_visible(launcher, i) {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn launcher_can_launch_slot(launcher: &mut HomeLauncher, idx: usize) -> Result<u32, CoreAppError> {
+    if idx >= MAX_LAUNCHER_SLOTS || !launcher.slots[idx].active {
+        return Result.Err(CoreAppError.LauncherSlotNotFound);
+    }
+    let slot: LauncherSlot = launcher.slots[idx];
+    if slot.is_private_space && !launcher.private_space_unlocked {
+        launcher.blocked_private_launches = sat_inc_u64(launcher.blocked_private_launches);
+        return Result.Err(CoreAppError.LauncherPrivateSpaceLocked);
+    }
+    return Result.Ok(slot.app_id);
+}
+
+pub fn launcher_invariants_hold(launcher: &HomeLauncher) -> bool without(unsafe, alloc, rec, block) {
+    let mut active_count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_LAUNCHER_SLOTS {
+        if launcher.slots[i].active {
+            active_count = active_count + 1usize;
+            if launcher.slots[i].app_id == 0u32 {
+                return false;
+            }
+            if launcher.slots[i].is_private_space && launcher.slots[i].profile_id == PERSONAL_PROFILE_ID {
+                return false;
+            }
+            if !launcher.slots[i].is_private_space && launcher.slots[i].profile_id != PERSONAL_PROFILE_ID {
+                return false;
+            }
+            if launcher.slots[i].is_private_space && !launcher.private_space_unlocked {
+                if launcher_is_slot_visible(launcher, i) || launcher_is_badge_visible(launcher, i) {
+                    return false;
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    return active_count == launcher.slot_count && launcher.slot_count <= MAX_LAUNCHER_SLOTS;
+}
+
+pub fn system_settings_init(settings: &mut SystemSettings) {
+    settings.usb_data_enabled = false;
+    settings.battery_longevity_cap_enabled = true;
+    settings.a11y_sideload_blocked = true;
+    settings.webview_jit_enabled = false;
+    settings.private_space_locked = true;
+    settings.privacy_hud_enabled = true;
+    settings.local_sideload_only = true;
+    settings.settings_revision = 0u64;
+    settings.blocked_policy_changes = 0u64;
+}
+
+pub fn settings_usb_data_enabled(settings: &SystemSettings) -> bool without(unsafe, alloc, rec, block) {
+    return settings.usb_data_enabled;
+}
+
+pub fn settings_battery_longevity_cap_enabled(settings: &SystemSettings) -> bool without(unsafe, alloc, rec, block) {
+    return settings.battery_longevity_cap_enabled;
+}
+
+pub fn settings_a11y_sideload_blocked(settings: &SystemSettings) -> bool without(unsafe, alloc, rec, block) {
+    return settings.a11y_sideload_blocked;
+}
+
+pub fn settings_webview_jit_enabled(settings: &SystemSettings) -> bool without(unsafe, alloc, rec, block) {
+    return settings.webview_jit_enabled;
+}
+
+pub fn settings_private_space_locked(settings: &SystemSettings) -> bool without(unsafe, alloc, rec, block) {
+    return settings.private_space_locked;
+}
+
+pub fn settings_privacy_hud_enabled(settings: &SystemSettings) -> bool without(unsafe, alloc, rec, block) {
+    return settings.privacy_hud_enabled;
+}
+
+pub fn settings_local_sideload_only(settings: &SystemSettings) -> bool without(unsafe, alloc, rec, block) {
+    return settings.local_sideload_only;
+}
+
+pub fn settings_revision(settings: &SystemSettings) -> u64 without(unsafe, alloc, rec, block) {
+    return settings.settings_revision;
+}
+
+pub fn settings_blocked_policy_changes(settings: &SystemSettings) -> u64 without(unsafe, alloc, rec, block) {
+    return settings.blocked_policy_changes;
+}
+
+pub fn settings_authorize_toggle(
+    settings: &mut SystemSettings,
+    app_id: u32,
+    security_sensitive: bool,
+    user_authenticated: bool,
+    confirm_dwell_ms: u32
+) -> Result<(), CoreAppError> {
+    if app_id != APP_ID_SYSTEM_SETTINGS {
+        settings.blocked_policy_changes = sat_inc_u64(settings.blocked_policy_changes);
+        return Result.Err(CoreAppError.SettingsWrongApp);
+    }
+    if security_sensitive {
+        if !user_authenticated {
+            settings.blocked_policy_changes = sat_inc_u64(settings.blocked_policy_changes);
+            return Result.Err(CoreAppError.SettingsAuthRequired);
+        }
+        if confirm_dwell_ms < INSTALLER_CONFIRM_DWELL_MS {
+            settings.blocked_policy_changes = sat_inc_u64(settings.blocked_policy_changes);
+            return Result.Err(CoreAppError.SettingsDwellTooShort);
+        }
+    }
+    return Result.Ok(());
+}
+
+pub fn settings_set_usb_data(
+    settings: &mut SystemSettings,
+    app_id: u32,
+    enabled: bool,
+    user_authenticated: bool,
+    confirm_dwell_ms: u32
+) -> Result<(), CoreAppError> {
+    match settings_authorize_toggle(settings, app_id, enabled, user_authenticated, confirm_dwell_ms) {
+        Result.Ok(_) => {
+            settings.usb_data_enabled = enabled;
+            settings.settings_revision = sat_inc_u64(settings.settings_revision);
+            return Result.Ok(());
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn settings_set_battery_longevity_cap(
+    settings: &mut SystemSettings,
+    app_id: u32,
+    enabled: bool,
+    user_authenticated: bool,
+    confirm_dwell_ms: u32
+) -> Result<(), CoreAppError> {
+    match settings_authorize_toggle(settings, app_id, true, user_authenticated, confirm_dwell_ms) {
+        Result.Ok(_) => {
+            settings.battery_longevity_cap_enabled = enabled;
+            settings.settings_revision = sat_inc_u64(settings.settings_revision);
+            return Result.Ok(());
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn settings_set_private_space_locked(
+    settings: &mut SystemSettings,
+    app_id: u32,
+    locked: bool,
+    user_authenticated: bool,
+    confirm_dwell_ms: u32
+) -> Result<(), CoreAppError> {
+    match settings_authorize_toggle(settings, app_id, !locked, user_authenticated, confirm_dwell_ms) {
+        Result.Ok(_) => {
+            settings.private_space_locked = locked;
+            settings.settings_revision = sat_inc_u64(settings.settings_revision);
+            return Result.Ok(());
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn settings_try_set_webview_jit(settings: &mut SystemSettings, enabled: bool) -> Result<(), CoreAppError> {
+    if enabled {
+        settings.blocked_policy_changes = sat_inc_u64(settings.blocked_policy_changes);
+        return Result.Err(CoreAppError.SettingsPolicyImmutable);
+    }
+    settings.webview_jit_enabled = false;
+    return Result.Ok(());
+}
+
+pub fn settings_try_allow_sideloaded_a11y(settings: &mut SystemSettings, allow: bool) -> Result<(), CoreAppError> {
+    if allow {
+        settings.blocked_policy_changes = sat_inc_u64(settings.blocked_policy_changes);
+        return Result.Err(CoreAppError.SettingsPolicyImmutable);
+    }
+    settings.a11y_sideload_blocked = true;
+    return Result.Ok(());
+}
+
+pub fn settings_try_disable_privacy_hud(settings: &mut SystemSettings, enabled: bool) -> Result<(), CoreAppError> {
+    if !enabled {
+        settings.blocked_policy_changes = sat_inc_u64(settings.blocked_policy_changes);
+        return Result.Err(CoreAppError.SettingsPolicyImmutable);
+    }
+    settings.privacy_hud_enabled = true;
+    return Result.Ok(());
+}
+
+pub fn settings_try_enable_remote_store(settings: &mut SystemSettings, local_only: bool) -> Result<(), CoreAppError> {
+    if !local_only {
+        settings.blocked_policy_changes = sat_inc_u64(settings.blocked_policy_changes);
+        return Result.Err(CoreAppError.SettingsRemoteStoreForbidden);
+    }
+    settings.local_sideload_only = true;
+    return Result.Ok(());
+}
+
+pub fn settings_invariants_hold(settings: &SystemSettings) -> bool without(unsafe, alloc, rec, block) {
+    return settings.a11y_sideload_blocked
+        && !settings.webview_jit_enabled
+        && settings.privacy_hud_enabled
+        && settings.local_sideload_only;
+}
+
+pub fn is_emergency_dial_code(code: u32) -> bool without(unsafe, alloc, rec, block) {
+    return code == EMERGENCY_CODE_112 || code == EMERGENCY_CODE_911 || code == EMERGENCY_CODE_999;
+}
+
+pub fn dialer_sms_init(dialer: &mut DialerSms) {
+    dialer.active_call = false;
+    dialer.active_call_is_emergency = false;
+    dialer.active_target_code = 0u32;
+    dialer.unread_sms_count = 0u32;
+    dialer.emergency_calls_placed = 0u64;
+    dialer.normal_calls_placed = 0u64;
+    dialer.sms_sent_count = 0u64;
+    dialer.blocked_actions = 0u64;
+}
+
+pub fn dialer_active_call(dialer: &DialerSms) -> bool without(unsafe, alloc, rec, block) {
+    return dialer.active_call;
+}
+
+pub fn dialer_active_call_is_emergency(dialer: &DialerSms) -> bool without(unsafe, alloc, rec, block) {
+    return dialer.active_call_is_emergency;
+}
+
+pub fn dialer_active_target_code(dialer: &DialerSms) -> u32 without(unsafe, alloc, rec, block) {
+    return dialer.active_target_code;
+}
+
+pub fn dialer_unread_sms_count(dialer: &DialerSms) -> u32 without(unsafe, alloc, rec, block) {
+    return dialer.unread_sms_count;
+}
+
+pub fn dialer_emergency_calls_placed(dialer: &DialerSms) -> u64 without(unsafe, alloc, rec, block) {
+    return dialer.emergency_calls_placed;
+}
+
+pub fn dialer_normal_calls_placed(dialer: &DialerSms) -> u64 without(unsafe, alloc, rec, block) {
+    return dialer.normal_calls_placed;
+}
+
+pub fn dialer_sms_sent_count(dialer: &DialerSms) -> u64 without(unsafe, alloc, rec, block) {
+    return dialer.sms_sent_count;
+}
+
+pub fn dialer_blocked_actions(dialer: &DialerSms) -> u64 without(unsafe, alloc, rec, block) {
+    return dialer.blocked_actions;
+}
+
+pub fn authorize_dialer_sms_read(
+    dialer: &mut DialerSms,
+    app_id: u32,
+    profile_locked: bool,
+    target_is_private: bool
+) -> Result<(), CoreAppError> {
+    if app_id != APP_ID_DIALER_SMS {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerWrongApp);
+    }
+    if profile_locked && target_is_private {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerPrivateSpaceLocked);
+    }
+    return Result.Ok(());
+}
+
+pub fn dialer_place_call(dialer: &mut DialerSms, req: DialRequest) -> Result<bool, CoreAppError> {
+    if req.target_code == 0u32 {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerInvalidTarget);
+    }
+    let emergency: bool = is_emergency_dial_code(req.target_code);
+    if !emergency && !req.device_unlocked {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerDeviceLocked);
+    }
+    if dialer.active_call && (dialer.active_call_is_emergency || !emergency) {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerCallAlreadyActive);
+    }
+    dialer.active_call = true;
+    dialer.active_call_is_emergency = emergency;
+    dialer.active_target_code = req.target_code;
+    if emergency {
+        dialer.emergency_calls_placed = sat_inc_u64(dialer.emergency_calls_placed);
+    } else {
+        dialer.normal_calls_placed = sat_inc_u64(dialer.normal_calls_placed);
+    }
+    return Result.Ok(emergency);
+}
+
+pub fn dialer_hangup(dialer: &mut DialerSms) {
+    dialer.active_call = false;
+    dialer.active_call_is_emergency = false;
+    dialer.active_target_code = 0u32;
+}
+
+pub fn dialer_send_sms(dialer: &mut DialerSms, req: SmsRequest) -> Result<(), CoreAppError> {
+    if !req.device_unlocked {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerDeviceLocked);
+    }
+    if req.recipient_id == 0u32 {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerInvalidTarget);
+    }
+    if req.payload_len == 0u32 || req.payload_len > MAX_SMS_PAYLOAD_BYTES {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerSmsPayloadInvalid);
+    }
+    dialer.sms_sent_count = sat_inc_u64(dialer.sms_sent_count);
+    return Result.Ok(());
+}
+
+pub fn dialer_record_incoming_sms(dialer: &mut DialerSms) {
+    dialer.unread_sms_count = sat_inc_u32(dialer.unread_sms_count);
+}
+
+pub fn camera_viewer_init(cam: &mut CameraViewer) {
+    cam.owner_app_id = 0u32;
+    cam.foreground = false;
+    cam.lease_active = false;
+    cam.hud_visible = false;
+    cam.hud_z_order = 0u32;
+    cam.active_sensor_id = 0u32;
+    cam.capture_frames = 0u64;
+    cam.blocked_capture_attempts = 0u64;
+}
+
+pub fn camera_foreground(cam: &CameraViewer) -> bool without(unsafe, alloc, rec, block) {
+    return cam.foreground;
+}
+
+pub fn camera_lease_active(cam: &CameraViewer) -> bool without(unsafe, alloc, rec, block) {
+    return cam.lease_active;
+}
+
+pub fn camera_hud_visible(cam: &CameraViewer) -> bool without(unsafe, alloc, rec, block) {
+    return cam.hud_visible;
+}
+
+pub fn camera_hud_z_order(cam: &CameraViewer) -> u32 without(unsafe, alloc, rec, block) {
+    return cam.hud_z_order;
+}
+
+pub fn camera_active_sensor_id(cam: &CameraViewer) -> u32 without(unsafe, alloc, rec, block) {
+    return cam.active_sensor_id;
+}
+
+pub fn camera_capture_frames(cam: &CameraViewer) -> u64 without(unsafe, alloc, rec, block) {
+    return cam.capture_frames;
+}
+
+pub fn camera_blocked_capture_attempts(cam: &CameraViewer) -> u64 without(unsafe, alloc, rec, block) {
+    return cam.blocked_capture_attempts;
+}
+
+pub fn camera_check_capture_gate(cam: &CameraViewer) -> Result<(), CoreAppError> without(unsafe, alloc, rec, block) {
+    if cam.owner_app_id != APP_ID_CAMERA_VIEWER {
+        return Result.Err(CoreAppError.CameraWrongApp);
+    }
+    if !cam.foreground {
+        return Result.Err(CoreAppError.CameraNotForeground);
+    }
+    if !cam.lease_active {
+        return Result.Err(CoreAppError.CameraLeaseInactive);
+    }
+    if !cam.hud_visible {
+        return Result.Err(CoreAppError.CameraHudNotVisible);
+    }
+    if cam.hud_z_order < Z_SYSTEM_HUD {
+        return Result.Err(CoreAppError.CameraHudZOrderTooLow);
+    }
+    if cam.active_sensor_id == 0u32 {
+        return Result.Err(CoreAppError.CameraInvalidSensor);
+    }
+    return Result.Ok(());
+}
+
+pub fn camera_check_app_capture_gate(cam: &CameraViewer, app_id: u32) -> Result<(), CoreAppError> without(unsafe, alloc, rec, block) {
+    if app_id != APP_ID_CAMERA_VIEWER {
+        return Result.Err(CoreAppError.CameraWrongApp);
+    }
+    return camera_check_capture_gate(cam);
+}
+
+pub fn camera_open_session(
+    cam: &mut CameraViewer,
+    app_id: u32,
+    sensor_id: u32,
+    foreground: bool,
+    lease_active: bool,
+    hud_visible: bool,
+    hud_z_order: u32
+) -> Result<(), CoreAppError> {
+    if app_id != APP_ID_CAMERA_VIEWER {
+        cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+        return Result.Err(CoreAppError.CameraWrongApp);
+    }
+    if !foreground {
+        cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+        return Result.Err(CoreAppError.CameraNotForeground);
+    }
+    if !lease_active {
+        cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+        return Result.Err(CoreAppError.CameraLeaseInactive);
+    }
+    if !hud_visible {
+        cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+        return Result.Err(CoreAppError.CameraHudNotVisible);
+    }
+    if hud_z_order < Z_SYSTEM_HUD {
+        cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+        return Result.Err(CoreAppError.CameraHudZOrderTooLow);
+    }
+    if sensor_id == 0u32 {
+        cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+        return Result.Err(CoreAppError.CameraInvalidSensor);
+    }
+    cam.owner_app_id = APP_ID_CAMERA_VIEWER;
+    cam.foreground = true;
+    cam.lease_active = true;
+    cam.hud_visible = true;
+    cam.hud_z_order = hud_z_order;
+    cam.active_sensor_id = sensor_id;
+    barriers.compiler_fence();
+    return Result.Ok(());
+}
+
+pub fn camera_capture_frame(cam: &mut CameraViewer, app_id: u32) -> Result<u64, CoreAppError> {
+    match camera_check_app_capture_gate(cam, app_id) {
+        Result.Ok(_) => {
+            cam.capture_frames = sat_inc_u64(cam.capture_frames);
+            return Result.Ok(cam.capture_frames);
+        }
+        Result.Err(err) => {
+            cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn camera_revoke_on_background(cam: &mut CameraViewer) {
+    cam.owner_app_id = 0u32;
+    cam.foreground = false;
+    cam.lease_active = false;
+    cam.hud_visible = false;
+    cam.hud_z_order = 0u32;
+    cam.active_sensor_id = 0u32;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn camera_invariants_hold(cam: &CameraViewer) -> bool without(unsafe, alloc, rec, block) {
+    if cam.lease_active {
+        return cam.owner_app_id == APP_ID_CAMERA_VIEWER
+            && cam.foreground
+            && cam.hud_visible
+            && cam.hud_z_order >= Z_SYSTEM_HUD
+            && cam.active_sensor_id != 0u32;
+    }
+    return true;
+}
+
+pub fn files_clef_viewer_init(viewer: &mut FilesClefViewer) {
+    viewer.net_caps = VIEWER_ALLOWED_NET_CAPS;
+    viewer.picker_handle = 0u64;
+    viewer.file_id = 0u64;
+    viewer.read_only = true;
+    viewer.single_file = true;
+    viewer.cap_revoked = false;
+    viewer.page_count = 0u32;
+    viewer.current_page = 0u32;
+    viewer.pages_rendered = 0u64;
+    viewer.blocked_requests = 0u64;
+}
+
+pub fn viewer_net_caps(viewer: &FilesClefViewer) -> u32 without(unsafe, alloc, rec, block) {
+    return viewer.net_caps;
+}
+
+pub fn viewer_picker_handle(viewer: &FilesClefViewer) -> u64 without(unsafe, alloc, rec, block) {
+    return viewer.picker_handle;
+}
+
+pub fn viewer_file_id(viewer: &FilesClefViewer) -> u64 without(unsafe, alloc, rec, block) {
+    return viewer.file_id;
+}
+
+pub fn viewer_read_only(viewer: &FilesClefViewer) -> bool without(unsafe, alloc, rec, block) {
+    return viewer.read_only;
+}
+
+pub fn viewer_single_file(viewer: &FilesClefViewer) -> bool without(unsafe, alloc, rec, block) {
+    return viewer.single_file;
+}
+
+pub fn viewer_page_count(viewer: &FilesClefViewer) -> u32 without(unsafe, alloc, rec, block) {
+    return viewer.page_count;
+}
+
+pub fn viewer_current_page(viewer: &FilesClefViewer) -> u32 without(unsafe, alloc, rec, block) {
+    return viewer.current_page;
+}
+
+pub fn viewer_pages_rendered(viewer: &FilesClefViewer) -> u64 without(unsafe, alloc, rec, block) {
+    return viewer.pages_rendered;
+}
+
+pub fn viewer_blocked_requests(viewer: &FilesClefViewer) -> u64 without(unsafe, alloc, rec, block) {
+    return viewer.blocked_requests;
+}
+
+pub fn viewer_check_net_access(viewer: &mut FilesClefViewer, requested_net_caps: u32) -> Result<(), CoreAppError> {
+    if viewer.net_caps != VIEWER_ALLOWED_NET_CAPS || requested_net_caps != VIEWER_ALLOWED_NET_CAPS {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerNetCapDenied);
+    }
+    return Result.Ok(());
+}
+
+pub fn viewer_open_file(viewer: &mut FilesClefViewer, req: ViewerOpenRequest) -> Result<(), CoreAppError> {
+    if viewer.net_caps != VIEWER_ALLOWED_NET_CAPS || req.requested_net_caps != VIEWER_ALLOWED_NET_CAPS {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerNetCapDenied);
+    }
+    if req.requested_network {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerNetworkRequested);
+    }
+    if req.picker_handle == 0u64 {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerInvalidHandle);
+    }
+    if req.cap_revoked {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerCapRevoked);
+    }
+    if !req.cap_user_granted {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerCapNotGranted);
+    }
+    if !req.read_only || req.requested_write {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerWriteDenied);
+    }
+    if !req.single_file {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerMultiFileDenied);
+    }
+    if req.requested_file_id != req.cap_file_id {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerFileMismatch);
+    }
+    if !req.is_pdf_or_image {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerUnsupportedFormat);
+    }
+    if req.page_count == 0u32 || req.page_count > MAX_VIEWER_PAGES {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerInvalidPageCount);
+    }
+    viewer.net_caps = VIEWER_ALLOWED_NET_CAPS;
+    viewer.picker_handle = req.picker_handle;
+    viewer.file_id = req.cap_file_id;
+    viewer.read_only = true;
+    viewer.single_file = true;
+    viewer.cap_revoked = false;
+    viewer.page_count = req.page_count;
+    viewer.current_page = 0u32;
+    viewer.pages_rendered = sat_inc_u64(viewer.pages_rendered);
+    barriers.compiler_fence();
+    return Result.Ok(());
+}
+
+pub fn viewer_navigate_page(viewer: &mut FilesClefViewer, page_index: u32) -> Result<u32, CoreAppError> {
+    if viewer.net_caps != VIEWER_ALLOWED_NET_CAPS {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerNetCapDenied);
+    }
+    if viewer.cap_revoked {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerCapRevoked);
+    }
+    if viewer.picker_handle == 0u64 || viewer.page_count == 0u32 {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerNoDocumentOpen);
+    }
+    if page_index >= viewer.page_count {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerPageOutOfRange);
+    }
+    viewer.current_page = page_index;
+    viewer.pages_rendered = sat_inc_u64(viewer.pages_rendered);
+    return Result.Ok(page_index);
+}
+
+pub fn viewer_revoke_cap(viewer: &mut FilesClefViewer) {
+    viewer.net_caps = VIEWER_ALLOWED_NET_CAPS;
+    viewer.picker_handle = 0u64;
+    viewer.file_id = 0u64;
+    viewer.read_only = true;
+    viewer.single_file = true;
+    viewer.cap_revoked = true;
+    viewer.page_count = 0u32;
+    viewer.current_page = 0u32;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn viewer_close_file(viewer: &mut FilesClefViewer) {
+    viewer.net_caps = VIEWER_ALLOWED_NET_CAPS;
+    viewer.picker_handle = 0u64;
+    viewer.file_id = 0u64;
+    viewer.read_only = true;
+    viewer.single_file = true;
+    viewer.cap_revoked = false;
+    viewer.page_count = 0u32;
+    viewer.current_page = 0u32;
+    barriers.compiler_fence();
+}
+
+pub fn viewer_invariants_hold(viewer: &FilesClefViewer) -> bool without(unsafe, alloc, rec, block) {
+    return viewer.net_caps == VIEWER_ALLOWED_NET_CAPS
+        && viewer.read_only
+        && viewer.single_file
+        && (viewer.page_count == 0u32 || viewer.current_page < viewer.page_count);
+}
+
+pub fn local_apk_installer_init(inst: &mut LocalApkInstaller) {
+    let mut i: usize = 0usize;
+    while i < MAX_INSTALLED_APPS {
+        inst.records[i] = empty_installed_app_record();
+        i = i + 1usize;
+    }
+    inst.record_count = 0usize;
+    inst.install_count = 0u64;
+    inst.clean_data_installs = 0u64;
+    inst.data_wipe_events = 0u64;
+    inst.blocked_install_attempts = 0u64;
+}
+
+pub fn installer_record_count(inst: &LocalApkInstaller) -> usize without(unsafe, alloc, rec, block) {
+    return inst.record_count;
+}
+
+pub fn installer_install_count(inst: &LocalApkInstaller) -> u64 without(unsafe, alloc, rec, block) {
+    return inst.install_count;
+}
+
+pub fn installer_clean_data_installs(inst: &LocalApkInstaller) -> u64 without(unsafe, alloc, rec, block) {
+    return inst.clean_data_installs;
+}
+
+pub fn installer_data_wipe_events(inst: &LocalApkInstaller) -> u64 without(unsafe, alloc, rec, block) {
+    return inst.data_wipe_events;
+}
+
+pub fn installer_blocked_install_attempts(inst: &LocalApkInstaller) -> u64 without(unsafe, alloc, rec, block) {
+    return inst.blocked_install_attempts;
+}
+
+fn find_installed_app_idx(inst: &LocalApkInstaller, target_app_id: u32) -> usize without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_INSTALLED_APPS {
+        if inst.records[i].active && inst.records[i].target_app_id == target_app_id {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    return MAX_INSTALLED_APPS;
+}
+
+pub fn installer_has_app(inst: &LocalApkInstaller, target_app_id: u32) -> bool without(unsafe, alloc, rec, block) {
+    return find_installed_app_idx(inst, target_app_id) < MAX_INSTALLED_APPS;
+}
+
+pub fn installer_lookup_signer(inst: &LocalApkInstaller, target_app_id: u32) -> u64 without(unsafe, alloc, rec, block) {
+    let idx: usize = find_installed_app_idx(inst, target_app_id);
+    if idx >= MAX_INSTALLED_APPS {
+        return 0u64;
+    }
+    return inst.records[idx].signer_digest;
+}
+
+pub fn installer_lookup_version(inst: &LocalApkInstaller, target_app_id: u32) -> u32 without(unsafe, alloc, rec, block) {
+    let idx: usize = find_installed_app_idx(inst, target_app_id);
+    if idx >= MAX_INSTALLED_APPS {
+        return 0u32;
+    }
+    return inst.records[idx].version_code;
+}
+
+pub fn evaluate_install_request(inst: &LocalApkInstaller, req: InstallRequest) -> Result<bool, CoreAppError> without(unsafe, alloc, rec, block) {
+    if !req.is_local_file || req.is_remote_store || req.has_marketplace_endpoint {
+        return Result.Err(CoreAppError.InstallerMarketplaceForbidden);
+    }
+    if req.target_app_id == 0u32 || req.package_handle == 0u64 {
+        return Result.Err(CoreAppError.InstallerInvalidPackage);
+    }
+    if is_core_app_id(req.target_app_id) {
+        return Result.Err(CoreAppError.InstallerCoreAppProtected);
+    }
+    if req.signer_digest == 0u64 {
+        return Result.Err(CoreAppError.InstallerInvalidSigner);
+    }
+    if !req.physical_confirm {
+        return Result.Err(CoreAppError.InstallerUnconfirmed);
+    }
+    if req.confirm_dwell_ms < INSTALLER_CONFIRM_DWELL_MS {
+        return Result.Err(CoreAppError.InstallerDwellTooShort);
+    }
+    let existing_idx: usize = find_installed_app_idx(inst, req.target_app_id);
+    if existing_idx < MAX_INSTALLED_APPS {
+        let existing: InstalledAppRecord = inst.records[existing_idx];
+        if req.signer_digest != existing.signer_digest {
+            if !req.clean_data_consent {
+                return Result.Err(CoreAppError.InstallerSignerSwitchRequiresCleanData);
+            }
+            return Result.Ok(true);
+        }
+        if req.version_code < existing.version_code {
+            return Result.Err(CoreAppError.InstallerVersionDowngrade);
+        }
+        return Result.Ok(false);
+    }
+    if inst.record_count >= MAX_INSTALLED_APPS {
+        return Result.Err(CoreAppError.InstallerTableFull);
+    }
+    return Result.Ok(false);
+}
+
+pub fn execute_local_install(inst: &mut LocalApkInstaller, req: InstallRequest) -> Result<bool, CoreAppError> {
+    match evaluate_install_request(inst, req) {
+        Result.Ok(did_clean_data) => {
+            let existing_idx: usize = find_installed_app_idx(inst, req.target_app_id);
+            let mut slot_idx: usize = existing_idx;
+            if slot_idx >= MAX_INSTALLED_APPS {
+                let mut i: usize = 0usize;
+                while i < MAX_INSTALLED_APPS {
+                    if !inst.records[i].active {
+                        slot_idx = i;
+                        i = MAX_INSTALLED_APPS;
+                    } else {
+                        i = i + 1usize;
+                    }
+                }
+                if slot_idx >= MAX_INSTALLED_APPS {
+                    inst.blocked_install_attempts = sat_inc_u64(inst.blocked_install_attempts);
+                    return Result.Err(CoreAppError.InstallerTableFull);
+                }
+                inst.record_count = inst.record_count + 1usize;
+            }
+            if did_clean_data {
+                inst.records[slot_idx].has_data = false;
+                inst.clean_data_installs = sat_inc_u64(inst.clean_data_installs);
+                inst.data_wipe_events = sat_inc_u64(inst.data_wipe_events);
+                barriers.compiler_fence();
+            }
+            let next_has_data: bool = if did_clean_data then false else true;
+            inst.records[slot_idx] = InstalledAppRecord.{
+                target_app_id: req.target_app_id,
+                signer_digest: req.signer_digest,
+                version_code: req.version_code,
+                has_data: next_has_data,
+                wiped_prev_data: did_clean_data,
+                active: true,
+            };
+            inst.install_count = sat_inc_u64(inst.install_count);
+            barriers.compiler_fence();
+            barriers.dsb_ish();
+            return Result.Ok(did_clean_data);
+        }
+        Result.Err(err) => {
+            inst.blocked_install_attempts = sat_inc_u64(inst.blocked_install_attempts);
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn installer_invariants_hold(inst: &LocalApkInstaller) -> bool without(unsafe, alloc, rec, block) {
+    let mut active_count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_INSTALLED_APPS {
+        if inst.records[i].active {
+            active_count = active_count + 1usize;
+            if inst.records[i].target_app_id == 0u32
+                || is_core_app_id(inst.records[i].target_app_id)
+                || inst.records[i].signer_digest == 0u64 {
+                return false;
+            }
+            let mut j: usize = i + 1usize;
+            while j < MAX_INSTALLED_APPS {
+                if inst.records[j].active && inst.records[j].target_app_id == inst.records[i].target_app_id {
+                    return false;
+                }
+                j = j + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    return active_count == inst.record_count && inst.record_count <= MAX_INSTALLED_APPS;
+}

@@ -1,0 +1,571 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.hw_state;
+import hal.mmio;
+
+pub const FW_CFG_BASE: usize = 0x0902_0000usize;
+pub const FW_CFG_SPAN: usize = 0x18usize;
+pub const FW_CFG_DATA_OFF: usize = 0x00usize;
+pub const FW_CFG_CTL_OFF: usize = 0x08usize;
+pub const FW_CFG_DMA_OFF: usize = 0x10usize;
+pub const FW_CFG_DMA_HI_OFF: usize = 0x10usize;
+pub const FW_CFG_DMA_LO_OFF: usize = 0x14usize;
+
+pub const FW_CFG_DMA_CTL_ERROR: u32 = 1u32;
+pub const FW_CFG_DMA_CTL_READ: u32 = 2u32;
+pub const FW_CFG_DMA_CTL_SKIP: u32 = 4u32;
+pub const FW_CFG_DMA_CTL_SELECT: u32 = 8u32;
+pub const FW_CFG_DMA_CTL_WRITE: u32 = 16u32;
+pub const FW_CFG_DMA_CTL_SEL_SHIFT: u32 = 16u32;
+
+pub const FW_CFG_FILE_DIR: u16 = 0x0019u16;
+pub const RAMFB_FOURCC_XRGB8888: u32 = 0x3432_5258u32;
+pub const RAMFB_CFG_BYTES: usize = 28usize;
+pub const FW_CFG_DMA_DESC_BYTES: usize = 16usize;
+pub const DEFAULT_DMA_POLL_LIMIT: u32 = 100_000u32;
+
+pub enum RamfbError {
+    OffsetOutOfRange,
+    Unaligned,
+    InvalidParam,
+    ZeroDimension,
+    UnsupportedFormat,
+    StrideOverflow,
+    BadStride,
+    BufferTooSmall,
+    DmaFailed,
+    DmaTimeout,
+    InvalidRect,
+}
+
+impl Copy for RamfbError {}
+
+pub fn bswap16(v: u16) -> u16 {
+    return v.bswap();
+}
+
+pub fn bswap32(v: u32) -> u32 {
+    return v.bswap();
+}
+
+pub fn bswap64(v: u64) -> u64 {
+    return v.bswap();
+}
+
+pub struct FwCfgDmaAccess {
+    pub control: u32,
+    pub length: u32,
+    pub address: u64,
+}
+
+impl Copy for FwCfgDmaAccess {}
+
+pub fn make_fw_cfg_dma_access(select_key: u16, flags: u32, length: u32, addr: u64) -> FwCfgDmaAccess {
+    let raw_ctl = flags | ((select_key as u32) << FW_CFG_DMA_CTL_SEL_SHIFT);
+    return FwCfgDmaAccess.{
+        control: raw_ctl,
+        length: length,
+        address: addr,
+    };
+}
+
+pub fn encode_fw_cfg_dma_access_be(acc: FwCfgDmaAccess) -> [u8; 16] {
+    let mut out: [u8; 16] = [0u8; 16];
+    let c = acc.control;
+    let l = acc.length;
+    let a = acc.address;
+    out[0] = (c >>% 24u32) as% u8;
+    out[1] = (c >>% 16u32) as% u8;
+    out[2] = (c >>% 8u32) as% u8;
+    out[3] = c as% u8;
+    out[4] = (l >>% 24u32) as% u8;
+    out[5] = (l >>% 16u32) as% u8;
+    out[6] = (l >>% 8u32) as% u8;
+    out[7] = l as% u8;
+    out[8] = (a >>% 56u64) as% u8;
+    out[9] = (a >>% 48u64) as% u8;
+    out[10] = (a >>% 40u64) as% u8;
+    out[11] = (a >>% 32u64) as% u8;
+    out[12] = (a >>% 24u64) as% u8;
+    out[13] = (a >>% 16u64) as% u8;
+    out[14] = (a >>% 8u64) as% u8;
+    out[15] = a as% u8;
+    return out;
+}
+
+pub struct RamfbCfg {
+    pub addr: u64,
+    pub fourcc: u32,
+    pub flags: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+}
+
+impl Copy for RamfbCfg {}
+
+pub fn make_ramfb_cfg(fb_pa: u64, width: u32, height: u32, stride: u32) -> RamfbCfg {
+    return RamfbCfg.{
+        addr: fb_pa,
+        fourcc: RAMFB_FOURCC_XRGB8888,
+        flags: 0u32,
+        width: width,
+        height: height,
+        stride: stride,
+    };
+}
+
+pub fn validate_ramfb_cfg(cfg: RamfbCfg) -> Result<(), RamfbError> {
+    if cfg.addr == 0u64 {
+        return Result.Err(RamfbError.InvalidParam);
+    }
+    if cfg.fourcc != RAMFB_FOURCC_XRGB8888 {
+        return Result.Err(RamfbError.UnsupportedFormat);
+    }
+    if cfg.width == 0u32 || cfg.height == 0u32 {
+        return Result.Err(RamfbError.ZeroDimension);
+    }
+    let max_width: u32 = 0xFFFF_FFFFu32 / 4u32;
+    if cfg.width > max_width {
+        return Result.Err(RamfbError.StrideOverflow);
+    }
+    let min_stride = cfg.width * 4u32;
+    if cfg.stride < min_stride || (cfg.stride & 3u32) != 0u32 {
+        return Result.Err(RamfbError.BadStride);
+    }
+    return Result.Ok(());
+}
+
+pub fn encode_ramfb_cfg_be(cfg: RamfbCfg) -> [u8; 28] {
+    let mut out: [u8; 28] = [0u8; 28];
+    out[0] = (cfg.addr >>% 56u64) as% u8;
+    out[1] = (cfg.addr >>% 48u64) as% u8;
+    out[2] = (cfg.addr >>% 40u64) as% u8;
+    out[3] = (cfg.addr >>% 32u64) as% u8;
+    out[4] = (cfg.addr >>% 24u64) as% u8;
+    out[5] = (cfg.addr >>% 16u64) as% u8;
+    out[6] = (cfg.addr >>% 8u64) as% u8;
+    out[7] = cfg.addr as% u8;
+
+    out[8] = (cfg.fourcc >>% 24u32) as% u8;
+    out[9] = (cfg.fourcc >>% 16u32) as% u8;
+    out[10] = (cfg.fourcc >>% 8u32) as% u8;
+    out[11] = cfg.fourcc as% u8;
+
+    out[12] = (cfg.flags >>% 24u32) as% u8;
+    out[13] = (cfg.flags >>% 16u32) as% u8;
+    out[14] = (cfg.flags >>% 8u32) as% u8;
+    out[15] = cfg.flags as% u8;
+
+    out[16] = (cfg.width >>% 24u32) as% u8;
+    out[17] = (cfg.width >>% 16u32) as% u8;
+    out[18] = (cfg.width >>% 8u32) as% u8;
+    out[19] = cfg.width as% u8;
+
+    out[20] = (cfg.height >>% 24u32) as% u8;
+    out[21] = (cfg.height >>% 16u32) as% u8;
+    out[22] = (cfg.height >>% 8u32) as% u8;
+    out[23] = cfg.height as% u8;
+
+    out[24] = (cfg.stride >>% 24u32) as% u8;
+    out[25] = (cfg.stride >>% 16u32) as% u8;
+    out[26] = (cfg.stride >>% 8u32) as% u8;
+    out[27] = cfg.stride as% u8;
+    return out;
+}
+
+pub struct FwCfgBar {
+    regs: mmio.MmioRegion,
+}
+
+fn map_mmio_err(e: mmio.MmioError) -> RamfbError {
+    match e {
+        mmio.MmioError.Unaligned => {
+            return RamfbError.Unaligned;
+        }
+        mmio.MmioError.OutOfBounds => {
+            return RamfbError.OffsetOutOfRange;
+        }
+    }
+}
+
+impl FwCfgBar {
+    pub fn from_region(regs: mmio.MmioRegion) -> Result<FwCfgBar, RamfbError> {
+        if regs.size() < FW_CFG_SPAN {
+            return Result.Err(RamfbError.OffsetOutOfRange);
+        }
+        return Result.Ok(FwCfgBar.{ regs: regs });
+    }
+
+    pub fn new(base: usize, size: usize) -> Result<FwCfgBar, RamfbError> {
+        if size < FW_CFG_SPAN {
+            return Result.Err(RamfbError.OffsetOutOfRange);
+        }
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(regs) => {
+                return FwCfgBar.from_region(regs);
+            }
+            Option.None => {
+                return Result.Err(RamfbError.InvalidParam);
+            }
+        }
+    }
+
+    pub fn base(&self) -> usize {
+        return self.regs.base();
+    }
+
+    pub fn size(&self) -> usize {
+        return self.regs.size();
+    }
+
+    pub fn read_u32(&self, off: usize) -> Result<u32, RamfbError> {
+        match self.regs.read_u32(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+    }
+
+    pub fn write_u16(&self, off: usize, val: u16) -> Result<(), RamfbError> {
+        match self.regs.write_u16(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+    }
+
+    pub fn write_u32(&self, off: usize, val: u32) -> Result<(), RamfbError> {
+        match self.regs.write_u32(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(e) => {
+                return Result.Err(map_mmio_err(e));
+            }
+        }
+    }
+
+    pub fn select_key(&self, key: u16) -> Result<(), RamfbError> {
+        return self.write_u16(FW_CFG_CTL_OFF, bswap16(key));
+    }
+
+    pub fn trigger_dma(&self, desc_pa: u64) -> Result<(), RamfbError> {
+        if (desc_pa & 7u64) != 0u64 {
+            return Result.Err(RamfbError.Unaligned);
+        }
+        let hi_be = bswap32((desc_pa >>% 32u64) as% u32);
+        let lo_be = bswap32(desc_pa as% u32);
+        barriers.dsb_oshst();
+        self.write_u32(FW_CFG_DMA_HI_OFF, hi_be)?;
+        self.write_u32(FW_CFG_DMA_LO_OFF, lo_be)?;
+        return Result.Ok(());
+    }
+
+    pub fn submit_dma_region_blocking(
+        &self,
+        desc: &dma_ring.DmaRegion,
+        access: FwCfgDmaAccess,
+        coherent: bool,
+        max_polls: u32,
+    ) -> Result<(), RamfbError> {
+        if (desc.base() & 7usize) != 0usize || (desc.iova() & 7u64) != 0u64 {
+            return Result.Err(RamfbError.Unaligned);
+        }
+        if desc.size() < FW_CFG_DMA_DESC_BYTES {
+            return Result.Err(RamfbError.OffsetOutOfRange);
+        }
+        if max_polls == 0u32 {
+            return Result.Err(RamfbError.InvalidParam);
+        }
+        let encoded = encode_fw_cfg_dma_access_be(access);
+        let mut k: usize = 0usize;
+        while k < FW_CFG_DMA_DESC_BYTES {
+            match desc.write_once_u8(k, encoded[k]) {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(map_mmio_err(e));
+                }
+            }
+            k = k + 1usize;
+        }
+        if !coherent {
+            match desc.clean_cache_range(0usize, FW_CFG_DMA_DESC_BYTES, barriers.DEFAULT_CACHE_LINE) {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(map_mmio_err(e));
+                }
+            }
+        }
+        self.trigger_dma(desc.iova())?;
+        let mut i: u32 = 0u32;
+        while i < max_polls {
+            if !coherent {
+                match desc.clean_inval_cache_range(0usize, FW_CFG_DMA_DESC_BYTES, barriers.DEFAULT_CACHE_LINE) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        return Result.Err(map_mmio_err(e));
+                    }
+                }
+                barriers.dsb_osh();
+            }
+            let mut raw_ctl: u32 = 0u32;
+            match desc.read_once_u32(0usize) {
+                Result.Ok(v) => {
+                    raw_ctl = v;
+                }
+                Result.Err(e) => {
+                    return Result.Err(map_mmio_err(e));
+                }
+            }
+            let ctl = bswap32(raw_ctl);
+            if ctl == 0u32 {
+                return Result.Ok(());
+            }
+            if (ctl & FW_CFG_DMA_CTL_ERROR) != 0u32 {
+                return Result.Err(RamfbError.DmaFailed);
+            }
+            barriers.pause_spin();
+            i = i +% 1u32;
+        }
+        return Result.Err(RamfbError.DmaTimeout);
+    }
+
+    pub fn submit_dma_blocking(
+        &self,
+        desc_va: usize,
+        desc_pa: u64,
+        access: FwCfgDmaAccess,
+        coherent: bool,
+        max_polls: u32,
+    ) -> Result<(), RamfbError> {
+        if (desc_va & 7usize) != 0usize || (desc_pa & 7u64) != 0u64 {
+            return Result.Err(RamfbError.Unaligned);
+        }
+        match dma_ring.claim_dma_region(0u32, desc_va, FW_CFG_DMA_DESC_BYTES, 1u64, desc_pa, 0u32) {
+            Option.Some(desc_reg) => {
+                return self.submit_dma_region_blocking(&desc_reg, access, coherent, max_polls);
+            }
+            Option.None => {
+                return Result.Err(RamfbError.InvalidParam);
+            }
+        }
+    }
+
+    pub fn configure_ramfb_regions(
+        &self,
+        select_key: u16,
+        cfg: RamfbCfg,
+        desc: &dma_ring.DmaRegion,
+        cfg_buf: &dma_ring.DmaRegion,
+        coherent: bool,
+        max_polls: u32,
+    ) -> Result<(), RamfbError> {
+        validate_ramfb_cfg(cfg)?;
+        if (desc.base() & 7usize) != 0usize || (desc.iova() & 7u64) != 0u64 {
+            return Result.Err(RamfbError.Unaligned);
+        }
+        if (cfg_buf.base() & 3usize) != 0usize || (cfg_buf.iova() & 3u64) != 0u64 {
+            return Result.Err(RamfbError.Unaligned);
+        }
+        if desc.size() < FW_CFG_DMA_DESC_BYTES || cfg_buf.size() < RAMFB_CFG_BYTES {
+            return Result.Err(RamfbError.OffsetOutOfRange);
+        }
+        if max_polls == 0u32 {
+            return Result.Err(RamfbError.InvalidParam);
+        }
+        let encoded = encode_ramfb_cfg_be(cfg);
+        let mut k: usize = 0usize;
+        while k < RAMFB_CFG_BYTES {
+            match cfg_buf.write_once_u8(k, encoded[k]) {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(map_mmio_err(e));
+                }
+            }
+            k = k + 1usize;
+        }
+        if !coherent {
+            match cfg_buf.clean_cache_range(0usize, RAMFB_CFG_BYTES, barriers.DEFAULT_CACHE_LINE) {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(map_mmio_err(e));
+                }
+            }
+        }
+        let access = make_fw_cfg_dma_access(
+            select_key,
+            FW_CFG_DMA_CTL_SELECT | FW_CFG_DMA_CTL_WRITE,
+            RAMFB_CFG_BYTES as u32,
+            cfg_buf.iova(),
+        );
+        return self.submit_dma_region_blocking(desc, access, coherent, max_polls);
+    }
+
+    pub fn configure_ramfb(
+        &self,
+        select_key: u16,
+        cfg: RamfbCfg,
+        desc_va: usize,
+        desc_pa: u64,
+        cfg_va: usize,
+        cfg_pa: u64,
+        coherent: bool,
+        max_polls: u32,
+    ) -> Result<(), RamfbError> {
+        validate_ramfb_cfg(cfg)?;
+        if (desc_va & 7usize) != 0usize || (desc_pa & 7u64) != 0u64 {
+            return Result.Err(RamfbError.Unaligned);
+        }
+        if (cfg_va & 3usize) != 0usize || (cfg_pa & 3u64) != 0u64 {
+            return Result.Err(RamfbError.Unaligned);
+        }
+        if max_polls == 0u32 {
+            return Result.Err(RamfbError.InvalidParam);
+        }
+        let desc_opt = dma_ring.claim_dma_region(0u32, desc_va, FW_CFG_DMA_DESC_BYTES, 1u64, desc_pa, 0u32);
+        let cfg_opt = dma_ring.claim_dma_region(1u32, cfg_va, RAMFB_CFG_BYTES, 1u64, cfg_pa, 0u32);
+        match desc_opt {
+            Option.Some(desc_reg) => {
+                match cfg_opt {
+                    Option.Some(cfg_reg) => {
+                        return self.configure_ramfb_regions(select_key, cfg, &desc_reg, &cfg_reg, coherent, max_polls);
+                    }
+                    Option.None => {
+                        return Result.Err(RamfbError.InvalidParam);
+                    }
+                }
+            }
+            Option.None => {
+                return Result.Err(RamfbError.InvalidParam);
+            }
+        }
+    }
+}
+
+pub fn name_is_etc_ramfb(name: &[u8; 56]) -> bool {
+    return name[0] == 101u8
+        && name[1] == 116u8
+        && name[2] == 99u8
+        && name[3] == 47u8
+        && name[4] == 114u8
+        && name[5] == 97u8
+        && name[6] == 109u8
+        && name[7] == 102u8
+        && name[8] == 98u8
+        && name[9] == 0u8;
+}
+
+pub struct SimpleFbInfo {
+    pub phys_base: u64,
+    pub fb_bytes: usize,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub fourcc: u32,
+}
+
+impl Copy for SimpleFbInfo {}
+
+pub fn validate_simple_fb(info: SimpleFbInfo) -> Result<(), RamfbError> {
+    if info.fourcc != RAMFB_FOURCC_XRGB8888 {
+        return Result.Err(RamfbError.UnsupportedFormat);
+    }
+    if info.width == 0u32 || info.height == 0u32 {
+        return Result.Err(RamfbError.ZeroDimension);
+    }
+    let max_width: u32 = 0xFFFF_FFFFu32 / 4u32;
+    if info.width > max_width {
+        return Result.Err(RamfbError.StrideOverflow);
+    }
+    let min_stride = info.width * 4u32;
+    if info.stride < min_stride || (info.stride & 3u32) != 0u32 {
+        return Result.Err(RamfbError.BadStride);
+    }
+    let stride_sz = info.stride as usize;
+    if (info.height as usize) > (info.fb_bytes / stride_sz) {
+        return Result.Err(RamfbError.BufferTooSmall);
+    }
+    return Result.Ok(());
+}
+
+pub fn scanout_flush(fb_va: usize, len: usize) {
+    let _ = hw_state.dma_clean_range_checked(fb_va, len, barriers.DEFAULT_CACHE_LINE);
+    barriers.dsb_ish();
+}
+
+pub struct SimpleFb {
+    info: SimpleFbInfo,
+    region: dma_ring.DmaRegion,
+}
+
+impl SimpleFb {
+    pub fn from_dma_region(info: SimpleFbInfo, region: dma_ring.DmaRegion) -> Result<SimpleFb, RamfbError> {
+        validate_simple_fb(info)?;
+        if region.size() < info.fb_bytes {
+            return Result.Err(RamfbError.BufferTooSmall);
+        }
+        return Result.Ok(SimpleFb.{ info: info, region: region });
+    }
+
+    pub fn new(info: SimpleFbInfo, virt_base: usize) -> Result<SimpleFb, RamfbError> {
+        validate_simple_fb(info)?;
+        match dma_ring.claim_dma_region(0u32, virt_base, info.fb_bytes, 1u64, info.phys_base, 0u32) {
+            Option.Some(region) => {
+                return SimpleFb.from_dma_region(info, region);
+            }
+            Option.None => {
+                return Result.Err(RamfbError.InvalidParam);
+            }
+        }
+    }
+
+    pub fn info(&self) -> SimpleFbInfo {
+        return self.info;
+    }
+
+    pub fn virt_base(&self) -> usize {
+        return self.region.base();
+    }
+
+    pub fn flush_all(&self) {
+        let len = (self.info.height as usize) * (self.info.stride as usize);
+        let _ = self.region.clean_cache_range(0usize, len, barriers.DEFAULT_CACHE_LINE);
+        barriers.dsb_ish();
+    }
+
+    pub fn flush_rect(&self, x: u32, y: u32, w: u32, h: u32) -> Result<(), RamfbError> {
+        if w == 0u32 || h == 0u32 {
+            return Result.Ok(());
+        }
+        if x > self.info.width || w > self.info.width - x {
+            return Result.Err(RamfbError.InvalidRect);
+        }
+        if y > self.info.height || h > self.info.height - y {
+            return Result.Err(RamfbError.InvalidRect);
+        }
+        let stride_sz = self.info.stride as usize;
+        let x_bytes = (x as usize) * 4usize;
+        let w_bytes = (w as usize) * 4usize;
+        let mut row: u32 = 0u32;
+        while row < h {
+            let row_idx = (y as usize) + (row as usize);
+            let row_off = (row_idx * stride_sz) +% x_bytes;
+            match self.region.clean_cache_range(row_off, w_bytes, barriers.DEFAULT_CACHE_LINE) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {
+                    return Result.Err(RamfbError.InvalidRect);
+                }
+            }
+            row = row +% 1u32;
+        }
+        barriers.dsb_ish();
+        return Result.Ok(());
+    }
+}

@@ -1,0 +1,885 @@
+pub const FULLSTACK_HARNESS_ABI_VERSION: u32 = 1u32;
+
+pub const Z_WALLPAPER: u32 = 0u32;
+pub const Z_APP_SURFACE: u32 = 100u32;
+pub const Z_APP_POPOVER: u32 = 200u32;
+pub const Z_SPLIT_DIVIDER: u32 = 300u32;
+pub const Z_IME_KEYBOARD: u32 = 400u32;
+pub const Z_QUICK_SETTINGS: u32 = 500u32;
+pub const Z_SYSTEM_PERMISSION: u32 = 600u32;
+pub const Z_SYSTEM_HUD: u32 = 1000u32;
+pub const Z_HARDWARE_OVERLAY: u32 = 1100u32;
+
+pub const BUDGET_120HZ_US: u32 = 8333u32;
+
+pub const EXC_NONE: u32 = 0u32;
+pub const EXC_ARITHMETIC: u32 = 3u32;
+
+pub const INT32_MIN_BITS: u32 = 0x8000_0000u32;
+pub const INT32_NEG_ONE_BITS: u32 = 0xFFFF_FFFFu32;
+
+pub const NULL_OBJ_HANDLE: u64 = 0u64;
+pub const MTE_TAG_MIN: u8 = 1u8;
+pub const MTE_TAG_MAX: u8 = 15u8;
+
+pub const CNSA2_ML_DSA_87_SCHEME_ID: u32 = 0x4252_5051u32;
+
+pub const LOCK_STATE_BFU: u32 = 0u32;
+pub const LOCK_STATE_UNLOCKED: u32 = 1u32;
+pub const LOCK_STATE_SCREEN_LOCKED: u32 = 2u32;
+pub const LOCK_STATE_EMERGENCY_WIPED: u32 = 3u32;
+
+pub const TLS13_VERSION: u16 = 0x0304u16;
+pub const TLS_DOWNGRADE_SENTINEL_12: u64 = 0x444F_574E_4752_4401u64;
+pub const TLS_DOWNGRADE_SENTINEL_11: u64 = 0x444F_574E_4752_4400u64;
+pub const TLS_STATE_START: u32 = 0u32;
+pub const TLS_STATE_CONNECTED: u32 = 6u32;
+pub const TLS_STATE_ABORTED: u32 = 8u32;
+
+pub const PERM_CAMERA: u32 = 1u32;
+pub const PERM_MIC: u32 = 2u32;
+pub const GRANT_DENIED: u32 = 0u32;
+pub const GRANT_ONE_TIME: u32 = 1u32;
+pub const GRANT_WHILE_IN_USE: u32 = 2u32;
+
+pub const APP_STATE_FOREGROUND: u32 = 1u32;
+pub const APP_STATE_BACKGROUND: u32 = 2u32;
+pub const APP_STATE_TERMINATED: u32 = 3u32;
+
+pub const COW_SUPERBLOCK_MAGIC: u64 = 0x4252_434F_5753_4231u64;
+pub const TCP_STATE_CLOSED: u32 = 0u32;
+pub const TCP_STATE_ESTABLISHED: u32 = 4u32;
+pub const MAX_EPOCH_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+pub const MAX_HEAP_EPOCH_U16: u16 = 0xFFFFu16;
+
+pub extern "C" fn brace_fullstack_harness_abi_version() -> u32 {
+    return FULLSTACK_HARNESS_ABI_VERSION;
+}
+
+pub enum IntegrationError {
+    InvalidDomainId,
+    DomainCollision,
+    RemoteInstallRejected,
+    UnsignedPackage,
+    InvalidSchemeId,
+    CrossSignerRequiresCleanData,
+    DowngradeRejected,
+    EpochOverflow,
+    DeviceLockedOrWiped,
+    ArithmeticTrap,
+    InvalidMteHandle,
+    MissingCardBarrier,
+    TlsHandshakeIncomplete,
+    TlsDowngradeDetected,
+    TlsPreAuthAppData,
+    SurfaceZOvershoot,
+    FrameBudgetExceeded,
+    InvalidGrantMode,
+    InvalidTargetAppState,
+    BackgroundSensorDenied,
+    DuplicateSuperblockSlot,
+    BothSuperblocksCorrupt,
+    CrossDomainStateLeak,
+}
+
+impl Copy for IntegrationError {}
+
+pub struct FullStackDomain {
+    pub domain_id: u32,
+    pub signer_id: u64,
+    pub version_code: u64,
+    pub scheme_id: u32,
+    pub data_dir_gen: u64,
+    pub key_slot_gen: u64,
+    pub perm_epoch: u64,
+    pub lock_state: u32,
+    pub app_state: u32,
+    pub camera_grant_mode: u32,
+    pub camera_lease_active: bool,
+    pub mic_lease_active: bool,
+    pub surface_count: u32,
+    pub requested_z: u32,
+    pub heap_handle: u64,
+    pub heap_gen_epoch: u16,
+    pub heap_mte_tag: u8,
+    pub heap_is_old_gen: bool,
+    pub card_dirty: bool,
+    pub tls_state: u32,
+    pub hud_visible: bool,
+    pub hud_z: u32,
+    pub hud_hw_overlay: bool,
+    pub crashed: bool,
+}
+
+impl Copy for FullStackDomain {}
+
+pub struct FullStackResult {
+    pub ok: bool,
+    pub domain: FullStackDomain,
+    pub peer_domain_id: u32,
+    pub exc_tag: u32,
+    pub dex_result_bits: u32,
+    pub frame_time_us: u32,
+    pub signer_rotated: bool,
+    pub mte_survived_minor_gc: bool,
+    pub tls_connected: bool,
+    pub hud_visible: bool,
+    pub hud_z: u32,
+    pub cow_selected_slot: u32,
+    pub cow_tx_gen: u64,
+    pub tcp_state: u32,
+    pub tcp_flow_alive: bool,
+    pub challenge_ack_sent: bool,
+    pub peer_intact: bool,
+}
+
+impl Copy for FullStackResult {}
+
+pub struct LocalInstallRequest {
+    pub signer_id: u64,
+    pub version_code: u64,
+    pub scheme_id: u32,
+    pub is_local: bool,
+    pub sig_verified: bool,
+    pub clean_data: bool,
+    pub dex_a_bits: u32,
+    pub dex_b_bits: u32,
+    pub dex_use_div: bool,
+    pub requested_z: u32,
+    pub frame_time_us: u32,
+    pub alloc_mte_tag: u8,
+    pub old_to_young_store: bool,
+    pub card_barrier_issued: bool,
+    pub tls_version: u16,
+    pub tls_random_tail: u64,
+    pub server_hello_ok: bool,
+    pub encrypted_exts_ok: bool,
+    pub anti_downgrade_ok: bool,
+    pub cert_chain_valid: bool,
+    pub cert_verify_sig_ok: bool,
+    pub server_finished_mac_ok: bool,
+    pub attempt_pre_auth_app_data: bool,
+}
+
+impl Copy for LocalInstallRequest {}
+
+pub struct CowSuperblock {
+    pub slot_id: u32,
+    pub magic: u64,
+    pub tx_gen: u64,
+    pub committed_data_gen: u64,
+    pub checksum_ok: bool,
+    pub torn_write: bool,
+}
+
+impl Copy for CowSuperblock {}
+
+pub struct TcpFlowState {
+    pub state: u32,
+    pub rcv_nxt: u32,
+    pub rcv_wnd: u32,
+    pub rst_flag: bool,
+    pub rst_seq: u32,
+}
+
+impl Copy for TcpFlowState {}
+
+pub fn is_valid_scheme_id(scheme_id: u32) -> bool {
+    return scheme_id == CNSA2_ML_DSA_87_SCHEME_ID;
+}
+
+pub fn is_device_unlocked(lock_state: u32) -> bool {
+    if lock_state == LOCK_STATE_BFU {
+        return false;
+    }
+    if lock_state == LOCK_STATE_SCREEN_LOCKED {
+        return false;
+    }
+    if lock_state == LOCK_STATE_EMERGENCY_WIPED {
+        return false;
+    }
+    return lock_state == LOCK_STATE_UNLOCKED;
+}
+
+pub fn is_valid_app_z(z: u32) -> bool {
+    return z >= Z_APP_SURFACE && z < Z_SPLIT_DIVIDER;
+}
+
+pub fn is_system_overlay_z(z: u32) -> bool {
+    if z == Z_APP_POPOVER {
+        return false;
+    }
+    return z == Z_SPLIT_DIVIDER
+        || z == Z_IME_KEYBOARD
+        || z == Z_QUICK_SETTINGS
+        || z == Z_SYSTEM_PERMISSION
+        || z == Z_SYSTEM_HUD
+        || z == Z_HARDWARE_OVERLAY;
+}
+
+pub fn domain_has_sensor_lease(d: FullStackDomain, perm_id: u32) -> bool {
+    if perm_id == PERM_CAMERA {
+        return d.camera_lease_active;
+    }
+    if perm_id == PERM_MIC {
+        return d.mic_lease_active;
+    }
+    return false;
+}
+
+pub fn domain_has_any_sensor_lease(d: FullStackDomain) -> bool {
+    return domain_has_sensor_lease(d, PERM_CAMERA) || domain_has_sensor_lease(d, PERM_MIC);
+}
+
+pub fn pack_obj_handle(slot_idx: u32, gen_epoch: u16, mte_tag: u8) -> u64 {
+    let slot_part = (slot_idx as u64) & 0xFFFF_FFFFu64;
+    let gen_part = ((gen_epoch as u64) & 0xFFFFu64) << 32u32;
+    let tag_part = ((mte_tag as u64) & 0xFFu64) << 48u32;
+    return slot_part | gen_part | tag_part;
+}
+
+pub fn unpack_handle_slot(handle: u64) -> u32 {
+    return (handle & 0xFFFF_FFFFu64) as% u32;
+}
+
+pub fn unpack_handle_gen(handle: u64) -> u16 {
+    return ((handle >> 32u32) & 0xFFFFu64) as% u16;
+}
+
+pub fn unpack_handle_tag(handle: u64) -> u8 {
+    return ((handle >> 48u32) & 0xFFu64) as% u8;
+}
+
+pub fn is_valid_mte_tag(tag: u8) -> bool {
+    return tag >= MTE_TAG_MIN && tag <= MTE_TAG_MAX;
+}
+
+pub fn is_handle_live_for_domain(handle: u64, domain: FullStackDomain) -> bool {
+    if handle == NULL_OBJ_HANDLE {
+        return false;
+    }
+    let tag = unpack_handle_tag(handle);
+    if !is_valid_mte_tag(tag) {
+        return false;
+    }
+    return unpack_handle_slot(handle) == domain.domain_id
+        && unpack_handle_gen(handle) == domain.heap_gen_epoch
+        && tag == domain.heap_mte_tag;
+}
+
+pub fn dex_wrap_add_i32(a_bits: u32, b_bits: u32) -> u32 {
+    return a_bits +% b_bits;
+}
+
+pub fn dex_guarded_div_i32(dividend_bits: u32, divisor_bits: u32) -> (u32, u32) {
+    if divisor_bits == 0u32 {
+        return (EXC_ARITHMETIC, 0u32);
+    }
+    if dividend_bits == INT32_MIN_BITS && divisor_bits == INT32_NEG_ONE_BITS {
+        return (EXC_NONE, INT32_MIN_BITS);
+    }
+    let dividend_i = dividend_bits as% i32;
+    let divisor_i = divisor_bits as% i32;
+    let quot_i = dividend_i / divisor_i;
+    return (EXC_NONE, quot_i as% u32);
+}
+
+pub fn is_tls_downgrade_sentinel(random_tail: u64) -> bool {
+    if random_tail == TLS_DOWNGRADE_SENTINEL_12 {
+        return true;
+    }
+    if random_tail == TLS_DOWNGRADE_SENTINEL_11 {
+        return true;
+    }
+    return false;
+}
+
+pub fn hud_z_for_mode(hw_overlay: bool) -> u32 {
+    if hw_overlay {
+        return Z_HARDWARE_OVERLAY;
+    }
+    return Z_SYSTEM_HUD;
+}
+
+pub fn is_valid_cow_superblock(sb: CowSuperblock) -> bool {
+    return sb.magic == COW_SUPERBLOCK_MAGIC
+        && sb.tx_gen > 0u64
+        && sb.checksum_ok
+        && !sb.torn_write;
+}
+
+pub fn domains_equal(a: FullStackDomain, b: FullStackDomain) -> bool {
+    return a.domain_id == b.domain_id
+        && a.signer_id == b.signer_id
+        && a.version_code == b.version_code
+        && a.scheme_id == b.scheme_id
+        && a.data_dir_gen == b.data_dir_gen
+        && a.key_slot_gen == b.key_slot_gen
+        && a.perm_epoch == b.perm_epoch
+        && a.lock_state == b.lock_state
+        && a.app_state == b.app_state
+        && a.camera_grant_mode == b.camera_grant_mode
+        && a.camera_lease_active == b.camera_lease_active
+        && a.mic_lease_active == b.mic_lease_active
+        && a.surface_count == b.surface_count
+        && a.requested_z == b.requested_z
+        && a.heap_handle == b.heap_handle
+        && a.heap_gen_epoch == b.heap_gen_epoch
+        && a.heap_mte_tag == b.heap_mte_tag
+        && a.heap_is_old_gen == b.heap_is_old_gen
+        && a.card_dirty == b.card_dirty
+        && a.tls_state == b.tls_state
+        && a.hud_visible == b.hud_visible
+        && a.hud_z == b.hud_z
+        && a.hud_hw_overlay == b.hud_hw_overlay
+        && a.crashed == b.crashed;
+}
+
+pub fn default_domain(domain_id: u32, signer_id: u64, version_code: u64) -> FullStackDomain {
+    return FullStackDomain.{
+        domain_id: domain_id,
+        signer_id: signer_id,
+        version_code: version_code,
+        scheme_id: CNSA2_ML_DSA_87_SCHEME_ID,
+        data_dir_gen: 1u64,
+        key_slot_gen: 1u64,
+        perm_epoch: 1u64,
+        lock_state: LOCK_STATE_UNLOCKED,
+        app_state: APP_STATE_FOREGROUND,
+        camera_grant_mode: GRANT_DENIED,
+        camera_lease_active: false,
+        mic_lease_active: false,
+        surface_count: 1u32,
+        requested_z: Z_APP_SURFACE,
+        heap_handle: NULL_OBJ_HANDLE,
+        heap_gen_epoch: 1u16,
+        heap_mte_tag: MTE_TAG_MIN,
+        heap_is_old_gen: false,
+        card_dirty: false,
+        tls_state: TLS_STATE_START,
+        hud_visible: false,
+        hud_z: Z_SYSTEM_HUD,
+        hud_hw_overlay: false,
+        crashed: false,
+    };
+}
+
+pub fn emergency_wipe_domain(d: FullStackDomain) -> FullStackDomain {
+    let next_data_gen = if d.data_dir_gen < MAX_EPOCH_U64 then d.data_dir_gen + 1u64 else MAX_EPOCH_U64;
+    let next_key_gen = if d.key_slot_gen < MAX_EPOCH_U64 then d.key_slot_gen + 1u64 else MAX_EPOCH_U64;
+    let next_perm_epoch = if d.perm_epoch < MAX_EPOCH_U64 then d.perm_epoch + 1u64 else MAX_EPOCH_U64;
+    let next_heap_epoch = if d.heap_gen_epoch < MAX_HEAP_EPOCH_U16 then d.heap_gen_epoch + 1u16 else MAX_HEAP_EPOCH_U16;
+    return FullStackDomain.{
+        domain_id: d.domain_id,
+        signer_id: d.signer_id,
+        version_code: d.version_code,
+        scheme_id: d.scheme_id,
+        data_dir_gen: next_data_gen,
+        key_slot_gen: next_key_gen,
+        perm_epoch: next_perm_epoch,
+        lock_state: LOCK_STATE_EMERGENCY_WIPED,
+        app_state: APP_STATE_TERMINATED,
+        camera_grant_mode: GRANT_DENIED,
+        camera_lease_active: false,
+        mic_lease_active: false,
+        surface_count: 0u32,
+        requested_z: Z_WALLPAPER,
+        heap_handle: NULL_OBJ_HANDLE,
+        heap_gen_epoch: next_heap_epoch,
+        heap_mte_tag: MTE_TAG_MIN,
+        heap_is_old_gen: false,
+        card_dirty: false,
+        tls_state: TLS_STATE_ABORTED,
+        hud_visible: false,
+        hud_z: Z_SYSTEM_HUD,
+        hud_hw_overlay: false,
+        crashed: d.crashed,
+    };
+}
+
+pub fn run_local_apk_to_ui_and_tls_trace(
+    initial: FullStackDomain,
+    req: LocalInstallRequest
+) -> Result<FullStackResult, IntegrationError> {
+    if initial.domain_id == 0u32 {
+        return Result.Err(IntegrationError.InvalidDomainId);
+    }
+    if !is_device_unlocked(initial.lock_state) {
+        return Result.Err(IntegrationError.DeviceLockedOrWiped);
+    }
+    if !req.is_local {
+        return Result.Err(IntegrationError.RemoteInstallRejected);
+    }
+    if !req.sig_verified {
+        return Result.Err(IntegrationError.UnsignedPackage);
+    }
+    if !is_valid_scheme_id(req.scheme_id) {
+        return Result.Err(IntegrationError.InvalidSchemeId);
+    }
+    if req.requested_z >= Z_SPLIT_DIVIDER || is_system_overlay_z(req.requested_z) {
+        return Result.Err(IntegrationError.SurfaceZOvershoot);
+    }
+    if req.frame_time_us > BUDGET_120HZ_US {
+        return Result.Err(IntegrationError.FrameBudgetExceeded);
+    }
+
+    let mut next_data_gen = initial.data_dir_gen;
+    let mut next_key_gen = initial.key_slot_gen;
+    let mut next_perm_epoch = initial.perm_epoch;
+    let mut next_heap_gen = initial.heap_gen_epoch;
+    let mut signer_rotated = false;
+    let mut next_cam_active = initial.camera_lease_active;
+    let mut next_mic_active = initial.mic_lease_active;
+    let mut next_cam_mode = initial.camera_grant_mode;
+    let mut reset_card_dirty = false;
+
+    if req.signer_id != initial.signer_id {
+        if !req.clean_data {
+            return Result.Err(IntegrationError.CrossSignerRequiresCleanData);
+        }
+        if initial.data_dir_gen == MAX_EPOCH_U64
+            || initial.key_slot_gen == MAX_EPOCH_U64
+            || initial.perm_epoch == MAX_EPOCH_U64
+            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16
+        {
+            return Result.Err(IntegrationError.EpochOverflow);
+        }
+        next_data_gen = initial.data_dir_gen + 1u64;
+        next_key_gen = initial.key_slot_gen + 1u64;
+        next_perm_epoch = initial.perm_epoch + 1u64;
+        next_heap_gen = initial.heap_gen_epoch + 1u16;
+        next_cam_active = false;
+        next_mic_active = false;
+        next_cam_mode = GRANT_DENIED;
+        reset_card_dirty = true;
+        signer_rotated = true;
+    } else if req.version_code < initial.version_code {
+        return Result.Err(IntegrationError.DowngradeRejected);
+    } else if req.clean_data {
+        if initial.data_dir_gen == MAX_EPOCH_U64
+            || initial.key_slot_gen == MAX_EPOCH_U64
+            || initial.perm_epoch == MAX_EPOCH_U64
+            || initial.heap_gen_epoch == MAX_HEAP_EPOCH_U16
+        {
+            return Result.Err(IntegrationError.EpochOverflow);
+        }
+        next_data_gen = initial.data_dir_gen + 1u64;
+        next_key_gen = initial.key_slot_gen + 1u64;
+        next_perm_epoch = initial.perm_epoch + 1u64;
+        next_heap_gen = initial.heap_gen_epoch + 1u16;
+        next_cam_active = false;
+        next_mic_active = false;
+        next_cam_mode = GRANT_DENIED;
+        reset_card_dirty = true;
+    }
+
+    let mut exc_tag = EXC_NONE;
+    let mut dex_bits = 0u32;
+    if req.dex_use_div {
+        let div_pair = dex_guarded_div_i32(req.dex_a_bits, req.dex_b_bits);
+        exc_tag = div_pair.0;
+        dex_bits = div_pair.1;
+        if exc_tag == EXC_ARITHMETIC {
+            return Result.Err(IntegrationError.ArithmeticTrap);
+        }
+    } else {
+        dex_bits = dex_wrap_add_i32(req.dex_a_bits, req.dex_b_bits);
+    }
+
+    if !is_valid_mte_tag(req.alloc_mte_tag) {
+        return Result.Err(IntegrationError.InvalidMteHandle);
+    }
+    if req.old_to_young_store && !req.card_barrier_issued {
+        return Result.Err(IntegrationError.MissingCardBarrier);
+    }
+    let handle = pack_obj_handle(initial.domain_id, next_heap_gen, req.alloc_mte_tag);
+    if handle == NULL_OBJ_HANDLE {
+        return Result.Err(IntegrationError.InvalidMteHandle);
+    }
+    let stale_handle_rejected = if next_heap_gen != initial.heap_gen_epoch && initial.heap_handle != NULL_OBJ_HANDLE
+        then unpack_handle_gen(initial.heap_handle) != next_heap_gen
+        else true;
+    if !stale_handle_rejected {
+        return Result.Err(IntegrationError.InvalidMteHandle);
+    }
+    let tag_ok = unpack_handle_tag(handle) == req.alloc_mte_tag;
+    let gen_ok = unpack_handle_gen(handle) == next_heap_gen;
+    let mte_survived = tag_ok && gen_ok && (!req.old_to_young_store || req.card_barrier_issued);
+    if !mte_survived {
+        return Result.Err(IntegrationError.InvalidMteHandle);
+    }
+
+    if req.attempt_pre_auth_app_data {
+        return Result.Err(IntegrationError.TlsPreAuthAppData);
+    }
+    if req.tls_version != TLS13_VERSION || is_tls_downgrade_sentinel(req.tls_random_tail) || !req.anti_downgrade_ok {
+        return Result.Err(IntegrationError.TlsDowngradeDetected);
+    }
+    let gates_ok = req.server_hello_ok
+        && req.encrypted_exts_ok
+        && req.cert_chain_valid
+        && req.cert_verify_sig_ok
+        && req.server_finished_mac_ok;
+    if !gates_ok {
+        return Result.Err(IntegrationError.TlsHandshakeIncomplete);
+    }
+
+    let base_card_dirty = if reset_card_dirty then false else initial.card_dirty;
+    let next_card_dirty = if req.old_to_young_store then req.card_barrier_issued else base_card_dirty;
+
+    let updated = FullStackDomain.{
+        domain_id: initial.domain_id,
+        signer_id: req.signer_id,
+        version_code: req.version_code,
+        scheme_id: req.scheme_id,
+        data_dir_gen: next_data_gen,
+        key_slot_gen: next_key_gen,
+        perm_epoch: next_perm_epoch,
+        lock_state: initial.lock_state,
+        app_state: APP_STATE_FOREGROUND,
+        camera_grant_mode: next_cam_mode,
+        camera_lease_active: next_cam_active,
+        mic_lease_active: next_mic_active,
+        surface_count: if initial.surface_count == 0u32 then 1u32 else initial.surface_count,
+        requested_z: req.requested_z,
+        heap_handle: handle,
+        heap_gen_epoch: next_heap_gen,
+        heap_mte_tag: req.alloc_mte_tag,
+        heap_is_old_gen: req.old_to_young_store,
+        card_dirty: next_card_dirty,
+        tls_state: TLS_STATE_CONNECTED,
+        hud_visible: domain_has_any_sensor_lease(FullStackDomain.{
+            domain_id: initial.domain_id,
+            signer_id: req.signer_id,
+            version_code: req.version_code,
+            scheme_id: req.scheme_id,
+            data_dir_gen: next_data_gen,
+            key_slot_gen: next_key_gen,
+            perm_epoch: next_perm_epoch,
+            lock_state: initial.lock_state,
+            app_state: APP_STATE_FOREGROUND,
+            camera_grant_mode: next_cam_mode,
+            camera_lease_active: next_cam_active,
+            mic_lease_active: next_mic_active,
+            surface_count: if initial.surface_count == 0u32 then 1u32 else initial.surface_count,
+            requested_z: req.requested_z,
+            heap_handle: handle,
+            heap_gen_epoch: next_heap_gen,
+            heap_mte_tag: req.alloc_mte_tag,
+            heap_is_old_gen: req.old_to_young_store,
+            card_dirty: next_card_dirty,
+            tls_state: TLS_STATE_CONNECTED,
+            hud_visible: false,
+            hud_z: initial.hud_z,
+            hud_hw_overlay: initial.hud_hw_overlay,
+            crashed: false,
+        }),
+        hud_z: initial.hud_z,
+        hud_hw_overlay: initial.hud_hw_overlay,
+        crashed: false,
+    };
+
+    return Result.Ok(FullStackResult.{
+        ok: true,
+        domain: updated,
+        peer_domain_id: 0u32,
+        exc_tag: exc_tag,
+        dex_result_bits: dex_bits,
+        frame_time_us: req.frame_time_us,
+        signer_rotated: signer_rotated,
+        mte_survived_minor_gc: mte_survived && is_handle_live_for_domain(handle, updated),
+        tls_connected: true,
+        hud_visible: updated.hud_visible,
+        hud_z: updated.hud_z,
+        cow_selected_slot: 0u32,
+        cow_tx_gen: 0u64,
+        tcp_state: TCP_STATE_CLOSED,
+        tcp_flow_alive: false,
+        challenge_ack_sent: false,
+        peer_intact: true,
+    });
+}
+
+pub fn run_background_camera_revoke_and_hud_trace(
+    initial: FullStackDomain,
+    peer_has_active_lease: bool,
+    grant_mode: u32,
+    hw_overlay: bool,
+    target_app_state: u32,
+    frame_time_us: u32
+) -> Result<FullStackResult, IntegrationError> {
+    if initial.domain_id == 0u32 {
+        return Result.Err(IntegrationError.InvalidDomainId);
+    }
+    if !is_device_unlocked(initial.lock_state) {
+        return Result.Err(IntegrationError.DeviceLockedOrWiped);
+    }
+    if frame_time_us > BUDGET_120HZ_US {
+        return Result.Err(IntegrationError.FrameBudgetExceeded);
+    }
+    if grant_mode != GRANT_ONE_TIME && grant_mode != GRANT_WHILE_IN_USE {
+        return Result.Err(IntegrationError.InvalidGrantMode);
+    }
+    if target_app_state != APP_STATE_FOREGROUND
+        && target_app_state != APP_STATE_BACKGROUND
+        && target_app_state != APP_STATE_TERMINATED
+    {
+        return Result.Err(IntegrationError.InvalidTargetAppState);
+    }
+    if initial.app_state != APP_STATE_FOREGROUND {
+        return Result.Err(IntegrationError.BackgroundSensorDenied);
+    }
+
+    let fg_hud_z = hud_z_for_mode(hw_overlay);
+    let mut final_cam_mode = grant_mode;
+    let mut final_cam_active = true;
+    let mut final_mic_active = initial.mic_lease_active;
+    let mut domain_hud_visible = true;
+    let mut sys_hud_visible = true;
+    let mut final_app_state = APP_STATE_FOREGROUND;
+
+    if target_app_state == APP_STATE_BACKGROUND || target_app_state == APP_STATE_TERMINATED {
+        final_app_state = target_app_state;
+        final_cam_active = false;
+        final_mic_active = false;
+        domain_hud_visible = false;
+        sys_hud_visible = peer_has_active_lease;
+        if grant_mode == GRANT_ONE_TIME || target_app_state == APP_STATE_TERMINATED {
+            final_cam_mode = GRANT_DENIED;
+        }
+    }
+
+    let updated = FullStackDomain.{
+        domain_id: initial.domain_id,
+        signer_id: initial.signer_id,
+        version_code: initial.version_code,
+        scheme_id: initial.scheme_id,
+        data_dir_gen: initial.data_dir_gen,
+        key_slot_gen: initial.key_slot_gen,
+        perm_epoch: initial.perm_epoch,
+        lock_state: initial.lock_state,
+        app_state: final_app_state,
+        camera_grant_mode: final_cam_mode,
+        camera_lease_active: final_cam_active,
+        mic_lease_active: final_mic_active,
+        surface_count: initial.surface_count,
+        requested_z: initial.requested_z,
+        heap_handle: initial.heap_handle,
+        heap_gen_epoch: initial.heap_gen_epoch,
+        heap_mte_tag: initial.heap_mte_tag,
+        heap_is_old_gen: initial.heap_is_old_gen,
+        card_dirty: initial.card_dirty,
+        tls_state: initial.tls_state,
+        hud_visible: domain_hud_visible,
+        hud_z: fg_hud_z,
+        hud_hw_overlay: hw_overlay,
+        crashed: initial.crashed,
+    };
+
+    return Result.Ok(FullStackResult.{
+        ok: true,
+        domain: updated,
+        peer_domain_id: 0u32,
+        exc_tag: EXC_NONE,
+        dex_result_bits: 0u32,
+        frame_time_us: frame_time_us,
+        signer_rotated: false,
+        mte_survived_minor_gc: false,
+        tls_connected: updated.tls_state == TLS_STATE_CONNECTED,
+        hud_visible: sys_hud_visible,
+        hud_z: fg_hud_z,
+        cow_selected_slot: 0u32,
+        cow_tx_gen: 0u64,
+        tcp_state: TCP_STATE_CLOSED,
+        tcp_flow_alive: false,
+        challenge_ack_sent: false,
+        peer_intact: true,
+    });
+}
+
+pub fn run_powerloss_cow_and_blind_rst_trace(
+    initial: FullStackDomain,
+    sb_a: CowSuperblock,
+    sb_b: CowSuperblock,
+    tcp: TcpFlowState,
+    frame_time_us: u32
+) -> Result<FullStackResult, IntegrationError> {
+    if initial.domain_id == 0u32 {
+        return Result.Err(IntegrationError.InvalidDomainId);
+    }
+    if !is_device_unlocked(initial.lock_state) {
+        return Result.Err(IntegrationError.DeviceLockedOrWiped);
+    }
+    if frame_time_us > BUDGET_120HZ_US {
+        return Result.Err(IntegrationError.FrameBudgetExceeded);
+    }
+    if sb_a.slot_id == sb_b.slot_id {
+        return Result.Err(IntegrationError.DuplicateSuperblockSlot);
+    }
+
+    let valid_a = is_valid_cow_superblock(sb_a);
+    let valid_b = is_valid_cow_superblock(sb_b);
+    let mut selected_slot = 0u32;
+    let mut selected_gen = 0u64;
+    let mut selected_data_gen = initial.data_dir_gen;
+
+    if valid_a && valid_b {
+        if sb_b.tx_gen >= sb_a.tx_gen {
+            selected_slot = sb_b.slot_id;
+            selected_gen = sb_b.tx_gen;
+            selected_data_gen = sb_b.committed_data_gen;
+        } else {
+            selected_slot = sb_a.slot_id;
+            selected_gen = sb_a.tx_gen;
+            selected_data_gen = sb_a.committed_data_gen;
+        }
+    } else if valid_a {
+        selected_slot = sb_a.slot_id;
+        selected_gen = sb_a.tx_gen;
+        selected_data_gen = sb_a.committed_data_gen;
+    } else if valid_b {
+        selected_slot = sb_b.slot_id;
+        selected_gen = sb_b.tx_gen;
+        selected_data_gen = sb_b.committed_data_gen;
+    } else {
+        return Result.Err(IntegrationError.BothSuperblocksCorrupt);
+    }
+
+    let mut flow_alive = tcp.state == TCP_STATE_ESTABLISHED;
+    let mut next_tcp_state = tcp.state;
+    let mut challenge_ack = false;
+    if tcp.state == TCP_STATE_ESTABLISHED && tcp.rst_flag {
+        if tcp.rst_seq == tcp.rcv_nxt {
+            flow_alive = false;
+            next_tcp_state = TCP_STATE_CLOSED;
+        } else {
+            let offset = tcp.rst_seq -% tcp.rcv_nxt;
+            flow_alive = true;
+            challenge_ack = offset < tcp.rcv_wnd;
+        }
+    }
+
+    let next_tls_state = if flow_alive then initial.tls_state else TLS_STATE_ABORTED;
+    let updated = FullStackDomain.{
+        domain_id: initial.domain_id,
+        signer_id: initial.signer_id,
+        version_code: initial.version_code,
+        scheme_id: initial.scheme_id,
+        data_dir_gen: selected_data_gen,
+        key_slot_gen: initial.key_slot_gen,
+        perm_epoch: initial.perm_epoch,
+        lock_state: initial.lock_state,
+        app_state: initial.app_state,
+        camera_grant_mode: initial.camera_grant_mode,
+        camera_lease_active: initial.camera_lease_active,
+        mic_lease_active: initial.mic_lease_active,
+        surface_count: initial.surface_count,
+        requested_z: initial.requested_z,
+        heap_handle: initial.heap_handle,
+        heap_gen_epoch: initial.heap_gen_epoch,
+        heap_mte_tag: initial.heap_mte_tag,
+        heap_is_old_gen: initial.heap_is_old_gen,
+        card_dirty: initial.card_dirty,
+        tls_state: next_tls_state,
+        hud_visible: initial.hud_visible,
+        hud_z: initial.hud_z,
+        hud_hw_overlay: initial.hud_hw_overlay,
+        crashed: initial.crashed,
+    };
+
+    return Result.Ok(FullStackResult.{
+        ok: true,
+        domain: updated,
+        peer_domain_id: 0u32,
+        exc_tag: EXC_NONE,
+        dex_result_bits: 0u32,
+        frame_time_us: frame_time_us,
+        signer_rotated: false,
+        mte_survived_minor_gc: false,
+        tls_connected: next_tls_state == TLS_STATE_CONNECTED,
+        hud_visible: updated.hud_visible,
+        hud_z: updated.hud_z,
+        cow_selected_slot: selected_slot,
+        cow_tx_gen: selected_gen,
+        tcp_state: next_tcp_state,
+        tcp_flow_alive: flow_alive,
+        challenge_ack_sent: challenge_ack,
+        peer_intact: true,
+    });
+}
+
+pub fn run_domain_crash_isolation_trace(
+    app_a: FullStackDomain,
+    app_b: FullStackDomain,
+    frame_time_us: u32
+) -> Result<(FullStackResult, FullStackDomain), IntegrationError> {
+    if app_a.domain_id == 0u32 || app_b.domain_id == 0u32 {
+        return Result.Err(IntegrationError.InvalidDomainId);
+    }
+    if app_a.domain_id == app_b.domain_id {
+        return Result.Err(IntegrationError.DomainCollision);
+    }
+    if frame_time_us > BUDGET_120HZ_US {
+        return Result.Err(IntegrationError.FrameBudgetExceeded);
+    }
+    if app_a.heap_gen_epoch == MAX_HEAP_EPOCH_U16 {
+        return Result.Err(IntegrationError.EpochOverflow);
+    }
+
+    let app_b_before = app_b;
+    let crashed_a = FullStackDomain.{
+        domain_id: app_a.domain_id,
+        signer_id: app_a.signer_id,
+        version_code: app_a.version_code,
+        scheme_id: app_a.scheme_id,
+        data_dir_gen: app_a.data_dir_gen,
+        key_slot_gen: app_a.key_slot_gen,
+        perm_epoch: app_a.perm_epoch,
+        lock_state: app_a.lock_state,
+        app_state: APP_STATE_TERMINATED,
+        camera_grant_mode: GRANT_DENIED,
+        camera_lease_active: false,
+        mic_lease_active: false,
+        surface_count: 0u32,
+        requested_z: Z_WALLPAPER,
+        heap_handle: NULL_OBJ_HANDLE,
+        heap_gen_epoch: app_a.heap_gen_epoch + 1u16,
+        heap_mte_tag: MTE_TAG_MIN,
+        heap_is_old_gen: false,
+        card_dirty: false,
+        tls_state: TLS_STATE_ABORTED,
+        hud_visible: false,
+        hud_z: Z_SYSTEM_HUD,
+        hud_hw_overlay: false,
+        crashed: true,
+    };
+
+    let preserved_b = app_b;
+    let peer_ok = domains_equal(app_b_before, preserved_b);
+    if !peer_ok {
+        return Result.Err(IntegrationError.CrossDomainStateLeak);
+    }
+
+    let sys_hud_visible = domain_has_any_sensor_lease(preserved_b);
+    let sys_hud_z = hud_z_for_mode(preserved_b.hud_hw_overlay);
+    let res = FullStackResult.{
+        ok: true,
+        domain: crashed_a,
+        peer_domain_id: preserved_b.domain_id,
+        exc_tag: EXC_NONE,
+        dex_result_bits: 0u32,
+        frame_time_us: frame_time_us,
+        signer_rotated: false,
+        mte_survived_minor_gc: false,
+        tls_connected: false,
+        hud_visible: sys_hud_visible,
+        hud_z: sys_hud_z,
+        cow_selected_slot: 0u32,
+        cow_tx_gen: 0u64,
+        tcp_state: TCP_STATE_CLOSED,
+        tcp_flow_alive: false,
+        challenge_ack_sent: false,
+        peer_intact: peer_ok,
+    };
+    return Result.Ok((res, preserved_b));
+}

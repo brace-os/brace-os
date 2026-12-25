@@ -1,0 +1,1336 @@
+pub const DB_PASTE_INTENT_ABI_VERSION: u32 = 1u32;
+
+pub const DB_MAGIC: u32 = 0x4252_4442u32;
+pub const MAX_DB_ROWS: usize = 64usize;
+pub const MAX_TX_WRITES: usize = 16usize;
+pub const PASTE_TOKEN_TTL_MS: u32 = 1500u32;
+pub const INTENT_FLAG_IMMUTABLE: u32 = 1u32;
+pub const MAX_CLIP_BYTES: usize = 256usize;
+pub const INTENT_FLAG_ALLOWED_MASK: u32 = INTENT_FLAG_IMMUTABLE;
+
+const MAX_ACTIVE_PASTE_TOKENS: usize = 16usize;
+const MAX_ACTIVE_TX_SNAPS: usize = 16usize;
+const BROADCAST_DOMAIN: u32 = 0xFFFF_FFFFu32;
+const DEFAULT_TOKEN_SECRET: u64 = 0x51A7_E93C_2B4D_806Fu64;
+const U64_MAX_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+pub extern "C" fn brace_db_paste_intent_abi_version() -> u32 {
+    return DB_PASTE_INTENT_ABI_VERSION;
+}
+
+pub enum DbError {
+    BadMagic,
+    InvalidStoreId,
+    StoreMismatch,
+    InvalidOwnerDomain,
+    DomainMismatch,
+    TooManyActiveTx,
+    TxInactive,
+    TxAlreadyActive,
+    TxWriteLimitExceeded,
+    WriteConflict,
+    StoreFull,
+    TimestampOverflow,
+    ParamTooLong,
+    ClipTooLarge,
+    InvalidSourceDomain,
+    PasteNotAttested,
+    PasteTokenInvalid,
+    PasteTokenConsumed,
+    PasteVersionMismatch,
+    PasteDomainMismatch,
+    PasteTokenExpired,
+    PasteTokenTableFull,
+    BufferTooSmall,
+    WildcardIntentTarget,
+    InvalidIntentSender,
+    InvalidIntentAction,
+    InvalidIntentCapId,
+    MutableIntentRejected,
+    IntentReceiverMismatch,
+    InvalidTargetDomain,
+}
+
+impl Copy for DbError {}
+
+pub enum QueryField {
+    Key,
+    Value,
+    Tag,
+}
+
+impl Copy for QueryField {}
+
+pub enum QueryOp {
+    Eq,
+    Neq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    TagEq,
+}
+
+impl Copy for QueryOp {}
+
+pub struct ParamValue {
+    pub num_i64: i64,
+    pub num_u64: u64,
+    pub tag_u32: u32,
+}
+
+impl Copy for ParamValue {}
+
+pub struct TypedPredicate {
+    pub field: QueryField,
+    pub op: QueryOp,
+    pub param: ParamValue,
+}
+
+impl Copy for TypedPredicate {}
+
+pub struct MvccRow {
+    occupied: bool,
+    key: u64,
+    value: i64,
+    tag: u32,
+    owner_domain: u32,
+    created_ts: u64,
+    deleted_ts: u64,
+    committed: bool,
+    tx_id: u64,
+}
+
+impl Copy for MvccRow {}
+
+pub struct TxWrite {
+    key: u64,
+    value: i64,
+    tag: u32,
+    is_delete: bool,
+}
+
+impl Copy for TxWrite {}
+
+struct ActiveSnap {
+    active: bool,
+    tx_id: u64,
+    snap_ts: u64,
+}
+
+impl Copy for ActiveSnap {}
+
+struct PendingPasteToken {
+    active: bool,
+    token_id: u64,
+    target_domain: u32,
+    bound_version: u64,
+    issued_at_ms: u64,
+    token_tag: u64,
+}
+
+impl Copy for PendingPasteToken {}
+
+pub struct PasteCap {
+    token_id: u64,
+    target_domain: u32,
+    bound_version: u64,
+    issued_at_ms: u64,
+    token_tag: u64,
+    compositor_attested: bool,
+    consumed: bool,
+}
+
+pub struct IntentCap {
+    cap_id: u64,
+    sender_domain: u32,
+    target_domain: u32,
+    action_id: u32,
+    flags: u32,
+}
+
+pub struct IntentBroker {
+    next_cap_id: u64,
+}
+
+pub struct Transaction {
+    active: bool,
+    store_id: u64,
+    tx_id: u64,
+    base_snap_ts: u64,
+    owner_domain: u32,
+    write_count: usize,
+    writes: [TxWrite; 16],
+}
+
+pub struct MvccStore {
+    magic: u32,
+    store_id: u64,
+    rows: [MvccRow; 64],
+    row_count: usize,
+    live_row_count: usize,
+    commit_ts: u64,
+    next_tx_id: u64,
+    active_snaps: [ActiveSnap; 16],
+}
+
+pub struct ClipboardVault {
+    data: [u8; 256],
+    len: usize,
+    source_domain: u32,
+    version: u64,
+    next_token_id: u64,
+    last_seen_now_ms: u64,
+    token_secret: u64,
+    pending_tokens: [PendingPasteToken; 16],
+}
+
+pub fn row_occupied(row: &MvccRow) -> bool without(unsafe, alloc, rec, block) {
+    return row.occupied;
+}
+
+pub fn row_key(row: &MvccRow) -> u64 without(unsafe, alloc, rec, block) {
+    return row.key;
+}
+
+pub fn row_value(row: &MvccRow) -> i64 without(unsafe, alloc, rec, block) {
+    return row.value;
+}
+
+pub fn row_tag(row: &MvccRow) -> u32 without(unsafe, alloc, rec, block) {
+    return row.tag;
+}
+
+pub fn row_owner_domain(row: &MvccRow) -> u32 without(unsafe, alloc, rec, block) {
+    return row.owner_domain;
+}
+
+pub fn row_created_ts(row: &MvccRow) -> u64 without(unsafe, alloc, rec, block) {
+    return row.created_ts;
+}
+
+pub fn row_deleted_ts(row: &MvccRow) -> u64 without(unsafe, alloc, rec, block) {
+    return row.deleted_ts;
+}
+
+pub fn row_committed(row: &MvccRow) -> bool without(unsafe, alloc, rec, block) {
+    return row.committed;
+}
+
+pub fn row_tx_id(row: &MvccRow) -> u64 without(unsafe, alloc, rec, block) {
+    return row.tx_id;
+}
+
+pub fn paste_cap_token_id(cap: &PasteCap) -> u64 without(unsafe, alloc, rec, block) {
+    return cap.token_id;
+}
+
+pub fn paste_cap_target_domain(cap: &PasteCap) -> u32 without(unsafe, alloc, rec, block) {
+    return cap.target_domain;
+}
+
+pub fn paste_cap_bound_version(cap: &PasteCap) -> u64 without(unsafe, alloc, rec, block) {
+    return cap.bound_version;
+}
+
+pub fn paste_cap_issued_at_ms(cap: &PasteCap) -> u64 without(unsafe, alloc, rec, block) {
+    return cap.issued_at_ms;
+}
+
+pub fn paste_cap_compositor_attested(cap: &PasteCap) -> bool without(unsafe, alloc, rec, block) {
+    return cap.compositor_attested;
+}
+
+pub fn paste_cap_consumed(cap: &PasteCap) -> bool without(unsafe, alloc, rec, block) {
+    return cap.consumed;
+}
+
+pub fn intent_cap_id(cap: &IntentCap) -> u64 without(unsafe, alloc, rec, block) {
+    return cap.cap_id;
+}
+
+pub fn intent_cap_sender_domain(cap: &IntentCap) -> u32 without(unsafe, alloc, rec, block) {
+    return cap.sender_domain;
+}
+
+pub fn intent_cap_target_domain(cap: &IntentCap) -> u32 without(unsafe, alloc, rec, block) {
+    return cap.target_domain;
+}
+
+pub fn intent_cap_action_id(cap: &IntentCap) -> u32 without(unsafe, alloc, rec, block) {
+    return cap.action_id;
+}
+
+pub fn intent_cap_flags(cap: &IntentCap) -> u32 without(unsafe, alloc, rec, block) {
+    return cap.flags;
+}
+
+pub fn empty_mvcc_row() -> MvccRow without(unsafe, alloc, rec, block) {
+    return MvccRow.{
+        occupied: false,
+        key: 0u64,
+        value: 0i64,
+        tag: 0u32,
+        owner_domain: 0u32,
+        created_ts: 0u64,
+        deleted_ts: 0u64,
+        committed: false,
+        tx_id: 0u64,
+    };
+}
+
+pub fn empty_tx_write() -> TxWrite without(unsafe, alloc, rec, block) {
+    return TxWrite.{
+        key: 0u64,
+        value: 0i64,
+        tag: 0u32,
+        is_delete: false,
+    };
+}
+
+fn empty_active_snap() -> ActiveSnap without(unsafe, alloc, rec, block) {
+    return ActiveSnap.{
+        active: false,
+        tx_id: 0u64,
+        snap_ts: 0u64,
+    };
+}
+
+fn empty_pending_token() -> PendingPasteToken without(unsafe, alloc, rec, block) {
+    return PendingPasteToken.{
+        active: false,
+        token_id: 0u64,
+        target_domain: 0u32,
+        bound_version: 0u64,
+        issued_at_ms: 0u64,
+        token_tag: 0u64,
+    };
+}
+
+pub fn empty_transaction() -> Transaction without(unsafe, alloc, rec, block) {
+    return Transaction.{
+        active: false,
+        store_id: 0u64,
+        tx_id: 0u64,
+        base_snap_ts: 0u64,
+        owner_domain: 0u32,
+        write_count: 0usize,
+        writes: [empty_tx_write(); 16],
+    };
+}
+
+pub fn store_magic(store: &MvccStore) -> u32 without(unsafe, alloc, rec, block) {
+    return store.magic;
+}
+
+pub fn store_id_get(store: &MvccStore) -> u64 without(unsafe, alloc, rec, block) {
+    return store.store_id;
+}
+
+pub fn store_row_count(store: &MvccStore) -> usize without(unsafe, alloc, rec, block) {
+    return store.row_count;
+}
+
+pub fn store_live_row_count(store: &MvccStore) -> usize without(unsafe, alloc, rec, block) {
+    return store.live_row_count;
+}
+
+pub fn store_free_slot_count(store: &MvccStore) -> usize without(unsafe, alloc, rec, block) {
+    return count_free_slots(store);
+}
+
+pub fn store_commit_ts(store: &MvccStore) -> u64 without(unsafe, alloc, rec, block) {
+    return store.commit_ts;
+}
+
+pub fn tx_is_active(tx: &Transaction) -> bool without(unsafe, alloc, rec, block) {
+    return tx.active;
+}
+
+pub fn tx_store_id(tx: &Transaction) -> u64 without(unsafe, alloc, rec, block) {
+    return tx.store_id;
+}
+
+pub fn tx_id(tx: &Transaction) -> u64 without(unsafe, alloc, rec, block) {
+    return tx.tx_id;
+}
+
+pub fn tx_base_snap_ts(tx: &Transaction) -> u64 without(unsafe, alloc, rec, block) {
+    return tx.base_snap_ts;
+}
+
+pub fn tx_owner_domain(tx: &Transaction) -> u32 without(unsafe, alloc, rec, block) {
+    return tx.owner_domain;
+}
+
+pub fn tx_write_count(tx: &Transaction) -> usize without(unsafe, alloc, rec, block) {
+    return tx.write_count;
+}
+
+pub fn clipboard_len(vault: &ClipboardVault) -> usize without(unsafe, alloc, rec, block) {
+    return vault.len;
+}
+
+pub fn clipboard_version(vault: &ClipboardVault) -> u64 without(unsafe, alloc, rec, block) {
+    return vault.version;
+}
+
+pub fn clipboard_source_domain(vault: &ClipboardVault) -> u32 without(unsafe, alloc, rec, block) {
+    return vault.source_domain;
+}
+
+pub fn clipboard_last_seen_now_ms(vault: &ClipboardVault) -> u64 without(unsafe, alloc, rec, block) {
+    return vault.last_seen_now_ms;
+}
+
+fn is_valid_domain(domain: u32) -> bool without(unsafe, alloc, rec, block) {
+    return domain != 0u32 && domain != BROADCAST_DOMAIN;
+}
+
+fn mix_u64(x: u64) -> u64 without(unsafe, alloc, rec, block) {
+    let mut z = x +% 0x9E37_79B9_7F4A_7C15u64;
+    z = (z ^ (z >> 30u64)) *% 0xBF58_476D_1CE4_E5B9u64;
+    z = (z ^ (z >> 27u64)) *% 0x94D0_49BB_1331_11EBu64;
+    return z ^ (z >> 31u64);
+}
+
+fn compute_paste_token_tag(
+    secret: u64,
+    token_id: u64,
+    target_domain: u32,
+    bound_version: u64,
+    issued_at_ms: u64,
+) -> u64 without(unsafe, alloc, rec, block) {
+    let a = mix_u64(secret ^ token_id);
+    let b = mix_u64(a ^ (target_domain as u64));
+    let c = mix_u64(b ^ bound_version);
+    return mix_u64(c ^ issued_at_ms);
+}
+
+pub fn store_init(store: &mut MvccStore, store_id: u64) -> Result<(), DbError> without(unsafe, alloc, rec, block) {
+    if store_id == 0u64 {
+        return Result.Err(DbError.InvalidStoreId);
+    }
+    store.magic = DB_MAGIC;
+    store.store_id = store_id;
+    store.row_count = 0usize;
+    store.live_row_count = 0usize;
+    store.commit_ts = 0u64;
+    store.next_tx_id = 1u64;
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS {
+        store.rows[i] = empty_mvcc_row();
+        i = i + 1usize;
+    }
+    let mut s: usize = 0usize;
+    while s < MAX_ACTIVE_TX_SNAPS {
+        store.active_snaps[s] = empty_active_snap();
+        s = s + 1usize;
+    }
+    return Result.Ok(());
+}
+
+fn clear_tx_writes(tx: &mut Transaction) without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_TX_WRITES {
+        tx.writes[i] = empty_tx_write();
+        i = i + 1usize;
+    }
+    tx.write_count = 0usize;
+}
+
+fn register_active_snap(store: &mut MvccStore, tx_id_val: u64, snap_ts: u64) -> bool without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_ACTIVE_TX_SNAPS {
+        if !store.active_snaps[i].active {
+            store.active_snaps[i] = ActiveSnap.{
+                active: true,
+                tx_id: tx_id_val,
+                snap_ts: snap_ts,
+            };
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn unregister_active_snap(store: &mut MvccStore, tx_id_val: u64) without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_ACTIVE_TX_SNAPS {
+        if store.active_snaps[i].active && store.active_snaps[i].tx_id == tx_id_val {
+            store.active_snaps[i] = empty_active_snap();
+        }
+        i = i + 1usize;
+    }
+}
+
+fn oldest_active_snap_ts(store: &MvccStore) -> u64 without(unsafe, alloc, rec, block) {
+    let mut found = false;
+    let mut oldest: u64 = store.commit_ts;
+    let mut i: usize = 0usize;
+    while i < MAX_ACTIVE_TX_SNAPS {
+        if store.active_snaps[i].active {
+            let s = store.active_snaps[i].snap_ts;
+            if !found || s < oldest {
+                found = true;
+                oldest = s;
+            }
+        }
+        i = i + 1usize;
+    }
+    return oldest;
+}
+
+fn reclaim_dead_rows(store: &mut MvccStore, safe_floor_ts: u64) -> usize without(unsafe, alloc, rec, block) {
+    let mut reclaimed: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS {
+        let row = store.rows[i];
+        if row.occupied
+            && row.committed
+            && row.created_ts > 0u64
+            && row.created_ts <= safe_floor_ts
+            && row.deleted_ts != 0u64
+            && row.deleted_ts <= safe_floor_ts
+        {
+            store.rows[i] = empty_mvcc_row();
+            if store.row_count > 0usize {
+                store.row_count = store.row_count - 1usize;
+            }
+            reclaimed = reclaimed + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return reclaimed;
+}
+
+pub fn vacuum_mvcc_store(
+    store: &mut MvccStore,
+    requested_floor_ts: u64,
+) -> Result<usize, DbError> without(unsafe, alloc, rec, block) {
+    if store.magic != DB_MAGIC {
+        return Result.Err(DbError.BadMagic);
+    }
+    if store.store_id == 0u64 {
+        return Result.Err(DbError.InvalidStoreId);
+    }
+    let active_floor = oldest_active_snap_ts(store);
+    let safe_ts = if requested_floor_ts < active_floor then requested_floor_ts else active_floor;
+    let reclaimed = reclaim_dead_rows(store, safe_ts);
+    return Result.Ok(reclaimed);
+}
+
+pub fn begin_tx(
+    store: &mut MvccStore,
+    tx: &mut Transaction,
+    owner_domain: u32,
+) -> Result<u64, DbError> without(unsafe, alloc, rec, block) {
+    if store.magic != DB_MAGIC {
+        return Result.Err(DbError.BadMagic);
+    }
+    if store.store_id == 0u64 {
+        return Result.Err(DbError.InvalidStoreId);
+    }
+    if !is_valid_domain(owner_domain) {
+        return Result.Err(DbError.InvalidOwnerDomain);
+    }
+    if tx.active {
+        return Result.Err(DbError.TxAlreadyActive);
+    }
+    if store.next_tx_id == U64_MAX_VAL {
+        return Result.Err(DbError.TimestampOverflow);
+    }
+    let assigned_id = store.next_tx_id;
+    let snap_ts = store.commit_ts;
+    if !register_active_snap(store, assigned_id, snap_ts) {
+        return Result.Err(DbError.TooManyActiveTx);
+    }
+    store.next_tx_id = store.next_tx_id + 1u64;
+    clear_tx_writes(tx);
+    tx.active = true;
+    tx.store_id = store.store_id;
+    tx.tx_id = assigned_id;
+    tx.base_snap_ts = snap_ts;
+    tx.owner_domain = owner_domain;
+    return Result.Ok(assigned_id);
+}
+
+fn tx_record_write(
+    tx: &mut Transaction,
+    write: TxWrite,
+) -> Result<(), DbError> without(unsafe, alloc, rec, block) {
+    if !tx.active {
+        return Result.Err(DbError.TxInactive);
+    }
+    let mut i: usize = 0usize;
+    while i < tx.write_count {
+        if tx.writes[i].key == write.key {
+            tx.writes[i] = write;
+            return Result.Ok(());
+        }
+        i = i + 1usize;
+    }
+    if tx.write_count >= MAX_TX_WRITES {
+        return Result.Err(DbError.TxWriteLimitExceeded);
+    }
+    tx.writes[tx.write_count] = write;
+    tx.write_count = tx.write_count + 1usize;
+    return Result.Ok(());
+}
+
+pub fn tx_put_row(
+    tx: &mut Transaction,
+    key: u64,
+    value: i64,
+    tag: u32,
+) -> Result<(), DbError> without(unsafe, alloc, rec, block) {
+    return tx_record_write(
+        tx,
+        TxWrite.{
+            key: key,
+            value: value,
+            tag: tag,
+            is_delete: false,
+        },
+    );
+}
+
+pub fn tx_delete_row(
+    tx: &mut Transaction,
+    key: u64,
+) -> Result<(), DbError> without(unsafe, alloc, rec, block) {
+    return tx_record_write(
+        tx,
+        TxWrite.{
+            key: key,
+            value: 0i64,
+            tag: 0u32,
+            is_delete: true,
+        },
+    );
+}
+
+pub fn rollback_tx(tx: &mut Transaction) without(unsafe, alloc, rec, block) {
+    clear_tx_writes(tx);
+    tx.active = false;
+    tx.store_id = 0u64;
+    tx.tx_id = 0u64;
+    tx.base_snap_ts = 0u64;
+    tx.owner_domain = 0u32;
+}
+
+pub fn rollback_tx_on_store(store: &mut MvccStore, tx: &mut Transaction) -> Result<(), DbError> without(unsafe, alloc, rec, block) {
+    if store.magic != DB_MAGIC {
+        return Result.Err(DbError.BadMagic);
+    }
+    if !tx.active {
+        return Result.Err(DbError.TxInactive);
+    }
+    if store.store_id == 0u64 || tx.store_id != store.store_id {
+        return Result.Err(DbError.StoreMismatch);
+    }
+    unregister_active_snap(store, tx.tx_id);
+    rollback_tx(tx);
+    return Result.Ok(());
+}
+
+fn has_write_conflict(
+    store: &MvccStore,
+    key: u64,
+    base_snap_ts: u64,
+) -> bool without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS {
+        let row = store.rows[i];
+        if row.occupied && row.committed && row.key == key {
+            if row.created_ts > base_snap_ts {
+                return true;
+            }
+            if row.deleted_ts != 0u64 && row.deleted_ts > base_snap_ts {
+                return true;
+            }
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn has_live_domain_violation(
+    store: &MvccStore,
+    key: u64,
+    tx_owner_domain: u32,
+) -> bool without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS {
+        let row = store.rows[i];
+        if row.occupied && row.committed && row.key == key && row.deleted_ts == 0u64 {
+            if row.owner_domain != tx_owner_domain {
+                return true;
+            }
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn count_free_slots(store: &MvccStore) -> usize without(unsafe, alloc, rec, block) {
+    let mut free: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS {
+        if !store.rows[i].occupied {
+            free = free + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return free;
+}
+
+fn reserve_free_slots(
+    store: &MvccStore,
+    needed: usize,
+    out_slots: &mut [usize; 16],
+) -> bool without(unsafe, alloc, rec, block) {
+    let mut found: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS && found < needed {
+        if !store.rows[i].occupied {
+            out_slots[found] = i;
+            found = found + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return found == needed;
+}
+
+pub fn commit_tx(
+    store: &mut MvccStore,
+    tx: &mut Transaction,
+) -> Result<u64, DbError> without(unsafe, alloc, rec, block) {
+    if store.magic != DB_MAGIC {
+        return Result.Err(DbError.BadMagic);
+    }
+    if store.store_id == 0u64 {
+        return Result.Err(DbError.InvalidStoreId);
+    }
+    if !tx.active {
+        return Result.Err(DbError.TxInactive);
+    }
+    if tx.store_id != store.store_id {
+        return Result.Err(DbError.StoreMismatch);
+    }
+    if !is_valid_domain(tx.owner_domain) {
+        unregister_active_snap(store, tx.tx_id);
+        rollback_tx(tx);
+        return Result.Err(DbError.InvalidOwnerDomain);
+    }
+    if store.commit_ts == U64_MAX_VAL {
+        unregister_active_snap(store, tx.tx_id);
+        rollback_tx(tx);
+        return Result.Err(DbError.TimestampOverflow);
+    }
+    let mut new_slots_needed: usize = 0usize;
+    let mut wi: usize = 0usize;
+    while wi < tx.write_count {
+        let w = tx.writes[wi];
+        if has_write_conflict(store, w.key, tx.base_snap_ts) {
+            unregister_active_snap(store, tx.tx_id);
+            rollback_tx(tx);
+            return Result.Err(DbError.WriteConflict);
+        }
+        if has_live_domain_violation(store, w.key, tx.owner_domain) {
+            unregister_active_snap(store, tx.tx_id);
+            rollback_tx(tx);
+            return Result.Err(DbError.DomainMismatch);
+        }
+        if !w.is_delete {
+            new_slots_needed = new_slots_needed + 1usize;
+        }
+        wi = wi + 1usize;
+    }
+    if count_free_slots(store) < new_slots_needed {
+        let safe_floor = oldest_active_snap_ts(store);
+        let _ = reclaim_dead_rows(store, safe_floor);
+    }
+    let mut reserved_slots: [usize; 16] = [MAX_DB_ROWS; 16];
+    if !reserve_free_slots(store, new_slots_needed, &mut reserved_slots) {
+        unregister_active_snap(store, tx.tx_id);
+        rollback_tx(tx);
+        return Result.Err(DbError.StoreFull);
+    }
+
+    let new_ts = store.commit_ts + 1u64;
+    store.commit_ts = new_ts;
+    let cur_tx_id = tx.tx_id;
+    let cur_owner = tx.owner_domain;
+    let mut res_cursor: usize = 0usize;
+    let mut ci: usize = 0usize;
+    while ci < tx.write_count {
+        let w = tx.writes[ci];
+        let mut ri: usize = 0usize;
+        while ri < MAX_DB_ROWS {
+            if store.rows[ri].occupied
+                && store.rows[ri].committed
+                && store.rows[ri].key == w.key
+                && store.rows[ri].deleted_ts == 0u64
+            {
+                store.rows[ri].deleted_ts = new_ts;
+                if store.live_row_count > 0usize {
+                    store.live_row_count = store.live_row_count - 1usize;
+                }
+            }
+            ri = ri + 1usize;
+        }
+        if !w.is_delete {
+            let slot_idx = reserved_slots[res_cursor];
+            res_cursor = res_cursor + 1usize;
+            store.rows[slot_idx] = MvccRow.{
+                occupied: true,
+                key: w.key,
+                value: w.value,
+                tag: w.tag,
+                owner_domain: cur_owner,
+                created_ts: new_ts,
+                deleted_ts: 0u64,
+                committed: true,
+                tx_id: cur_tx_id,
+            };
+            store.row_count = store.row_count + 1usize;
+            store.live_row_count = store.live_row_count + 1usize;
+        }
+        ci = ci + 1usize;
+    }
+    unregister_active_snap(store, cur_tx_id);
+    rollback_tx(tx);
+    return Result.Ok(new_ts);
+}
+
+pub fn row_is_visible(row: &MvccRow, snap_ts: u64) -> bool without(unsafe, alloc, rec, block) {
+    if !row.occupied || !row.committed {
+        return false;
+    }
+    if row.created_ts == 0u64 || row.created_ts > snap_ts {
+        return false;
+    }
+    return row.deleted_ts == 0u64 || snap_ts < row.deleted_ts;
+}
+
+pub fn snapshot_get_row(
+    store: &MvccStore,
+    caller_domain: u32,
+    key: u64,
+    snap_ts: u64,
+) -> Result<Option<MvccRow>, DbError> without(unsafe, alloc, rec, block) {
+    if store.magic != DB_MAGIC {
+        return Result.Err(DbError.BadMagic);
+    }
+    if store.store_id == 0u64 {
+        return Result.Err(DbError.InvalidStoreId);
+    }
+    if !is_valid_domain(caller_domain) {
+        return Result.Err(DbError.InvalidOwnerDomain);
+    }
+    let mut best_found: bool = false;
+    let mut best_row = empty_mvcc_row();
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS {
+        let row = store.rows[i];
+        if row.key == key && row.owner_domain == caller_domain && row_is_visible(&row, snap_ts) {
+            if !best_found || row.created_ts >= best_row.created_ts {
+                best_found = true;
+                best_row = row;
+            }
+        }
+        i = i + 1usize;
+    }
+    if best_found {
+        return Result.Ok(Option.Some(best_row));
+    }
+    return Result.Ok(Option.None);
+}
+
+pub fn param_from_untrusted_bytes(bytes: &[u8]) -> Result<ParamValue, DbError> without(unsafe, alloc, rec, block) {
+    if bytes.len() > 8usize {
+        return Result.Err(DbError.ParamTooLong);
+    }
+    let mut acc_u64: u64 = 0u64;
+    let mut i: usize = 0usize;
+    while i < bytes.len() {
+        let shift = (i as u64) * 8u64;
+        acc_u64 = acc_u64 | ((bytes[i] as u64) << shift);
+        i = i + 1usize;
+    }
+    let acc_u32 = (acc_u64 & 0xFFFF_FFFFu64) as% u32;
+    let acc_i64 = acc_u64 as% i64;
+    return Result.Ok(ParamValue.{
+        num_i64: acc_i64,
+        num_u64: acc_u64,
+        tag_u32: acc_u32,
+    });
+}
+
+fn eval_u64_op(lhs: u64, rhs: u64, op: QueryOp) -> bool without(unsafe, alloc, rec, block) {
+    match op {
+        QueryOp.Eq => {
+            return lhs == rhs;
+        }
+        QueryOp.Neq => {
+            return lhs != rhs;
+        }
+        QueryOp.Lt => {
+            return lhs < rhs;
+        }
+        QueryOp.Le => {
+            return lhs <= rhs;
+        }
+        QueryOp.Gt => {
+            return lhs > rhs;
+        }
+        QueryOp.Ge => {
+            return lhs >= rhs;
+        }
+        QueryOp.TagEq => {
+            return false;
+        }
+    }
+}
+
+fn eval_i64_op(lhs: i64, rhs: i64, op: QueryOp) -> bool without(unsafe, alloc, rec, block) {
+    match op {
+        QueryOp.Eq => {
+            return lhs == rhs;
+        }
+        QueryOp.Neq => {
+            return lhs != rhs;
+        }
+        QueryOp.Lt => {
+            return lhs < rhs;
+        }
+        QueryOp.Le => {
+            return lhs <= rhs;
+        }
+        QueryOp.Gt => {
+            return lhs > rhs;
+        }
+        QueryOp.Ge => {
+            return lhs >= rhs;
+        }
+        QueryOp.TagEq => {
+            return false;
+        }
+    }
+}
+
+fn eval_u32_op(lhs: u32, rhs: u32, op: QueryOp) -> bool without(unsafe, alloc, rec, block) {
+    match op {
+        QueryOp.Eq => {
+            return lhs == rhs;
+        }
+        QueryOp.Neq => {
+            return lhs != rhs;
+        }
+        QueryOp.Lt => {
+            return lhs < rhs;
+        }
+        QueryOp.Le => {
+            return lhs <= rhs;
+        }
+        QueryOp.Gt => {
+            return lhs > rhs;
+        }
+        QueryOp.Ge => {
+            return lhs >= rhs;
+        }
+        QueryOp.TagEq => {
+            return lhs == rhs;
+        }
+    }
+}
+
+pub fn eval_typed_predicate(
+    row: &MvccRow,
+    pred: &TypedPredicate,
+) -> bool without(unsafe, alloc, rec, block) {
+    match pred.field {
+        QueryField.Key => {
+            return eval_u64_op(row.key, pred.param.num_u64, pred.op);
+        }
+        QueryField.Value => {
+            return eval_i64_op(row.value, pred.param.num_i64, pred.op);
+        }
+        QueryField.Tag => {
+            return eval_u32_op(row.tag, pred.param.tag_u32, pred.op);
+        }
+    }
+}
+
+pub fn eval_typed_query(
+    store: &MvccStore,
+    caller_domain: u32,
+    snap_ts: u64,
+    pred: &TypedPredicate,
+    out_rows: &mut [MvccRow],
+) -> Result<usize, DbError> without(unsafe, alloc, rec, block) {
+    if store.magic != DB_MAGIC {
+        return Result.Err(DbError.BadMagic);
+    }
+    if store.store_id == 0u64 {
+        return Result.Err(DbError.InvalidStoreId);
+    }
+    if !is_valid_domain(caller_domain) {
+        return Result.Err(DbError.InvalidOwnerDomain);
+    }
+    let mut written: usize = 0usize;
+    let out_cap = out_rows.len();
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS {
+        let row = store.rows[i];
+        if row.owner_domain == caller_domain
+            && row_is_visible(&row, snap_ts)
+            && eval_typed_predicate(&row, pred)
+        {
+            if written < out_cap {
+                out_rows[written] = row;
+                written = written + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    return Result.Ok(written);
+}
+
+pub fn eval_typed_query_count(
+    store: &MvccStore,
+    caller_domain: u32,
+    snap_ts: u64,
+    pred: &TypedPredicate,
+) -> Result<usize, DbError> without(unsafe, alloc, rec, block) {
+    if store.magic != DB_MAGIC {
+        return Result.Err(DbError.BadMagic);
+    }
+    if store.store_id == 0u64 {
+        return Result.Err(DbError.InvalidStoreId);
+    }
+    if !is_valid_domain(caller_domain) {
+        return Result.Err(DbError.InvalidOwnerDomain);
+    }
+    let mut matched: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_DB_ROWS {
+        let row = store.rows[i];
+        if row.owner_domain == caller_domain
+            && row_is_visible(&row, snap_ts)
+            && eval_typed_predicate(&row, pred)
+        {
+            matched = matched + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return Result.Ok(matched);
+}
+
+pub fn clipboard_init_with_secret(vault: &mut ClipboardVault, secret_seed: u64) without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_CLIP_BYTES {
+        vault.data[i] = 0u8;
+        i = i + 1usize;
+    }
+    let mut j: usize = 0usize;
+    while j < MAX_ACTIVE_PASTE_TOKENS {
+        vault.pending_tokens[j] = empty_pending_token();
+        j = j + 1usize;
+    }
+    vault.len = 0usize;
+    vault.source_domain = 0u32;
+    vault.version = 0u64;
+    vault.next_token_id = 1u64;
+    vault.last_seen_now_ms = 0u64;
+    vault.token_secret = if secret_seed == 0u64 then DEFAULT_TOKEN_SECRET else mix_u64(secret_seed);
+}
+
+pub fn clipboard_init(vault: &mut ClipboardVault) without(unsafe, alloc, rec, block) {
+    clipboard_init_with_secret(vault, DEFAULT_TOKEN_SECRET);
+}
+
+pub fn clipboard_set_text(
+    vault: &mut ClipboardVault,
+    source_domain: u32,
+    text: &[u8],
+) -> Result<u64, DbError> without(unsafe, alloc, rec, block) {
+    if !is_valid_domain(source_domain) {
+        return Result.Err(DbError.InvalidSourceDomain);
+    }
+    if text.len() > MAX_CLIP_BYTES {
+        return Result.Err(DbError.ClipTooLarge);
+    }
+    if vault.version == U64_MAX_VAL {
+        return Result.Err(DbError.TimestampOverflow);
+    }
+    let mut i: usize = 0usize;
+    while i < text.len() {
+        vault.data[i] = text[i];
+        i = i + 1usize;
+    }
+    while i < MAX_CLIP_BYTES {
+        vault.data[i] = 0u8;
+        i = i + 1usize;
+    }
+    vault.len = text.len();
+    vault.source_domain = source_domain;
+    vault.version = vault.version + 1u64;
+    return Result.Ok(vault.version);
+}
+
+fn prune_expired_tokens_internal(vault: &mut ClipboardVault, now_ms: u64) -> usize without(unsafe, alloc, rec, block) {
+    let ttl: u64 = PASTE_TOKEN_TTL_MS as u64;
+    let mut pruned: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_ACTIVE_PASTE_TOKENS {
+        if vault.pending_tokens[i].active {
+            let tok_issued = vault.pending_tokens[i].issued_at_ms;
+            let version_stale = vault.pending_tokens[i].bound_version != vault.version;
+            let time_expired = now_ms > tok_issued && (now_ms - tok_issued) > ttl;
+            if version_stale || time_expired {
+                vault.pending_tokens[i] = empty_pending_token();
+                pruned = pruned + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    return pruned;
+}
+
+pub fn prune_expired_paste_tokens(
+    vault: &mut ClipboardVault,
+    now_ms: u64,
+) -> Result<usize, DbError> without(unsafe, alloc, rec, block) {
+    if now_ms < vault.last_seen_now_ms {
+        return Result.Err(DbError.PasteTokenExpired);
+    }
+    vault.last_seen_now_ms = now_ms;
+    let pruned = prune_expired_tokens_internal(vault, now_ms);
+    return Result.Ok(pruned);
+}
+
+fn find_pending_token_slot(vault: &ClipboardVault, token_id: u64) -> Option<usize> without(unsafe, alloc, rec, block) {
+    if token_id == 0u64 {
+        return Option.None;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_ACTIVE_PASTE_TOKENS {
+        if vault.pending_tokens[i].active && vault.pending_tokens[i].token_id == token_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn find_free_pending_token_slot(vault: &ClipboardVault) -> Option<usize> without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_ACTIVE_PASTE_TOKENS {
+        if !vault.pending_tokens[i].active {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn mint_paste_cap(
+    vault: &mut ClipboardVault,
+    target_domain: u32,
+    issued_at_ms: u64,
+    compositor_attested: bool,
+) -> Result<PasteCap, DbError> without(unsafe, alloc, rec, block) {
+    if !compositor_attested {
+        return Result.Err(DbError.PasteNotAttested);
+    }
+    if !is_valid_domain(target_domain) {
+        return Result.Err(DbError.InvalidTargetDomain);
+    }
+    if issued_at_ms < vault.last_seen_now_ms {
+        return Result.Err(DbError.PasteTokenExpired);
+    }
+    if vault.next_token_id == U64_MAX_VAL {
+        return Result.Err(DbError.TimestampOverflow);
+    }
+    vault.last_seen_now_ms = issued_at_ms;
+    let _ = prune_expired_tokens_internal(vault, issued_at_ms);
+    let slot_opt = find_free_pending_token_slot(vault);
+    let Option.Some(slot_idx) = slot_opt else {
+        return Result.Err(DbError.PasteTokenTableFull);
+    };
+    let assigned_id = vault.next_token_id;
+    vault.next_token_id = vault.next_token_id + 1u64;
+    let bound_ver = vault.version;
+    let tag = compute_paste_token_tag(
+        vault.token_secret,
+        assigned_id,
+        target_domain,
+        bound_ver,
+        issued_at_ms,
+    );
+    vault.pending_tokens[slot_idx] = PendingPasteToken.{
+        active: true,
+        token_id: assigned_id,
+        target_domain: target_domain,
+        bound_version: bound_ver,
+        issued_at_ms: issued_at_ms,
+        token_tag: tag,
+    };
+    return Result.Ok(PasteCap.{
+        token_id: assigned_id,
+        target_domain: target_domain,
+        bound_version: bound_ver,
+        issued_at_ms: issued_at_ms,
+        token_tag: tag,
+        compositor_attested: true,
+        consumed: false,
+    });
+}
+
+pub fn read_clipboard_with_paste_cap(
+    vault: &mut ClipboardVault,
+    cap: PasteCap,
+    caller_domain: u32,
+    now_ms: u64,
+    out_buf: &mut [u8],
+) -> Result<usize, DbError> without(unsafe, alloc, rec, block) {
+    if !cap.compositor_attested {
+        return Result.Err(DbError.PasteNotAttested);
+    }
+    if cap.token_id == 0u64 {
+        return Result.Err(DbError.PasteTokenInvalid);
+    }
+    if cap.consumed {
+        return Result.Err(DbError.PasteTokenConsumed);
+    }
+    let slot_opt = find_pending_token_slot(vault, cap.token_id);
+    let Option.Some(slot_idx) = slot_opt else {
+        return Result.Err(DbError.PasteTokenConsumed);
+    };
+    let entry = vault.pending_tokens[slot_idx];
+    let expected_tag = compute_paste_token_tag(
+        vault.token_secret,
+        entry.token_id,
+        entry.target_domain,
+        entry.bound_version,
+        entry.issued_at_ms,
+    );
+    if cap.token_tag != entry.token_tag
+        || entry.token_tag != expected_tag
+        || cap.target_domain != entry.target_domain
+        || cap.bound_version != entry.bound_version
+        || cap.issued_at_ms != entry.issued_at_ms
+    {
+        return Result.Err(DbError.PasteTokenInvalid);
+    }
+    if !is_valid_domain(cap.target_domain) || cap.target_domain != caller_domain {
+        return Result.Err(DbError.PasteDomainMismatch);
+    }
+    if cap.bound_version != vault.version {
+        vault.pending_tokens[slot_idx] = empty_pending_token();
+        return Result.Err(DbError.PasteVersionMismatch);
+    }
+    if now_ms < vault.last_seen_now_ms || now_ms < cap.issued_at_ms {
+        return Result.Err(DbError.PasteTokenExpired);
+    }
+    vault.last_seen_now_ms = now_ms;
+    let elapsed_ms = now_ms - cap.issued_at_ms;
+    if elapsed_ms > (PASTE_TOKEN_TTL_MS as u64) {
+        vault.pending_tokens[slot_idx] = empty_pending_token();
+        return Result.Err(DbError.PasteTokenExpired);
+    }
+    vault.pending_tokens[slot_idx] = empty_pending_token();
+    if out_buf.len() < vault.len {
+        return Result.Err(DbError.BufferTooSmall);
+    }
+    let mut i: usize = 0usize;
+    while i < vault.len {
+        out_buf[i] = vault.data[i];
+        i = i + 1usize;
+    }
+    return Result.Ok(vault.len);
+}
+
+pub fn intent_broker_init(broker: &mut IntentBroker) without(unsafe, alloc, rec, block) {
+    broker.next_cap_id = 1u64;
+}
+
+pub fn mint_immutable_intent_cap(
+    broker: &mut IntentBroker,
+    sender_domain: u32,
+    target_domain: u32,
+    action_id: u32,
+    flags: u32,
+) -> Result<IntentCap, DbError> without(unsafe, alloc, rec, block) {
+    if !is_valid_domain(sender_domain) {
+        return Result.Err(DbError.InvalidIntentSender);
+    }
+    if !is_valid_domain(target_domain) {
+        return Result.Err(DbError.WildcardIntentTarget);
+    }
+    if action_id == 0u32 {
+        return Result.Err(DbError.InvalidIntentAction);
+    }
+    if flags != INTENT_FLAG_IMMUTABLE || (flags & ~INTENT_FLAG_ALLOWED_MASK) != 0u32 {
+        return Result.Err(DbError.MutableIntentRejected);
+    }
+    if broker.next_cap_id == U64_MAX_VAL {
+        return Result.Err(DbError.TimestampOverflow);
+    }
+    let assigned_id = broker.next_cap_id;
+    broker.next_cap_id = broker.next_cap_id + 1u64;
+    return Result.Ok(IntentCap.{
+        cap_id: assigned_id,
+        sender_domain: sender_domain,
+        target_domain: target_domain,
+        action_id: action_id,
+        flags: INTENT_FLAG_IMMUTABLE,
+    });
+}
+
+pub fn intent_cap_is_immutable(cap: &IntentCap) -> bool without(unsafe, alloc, rec, block) {
+    return cap.cap_id != 0u64
+        && is_valid_domain(cap.sender_domain)
+        && is_valid_domain(cap.target_domain)
+        && cap.action_id != 0u32
+        && cap.flags == INTENT_FLAG_IMMUTABLE;
+}
+
+pub fn validate_immutable_intent_cap(cap: &IntentCap) -> Result<(), DbError> without(unsafe, alloc, rec, block) {
+    if cap.cap_id == 0u64 {
+        return Result.Err(DbError.InvalidIntentCapId);
+    }
+    if !is_valid_domain(cap.sender_domain) {
+        return Result.Err(DbError.InvalidIntentSender);
+    }
+    if !is_valid_domain(cap.target_domain) {
+        return Result.Err(DbError.WildcardIntentTarget);
+    }
+    if cap.action_id == 0u32 {
+        return Result.Err(DbError.InvalidIntentAction);
+    }
+    if cap.flags != INTENT_FLAG_IMMUTABLE || (cap.flags & ~INTENT_FLAG_ALLOWED_MASK) != 0u32 {
+        return Result.Err(DbError.MutableIntentRejected);
+    }
+    return Result.Ok(());
+}
+
+pub fn dispatch_immutable_intent(
+    cap: IntentCap,
+    receiver_domain: u32,
+) -> Result<u32, DbError> without(unsafe, alloc, rec, block) {
+    let valid = validate_immutable_intent_cap(&cap);
+    match valid {
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+        Result.Ok(_) => {}
+    }
+    if !is_valid_domain(receiver_domain) || cap.target_domain != receiver_domain {
+        return Result.Err(DbError.IntentReceiverMismatch);
+    }
+    return Result.Ok(cap.action_id);
+}

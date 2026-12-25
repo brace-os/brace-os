@@ -1,0 +1,242 @@
+import hal.barriers;
+import hal.mmio;
+import std.bytes;
+
+pub const PL011_BASE_DEFAULT: usize = 0x0900_0000;
+pub const PL011_REG_SPAN: usize = 0x1000;
+
+pub const UART_DR: usize = 0x000;
+pub const UART_RSR_ECR: usize = 0x004;
+pub const UART_FR: usize = 0x018;
+pub const UART_ILPR: usize = 0x020;
+pub const UART_IBRD: usize = 0x024;
+pub const UART_FBRD: usize = 0x028;
+pub const UART_LCR_H: usize = 0x02C;
+pub const UART_CR: usize = 0x030;
+pub const UART_IFLS: usize = 0x034;
+pub const UART_IMSC: usize = 0x038;
+pub const UART_RIS: usize = 0x03C;
+pub const UART_MIS: usize = 0x040;
+pub const UART_ICR: usize = 0x044;
+pub const UART_DMACR: usize = 0x048;
+
+pub const FR_RXFE: u32 = 1u32 << 4;
+pub const FR_TXFF: u32 = 1u32 << 5;
+pub const FR_BUSY: u32 = 1u32 << 3;
+
+pub const LCR_H_FEN: u32 = 1u32 << 4;
+pub const LCR_H_WLEN_8: u32 = 3u32 << 5;
+
+pub const CR_UARTEN: u32 = 1u32 << 0;
+pub const CR_TXE: u32 = 1u32 << 8;
+pub const CR_RXE: u32 = 1u32 << 9;
+
+pub const ICR_ALL_MASK: u32 = 0x07FFu32;
+pub const IMSC_RXIM: u32 = 1u32 << 4;
+pub const IMSC_RTIM: u32 = 1u32 << 6;
+
+pub const DEFAULT_IBRD_115200_24MHZ: u32 = 13u32;
+pub const DEFAULT_FBRD_115200_24MHZ: u32 = 1u32;
+
+pub const TX_SPIN_LIMIT: u32 = 1_000_000u32;
+
+pub enum UartError {
+    OffsetOutOfRange,
+    UnalignedAccess,
+    TxTimeout,
+    BadClock,
+}
+
+impl Copy for UartError {}
+
+pub struct MmioBar<const DOM: u32> {
+    region: mmio.MmioRegion,
+}
+
+impl<const DOM: u32> MmioBar<DOM> {
+    pub fn new(region: mmio.MmioRegion) -> MmioBar<DOM> {
+        return MmioBar::<DOM>.{ region: region };
+    }
+
+    pub fn open(base: usize, size: usize) -> Option<MmioBar<DOM>> {
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(reg) => {
+                return Option.Some(MmioBar::<DOM>.{ region: reg });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn claim(claims: &mut mmio.BoardClaims, slot: u32, base: usize, size: usize) -> Option<MmioBar<DOM>> {
+        match claims.claim_mmio(slot, base, size) {
+            Option.Some(reg) => {
+                return Option.Some(MmioBar::<DOM>.{ region: reg });
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn base(&self) -> usize {
+        return self.region.base();
+    }
+
+    pub fn size(&self) -> usize {
+        return self.region.size();
+    }
+
+    pub fn read_u32(&self, off: usize) -> Result<u32, UartError> {
+        match self.region.read_u32(off) {
+            Result.Ok(val) => {
+                return Result.Ok(val);
+            }
+            Result.Err(mmio.MmioError.Unaligned) => {
+                return Result.Err(UartError.UnalignedAccess);
+            }
+            Result.Err(mmio.MmioError.OutOfBounds) => {
+                return Result.Err(UartError.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn write_u32(&self, off: usize, val: u32) -> Result<(), UartError> {
+        match self.region.write_u32(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(mmio.MmioError.Unaligned) => {
+                return Result.Err(UartError.UnalignedAccess);
+            }
+            Result.Err(mmio.MmioError.OutOfBounds) => {
+                return Result.Err(UartError.OffsetOutOfRange);
+            }
+        }
+    }
+}
+
+pub struct Pl011<const DOM: u32> {
+    bar: MmioBar<DOM>,
+}
+
+pub fn compute_baud_div(uart_clk_hz: u32, baud: u32) -> Result<(u32, u32), UartError> {
+    if uart_clk_hz == 0u32 || baud == 0u32 {
+        return Result.Err(UartError.BadClock);
+    }
+    let denom = (baud as u64) * 16u64;
+    let num = uart_clk_hz as u64;
+    let ibrd = num / denom;
+    let rem = num % denom;
+    let fbrd = ((rem * 64u64) + (denom / 2u64)) / denom;
+    if ibrd == 0u64 || ibrd > 0xFFFFu64 {
+        return Result.Err(UartError.BadClock);
+    }
+    if fbrd >= 64u64 {
+        let next_ibrd = ibrd +% 1u64;
+        if next_ibrd > 0xFFFFu64 {
+            return Result.Err(UartError.BadClock);
+        }
+        return Result.Ok((next_ibrd as% u32, 0u32));
+    }
+    return Result.Ok((ibrd as% u32, fbrd as% u32));
+}
+
+impl<const DOM: u32> Pl011<DOM> {
+    pub fn from_bar(bar: MmioBar<DOM>) -> Result<Pl011<DOM>, UartError> {
+        if bar.size() < PL011_REG_SPAN {
+            return Result.Err(UartError.OffsetOutOfRange);
+        }
+        return Result.Ok(Pl011::<DOM>.{ bar: bar });
+    }
+
+    pub fn init(&self, uart_clk_hz: u32, baud: u32) -> Result<(), UartError> {
+        let (ibrd, fbrd) = compute_baud_div(uart_clk_hz, baud)?;
+        self.bar.write_u32(UART_CR, 0u32)?;
+        self.bar.write_u32(UART_RSR_ECR, 0u32)?;
+        self.bar.write_u32(UART_ICR, ICR_ALL_MASK)?;
+        self.bar.write_u32(UART_IBRD, ibrd)?;
+        self.bar.write_u32(UART_FBRD, fbrd)?;
+        self.bar.write_u32(UART_LCR_H, LCR_H_WLEN_8 | LCR_H_FEN)?;
+        self.bar.write_u32(UART_IMSC, 0u32)?;
+        self.bar.write_u32(UART_DMACR, 0u32)?;
+        self.bar.write_u32(UART_CR, CR_UARTEN | CR_TXE | CR_RXE)?;
+        barriers.dsb_oshst();
+        return Result.Ok(());
+    }
+
+    pub fn init_default(&self) -> Result<(), UartError> {
+        self.bar.write_u32(UART_CR, 0u32)?;
+        self.bar.write_u32(UART_ICR, ICR_ALL_MASK)?;
+        self.bar.write_u32(UART_IBRD, DEFAULT_IBRD_115200_24MHZ)?;
+        self.bar.write_u32(UART_FBRD, DEFAULT_FBRD_115200_24MHZ)?;
+        self.bar.write_u32(UART_LCR_H, LCR_H_WLEN_8 | LCR_H_FEN)?;
+        self.bar.write_u32(UART_IMSC, 0u32)?;
+        self.bar.write_u32(UART_CR, CR_UARTEN | CR_TXE | CR_RXE)?;
+        return Result.Ok(());
+    }
+
+    pub fn enable_rx_irq(&self) -> Result<(), UartError> {
+        return self.bar.write_u32(UART_IMSC, IMSC_RXIM | IMSC_RTIM);
+    }
+
+    pub fn clear_irq(&self, mask: u32) -> Result<(), UartError> {
+        return self.bar.write_u32(UART_ICR, mask & ICR_ALL_MASK);
+    }
+
+    pub fn put_byte(&self, b: u8) -> Result<(), UartError> {
+        let mut spins: u32 = 0u32;
+        while spins < TX_SPIN_LIMIT {
+            let fr = self.bar.read_u32(UART_FR)?;
+            if (fr & FR_TXFF) == 0u32 {
+                self.bar.write_u32(UART_DR, b as u32)?;
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            spins = spins +% 1u32;
+        }
+        return Result.Err(UartError.TxTimeout);
+    }
+
+    pub fn put_bytes(&self, data: &[u8]) -> Result<(), UartError> {
+        for i in 0usize..data.len() {
+            let b = data[i];
+            if b == 10u8 {
+                self.put_byte(13u8)?;
+            }
+            self.put_byte(b)?;
+        }
+        return Result.Ok(());
+    }
+
+    pub fn put_str(&self, s: &str) -> Result<(), UartError> {
+        let raw = bytes.of_str(s);
+        return self.put_bytes(raw);
+    }
+
+    pub fn try_get_byte(&self) -> Result<Option<u8>, UartError> {
+        let fr = self.bar.read_u32(UART_FR)?;
+        if (fr & FR_RXFE) != 0u32 {
+            return Result.Ok(Option.None);
+        }
+        let dr = self.bar.read_u32(UART_DR)?;
+        if (dr & 0x0F00u32) != 0u32 {
+            self.bar.write_u32(UART_RSR_ECR, 0u32)?;
+        }
+        return Result.Ok(Option.Some((dr & 0xFFu32) as% u8));
+    }
+
+    pub fn flush(&self) -> Result<(), UartError> {
+        let mut spins: u32 = 0u32;
+        while spins < TX_SPIN_LIMIT {
+            let fr = self.bar.read_u32(UART_FR)?;
+            if (fr & FR_BUSY) == 0u32 {
+                return Result.Ok(());
+            }
+            barriers.pause_spin();
+            spins = spins +% 1u32;
+        }
+        return Result.Err(UartError.TxTimeout);
+    }
+}

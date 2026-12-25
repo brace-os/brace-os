@@ -1,0 +1,11 @@
+name = "bracewholeos"
+defaultTargets = ["BraceWholeOs", "Axioms"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "BraceWholeOs"
+
+[[lean_lib]]
+name = "Axioms"

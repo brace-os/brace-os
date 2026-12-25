@@ -1,0 +1,378 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.mmio;
+
+pub const ADMIN_REG_LIMIT: usize = 0x1000usize;
+pub const MAX_QUARANTINE: usize = 32usize;
+const U32_MAX: u32 = 0xFFFF_FFFFu32;
+const U64_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+pub struct DmaBuf<T: Flat, const DOM: u32> {
+    pub slot_id: u32,
+    pub len_bytes: u32,
+    pub epoch: u64,
+}
+
+impl<T: Flat, const DOM: u32> DmaBuf<T, DOM> {
+    pub fn consume(self) -> (u32, u32, u64) {
+        let DmaBuf.{ slot_id, len_bytes, epoch } = self;
+        return (slot_id, len_bytes, epoch);
+    }
+}
+
+pub struct DmaTicket<const DOM: u32> {
+    pub slot_id: u32,
+    pub epoch: u64,
+    pub gen: u32,
+}
+
+impl<const DOM: u32> Copy for DmaTicket<DOM> {}
+
+pub struct MmioBar<const DOM: u32> {
+    region: mmio.MmioRegion,
+    doorbell_min_off: usize,
+    doorbell_max_off: usize,
+}
+
+impl<const DOM: u32> Copy for MmioBar<DOM> {}
+
+pub struct NvmeIoCmd<const DOM: u32> {
+    pub opcode: u8,
+    pub nsid: u32,
+    pub lba: u64,
+    pub buf_slot: u32,
+    pub buf_epoch: u64,
+    pub nblocks: u16,
+}
+
+impl<const DOM: u32> Copy for NvmeIoCmd<DOM> {}
+
+pub enum DriverFault {
+    BadHandle,
+    QueueFull,
+    DoorbellFaultNeedReset,
+    AdminRegisterBlocked,
+    QuarantineFull,
+}
+
+impl Copy for DriverFault {}
+
+pub struct QuarantineEntry {
+    pub slot_id: u32,
+    pub len_bytes: u32,
+    pub epoch: u64,
+    pub buf_va: usize,
+    pub active: bool,
+}
+
+impl Copy for QuarantineEntry {}
+
+pub struct SmmuReclaimProof {
+    pub gerror_active: bool,
+    pub smmu_unmapped: bool,
+    pub unmap_epoch: u64,
+    pub cfgi_epoch: u64,
+    pub tlbi_epoch: u64,
+    pub has_ats: bool,
+    pub atc_epoch: u64,
+    pub synced_epoch: u64,
+}
+
+impl Copy for SmmuReclaimProof {}
+
+pub struct IoRing<const DOM: u32> {
+    sq_va: usize,
+    sq_entry_size: usize,
+    local_tail: u32,
+    head_cons: u32,
+    mask: u32,
+    dev_gen: u32,
+    coherent: bool,
+    dline_bytes: usize,
+    quarantine: [QuarantineEntry; 32],
+    quarantine_count: u32,
+    quiesce_requested: bool,
+}
+
+pub fn smmu_reclaim_proof_valid(proof: SmmuReclaimProof) -> bool {
+    if proof.gerror_active || !proof.smmu_unmapped {
+        return false;
+    }
+    if proof.unmap_epoch == 0u64 {
+        return false;
+    }
+    if proof.cfgi_epoch < proof.unmap_epoch || proof.tlbi_epoch < proof.unmap_epoch {
+        return false;
+    }
+    if proof.has_ats && proof.atc_epoch < proof.unmap_epoch {
+        return false;
+    }
+    let min_sync = if proof.cfgi_epoch > proof.tlbi_epoch then proof.cfgi_epoch else proof.tlbi_epoch;
+    let req_sync = if proof.has_ats && proof.atc_epoch > min_sync then proof.atc_epoch else min_sync;
+    return proof.synced_epoch >= req_sync;
+}
+
+pub fn mmio_bar_new<const DOM: u32>(
+    base: usize,
+    size: usize,
+    doorbell_min_off: usize,
+    doorbell_max_off: usize,
+) -> Option<MmioBar<DOM>> {
+    if doorbell_min_off < ADMIN_REG_LIMIT || doorbell_min_off > doorbell_max_off || doorbell_max_off > size {
+        return Option.None;
+    }
+    if doorbell_max_off - doorbell_min_off < 4usize {
+        return Option.None;
+    }
+    match mmio.open_device_mmio(base, size) {
+        Option.Some(region) => {
+            return Option.Some(MmioBar::<DOM>.{
+                region: region,
+                doorbell_min_off: doorbell_min_off,
+                doorbell_max_off: doorbell_max_off,
+            });
+        }
+        Option.None => {
+            return Option.None;
+        }
+    }
+}
+
+pub fn write_mmio_u32_checked<const DOM: u32>(bar: &MmioBar<DOM>, off: usize, val: u32) -> bool {
+    if off < bar.doorbell_min_off || off > bar.doorbell_max_off || bar.doorbell_max_off - off < 4usize {
+        return false;
+    }
+    if off < ADMIN_REG_LIMIT {
+        return false;
+    }
+    match bar.region.write_u32(off, val) {
+        Result.Ok(_) => {
+            return true;
+        }
+        Result.Err(_) => {
+            return false;
+        }
+    }
+}
+
+pub fn consume_dma_buf<T: Flat, const DOM: u32>(buf: DmaBuf<T, DOM>) -> (u32, u32, u64) {
+    return buf.consume();
+}
+
+fn has_free_quarantine_slot<const DOM: u32>(ring: &IoRing<DOM>) -> bool {
+    let mut i: usize = 0usize;
+    while i < MAX_QUARANTINE {
+        if !ring.quarantine[i].active {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+pub fn dma_quarantine_push<const DOM: u32>(
+    ring: &mut IoRing<DOM>,
+    buf: DmaBuf<u8, DOM>,
+    buf_va: usize,
+) -> bool {
+    let (slot_id, len_bytes, epoch) = consume_dma_buf::<u8, DOM>(buf);
+    if ring.quarantine_count as usize >= MAX_QUARANTINE {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_QUARANTINE {
+        if !ring.quarantine[i].active {
+            ring.quarantine[i] = QuarantineEntry.{
+                slot_id: slot_id,
+                len_bytes: len_bytes,
+                epoch: epoch,
+                buf_va: buf_va,
+                active: true,
+            };
+            ring.quarantine_count = ring.quarantine_count + 1u32;
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn quarantine_or_full<const DOM: u32>(
+    ring: &mut IoRing<DOM>,
+    buf: DmaBuf<u8, DOM>,
+    fallback: DriverFault,
+) -> Result<DmaTicket<DOM>, DriverFault> {
+    if !dma_quarantine_push::<DOM>(ring, buf, 0usize) {
+        return Result.Err(DriverFault.QuarantineFull);
+    }
+    return Result.Err(fallback);
+}
+
+pub fn submit_io_checked<const DOM: u32>(
+    bar: &MmioBar<DOM>,
+    ring: &mut IoRing<DOM>,
+    cmd: NvmeIoCmd<DOM>,
+    buf: DmaBuf<u8, DOM>,
+    db_off: usize,
+) -> Result<DmaTicket<DOM>, DriverFault> {
+    if ring.quiesce_requested {
+        return quarantine_or_full::<DOM>(ring, buf, DriverFault.DoorbellFaultNeedReset);
+    }
+    if !has_free_quarantine_slot::<DOM>(ring) {
+        return Result.Err(DriverFault.QuarantineFull);
+    }
+    let cmd_opcode: u8 = cmd.opcode;
+    let cmd_nsid: u32 = cmd.nsid;
+    let cmd_lba: u64 = cmd.lba;
+    let cmd_slot: u32 = cmd.buf_slot;
+    let cmd_epoch: u64 = cmd.buf_epoch;
+    let buf_slot: u32 = buf.slot_id;
+    let buf_epoch: u64 = buf.epoch;
+    if ring.mask == 0u32 || ring.mask == 0xFFFF_FFFFu32 || (ring.mask & (ring.mask +% 1u32)) != 0u32 {
+        return quarantine_or_full::<DOM>(ring, buf, DriverFault.BadHandle);
+    }
+    if cmd_slot != buf_slot || cmd_epoch != buf_epoch || buf_epoch == 0u64 {
+        return quarantine_or_full::<DOM>(ring, buf, DriverFault.BadHandle);
+    }
+    let next_tail = ring.local_tail +% 1u32;
+    if (next_tail -% ring.head_cons) > ring.mask {
+        return quarantine_or_full::<DOM>(ring, buf, DriverFault.QueueFull);
+    }
+    let slot = (ring.local_tail & ring.mask) as usize;
+    if ring.sq_entry_size < 20usize {
+        return quarantine_or_full::<DOM>(ring, buf, DriverFault.BadHandle);
+    }
+    if slot > dma_ring.MAX_ADDR_USIZE / ring.sq_entry_size {
+        return quarantine_or_full::<DOM>(ring, buf, DriverFault.BadHandle);
+    }
+    let entry_off = slot * ring.sq_entry_size;
+    if ring.sq_va > dma_ring.MAX_ADDR_USIZE - entry_off {
+        return quarantine_or_full::<DOM>(ring, buf, DriverFault.BadHandle);
+    }
+    let entry_addr = ring.sq_va + entry_off;
+    match dma_ring.claim_dma_region(cmd_slot, entry_addr, ring.sq_entry_size, cmd_epoch, 0u64, DOM) {
+        Option.Some(entry_reg) => {
+            let mut write_ok: bool = true;
+            match entry_reg.write_once_u32(0usize, cmd_opcode as u32) {
+                Result.Ok(_) => {}
+                Result.Err(_) => {
+                    write_ok = false;
+                }
+            }
+            if write_ok {
+                match entry_reg.write_once_u32(4usize, cmd_nsid) {
+                    Result.Ok(_) => {}
+                    Result.Err(_) => {
+                        write_ok = false;
+                    }
+                }
+            }
+            if write_ok {
+                match entry_reg.write_once_u64(8usize, cmd_lba) {
+                    Result.Ok(_) => {}
+                    Result.Err(_) => {
+                        write_ok = false;
+                    }
+                }
+            }
+            if write_ok {
+                match entry_reg.write_once_u32(16usize, cmd_slot) {
+                    Result.Ok(_) => {}
+                    Result.Err(_) => {
+                        write_ok = false;
+                    }
+                }
+            }
+            if !write_ok {
+                let _ = entry_reg.scrub_zero_range(0usize, ring.sq_entry_size);
+                return quarantine_or_full::<DOM>(ring, buf, DriverFault.BadHandle);
+            }
+            if !ring.coherent {
+                match entry_reg.clean_cache_range(0usize, ring.sq_entry_size, ring.dline_bytes) {
+                    Result.Ok(_) => {}
+                    Result.Err(_) => {
+                        let _ = entry_reg.scrub_zero_range(0usize, ring.sq_entry_size);
+                        return quarantine_or_full::<DOM>(ring, buf, DriverFault.BadHandle);
+                    }
+                }
+                barriers.dsb_oshst();
+            } else {
+                barriers.dmb_ishst();
+            }
+            if !write_mmio_u32_checked::<DOM>(bar, db_off, next_tail) {
+                let _ = entry_reg.scrub_zero_range(0usize, ring.sq_entry_size);
+                if ring.dev_gen < U32_MAX {
+                    ring.dev_gen = ring.dev_gen + 1u32;
+                }
+                ring.quiesce_requested = true;
+                return quarantine_or_full::<DOM>(ring, buf, DriverFault.DoorbellFaultNeedReset);
+            }
+        }
+        Option.None => {
+            return quarantine_or_full::<DOM>(ring, buf, DriverFault.BadHandle);
+        }
+    }
+    let (slot_id, _len_bytes, epoch) = consume_dma_buf::<u8, DOM>(buf);
+    ring.local_tail = next_tail;
+    let ticket = DmaTicket::<DOM>.{
+        slot_id: slot_id,
+        epoch: epoch,
+        gen: ring.dev_gen,
+    };
+    return Result.Ok(ticket);
+}
+
+pub fn reclaim_quarantined<const DOM: u32>(
+    ring: &mut IoRing<DOM>,
+    proof: SmmuReclaimProof,
+    buf_va: usize,
+) -> Option<DmaBuf<u8, DOM>> {
+    if !smmu_reclaim_proof_valid(proof) {
+        return Option.None;
+    }
+    if buf_va == 0usize {
+        return Option.None;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_QUARANTINE {
+        if ring.quarantine[i].active {
+            let e = ring.quarantine[i];
+            if e.epoch == U64_MAX {
+                ring.quarantine[i].active = false;
+                if ring.quarantine_count > 0u32 {
+                    ring.quarantine_count = ring.quarantine_count - 1u32;
+                }
+                return Option.None;
+            }
+            if e.len_bytes > 0u32 {
+                if e.buf_va == 0usize || buf_va != e.buf_va {
+                    return Option.None;
+                }
+                match dma_ring.claim_dma_region(e.slot_id, e.buf_va, e.len_bytes as usize, e.epoch, 0u64, DOM) {
+                    Option.Some(reg) => {
+                        match reg.scrub_zero_range(0usize, e.len_bytes as usize) {
+                            Result.Ok(_) => {}
+                            Result.Err(_) => {
+                                return Option.None;
+                            }
+                        }
+                    }
+                    Option.None => {
+                        return Option.None;
+                    }
+                }
+            }
+            ring.quarantine[i].active = false;
+            if ring.quarantine_count > 0u32 {
+                ring.quarantine_count = ring.quarantine_count - 1u32;
+            }
+            return Option.Some(DmaBuf::<u8, DOM>.{
+                slot_id: e.slot_id,
+                len_bytes: e.len_bytes,
+                epoch: e.epoch + 1u64,
+            });
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}

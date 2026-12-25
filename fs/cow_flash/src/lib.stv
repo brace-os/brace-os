@@ -1,0 +1,655 @@
+import hal.barriers;
+
+pub const COW_FLASH_ABI_VERSION: u32 = 1u32;
+pub const BRFS_MAGIC: u32 = 0x4252_4653u32;
+pub const MAX_DIR_ENTRIES: usize = 32usize;
+pub const MAX_NAME_LEN: usize = 64usize;
+pub const MAX_SEGMENTS: usize = 64usize;
+pub const BRFS_BLOCK_BYTES: u64 = 4096u64;
+const CRC32C_POLY: u32 = 0x82F6_3B78u32;
+const CRC32C_COMMIT_TAG: u8 = 0xA5u8;
+const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+const HALF_RANGE_U64: u64 = 0x8000_0000_0000_0000u64;
+const BYTE_NUL: u8 = 0u8;
+const BYTE_SLASH: u8 = 47u8;
+const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325u64;
+const FNV1A_PRIME: u64 = 0x0000_0100_0000_01B3u64;
+
+pub extern "C" fn brace_cow_flash_abi_version() -> u32 {
+    return COW_FLASH_ABI_VERSION;
+}
+
+pub struct Superblock {
+    pub magic: u32,
+    pub commit_seq: u64,
+    pub root_inode: u64,
+    pub checksum: u32,
+    pub barrier_flushed: bool,
+    pub commit_trailer: u32,
+}
+
+impl Copy for Superblock {}
+
+pub enum RecoveryResult {
+    Recovered(Superblock),
+    SplitBrainConflict,
+    NoValidSuperblock,
+}
+
+impl Copy for RecoveryResult {}
+
+pub struct SegmentMeta {
+    pub seg_id: u32,
+    pub live_blocks: u32,
+    pub erase_count: u32,
+    pub epoch: u64,
+}
+
+impl Copy for SegmentMeta {}
+
+pub struct DirEntry {
+    pub valid: bool,
+    pub name_hash: u64,
+    pub name_len: u8,
+    pub name_bytes: [u8; 64],
+    pub inode_id: u64,
+}
+
+impl Copy for DirEntry {}
+
+pub struct DirTable {
+    pub entries: [DirEntry; 32],
+}
+
+pub struct Extent {
+    pub start_block: u64,
+    pub block_count: u64,
+}
+
+impl Copy for Extent {}
+
+fn crc32c_update_byte(crc_in: u32, b: u8) -> u32 {
+    let mut crc: u32 = crc_in ^ (b as u32);
+    let mut bit: u32 = 0u32;
+    while bit < 8u32 {
+        let lsb: u32 = crc & 1u32;
+        crc = crc >> 1u32;
+        if lsb != 0u32 {
+            crc = crc ^ CRC32C_POLY;
+        }
+        bit = bit +% 1u32;
+    }
+    return crc;
+}
+
+fn crc32c_update_u32_le(crc_in: u32, val: u32) -> u32 {
+    let mut crc: u32 = crc_in;
+    let mut i: u32 = 0u32;
+    while i < 4u32 {
+        let shift: u32 = i *% 8u32;
+        let b: u8 = ((val >> shift) & 0xFFu32) as% u8;
+        crc = crc32c_update_byte(crc, b);
+        i = i +% 1u32;
+    }
+    return crc;
+}
+
+fn crc32c_update_u64_le(crc_in: u32, val: u64) -> u32 {
+    let mut crc: u32 = crc_in;
+    let mut j: u64 = 0u64;
+    while j < 8u64 {
+        let shift: u64 = j *% 8u64;
+        let b: u8 = ((val >> shift) & 0xFFu64) as% u8;
+        crc = crc32c_update_byte(crc, b);
+        j = j +% 1u64;
+    }
+    return crc;
+}
+
+pub fn crc32c_checksum(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFFu32;
+    let len: usize = data.len();
+    let mut i: usize = 0usize;
+    while i < len {
+        crc = crc32c_update_byte(crc, data[i]);
+        i = i +% 1usize;
+    }
+    return crc ^ 0xFFFF_FFFFu32;
+}
+
+pub fn superblock_checksum(sb: Superblock) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFFu32;
+    crc = crc32c_update_u32_le(crc, sb.magic);
+    crc = crc32c_update_u64_le(crc, sb.commit_seq);
+    crc = crc32c_update_u64_le(crc, sb.root_inode);
+    return crc ^ 0xFFFF_FFFFu32;
+}
+
+pub fn superblock_commit_trailer(sb: Superblock) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFFu32;
+    crc = crc32c_update_u32_le(crc, sb.magic);
+    crc = crc32c_update_u64_le(crc, sb.commit_seq);
+    crc = crc32c_update_u64_le(crc, sb.root_inode);
+    crc = crc32c_update_u32_le(crc, sb.checksum);
+    crc = crc32c_update_byte(crc, CRC32C_COMMIT_TAG);
+    return crc ^ 0xFFFF_FFFFu32;
+}
+
+fn seq_is_newer(a: u64, b: u64) -> bool {
+    let diff: u64 = a -% b;
+    return diff != 0u64 && diff < HALF_RANGE_U64;
+}
+
+pub fn build_superblock(commit_seq: u64, root_inode: u64) -> Option<Superblock> {
+    if commit_seq == MAX_U64 {
+        return Option.None;
+    }
+    let mut sb: Superblock = Superblock.{
+        magic: BRFS_MAGIC,
+        commit_seq: commit_seq,
+        root_inode: root_inode,
+        checksum: 0u32,
+        barrier_flushed: false,
+        commit_trailer: 0u32,
+    };
+    sb.checksum = superblock_checksum(sb);
+    return Option.Some(sb);
+}
+
+pub fn sb_is_valid(sb: Superblock) -> bool {
+    if sb.magic != BRFS_MAGIC {
+        return false;
+    }
+    if !sb.barrier_flushed {
+        return false;
+    }
+    let expected_csum: u32 = superblock_checksum(sb);
+    if sb.checksum != expected_csum {
+        return false;
+    }
+    return sb.commit_trailer == superblock_commit_trailer(sb);
+}
+
+pub fn recover_superblock_checked(sb_a: Superblock, sb_b: Superblock) -> RecoveryResult {
+    let a_valid: bool = sb_is_valid(sb_a);
+    let b_valid: bool = sb_is_valid(sb_b);
+    if a_valid && b_valid {
+        if sb_a.commit_seq == sb_b.commit_seq {
+            if sb_a.root_inode != sb_b.root_inode {
+                return RecoveryResult.SplitBrainConflict;
+            }
+            return RecoveryResult.Recovered(sb_a);
+        }
+        if seq_is_newer(sb_a.commit_seq, sb_b.commit_seq) {
+            return RecoveryResult.Recovered(sb_a);
+        }
+        if seq_is_newer(sb_b.commit_seq, sb_a.commit_seq) {
+            return RecoveryResult.Recovered(sb_b);
+        }
+        return RecoveryResult.SplitBrainConflict;
+    }
+    if a_valid {
+        return RecoveryResult.Recovered(sb_a);
+    }
+    if b_valid {
+        return RecoveryResult.Recovered(sb_b);
+    }
+    return RecoveryResult.NoValidSuperblock;
+}
+
+pub fn recover_superblock(sb_a: Superblock, sb_b: Superblock) -> Option<Superblock> {
+    let mut out: Option<Superblock> = Option.None;
+    match recover_superblock_checked(sb_a, sb_b) {
+        RecoveryResult.Recovered(sb) => {
+            out = Option.Some(sb);
+        }
+        RecoveryResult.SplitBrainConflict => {
+            out = Option.None;
+        }
+        RecoveryResult.NoValidSuperblock => {
+            out = Option.None;
+        }
+    }
+    return out;
+}
+
+fn snapshot_superblock(slot: &mut Superblock) -> Superblock {
+    return Superblock.{
+        magic: slot.magic,
+        commit_seq: slot.commit_seq,
+        root_inode: slot.root_inode,
+        checksum: slot.checksum,
+        barrier_flushed: slot.barrier_flushed,
+        commit_trailer: slot.commit_trailer,
+    };
+}
+
+pub fn commit_superblock_slot(sb: Superblock, out_slot: &mut Superblock) -> bool {
+    if sb.magic != BRFS_MAGIC {
+        return false;
+    }
+    if sb.commit_seq == MAX_U64 {
+        return false;
+    }
+    let expected_csum: u32 = superblock_checksum(sb);
+    if sb.checksum != expected_csum {
+        return false;
+    }
+    let cur: Superblock = snapshot_superblock(out_slot);
+    if sb_is_valid(cur) && !seq_is_newer(sb.commit_seq, cur.commit_seq) {
+        return false;
+    }
+    let trailer: u32 = superblock_commit_trailer(sb);
+    out_slot.barrier_flushed = false;
+    out_slot.commit_trailer = 0u32;
+    barriers.compiler_fence();
+    barriers.dsb_sy();
+    out_slot.magic = sb.magic;
+    out_slot.commit_seq = sb.commit_seq;
+    out_slot.root_inode = sb.root_inode;
+    out_slot.checksum = expected_csum;
+    barriers.compiler_fence();
+    barriers.dsb_sy();
+    out_slot.barrier_flushed = true;
+    out_slot.commit_trailer = trailer;
+    barriers.compiler_fence();
+    barriers.dsb_sy();
+    return true;
+}
+
+pub fn commit_superblock_pingpong(slot_a: &mut Superblock, slot_b: &mut Superblock, root_inode: u64) -> Option<Superblock> {
+    let cur_a: Superblock = snapshot_superblock(slot_a);
+    let cur_b: Superblock = snapshot_superblock(slot_b);
+    let a_valid: bool = sb_is_valid(cur_a);
+    let b_valid: bool = sb_is_valid(cur_b);
+    let mut write_a: bool = true;
+    let mut next_seq: u64 = 1u64;
+    if a_valid && b_valid {
+        let mut active: Superblock = cur_a;
+        match recover_superblock_checked(cur_a, cur_b) {
+            RecoveryResult.Recovered(w) => {
+                active = w;
+            }
+            RecoveryResult.SplitBrainConflict => {
+                return Option.None;
+            }
+            RecoveryResult.NoValidSuperblock => {
+                return Option.None;
+            }
+        }
+        if active.commit_seq == MAX_U64 {
+            return Option.None;
+        }
+        next_seq = active.commit_seq + 1u64;
+        write_a = !(active.commit_seq == cur_a.commit_seq && active.root_inode == cur_a.root_inode);
+    } else if a_valid {
+        if cur_a.commit_seq == MAX_U64 {
+            return Option.None;
+        }
+        next_seq = cur_a.commit_seq + 1u64;
+        write_a = false;
+    } else if b_valid {
+        if cur_b.commit_seq == MAX_U64 {
+            return Option.None;
+        }
+        next_seq = cur_b.commit_seq + 1u64;
+        write_a = true;
+    }
+    let Option.Some(staged) = build_superblock(next_seq, root_inode) else {
+        return Option.None;
+    };
+    if write_a {
+        if !commit_superblock_slot(staged, slot_a) {
+            return Option.None;
+        }
+        return Option.Some(snapshot_superblock(slot_a));
+    }
+    if !commit_superblock_slot(staged, slot_b) {
+        return Option.None;
+    }
+    return Option.Some(snapshot_superblock(slot_b));
+}
+
+pub fn gc_can_reclaim_segment(seg: SegmentMeta, min_pinned_epoch: u64) -> bool {
+    if (seg.seg_id as usize) >= MAX_SEGMENTS {
+        return false;
+    }
+    if seg.live_blocks != 0u32 {
+        return false;
+    }
+    return seq_is_newer(min_pinned_epoch, seg.epoch);
+}
+
+pub fn gc_select_victim(segs: &[SegmentMeta], min_pinned_epoch: u64) -> Option<SegmentMeta> {
+    let mut found: bool = false;
+    let mut best: SegmentMeta = SegmentMeta.{
+        seg_id: 0u32,
+        live_blocks: 0u32,
+        erase_count: 0u32,
+        epoch: 0u64,
+    };
+    let len: usize = segs.len();
+    let mut i: usize = 0usize;
+    while i < len {
+        let s: SegmentMeta = segs[i];
+        if gc_can_reclaim_segment(s, min_pinned_epoch) {
+            if !found || s.erase_count < best.erase_count {
+                best = s;
+                found = true;
+            }
+        }
+        i = i +% 1usize;
+    }
+    if found {
+        return Option.Some(best);
+    }
+    return Option.None;
+}
+
+pub fn name_hash_fnv1a(name: &[u8]) -> u64 {
+    let mut hash: u64 = FNV1A_OFFSET_BASIS;
+    let len: usize = name.len();
+    let mut i: usize = 0usize;
+    while i < len {
+        hash = hash ^ (name[i] as u64);
+        hash = hash *% FNV1A_PRIME;
+        i = i +% 1usize;
+    }
+    return hash;
+}
+
+fn entry_compute_hash(entry: DirEntry) -> u64 {
+    let mut hash: u64 = FNV1A_OFFSET_BASIS;
+    let nlen: usize = entry.name_len as usize;
+    let mut i: usize = 0usize;
+    while i < nlen {
+        hash = hash ^ (entry.name_bytes[i] as u64);
+        hash = hash *% FNV1A_PRIME;
+        i = i +% 1usize;
+    }
+    return hash;
+}
+
+fn validate_entry_name(name: &[u8]) -> bool {
+    let len: usize = name.len();
+    if len == 0usize || len > MAX_NAME_LEN {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < len {
+        let b: u8 = name[i];
+        if b == BYTE_NUL || b == BYTE_SLASH {
+            return false;
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+fn make_dir_entry(name: &[u8], inode_id: u64) -> DirEntry {
+    let mut bytes: [u8; 64] = [0u8; 64];
+    let len: usize = name.len();
+    let mut i: usize = 0usize;
+    while i < len {
+        bytes[i] = name[i];
+        i = i +% 1usize;
+    }
+    return DirEntry.{
+        valid: true,
+        name_hash: name_hash_fnv1a(name),
+        name_len: len as% u8,
+        name_bytes: bytes,
+        inode_id: inode_id,
+    };
+}
+
+fn entry_name_eq(entry: DirEntry, name: &[u8], hint_hash: u64) -> bool {
+    if !entry.valid {
+        return false;
+    }
+    if entry.name_hash != hint_hash {
+        return false;
+    }
+    let nlen: usize = entry.name_len as usize;
+    if nlen != name.len() || nlen > MAX_NAME_LEN {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < nlen {
+        if entry.name_bytes[i] != name[i] {
+            return false;
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+fn entries_same_name(a: DirEntry, b: DirEntry) -> bool {
+    if !a.valid || !b.valid {
+        return false;
+    }
+    if a.name_hash != b.name_hash || a.name_len != b.name_len {
+        return false;
+    }
+    let nlen: usize = a.name_len as usize;
+    if nlen > MAX_NAME_LEN {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < nlen {
+        if a.name_bytes[i] != b.name_bytes[i] {
+            return false;
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+fn names_equal(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let len: usize = a.len();
+    let mut i: usize = 0usize;
+    while i < len {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+pub fn empty_dir_entry() -> DirEntry {
+    return DirEntry.{
+        valid: false,
+        name_hash: 0u64,
+        name_len: 0u8,
+        name_bytes: [0u8; 64],
+        inode_id: 0u64,
+    };
+}
+
+pub fn dir_table_new() -> DirTable {
+    return DirTable.{
+        entries: [empty_dir_entry(); 32],
+    };
+}
+
+pub fn dir_table_validate_unique(tbl: &DirTable) -> bool {
+    let mut i: usize = 0usize;
+    while i < MAX_DIR_ENTRIES {
+        let ei: DirEntry = tbl.entries[i];
+        if ei.valid {
+            let nlen: usize = ei.name_len as usize;
+            if nlen == 0usize || nlen > MAX_NAME_LEN {
+                return false;
+            }
+            let mut k: usize = 0usize;
+            while k < nlen {
+                let b: u8 = ei.name_bytes[k];
+                if b == BYTE_NUL || b == BYTE_SLASH {
+                    return false;
+                }
+                k = k +% 1usize;
+            }
+            if ei.name_hash != entry_compute_hash(ei) {
+                return false;
+            }
+            let mut j: usize = i +% 1usize;
+            while j < MAX_DIR_ENTRIES {
+                let ej: DirEntry = tbl.entries[j];
+                if ej.valid && entries_same_name(ei, ej) {
+                    return false;
+                }
+                j = j +% 1usize;
+            }
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+pub fn dir_lookup(tbl: &DirTable, name: &[u8]) -> Option<u64> {
+    if !validate_entry_name(name) {
+        return Option.None;
+    }
+    let hint: u64 = name_hash_fnv1a(name);
+    let mut i: usize = 0usize;
+    while i < MAX_DIR_ENTRIES {
+        let entry: DirEntry = tbl.entries[i];
+        if entry_name_eq(entry, name, hint) {
+            return Option.Some(entry.inode_id);
+        }
+        i = i +% 1usize;
+    }
+    return Option.None;
+}
+
+pub fn dir_remove(tbl: &mut DirTable, name: &[u8]) -> bool {
+    if !validate_entry_name(name) {
+        return false;
+    }
+    let hint: u64 = name_hash_fnv1a(name);
+    let mut removed: bool = false;
+    let mut i: usize = 0usize;
+    while i < MAX_DIR_ENTRIES {
+        let entry: DirEntry = tbl.entries[i];
+        if entry_name_eq(entry, name, hint) {
+            tbl.entries[i] = empty_dir_entry();
+            removed = true;
+        }
+        i = i +% 1usize;
+    }
+    return removed;
+}
+
+pub fn dir_insert(tbl: &mut DirTable, name: &[u8], inode_id: u64) -> bool {
+    if !validate_entry_name(name) {
+        return false;
+    }
+    let hint: u64 = name_hash_fnv1a(name);
+    let new_entry: DirEntry = make_dir_entry(name, inode_id);
+    let mut target_idx: usize = MAX_DIR_ENTRIES;
+    let mut first_free: usize = MAX_DIR_ENTRIES;
+    let mut i: usize = 0usize;
+    while i < MAX_DIR_ENTRIES {
+        let entry: DirEntry = tbl.entries[i];
+        if entry.valid {
+            if entry_name_eq(entry, name, hint) {
+                if target_idx == MAX_DIR_ENTRIES {
+                    target_idx = i;
+                } else {
+                    tbl.entries[i] = empty_dir_entry();
+                }
+            }
+        } else if first_free == MAX_DIR_ENTRIES {
+            first_free = i;
+        }
+        i = i +% 1usize;
+    }
+    if target_idx < MAX_DIR_ENTRIES {
+        tbl.entries[target_idx] = new_entry;
+        barriers.compiler_fence();
+        barriers.dsb_sy();
+        return true;
+    }
+    if first_free < MAX_DIR_ENTRIES {
+        tbl.entries[first_free] = new_entry;
+        barriers.compiler_fence();
+        barriers.dsb_sy();
+        return true;
+    }
+    return false;
+}
+
+pub fn rename_entry_cow(src_tbl: &DirTable, src_name: &[u8], dst_name: &[u8], out_tbl: &mut DirTable) -> bool {
+    if !validate_entry_name(src_name) || !validate_entry_name(dst_name) {
+        return false;
+    }
+    if !dir_table_validate_unique(src_tbl) {
+        return false;
+    }
+    let src_hint: u64 = name_hash_fnv1a(src_name);
+    let dst_hint: u64 = name_hash_fnv1a(dst_name);
+    let mut found_src: bool = false;
+    let mut src_inode: u64 = 0u64;
+    let mut i: usize = 0usize;
+    while i < MAX_DIR_ENTRIES {
+        let entry: DirEntry = src_tbl.entries[i];
+        if entry_name_eq(entry, src_name, src_hint) {
+            found_src = true;
+            src_inode = entry.inode_id;
+        }
+        i = i +% 1usize;
+    }
+    if !found_src {
+        return false;
+    }
+    let self_rename: bool = names_equal(src_name, dst_name);
+    let mut j: usize = 0usize;
+    if self_rename {
+        while j < MAX_DIR_ENTRIES {
+            out_tbl.entries[j] = src_tbl.entries[j];
+            j = j +% 1usize;
+        }
+        barriers.compiler_fence();
+        barriers.dsb_sy();
+        return true;
+    }
+    let mut insert_idx: usize = MAX_DIR_ENTRIES;
+    while j < MAX_DIR_ENTRIES {
+        let entry: DirEntry = src_tbl.entries[j];
+        let drop_entry: bool = entry_name_eq(entry, src_name, src_hint) || entry_name_eq(entry, dst_name, dst_hint);
+        if drop_entry || !entry.valid {
+            out_tbl.entries[j] = empty_dir_entry();
+            if insert_idx == MAX_DIR_ENTRIES {
+                insert_idx = j;
+            }
+        } else {
+            out_tbl.entries[j] = entry;
+        }
+        j = j +% 1usize;
+    }
+    if insert_idx == MAX_DIR_ENTRIES {
+        return false;
+    }
+    out_tbl.entries[insert_idx] = make_dir_entry(dst_name, src_inode);
+    barriers.compiler_fence();
+    barriers.dsb_sy();
+    return true;
+}
+
+pub fn validate_extent_bounds(ext: Extent, total_blocks: u64) -> bool {
+    if ext.block_count == 0u64 {
+        return false;
+    }
+    let max_blocks: u64 = MAX_U64 / BRFS_BLOCK_BYTES;
+    if total_blocks > max_blocks {
+        return false;
+    }
+    if ext.start_block >= total_blocks {
+        return false;
+    }
+    return ext.block_count <= total_blocks - ext.start_block;
+}

@@ -1,0 +1,5 @@
+name = "qcom_touch"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

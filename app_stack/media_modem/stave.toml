@@ -1,0 +1,5 @@
+name = "media_modem"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

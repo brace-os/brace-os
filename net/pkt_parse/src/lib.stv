@@ -1,0 +1,811 @@
+pub const PKT_PARSE_ABI_VERSION: u32 = 1u32;
+
+pub const ETH_HDR_LEN: usize = 14usize;
+pub const ETHERTYPE_IPV4: u16 = 0x0800u16;
+pub const ETHERTYPE_ARP: u16 = 0x0806u16;
+pub const IPV4_MIN_HDR_LEN: usize = 20usize;
+pub const IPV4_MAX_HDR_LEN: usize = 60usize;
+pub const IPV4_FLAG_MF: u16 = 0x2000u16;
+pub const IPV4_FRAG_OFFSET_MASK: u16 = 0x1FFFu16;
+pub const IPV4_FRAG_MASK: u16 = 0x3FFFu16;
+pub const UDP_HDR_LEN: usize = 8usize;
+pub const TCP_MIN_HDR_LEN: usize = 20usize;
+pub const TCP_MAX_HDR_LEN: usize = 60usize;
+pub const ARP_PKT_LEN: usize = 28usize;
+
+pub const IPPROTO_ICMP: u8 = 1u8;
+pub const IPPROTO_TCP: u8 = 6u8;
+pub const IPPROTO_UDP: u8 = 17u8;
+
+pub const ARP_HTYPE_ETH: u16 = 1u16;
+pub const ARP_HLEN_ETH: u8 = 6u8;
+pub const ARP_PLEN_IPV4: u8 = 4u8;
+pub const ARP_OPER_REQUEST: u16 = 1u16;
+pub const ARP_OPER_REPLY: u16 = 2u16;
+
+pub const TCP_FLAG_FIN: u8 = 0x01u8;
+pub const TCP_FLAG_SYN: u8 = 0x02u8;
+pub const TCP_FLAG_RST: u8 = 0x04u8;
+pub const TCP_FLAG_PSH: u8 = 0x08u8;
+pub const TCP_FLAG_ACK: u8 = 0x10u8;
+pub const TCP_FLAG_URG: u8 = 0x20u8;
+
+pub extern "C" fn brace_pkt_parse_abi_version() -> u32 {
+    return PKT_PARSE_ABI_VERSION;
+}
+
+pub enum PktError {
+    TruncatedFrame,
+    InvalidEtherType,
+    InvalidArpHeader,
+    InvalidIpVersion,
+    InvalidIpIhl,
+    InvalidIpLength,
+    InvalidIpTtl,
+    InvalidIpProtocol,
+    FragmentedIpv4,
+    InvalidUdpLength,
+    InvalidTcpDataOffset,
+    InvalidTcpLength,
+    BadChecksum,
+}
+
+impl Copy for PktError {}
+
+pub struct PayloadSlice {
+    pub offset: usize,
+    pub len: usize,
+}
+
+impl Copy for PayloadSlice {}
+
+pub struct EthHdr {
+    pub dst_mac: [u8; 6],
+    pub src_mac: [u8; 6],
+    pub ethertype: u16,
+}
+
+impl Copy for EthHdr {}
+
+pub struct ArpPkt {
+    pub htype: u16,
+    pub ptype: u16,
+    pub hlen: u8,
+    pub plen: u8,
+    pub oper: u16,
+    pub sha: [u8; 6],
+    pub spa: u32,
+    pub tha: [u8; 6],
+    pub tpa: u32,
+}
+
+impl Copy for ArpPkt {}
+
+pub struct Ipv4Hdr {
+    pub version: u8,
+    pub ihl: u8,
+    pub hdr_len: usize,
+    pub dscp_ecn: u8,
+    pub total_len: u16,
+    pub ident: u16,
+    pub flags_frag: u16,
+    pub ttl: u8,
+    pub proto: u8,
+    pub checksum: u16,
+    pub src_ip: u32,
+    pub dst_ip: u32,
+    pub ip_off: usize,
+}
+
+impl Copy for Ipv4Hdr {}
+
+pub struct UdpSegment {
+    pub ip: Ipv4Hdr,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub length: u16,
+    pub checksum: u16,
+    pub payload: PayloadSlice,
+}
+
+impl Copy for UdpSegment {}
+
+pub struct TcpSegment {
+    pub ip: Ipv4Hdr,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub seq: u32,
+    pub ack: u32,
+    pub data_off: u8,
+    pub hdr_len: usize,
+    pub flags: u8,
+    pub window: u16,
+    pub checksum: u16,
+    pub urgent_ptr: u16,
+    pub payload: PayloadSlice,
+}
+
+impl Copy for TcpSegment {}
+
+pub fn read_be_u16(buf: &[u8], off: usize) -> Option<u16> {
+    if off > buf.len() || buf.len() - off < 2usize {
+        return Option.None;
+    }
+    let hi = (buf[off] as u16) << 8u16;
+    let lo = buf[off + 1usize] as u16;
+    return Option.Some(hi | lo);
+}
+
+pub fn read_be_u32(buf: &[u8], off: usize) -> Option<u32> {
+    if off > buf.len() || buf.len() - off < 4usize {
+        return Option.None;
+    }
+    let b0 = (buf[off] as u32) << 24u32;
+    let b1 = (buf[off + 1usize] as u32) << 16u32;
+    let b2 = (buf[off + 2usize] as u32) << 8u32;
+    let b3 = buf[off + 3usize] as u32;
+    return Option.Some(b0 | b1 | b2 | b3);
+}
+
+pub fn write_be_u16(buf: &mut [u8], off: usize, val: u16) -> bool {
+    if off > buf.len() || buf.len() - off < 2usize {
+        return false;
+    }
+    buf[off] = ((val >> 8u16) & 0x00FFu16) as% u8;
+    buf[off + 1usize] = (val & 0x00FFu16) as% u8;
+    return true;
+}
+
+pub fn write_be_u32(buf: &mut [u8], off: usize, val: u32) -> bool {
+    if off > buf.len() || buf.len() - off < 4usize {
+        return false;
+    }
+    buf[off] = ((val >> 24u32) & 0x000000FFu32) as% u8;
+    buf[off + 1usize] = ((val >> 16u32) & 0x000000FFu32) as% u8;
+    buf[off + 2usize] = ((val >> 8u32) & 0x000000FFu32) as% u8;
+    buf[off + 3usize] = (val & 0x000000FFu32) as% u8;
+    return true;
+}
+
+fn fold_ones_complement(sum_in: u32) -> u16 {
+    let mut sum: u32 = sum_in;
+    sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+    sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+    return (~sum) as% u16;
+}
+
+pub fn ipv4_header_checksum(hdr: &[u8]) -> u16 {
+    let mut sum: u32 = 0u32;
+    let mut i: usize = 0usize;
+    let n = hdr.len();
+    while n - i >= 2usize {
+        let hi = (hdr[i] as u32) << 8u32;
+        let lo = hdr[i + 1usize] as u32;
+        sum = sum + (hi | lo);
+        sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+        i = i + 2usize;
+    }
+    if n - i == 1usize {
+        sum = sum + ((hdr[i] as u32) << 8u32);
+    }
+    return fold_ones_complement(sum);
+}
+
+pub fn ipv4_header_checksum_range(buf: &[u8], off: usize, len: usize) -> Option<u16> {
+    if off > buf.len() || len > buf.len() - off {
+        return Option.None;
+    }
+    let mut sum: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while len - i >= 2usize {
+        let hi = (buf[off + i] as u32) << 8u32;
+        let lo = buf[off + i + 1usize] as u32;
+        sum = sum + (hi | lo);
+        sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+        i = i + 2usize;
+    }
+    if len - i == 1usize {
+        sum = sum + ((buf[off + i] as u32) << 8u32);
+    }
+    return Option.Some(fold_ones_complement(sum));
+}
+
+pub fn verify_ipv4_checksum(frame: &[u8], ip: Ipv4Hdr) -> bool {
+    if ip.hdr_len < IPV4_MIN_HDR_LEN || ip.hdr_len > IPV4_MAX_HDR_LEN || (ip.hdr_len % 4usize) != 0usize {
+        return false;
+    }
+    let mut ok = false;
+    match ipv4_header_checksum_range(frame, ip.ip_off, ip.hdr_len) {
+        Option.Some(csum) => {
+            ok = csum == 0u16;
+        }
+        Option.None => {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+fn ipv4_pseudo_header_sum(src_ip: u32, dst_ip: u32, proto: u8, l4_len: u32) -> u32 {
+    let mut sum: u32 = 0u32;
+    sum = sum + (src_ip >> 16u32);
+    sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+    sum = sum + (src_ip & 0xFFFFu32);
+    sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+    sum = sum + (dst_ip >> 16u32);
+    sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+    sum = sum + (dst_ip & 0xFFFFu32);
+    sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+    sum = sum + (proto as u32);
+    sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+    sum = sum + (l4_len & 0xFFFFu32);
+    sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+    return sum;
+}
+
+pub fn l4_checksum_range(frame: &[u8], l4_off: usize, l4_len: usize, src_ip: u32, dst_ip: u32, proto: u8) -> Option<u16> {
+    if l4_off > frame.len() || l4_len > frame.len() - l4_off || l4_len > 0xFFFFusize {
+        return Option.None;
+    }
+    let mut sum: u32 = ipv4_pseudo_header_sum(src_ip, dst_ip, proto, l4_len as% u32);
+    let mut i: usize = 0usize;
+    while l4_len - i >= 2usize {
+        let hi = (frame[l4_off + i] as u32) << 8u32;
+        let lo = frame[l4_off + i + 1usize] as u32;
+        sum = sum + (hi | lo);
+        sum = (sum & 0xFFFFu32) + (sum >> 16u32);
+        i = i + 2usize;
+    }
+    if l4_len - i == 1usize {
+        sum = sum + ((frame[l4_off + i] as u32) << 8u32);
+    }
+    return Option.Some(fold_ones_complement(sum));
+}
+
+pub fn verify_udp_checksum(frame: &[u8], udp: UdpSegment) -> bool {
+    if udp.checksum == 0u16 {
+        return true;
+    }
+    return verify_udp_checksum_strict(frame, udp);
+}
+
+pub fn verify_udp_checksum_strict(frame: &[u8], udp: UdpSegment) -> bool {
+    if udp.ip.proto != IPPROTO_UDP {
+        return false;
+    }
+    let l4_len = udp.length as usize;
+    if l4_len < UDP_HDR_LEN {
+        return false;
+    }
+    if udp.ip.ip_off > frame.len() || udp.ip.hdr_len > frame.len() - udp.ip.ip_off {
+        return false;
+    }
+    let l4_off = udp.ip.ip_off + udp.ip.hdr_len;
+    let mut ok = false;
+    match l4_checksum_range(frame, l4_off, l4_len, udp.ip.src_ip, udp.ip.dst_ip, IPPROTO_UDP) {
+        Option.Some(csum) => {
+            ok = csum == 0u16;
+        }
+        Option.None => {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+pub fn verify_tcp_checksum(frame: &[u8], tcp: TcpSegment) -> bool {
+    if tcp.ip.proto != IPPROTO_TCP {
+        return false;
+    }
+    if tcp.hdr_len < TCP_MIN_HDR_LEN || tcp.hdr_len > TCP_MAX_HDR_LEN || (tcp.hdr_len % 4usize) != 0usize {
+        return false;
+    }
+    let total_len_usize = tcp.ip.total_len as usize;
+    if total_len_usize < tcp.ip.hdr_len {
+        return false;
+    }
+    let l4_len = total_len_usize - tcp.ip.hdr_len;
+    if l4_len < tcp.hdr_len {
+        return false;
+    }
+    if tcp.ip.ip_off > frame.len() || tcp.ip.hdr_len > frame.len() - tcp.ip.ip_off {
+        return false;
+    }
+    let l4_off = tcp.ip.ip_off + tcp.ip.hdr_len;
+    let mut ok = false;
+    match l4_checksum_range(frame, l4_off, l4_len, tcp.ip.src_ip, tcp.ip.dst_ip, IPPROTO_TCP) {
+        Option.Some(csum) => {
+            ok = csum == 0u16;
+        }
+        Option.None => {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+fn read_mac6(buf: &[u8], off: usize) -> [u8; 6] {
+    let mut mac: [u8; 6] = [0u8; 6];
+    for i in 0usize..6usize {
+        mac[i] = buf[off + i];
+    }
+    return mac;
+}
+
+pub fn parse_eth_hdr(frame: &[u8]) -> Result<EthHdr, PktError> {
+    if frame.len() < ETH_HDR_LEN {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    let mut ethertype: u16 = 0u16;
+    match read_be_u16(frame, 12usize) {
+        Option.Some(v) => {
+            ethertype = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let dst = read_mac6(frame, 0usize);
+    let src = read_mac6(frame, 6usize);
+    return Result.Ok(EthHdr.{
+        dst_mac: dst,
+        src_mac: src,
+        ethertype: ethertype,
+    });
+}
+
+pub fn parse_arp_pkt(frame: &[u8]) -> Result<ArpPkt, PktError> {
+    if frame.len() < ETH_HDR_LEN || frame.len() - ETH_HDR_LEN < ARP_PKT_LEN {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    let mut ethertype: u16 = 0u16;
+    match read_be_u16(frame, 12usize) {
+        Option.Some(v) => {
+            ethertype = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    if ethertype != ETHERTYPE_ARP {
+        return Result.Err(PktError.InvalidEtherType);
+    }
+    let mut htype: u16 = 0u16;
+    match read_be_u16(frame, 14usize) {
+        Option.Some(v) => {
+            htype = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut ptype: u16 = 0u16;
+    match read_be_u16(frame, 16usize) {
+        Option.Some(v) => {
+            ptype = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let hlen = frame[18usize];
+    let plen = frame[19usize];
+    if htype != ARP_HTYPE_ETH || ptype != ETHERTYPE_IPV4 || hlen != ARP_HLEN_ETH || plen != ARP_PLEN_IPV4 {
+        return Result.Err(PktError.InvalidArpHeader);
+    }
+    let mut oper: u16 = 0u16;
+    match read_be_u16(frame, 20usize) {
+        Option.Some(v) => {
+            oper = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    if oper != ARP_OPER_REQUEST && oper != ARP_OPER_REPLY {
+        return Result.Err(PktError.InvalidArpHeader);
+    }
+    let sha = read_mac6(frame, 22usize);
+    let mut spa: u32 = 0u32;
+    match read_be_u32(frame, 28usize) {
+        Option.Some(v) => {
+            spa = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let tha = read_mac6(frame, 32usize);
+    let mut tpa: u32 = 0u32;
+    match read_be_u32(frame, 38usize) {
+        Option.Some(v) => {
+            tpa = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    return Result.Ok(ArpPkt.{
+        htype: htype,
+        ptype: ptype,
+        hlen: hlen,
+        plen: plen,
+        oper: oper,
+        sha: sha,
+        spa: spa,
+        tha: tha,
+        tpa: tpa,
+    });
+}
+
+fn empty_ipv4_hdr() -> Ipv4Hdr {
+    return Ipv4Hdr.{
+        version: 0u8,
+        ihl: 0u8,
+        hdr_len: 0usize,
+        dscp_ecn: 0u8,
+        total_len: 0u16,
+        ident: 0u16,
+        flags_frag: 0u16,
+        ttl: 0u8,
+        proto: 0u8,
+        checksum: 0u16,
+        src_ip: 0u32,
+        dst_ip: 0u32,
+        ip_off: 0usize,
+    };
+}
+
+pub fn parse_ipv4_hdr(frame: &[u8]) -> Result<Ipv4Hdr, PktError> {
+    let mut eth_type: u16 = 0u16;
+    match parse_eth_hdr(frame) {
+        Result.Ok(eth) => {
+            eth_type = eth.ethertype;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if eth_type != ETHERTYPE_IPV4 {
+        return Result.Err(PktError.InvalidEtherType);
+    }
+    if frame.len() < ETH_HDR_LEN || frame.len() - ETH_HDR_LEN < IPV4_MIN_HDR_LEN {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    let ver_ihl = frame[ETH_HDR_LEN];
+    let version = ver_ihl >> 4u8;
+    let ihl = ver_ihl & 0x0Fu8;
+    if version != 4u8 {
+        return Result.Err(PktError.InvalidIpVersion);
+    }
+    if ihl < 5u8 || ihl > 15u8 {
+        return Result.Err(PktError.InvalidIpIhl);
+    }
+    let hdr_len = (ihl as usize) * 4usize;
+    if frame.len() - ETH_HDR_LEN < hdr_len {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    let dscp_ecn = frame[ETH_HDR_LEN + 1usize];
+    let mut total_len: u16 = 0u16;
+    match read_be_u16(frame, ETH_HDR_LEN + 2usize) {
+        Option.Some(v) => {
+            total_len = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let total_len_usize = total_len as usize;
+    if total_len_usize < hdr_len || total_len_usize > frame.len() - ETH_HDR_LEN {
+        return Result.Err(PktError.InvalidIpLength);
+    }
+    let mut ident: u16 = 0u16;
+    match read_be_u16(frame, ETH_HDR_LEN + 4usize) {
+        Option.Some(v) => {
+            ident = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut flags_frag: u16 = 0u16;
+    match read_be_u16(frame, ETH_HDR_LEN + 6usize) {
+        Option.Some(v) => {
+            flags_frag = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let ttl = frame[ETH_HDR_LEN + 8usize];
+    if ttl == 0u8 {
+        return Result.Err(PktError.InvalidIpTtl);
+    }
+    let proto = frame[ETH_HDR_LEN + 9usize];
+    let mut checksum: u16 = 0u16;
+    match read_be_u16(frame, ETH_HDR_LEN + 10usize) {
+        Option.Some(v) => {
+            checksum = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut src_ip: u32 = 0u32;
+    match read_be_u32(frame, ETH_HDR_LEN + 12usize) {
+        Option.Some(v) => {
+            src_ip = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut dst_ip: u32 = 0u32;
+    match read_be_u32(frame, ETH_HDR_LEN + 16usize) {
+        Option.Some(v) => {
+            dst_ip = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let hdr = Ipv4Hdr.{
+        version: version,
+        ihl: ihl,
+        hdr_len: hdr_len,
+        dscp_ecn: dscp_ecn,
+        total_len: total_len,
+        ident: ident,
+        flags_frag: flags_frag,
+        ttl: ttl,
+        proto: proto,
+        checksum: checksum,
+        src_ip: src_ip,
+        dst_ip: dst_ip,
+        ip_off: ETH_HDR_LEN,
+    };
+    if !verify_ipv4_checksum(frame, hdr) {
+        return Result.Err(PktError.BadChecksum);
+    }
+    return Result.Ok(hdr);
+}
+
+fn parse_udp_segment_inner(frame: &[u8], check_l4_csum: bool) -> Result<UdpSegment, PktError> {
+    let mut ip: Ipv4Hdr = empty_ipv4_hdr();
+    match parse_ipv4_hdr(frame) {
+        Result.Ok(h) => {
+            ip = h;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (ip.flags_frag & IPV4_FRAG_MASK) != 0u16 {
+        return Result.Err(PktError.FragmentedIpv4);
+    }
+    if ip.proto != IPPROTO_UDP {
+        return Result.Err(PktError.InvalidIpProtocol);
+    }
+    let total_len_usize = ip.total_len as usize;
+    if total_len_usize < ip.hdr_len {
+        return Result.Err(PktError.InvalidIpLength);
+    }
+    let l4_avail = total_len_usize - ip.hdr_len;
+    if l4_avail < UDP_HDR_LEN {
+        return Result.Err(PktError.InvalidUdpLength);
+    }
+    if ip.ip_off > frame.len() || ip.hdr_len > frame.len() - ip.ip_off {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    let l4_off = ip.ip_off + ip.hdr_len;
+    if frame.len() - l4_off < UDP_HDR_LEN {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    let mut src_port: u16 = 0u16;
+    match read_be_u16(frame, l4_off) {
+        Option.Some(v) => {
+            src_port = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut dst_port: u16 = 0u16;
+    match read_be_u16(frame, l4_off + 2usize) {
+        Option.Some(v) => {
+            dst_port = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut udp_len: u16 = 0u16;
+    match read_be_u16(frame, l4_off + 4usize) {
+        Option.Some(v) => {
+            udp_len = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut checksum: u16 = 0u16;
+    match read_be_u16(frame, l4_off + 6usize) {
+        Option.Some(v) => {
+            checksum = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let udp_len_usize = udp_len as usize;
+    if udp_len_usize < UDP_HDR_LEN || udp_len_usize != l4_avail {
+        return Result.Err(PktError.InvalidUdpLength);
+    }
+    let payload_off = l4_off + UDP_HDR_LEN;
+    let payload_len = udp_len_usize - UDP_HDR_LEN;
+    if payload_off > frame.len() || payload_len > frame.len() - payload_off {
+        return Result.Err(PktError.InvalidUdpLength);
+    }
+    let seg = UdpSegment.{
+        ip: ip,
+        src_port: src_port,
+        dst_port: dst_port,
+        length: udp_len,
+        checksum: checksum,
+        payload: PayloadSlice.{
+            offset: payload_off,
+            len: payload_len,
+        },
+    };
+    if check_l4_csum && !verify_udp_checksum(frame, seg) {
+        return Result.Err(PktError.BadChecksum);
+    }
+    return Result.Ok(seg);
+}
+
+pub fn parse_udp_segment(frame: &[u8]) -> Result<UdpSegment, PktError> {
+    return parse_udp_segment_inner(frame, true);
+}
+
+pub fn parse_udp_segment_no_l4_csum(frame: &[u8]) -> Result<UdpSegment, PktError> {
+    return parse_udp_segment_inner(frame, false);
+}
+
+fn parse_tcp_segment_inner(frame: &[u8], check_l4_csum: bool) -> Result<TcpSegment, PktError> {
+    let mut ip: Ipv4Hdr = empty_ipv4_hdr();
+    match parse_ipv4_hdr(frame) {
+        Result.Ok(h) => {
+            ip = h;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (ip.flags_frag & IPV4_FRAG_MASK) != 0u16 {
+        return Result.Err(PktError.FragmentedIpv4);
+    }
+    if ip.proto != IPPROTO_TCP {
+        return Result.Err(PktError.InvalidIpProtocol);
+    }
+    let total_len_usize = ip.total_len as usize;
+    if total_len_usize < ip.hdr_len {
+        return Result.Err(PktError.InvalidIpLength);
+    }
+    let l4_avail = total_len_usize - ip.hdr_len;
+    if l4_avail < TCP_MIN_HDR_LEN {
+        return Result.Err(PktError.InvalidTcpLength);
+    }
+    if ip.ip_off > frame.len() || ip.hdr_len > frame.len() - ip.ip_off {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    let l4_off = ip.ip_off + ip.hdr_len;
+    if frame.len() - l4_off < TCP_MIN_HDR_LEN {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    let mut src_port: u16 = 0u16;
+    match read_be_u16(frame, l4_off) {
+        Option.Some(v) => {
+            src_port = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut dst_port: u16 = 0u16;
+    match read_be_u16(frame, l4_off + 2usize) {
+        Option.Some(v) => {
+            dst_port = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut seq: u32 = 0u32;
+    match read_be_u32(frame, l4_off + 4usize) {
+        Option.Some(v) => {
+            seq = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut ack: u32 = 0u32;
+    match read_be_u32(frame, l4_off + 8usize) {
+        Option.Some(v) => {
+            ack = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let data_off = frame[l4_off + 12usize] >> 4u8;
+    if data_off < 5u8 || data_off > 15u8 {
+        return Result.Err(PktError.InvalidTcpDataOffset);
+    }
+    let tcp_hdr_len = (data_off as usize) * 4usize;
+    if tcp_hdr_len > l4_avail || tcp_hdr_len > frame.len() - l4_off {
+        return Result.Err(PktError.InvalidTcpLength);
+    }
+    let flags = frame[l4_off + 13usize];
+    let mut window: u16 = 0u16;
+    match read_be_u16(frame, l4_off + 14usize) {
+        Option.Some(v) => {
+            window = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut checksum: u16 = 0u16;
+    match read_be_u16(frame, l4_off + 16usize) {
+        Option.Some(v) => {
+            checksum = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let mut urgent_ptr: u16 = 0u16;
+    match read_be_u16(frame, l4_off + 18usize) {
+        Option.Some(v) => {
+            urgent_ptr = v;
+        }
+        Option.None => {
+            return Result.Err(PktError.TruncatedFrame);
+        }
+    }
+    let payload_off = l4_off + tcp_hdr_len;
+    let payload_len = l4_avail - tcp_hdr_len;
+    if payload_off > frame.len() || payload_len > frame.len() - payload_off {
+        return Result.Err(PktError.InvalidTcpLength);
+    }
+    let seg = TcpSegment.{
+        ip: ip,
+        src_port: src_port,
+        dst_port: dst_port,
+        seq: seq,
+        ack: ack,
+        data_off: data_off,
+        hdr_len: tcp_hdr_len,
+        flags: flags,
+        window: window,
+        checksum: checksum,
+        urgent_ptr: urgent_ptr,
+        payload: PayloadSlice.{
+            offset: payload_off,
+            len: payload_len,
+        },
+    };
+    if check_l4_csum && !verify_tcp_checksum(frame, seg) {
+        return Result.Err(PktError.BadChecksum);
+    }
+    return Result.Ok(seg);
+}
+
+pub fn parse_tcp_segment(frame: &[u8]) -> Result<TcpSegment, PktError> {
+    return parse_tcp_segment_inner(frame, true);
+}
+
+pub fn parse_tcp_segment_no_l4_csum(frame: &[u8]) -> Result<TcpSegment, PktError> {
+    return parse_tcp_segment_inner(frame, false);
+}

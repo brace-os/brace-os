@@ -1,0 +1,5 @@
+name = "usbc_thermal_battery"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

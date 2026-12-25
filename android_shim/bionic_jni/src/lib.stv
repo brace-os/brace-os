@@ -1,0 +1,824 @@
+pub const BRACE_BIONIC_JNI_ABI_VERSION: u32 = 1u32;
+
+pub const MAX_JNI_LOCAL_REFS: usize = 64usize;
+pub const MAX_JNI_GLOBAL_REFS: usize = 64usize;
+pub const MAX_JNI_FRAME_DEPTH: usize = 16usize;
+
+pub const MAX_HEAP_SLOTS: usize = 128usize;
+pub const NULL_OBJ_HANDLE: u64 = 0u64;
+pub const MTE_TAG_MIN: u8 = 1u8;
+pub const MTE_TAG_MAX: u8 = 15u8;
+
+const HANDLE_SLOT_MASK: u64 = 0xFFFF_FFFFu64;
+const HANDLE_TAG_MASK: u64 = 0x0Fu64;
+const HANDLE_TAG_SHIFT: u64 = 48u64;
+const HANDLE_UPPER_SHIFT: u64 = 52u64;
+
+const MAX_JNI_EPOCH: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+const U64_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+pub const Z_SPLIT_DIVIDER: u32 = 300u32;
+pub const Z_SYSTEM_HUD: u32 = 1000u32;
+
+pub const PF_X: u32 = 1u32;
+pub const PF_W: u32 = 2u32;
+pub const PF_R: u32 = 4u32;
+
+pub const MAX_BIONIC_SYMS: usize = 32usize;
+pub const MAX_BIONIC_SYM_LEN: usize = 32usize;
+
+pub const BIONIC_STUB_MIN: u32 = 1u32;
+pub const BIONIC_STUB_MAX: u32 = 11u32;
+pub const BIONIC_STUB_MALLOC: u32 = 1u32;
+pub const BIONIC_STUB_FREE: u32 = 2u32;
+pub const BIONIC_STUB_MEMCPY: u32 = 3u32;
+pub const BIONIC_STUB_MEMMOVE: u32 = 4u32;
+pub const BIONIC_STUB_MEMSET: u32 = 5u32;
+pub const BIONIC_STUB_STRLEN: u32 = 6u32;
+pub const BIONIC_STUB_PTHREAD_SELF: u32 = 7u32;
+pub const BIONIC_STUB_DLOPEN: u32 = 8u32;
+pub const BIONIC_STUB_DLSYM: u32 = 9u32;
+pub const BIONIC_STUB_ERRNO: u32 = 10u32;
+pub const BIONIC_STUB_ABORT: u32 = 11u32;
+
+pub const HASH_SYM_MALLOC: u64 = 0xD9C0_619D_A0F5_9BADu64;
+pub const HASH_SYM_FREE: u64 = 0x7F62_5478_D788_E11Bu64;
+pub const HASH_SYM_MEMCPY: u64 = 0x974A_DB99_DCFF_7A24u64;
+pub const HASH_SYM_MEMMOVE: u64 = 0x2E64_101E_CA04_3E0Bu64;
+pub const HASH_SYM_MEMSET: u64 = 0x0AB8_4299_8CD0_6C66u64;
+pub const HASH_SYM_STRLEN: u64 = 0x8CDF_54D9_0B9B_8A37u64;
+pub const HASH_SYM_PTHREAD_SELF: u64 = 0xF811_7256_EF93_681Au64;
+pub const HASH_SYM_DLOPEN: u64 = 0x8ECA_794B_1053_8471u64;
+pub const HASH_SYM_DLSYM: u64 = 0x722B_B1C3_80BB_28DCu64;
+pub const HASH_SYM_ERRNO: u64 = 0x15C0_D1E4_1A97_4D45u64;
+pub const HASH_SYM_ABORT: u64 = 0x3F7F_062D_618B_DA39u64;
+
+pub const TOUCH_KIND_DOWN: u32 = 0u32;
+pub const TOUCH_KIND_UP: u32 = 1u32;
+pub const TOUCH_KIND_MOVE: u32 = 2u32;
+pub const TOUCH_KIND_FRAME: u32 = 3u32;
+pub const TOUCH_KIND_CANCEL: u32 = 4u32;
+
+const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325u64;
+const FNV1A_PRIME: u64 = 0x0000_0100_0000_01B3u64;
+
+pub extern "C" fn brace_bionic_jni_abi_version() -> u32 {
+    return BRACE_BIONIC_JNI_ABI_VERSION;
+}
+
+pub enum JniError {
+    FrameStackFull,
+    FrameStackUnderflow,
+    NoActiveFrame,
+    FrameInvariantViolation,
+    LocalTableFull,
+    GlobalTableFull,
+    InvalidRef,
+    StaleRef,
+    TableMismatch,
+    EpochExhausted,
+    NullHandle,
+    InvalidHandle,
+    RefKindMismatch,
+    WxViolation,
+    InvalidSegmentBounds,
+    InvalidSegmentFlags,
+    InvalidSegmentAlign,
+    UnauthorizedZLevel,
+    SymbolNotFound,
+    SymTableFull,
+    SymAlreadyExists,
+    InvalidSymbolName,
+    InvalidStubId,
+}
+
+impl Copy for JniError {}
+
+pub enum MotionAction {
+    Down,
+    Up,
+    Move,
+    Frame,
+    Cancel,
+    Unknown,
+}
+
+impl Copy for MotionAction {}
+
+pub struct JniRef {
+    table_id: u64,
+    is_global: bool,
+    slot_idx: u32,
+    gen_epoch: u64,
+}
+
+impl Copy for JniRef {}
+
+pub fn jni_ref_table_id(r: JniRef) -> u64 {
+    return r.table_id;
+}
+
+pub fn jni_ref_is_global(r: JniRef) -> bool {
+    return r.is_global;
+}
+
+pub fn jni_ref_slot_idx(r: JniRef) -> u32 {
+    return r.slot_idx;
+}
+
+pub fn jni_ref_gen_epoch(r: JniRef) -> u64 {
+    return r.gen_epoch;
+}
+
+struct LocalRefSlot {
+    active: bool,
+    retired: bool,
+    obj_handle: u64,
+    gen_epoch: u64,
+    frame_depth: u32,
+}
+
+impl Copy for LocalRefSlot {}
+
+struct GlobalRefSlot {
+    active: bool,
+    retired: bool,
+    obj_handle: u64,
+    gen_epoch: u64,
+}
+
+impl Copy for GlobalRefSlot {}
+
+pub struct JniHandleTable {
+    table_id: u64,
+    locals: [LocalRefSlot; 64],
+    globals: [GlobalRefSlot; 64],
+    frame_marks: [usize; 16],
+    frame_depth: usize,
+}
+
+struct BionicSymEntry {
+    active: bool,
+    name_hash: u64,
+    stub_id: u32,
+    name_len: usize,
+    name_bytes: [u8; 32],
+}
+
+impl Copy for BionicSymEntry {}
+
+pub struct BionicSymTable {
+    entries: [BionicSymEntry; 32],
+}
+
+fn empty_local_slot() -> LocalRefSlot {
+    return LocalRefSlot.{
+        active: false,
+        retired: false,
+        obj_handle: NULL_OBJ_HANDLE,
+        gen_epoch: 1u64,
+        frame_depth: 0u32,
+    };
+}
+
+fn empty_global_slot() -> GlobalRefSlot {
+    return GlobalRefSlot.{
+        active: false,
+        retired: false,
+        obj_handle: NULL_OBJ_HANDLE,
+        gen_epoch: 1u64,
+    };
+}
+
+fn empty_sym_entry() -> BionicSymEntry {
+    return BionicSymEntry.{
+        active: false,
+        name_hash: 0u64,
+        stub_id: 0u32,
+        name_len: 0usize,
+        name_bytes: [0u8; 32],
+    };
+}
+
+pub fn validate_obj_handle(obj_handle: u64) -> Result<(), JniError> {
+    if obj_handle == NULL_OBJ_HANDLE {
+        return Result.Err(JniError.NullHandle);
+    }
+    if (obj_handle >> HANDLE_UPPER_SHIFT) != 0u64 {
+        return Result.Err(JniError.InvalidHandle);
+    }
+    let mte_tag: u8 = ((obj_handle >> HANDLE_TAG_SHIFT) & HANDLE_TAG_MASK) as% u8;
+    if mte_tag < MTE_TAG_MIN || mte_tag > MTE_TAG_MAX {
+        return Result.Err(JniError.InvalidHandle);
+    }
+    let slot_idx: u32 = (obj_handle & HANDLE_SLOT_MASK) as% u32;
+    if (slot_idx as usize) >= MAX_HEAP_SLOTS {
+        return Result.Err(JniError.InvalidHandle);
+    }
+    return Result.Ok(());
+}
+
+pub fn jni_table_init(table_id: u64) -> JniHandleTable {
+    return JniHandleTable.{
+        table_id: table_id,
+        locals: [empty_local_slot(); 64],
+        globals: [empty_global_slot(); 64],
+        frame_marks: [0usize; 16],
+        frame_depth: 0usize,
+    };
+}
+
+pub fn jni_table_id(table: &JniHandleTable) -> u64 {
+    return table.table_id;
+}
+
+pub fn jni_frame_depth(table: &JniHandleTable) -> usize {
+    return table.frame_depth;
+}
+
+pub fn jni_frame_mark(table: &JniHandleTable, frame_idx: usize) -> Option<usize> {
+    if frame_idx >= table.frame_depth || frame_idx >= MAX_JNI_FRAME_DEPTH {
+        return Option.None;
+    }
+    return Option.Some(table.frame_marks[frame_idx]);
+}
+
+pub fn active_local_count(table: &JniHandleTable) -> usize {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_JNI_LOCAL_REFS {
+        if table.locals[i].active {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn active_global_count(table: &JniHandleTable) -> usize {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_JNI_GLOBAL_REFS {
+        if table.globals[i].active {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn push_local_frame(table: &mut JniHandleTable) -> Result<usize, JniError> {
+    if table.frame_depth >= MAX_JNI_FRAME_DEPTH {
+        return Result.Err(JniError.FrameStackFull);
+    }
+    let mark: usize = active_local_count(table);
+    table.frame_marks[table.frame_depth] = mark;
+    table.frame_depth = table.frame_depth + 1usize;
+    return Result.Ok(table.frame_depth);
+}
+
+pub fn new_local_ref(table: &mut JniHandleTable, obj_handle: u64) -> Result<JniRef, JniError> {
+    match validate_obj_handle(obj_handle) {
+        Result.Ok(_) => {
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if table.frame_depth == 0usize {
+        return Result.Err(JniError.NoActiveFrame);
+    }
+    let cur_depth: u32 = table.frame_depth as% u32;
+    let mut saw_retired: bool = false;
+    let mut i: usize = 0usize;
+    while i < MAX_JNI_LOCAL_REFS {
+        let slot: LocalRefSlot = table.locals[i];
+        if !slot.active {
+            if slot.retired || slot.gen_epoch == 0u64 || slot.gen_epoch >= MAX_JNI_EPOCH {
+                saw_retired = true;
+            } else {
+                let epoch: u64 = slot.gen_epoch;
+                table.locals[i] = LocalRefSlot.{
+                    active: true,
+                    retired: false,
+                    obj_handle: obj_handle,
+                    gen_epoch: epoch,
+                    frame_depth: cur_depth,
+                };
+                return Result.Ok(JniRef.{
+                    table_id: table.table_id,
+                    is_global: false,
+                    slot_idx: i as% u32,
+                    gen_epoch: epoch,
+                });
+            }
+        }
+        i = i + 1usize;
+    }
+    if saw_retired {
+        return Result.Err(JniError.EpochExhausted);
+    }
+    return Result.Err(JniError.LocalTableFull);
+}
+
+pub fn delete_local_ref(table: &mut JniHandleTable, jref: JniRef) -> Result<(), JniError> {
+    if jref.table_id != table.table_id {
+        return Result.Err(JniError.TableMismatch);
+    }
+    if jref.is_global {
+        return Result.Err(JniError.RefKindMismatch);
+    }
+    let idx: usize = jref.slot_idx as usize;
+    if idx >= MAX_JNI_LOCAL_REFS {
+        return Result.Err(JniError.InvalidRef);
+    }
+    if jref.gen_epoch == 0u64 {
+        return Result.Err(JniError.StaleRef);
+    }
+    let slot: LocalRefSlot = table.locals[idx];
+    if !slot.active || slot.retired {
+        return Result.Err(JniError.StaleRef);
+    }
+    if slot.gen_epoch != jref.gen_epoch {
+        return Result.Err(JniError.StaleRef);
+    }
+    let ref_depth: usize = slot.frame_depth as usize;
+    if slot.gen_epoch < MAX_JNI_EPOCH {
+        table.locals[idx] = LocalRefSlot.{
+            active: false,
+            retired: false,
+            obj_handle: NULL_OBJ_HANDLE,
+            gen_epoch: slot.gen_epoch + 1u64,
+            frame_depth: 0u32,
+        };
+    } else {
+        table.locals[idx] = LocalRefSlot.{
+            active: false,
+            retired: true,
+            obj_handle: NULL_OBJ_HANDLE,
+            gen_epoch: MAX_JNI_EPOCH,
+            frame_depth: 0u32,
+        };
+    }
+    let mut k: usize = ref_depth;
+    while k < table.frame_depth && k < MAX_JNI_FRAME_DEPTH {
+        if table.frame_marks[k] > 0usize {
+            table.frame_marks[k] = table.frame_marks[k] - 1usize;
+        }
+        k = k + 1usize;
+    }
+    return Result.Ok(());
+}
+
+pub fn pop_local_frame(table: &mut JniHandleTable) -> Result<usize, JniError> {
+    if table.frame_depth == 0usize {
+        return Result.Err(JniError.FrameStackUnderflow);
+    }
+    let pop_depth: u32 = table.frame_depth as% u32;
+    let new_depth: usize = table.frame_depth - 1usize;
+    let expected_mark: usize = table.frame_marks[new_depth];
+    let mut invalidated: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_JNI_LOCAL_REFS {
+        let slot: LocalRefSlot = table.locals[i];
+        if slot.active && slot.frame_depth == pop_depth {
+            if slot.gen_epoch < MAX_JNI_EPOCH {
+                table.locals[i] = LocalRefSlot.{
+                    active: false,
+                    retired: false,
+                    obj_handle: NULL_OBJ_HANDLE,
+                    gen_epoch: slot.gen_epoch + 1u64,
+                    frame_depth: 0u32,
+                };
+            } else {
+                table.locals[i] = LocalRefSlot.{
+                    active: false,
+                    retired: true,
+                    obj_handle: NULL_OBJ_HANDLE,
+                    gen_epoch: MAX_JNI_EPOCH,
+                    frame_depth: 0u32,
+                };
+            }
+            invalidated = invalidated + 1usize;
+        }
+        i = i + 1usize;
+    }
+    table.frame_depth = new_depth;
+    table.frame_marks[new_depth] = 0usize;
+    let remaining: usize = active_local_count(table);
+    if remaining != expected_mark {
+        return Result.Err(JniError.FrameInvariantViolation);
+    }
+    return Result.Ok(invalidated);
+}
+
+pub fn new_global_ref(table: &mut JniHandleTable, obj_handle: u64) -> Result<JniRef, JniError> {
+    match validate_obj_handle(obj_handle) {
+        Result.Ok(_) => {
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let mut saw_retired: bool = false;
+    let mut i: usize = 0usize;
+    while i < MAX_JNI_GLOBAL_REFS {
+        let slot: GlobalRefSlot = table.globals[i];
+        if !slot.active {
+            if slot.retired || slot.gen_epoch == 0u64 || slot.gen_epoch >= MAX_JNI_EPOCH {
+                saw_retired = true;
+            } else {
+                let epoch: u64 = slot.gen_epoch;
+                table.globals[i] = GlobalRefSlot.{
+                    active: true,
+                    retired: false,
+                    obj_handle: obj_handle,
+                    gen_epoch: epoch,
+                };
+                return Result.Ok(JniRef.{
+                    table_id: table.table_id,
+                    is_global: true,
+                    slot_idx: i as% u32,
+                    gen_epoch: epoch,
+                });
+            }
+        }
+        i = i + 1usize;
+    }
+    if saw_retired {
+        return Result.Err(JniError.EpochExhausted);
+    }
+    return Result.Err(JniError.GlobalTableFull);
+}
+
+pub fn delete_global_ref(table: &mut JniHandleTable, jref: JniRef) -> Result<(), JniError> {
+    if jref.table_id != table.table_id {
+        return Result.Err(JniError.TableMismatch);
+    }
+    if !jref.is_global {
+        return Result.Err(JniError.RefKindMismatch);
+    }
+    let idx: usize = jref.slot_idx as usize;
+    if idx >= MAX_JNI_GLOBAL_REFS {
+        return Result.Err(JniError.InvalidRef);
+    }
+    if jref.gen_epoch == 0u64 {
+        return Result.Err(JniError.StaleRef);
+    }
+    let slot: GlobalRefSlot = table.globals[idx];
+    if !slot.active || slot.retired {
+        return Result.Err(JniError.StaleRef);
+    }
+    if slot.gen_epoch != jref.gen_epoch {
+        return Result.Err(JniError.StaleRef);
+    }
+    if slot.gen_epoch < MAX_JNI_EPOCH {
+        table.globals[idx] = GlobalRefSlot.{
+            active: false,
+            retired: false,
+            obj_handle: NULL_OBJ_HANDLE,
+            gen_epoch: slot.gen_epoch + 1u64,
+        };
+    } else {
+        table.globals[idx] = GlobalRefSlot.{
+            active: false,
+            retired: true,
+            obj_handle: NULL_OBJ_HANDLE,
+            gen_epoch: MAX_JNI_EPOCH,
+        };
+    }
+    return Result.Ok(());
+}
+
+pub fn resolve_jni_ref(table: &JniHandleTable, jref: JniRef) -> Result<u64, JniError> {
+    if jref.table_id != table.table_id {
+        return Result.Err(JniError.TableMismatch);
+    }
+    if jref.gen_epoch == 0u64 {
+        return Result.Err(JniError.StaleRef);
+    }
+    let idx: usize = jref.slot_idx as usize;
+    if jref.is_global {
+        if idx >= MAX_JNI_GLOBAL_REFS {
+            return Result.Err(JniError.InvalidRef);
+        }
+        let slot: GlobalRefSlot = table.globals[idx];
+        if !slot.active || slot.retired {
+            return Result.Err(JniError.StaleRef);
+        }
+        if slot.gen_epoch != jref.gen_epoch {
+            return Result.Err(JniError.StaleRef);
+        }
+        match validate_obj_handle(slot.obj_handle) {
+            Result.Ok(_) => {
+            }
+            Result.Err(err) => {
+                return Result.Err(err);
+            }
+        }
+        return Result.Ok(slot.obj_handle);
+    }
+    if idx >= MAX_JNI_LOCAL_REFS {
+        return Result.Err(JniError.InvalidRef);
+    }
+    let slot: LocalRefSlot = table.locals[idx];
+    if !slot.active || slot.retired {
+        return Result.Err(JniError.StaleRef);
+    }
+    if slot.gen_epoch != jref.gen_epoch {
+        return Result.Err(JniError.StaleRef);
+    }
+    match validate_obj_handle(slot.obj_handle) {
+        Result.Ok(_) => {
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return Result.Ok(slot.obj_handle);
+}
+
+pub fn validate_bionic_pt_load(
+    p_flags: u32,
+    p_offset: u64,
+    p_vaddr: u64,
+    p_filesz: u64,
+    p_memsz: u64,
+    p_align: u64,
+    page_size: u64,
+    file_len: u64,
+) -> Result<(), JniError> {
+    let allowed: u32 = PF_R | PF_W | PF_X;
+    if (p_flags & ~allowed) != 0u32 {
+        return Result.Err(JniError.InvalidSegmentFlags);
+    }
+    let wx_mask: u32 = PF_W | PF_X;
+    if (p_flags & wx_mask) == wx_mask {
+        return Result.Err(JniError.WxViolation);
+    }
+    if p_memsz == 0u64 {
+        return Result.Err(JniError.InvalidSegmentBounds);
+    }
+    if p_filesz > p_memsz {
+        return Result.Err(JniError.InvalidSegmentBounds);
+    }
+    if p_offset > file_len || p_filesz > file_len - p_offset {
+        return Result.Err(JniError.InvalidSegmentBounds);
+    }
+    if p_vaddr > U64_MAX - p_memsz {
+        return Result.Err(JniError.InvalidSegmentBounds);
+    }
+    if page_size == 0u64 || (page_size & (page_size - 1u64)) != 0u64 {
+        return Result.Err(JniError.InvalidSegmentAlign);
+    }
+    let page_mask: u64 = page_size - 1u64;
+    if (p_offset & page_mask) != (p_vaddr & page_mask) {
+        return Result.Err(JniError.InvalidSegmentAlign);
+    }
+    if p_align > 0u64 && (p_align & (p_align - 1u64)) != 0u64 {
+        return Result.Err(JniError.InvalidSegmentAlign);
+    }
+    if p_align > 1u64 {
+        let align_mask: u64 = p_align - 1u64;
+        if (p_offset & align_mask) != (p_vaddr & align_mask) {
+            return Result.Err(JniError.InvalidSegmentAlign);
+        }
+    }
+    return Result.Ok(());
+}
+
+pub fn validate_bionic_pt_load_pair_wx(
+    a_flags: u32,
+    a_vaddr: u64,
+    a_memsz: u64,
+    b_flags: u32,
+    b_vaddr: u64,
+    b_memsz: u64,
+    page_size: u64,
+) -> Result<(), JniError> {
+    let allowed: u32 = PF_R | PF_W | PF_X;
+    if (a_flags & ~allowed) != 0u32 || (b_flags & ~allowed) != 0u32 {
+        return Result.Err(JniError.InvalidSegmentFlags);
+    }
+    let wx_mask: u32 = PF_W | PF_X;
+    if (a_flags & wx_mask) == wx_mask || (b_flags & wx_mask) == wx_mask {
+        return Result.Err(JniError.WxViolation);
+    }
+    if a_memsz == 0u64 || b_memsz == 0u64 {
+        return Result.Err(JniError.InvalidSegmentBounds);
+    }
+    if a_vaddr > U64_MAX - a_memsz || b_vaddr > U64_MAX - b_memsz {
+        return Result.Err(JniError.InvalidSegmentBounds);
+    }
+    if page_size == 0u64 || (page_size & (page_size - 1u64)) != 0u64 {
+        return Result.Err(JniError.InvalidSegmentAlign);
+    }
+    let page_mask: u64 = page_size - 1u64;
+    let a_start_page: u64 = a_vaddr & ~page_mask;
+    let a_last_page: u64 = (a_vaddr + (a_memsz - 1u64)) & ~page_mask;
+    let b_start_page: u64 = b_vaddr & ~page_mask;
+    let b_last_page: u64 = (b_vaddr + (b_memsz - 1u64)) & ~page_mask;
+    let overlaps: bool = a_start_page <= b_last_page && b_start_page <= a_last_page;
+    if overlaps && ((a_flags | b_flags) & wx_mask) == wx_mask {
+        return Result.Err(JniError.WxViolation);
+    }
+    return Result.Ok(());
+}
+
+pub fn bionic_fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = FNV1A_OFFSET_BASIS;
+    let mut i: usize = 0usize;
+    while i < bytes.len() {
+        h = h ^ (bytes[i] as u64);
+        h = h *% FNV1A_PRIME;
+        i = i + 1usize;
+    }
+    return h;
+}
+
+fn sym_name_eq(entry: BionicSymEntry, bytes: &[u8]) -> bool {
+    if entry.name_len != bytes.len() {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < entry.name_len {
+        if entry.name_bytes[i] != bytes[i] {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+fn build_sym_entry(name_hash: u64, stub_id: u32, name: &[u8]) -> Result<BionicSymEntry, JniError> {
+    if name.len() == 0usize || name.len() > MAX_BIONIC_SYM_LEN {
+        return Result.Err(JniError.InvalidSymbolName);
+    }
+    let mut buf: [u8; 32] = [0u8; 32];
+    let mut i: usize = 0usize;
+    while i < name.len() {
+        buf[i] = name[i];
+        i = i + 1usize;
+    }
+    return Result.Ok(BionicSymEntry.{
+        active: true,
+        name_hash: name_hash,
+        stub_id: stub_id,
+        name_len: name.len(),
+        name_bytes: buf,
+    });
+}
+
+fn make_static_sym(
+    name_hash: u64,
+    stub_id: u32,
+    name_len: usize,
+    name_bytes: [u8; 32],
+) -> BionicSymEntry {
+    return BionicSymEntry.{
+        active: true,
+        name_hash: name_hash,
+        stub_id: stub_id,
+        name_len: name_len,
+        name_bytes: name_bytes,
+    };
+}
+
+pub fn register_bionic_sym(
+    table: &mut BionicSymTable,
+    name: &[u8],
+    stub_id: u32,
+) -> Result<(), JniError> {
+    if stub_id < BIONIC_STUB_MIN || stub_id > BIONIC_STUB_MAX {
+        return Result.Err(JniError.InvalidStubId);
+    }
+    if name.len() == 0usize || name.len() > MAX_BIONIC_SYM_LEN {
+        return Result.Err(JniError.InvalidSymbolName);
+    }
+    let name_hash: u64 = bionic_fnv1a_64(name);
+    let mut free_idx: usize = MAX_BIONIC_SYMS;
+    let mut i: usize = 0usize;
+    while i < MAX_BIONIC_SYMS {
+        let entry: BionicSymEntry = table.entries[i];
+        if entry.active {
+            if entry.name_hash == name_hash && sym_name_eq(entry, name) {
+                return Result.Err(JniError.SymAlreadyExists);
+            }
+        } else if free_idx == MAX_BIONIC_SYMS {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if free_idx == MAX_BIONIC_SYMS {
+        return Result.Err(JniError.SymTableFull);
+    }
+    match build_sym_entry(name_hash, stub_id, name) {
+        Result.Ok(built) => {
+            table.entries[free_idx] = built;
+            return Result.Ok(());
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn bionic_sym_count(table: &BionicSymTable) -> usize {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_BIONIC_SYMS {
+        if table.entries[i].active {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn bionic_sym_table_init() -> BionicSymTable {
+    let mut entries: [BionicSymEntry; 32] = [empty_sym_entry(); 32];
+    let mut b0: [u8; 32] = [0u8; 32];
+    b0[0usize] = 109u8; b0[1usize] = 97u8; b0[2usize] = 108u8; b0[3usize] = 108u8; b0[4usize] = 111u8; b0[5usize] = 99u8;
+    entries[0usize] = make_static_sym(HASH_SYM_MALLOC, BIONIC_STUB_MALLOC, 6usize, b0);
+
+    let mut b1: [u8; 32] = [0u8; 32];
+    b1[0usize] = 102u8; b1[1usize] = 114u8; b1[2usize] = 101u8; b1[3usize] = 101u8;
+    entries[1usize] = make_static_sym(HASH_SYM_FREE, BIONIC_STUB_FREE, 4usize, b1);
+
+    let mut b2: [u8; 32] = [0u8; 32];
+    b2[0usize] = 109u8; b2[1usize] = 101u8; b2[2usize] = 109u8; b2[3usize] = 99u8; b2[4usize] = 112u8; b2[5usize] = 121u8;
+    entries[2usize] = make_static_sym(HASH_SYM_MEMCPY, BIONIC_STUB_MEMCPY, 6usize, b2);
+
+    let mut b3: [u8; 32] = [0u8; 32];
+    b3[0usize] = 109u8; b3[1usize] = 101u8; b3[2usize] = 109u8; b3[3usize] = 109u8; b3[4usize] = 111u8; b3[5usize] = 118u8; b3[6usize] = 101u8;
+    entries[3usize] = make_static_sym(HASH_SYM_MEMMOVE, BIONIC_STUB_MEMMOVE, 7usize, b3);
+
+    let mut b4: [u8; 32] = [0u8; 32];
+    b4[0usize] = 109u8; b4[1usize] = 101u8; b4[2usize] = 109u8; b4[3usize] = 115u8; b4[4usize] = 101u8; b4[5usize] = 116u8;
+    entries[4usize] = make_static_sym(HASH_SYM_MEMSET, BIONIC_STUB_MEMSET, 6usize, b4);
+
+    let mut b5: [u8; 32] = [0u8; 32];
+    b5[0usize] = 115u8; b5[1usize] = 116u8; b5[2usize] = 114u8; b5[3usize] = 108u8; b5[4usize] = 101u8; b5[5usize] = 110u8;
+    entries[5usize] = make_static_sym(HASH_SYM_STRLEN, BIONIC_STUB_STRLEN, 6usize, b5);
+
+    let mut b6: [u8; 32] = [0u8; 32];
+    b6[0usize] = 112u8; b6[1usize] = 116u8; b6[2usize] = 104u8; b6[3usize] = 114u8; b6[4usize] = 101u8; b6[5usize] = 97u8;
+    b6[6usize] = 100u8; b6[7usize] = 95u8; b6[8usize] = 115u8; b6[9usize] = 101u8; b6[10usize] = 108u8; b6[11usize] = 102u8;
+    entries[6usize] = make_static_sym(HASH_SYM_PTHREAD_SELF, BIONIC_STUB_PTHREAD_SELF, 12usize, b6);
+
+    let mut b7: [u8; 32] = [0u8; 32];
+    b7[0usize] = 100u8; b7[1usize] = 108u8; b7[2usize] = 111u8; b7[3usize] = 112u8; b7[4usize] = 101u8; b7[5usize] = 110u8;
+    entries[7usize] = make_static_sym(HASH_SYM_DLOPEN, BIONIC_STUB_DLOPEN, 6usize, b7);
+
+    let mut b8: [u8; 32] = [0u8; 32];
+    b8[0usize] = 100u8; b8[1usize] = 108u8; b8[2usize] = 115u8; b8[3usize] = 121u8; b8[4usize] = 109u8;
+    entries[8usize] = make_static_sym(HASH_SYM_DLSYM, BIONIC_STUB_DLSYM, 5usize, b8);
+
+    let mut b9: [u8; 32] = [0u8; 32];
+    b9[0usize] = 95u8; b9[1usize] = 95u8; b9[2usize] = 101u8; b9[3usize] = 114u8; b9[4usize] = 114u8; b9[5usize] = 110u8; b9[6usize] = 111u8;
+    entries[9usize] = make_static_sym(HASH_SYM_ERRNO, BIONIC_STUB_ERRNO, 7usize, b9);
+
+    let mut b10: [u8; 32] = [0u8; 32];
+    b10[0usize] = 97u8; b10[1usize] = 98u8; b10[2usize] = 111u8; b10[3usize] = 114u8; b10[4usize] = 116u8;
+    entries[10usize] = make_static_sym(HASH_SYM_ABORT, BIONIC_STUB_ABORT, 5usize, b10);
+
+    return BionicSymTable.{ entries: entries };
+}
+
+pub fn lookup_bionic_sym(table: &BionicSymTable, name: &[u8]) -> Result<u32, JniError> {
+    if name.len() == 0usize || name.len() > MAX_BIONIC_SYM_LEN {
+        return Result.Err(JniError.InvalidSymbolName);
+    }
+    let name_hash: u64 = bionic_fnv1a_64(name);
+    let mut i: usize = 0usize;
+    while i < MAX_BIONIC_SYMS {
+        let entry: BionicSymEntry = table.entries[i];
+        if entry.active && entry.name_hash == name_hash && sym_name_eq(entry, name) {
+            return Result.Ok(entry.stub_id);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(JniError.SymbolNotFound);
+}
+
+pub fn validate_android_surface_z(requested_z: u32) -> Result<u32, JniError> {
+    if requested_z >= Z_SPLIT_DIVIDER {
+        return Result.Err(JniError.UnauthorizedZLevel);
+    }
+    return Result.Ok(requested_z);
+}
+
+pub fn map_touch_to_motion_action(kind: u32) -> MotionAction {
+    if kind == TOUCH_KIND_DOWN {
+        return MotionAction.Down;
+    } else if kind == TOUCH_KIND_UP {
+        return MotionAction.Up;
+    } else if kind == TOUCH_KIND_MOVE {
+        return MotionAction.Move;
+    } else if kind == TOUCH_KIND_FRAME {
+        return MotionAction.Frame;
+    } else if kind == TOUCH_KIND_CANCEL {
+        return MotionAction.Cancel;
+    }
+    return MotionAction.Unknown;
+}

@@ -1,0 +1,275 @@
+import hal.gicv3;
+import hal.hw_state;
+import hal.sysreg;
+
+pub const MAX_CPUS: usize = 64;
+pub const PSCI_CPU_ON_64: u64 = 0xC400_0003u64;
+pub const PSCI_CPU_OFF: u64 = 0x8400_0002u64;
+
+pub const SGI_RESCHED_ID: u8 = 0u8;
+pub const SGI_TLB_SHOOTDOWN_ID: u8 = 1u8;
+pub const SGI_STOP_ID: u8 = 2u8;
+
+pub const MCS_UNLOCKED: usize = 0usize;
+
+pub enum SmpError {
+    InvalidCpuId,
+    InvalidStateTransition,
+    InvalidEntryAddress,
+    AlreadyOnline,
+    NotOnline,
+}
+
+impl Copy for SmpError {}
+
+pub enum CpuBootState {
+    Offline,
+    Booting,
+    Online,
+    Stopping,
+}
+
+impl Copy for CpuBootState {}
+
+pub struct McsNode {
+    pub next: usize,
+    pub locked: u64,
+    pub pad: [u64; 6],
+}
+
+impl Copy for McsNode {}
+
+pub struct McsQueueLock {
+    pub tail: usize,
+    pub nodes: [McsNode; 64],
+}
+
+pub fn empty_mcs_node() -> McsNode {
+    return McsNode.{
+        next: MCS_UNLOCKED,
+        locked: 0u64,
+        pad: [0u64; 6],
+    };
+}
+
+pub fn mcs_lock_init() -> McsQueueLock {
+    return McsQueueLock.{
+        tail: MCS_UNLOCKED,
+        nodes: [empty_mcs_node(); 64],
+    };
+}
+
+impl McsQueueLock {
+    pub fn mcs_acquire(&self, cpu_id: usize) -> Result<(), SmpError> {
+        if cpu_id >= MAX_CPUS {
+            return Result.Err(SmpError.InvalidCpuId);
+        }
+        hw_state.mcs_lock_acquire(&self.tail, &self.nodes[cpu_id].next, &self.nodes[cpu_id].locked);
+        return Result.Ok(());
+    }
+
+    pub fn mcs_release(&self, cpu_id: usize) -> Result<(), SmpError> {
+        if cpu_id >= MAX_CPUS {
+            return Result.Err(SmpError.InvalidCpuId);
+        }
+        hw_state.mcs_lock_release(&self.tail, &self.nodes[cpu_id].next, &self.nodes[cpu_id].locked);
+        return Result.Ok(());
+    }
+}
+
+pub struct SmpState {
+    pub online_mask: u64,
+    pub states: [CpuBootState; 64],
+    pub boot_entry_pa: u64,
+    pub tlb_shootdown_gen: u64,
+    pub resched_ipi_count: u64,
+}
+
+pub fn smp_init(boot_entry_pa: u64) -> SmpState {
+    let mut states: [CpuBootState; 64] = [CpuBootState.Offline; 64];
+    states[0] = CpuBootState.Online;
+    return SmpState.{
+        online_mask: 1u64,
+        states: states,
+        boot_entry_pa: boot_entry_pa,
+        tlb_shootdown_gen: 0u64,
+        resched_ipi_count: 0u64,
+    };
+}
+
+pub fn psci_cpu_on_args(
+    cpu_id: usize,
+    mpidr: u64,
+    entry_pa: u64,
+    context_id: u64,
+) -> Result<(u64, u64, u64, u64), SmpError> {
+    if cpu_id >= MAX_CPUS {
+        return Result.Err(SmpError.InvalidCpuId);
+    }
+    if entry_pa == 0u64 || (entry_pa & 3u64) != 0u64 {
+        return Result.Err(SmpError.InvalidEntryAddress);
+    }
+    return Result.Ok((PSCI_CPU_ON_64, mpidr, entry_pa, context_id));
+}
+
+pub fn psci_cpu_off_fid() -> u64 {
+    return PSCI_CPU_OFF;
+}
+
+pub fn encode_sgi1r(
+    sgi_id: u8,
+    target_list: u16,
+    aff1: u8,
+    aff2: u8,
+    aff3: u8,
+    irm_all: bool,
+) -> u64 {
+    let intid_field = ((sgi_id & 0x0Fu8) as u64) << 24;
+    let list_field = target_list as u64;
+    let aff1_field = (aff1 as u64) << 16;
+    let aff2_field = (aff2 as u64) << 32;
+    let aff3_field = (aff3 as u64) << 48;
+    let irm_field = if irm_all then (1u64 << 40) else 0u64;
+    return intid_field | list_field | aff1_field | aff2_field | aff3_field | irm_field;
+}
+
+pub fn send_sgi_with_barrier(sgi_val: u64) {
+    hw_state.send_sgi_ipi_ordered(sgi_val);
+}
+
+pub fn send_sgi_via_gic(gic: &gicv3.Gicv3, sgi_val: u64) {
+    gic.send_sgi(sgi_val);
+}
+
+impl SmpState {
+    pub fn is_cpu_online(&self, cpu_id: usize) -> bool {
+        if cpu_id >= MAX_CPUS {
+            return false;
+        }
+        return (self.online_mask & (1u64 << (cpu_id as u64))) != 0u64;
+    }
+
+    pub fn online_count(&self) -> u32 {
+        let mut count: u32 = 0u32;
+        for i in 0usize..MAX_CPUS {
+            if (self.online_mask & (1u64 << (i as u64))) != 0u64 {
+                count = count +% 1u32;
+            }
+        }
+        return count;
+    }
+
+    pub fn mark_cpu_booting(&mut self, cpu_id: usize) -> Result<(), SmpError> {
+        if cpu_id >= MAX_CPUS {
+            return Result.Err(SmpError.InvalidCpuId);
+        }
+        match self.states[cpu_id] {
+            CpuBootState.Offline => {
+                self.states[cpu_id] = CpuBootState.Booting;
+                return Result.Ok(());
+            }
+            _ => {
+                return Result.Err(SmpError.InvalidStateTransition);
+            }
+        }
+    }
+
+    pub fn mark_cpu_online(&mut self, cpu_id: usize) -> Result<(), SmpError> {
+        if cpu_id >= MAX_CPUS {
+            return Result.Err(SmpError.InvalidCpuId);
+        }
+        match self.states[cpu_id] {
+            CpuBootState.Booting => {
+                self.states[cpu_id] = CpuBootState.Online;
+                self.online_mask = self.online_mask | (1u64 << (cpu_id as u64));
+                return Result.Ok(());
+            }
+            CpuBootState.Online => {
+                return Result.Err(SmpError.AlreadyOnline);
+            }
+            _ => {
+                return Result.Err(SmpError.InvalidStateTransition);
+            }
+        }
+    }
+
+    pub fn mark_cpu_stopping(&mut self, cpu_id: usize) -> Result<(), SmpError> {
+        if cpu_id >= MAX_CPUS {
+            return Result.Err(SmpError.InvalidCpuId);
+        }
+        match self.states[cpu_id] {
+            CpuBootState.Online => {
+                self.states[cpu_id] = CpuBootState.Stopping;
+                return Result.Ok(());
+            }
+            _ => {
+                return Result.Err(SmpError.NotOnline);
+            }
+        }
+    }
+
+    pub fn mark_cpu_offline(&mut self, cpu_id: usize) -> Result<(), SmpError> {
+        if cpu_id >= MAX_CPUS {
+            return Result.Err(SmpError.InvalidCpuId);
+        }
+        if cpu_id == 0usize {
+            return Result.Err(SmpError.InvalidStateTransition);
+        }
+        match self.states[cpu_id] {
+            CpuBootState.Stopping => {
+                self.states[cpu_id] = CpuBootState.Offline;
+                self.online_mask = self.online_mask & (~(1u64 << (cpu_id as u64)));
+                return Result.Ok(());
+            }
+            CpuBootState.Booting => {
+                self.states[cpu_id] = CpuBootState.Offline;
+                self.online_mask = self.online_mask & (~(1u64 << (cpu_id as u64)));
+                return Result.Ok(());
+            }
+            _ => {
+                return Result.Err(SmpError.InvalidStateTransition);
+            }
+        }
+    }
+
+    pub fn send_resched_ipi(&mut self, target_cpu: usize) -> Result<u64, SmpError> {
+        if target_cpu >= MAX_CPUS {
+            return Result.Err(SmpError.InvalidCpuId);
+        }
+        if !self.is_cpu_online(target_cpu) {
+            return Result.Err(SmpError.NotOnline);
+        }
+        let aff1 = (target_cpu >> 4) as% u8;
+        let bit = (1u16 << ((target_cpu & 15usize) as u16)) as u16;
+        let sgi_val = encode_sgi1r(SGI_RESCHED_ID, bit, aff1, 0u8, 0u8, false);
+        send_sgi_with_barrier(sgi_val);
+        self.resched_ipi_count = self.resched_ipi_count +% 1u64;
+        return Result.Ok(sgi_val);
+    }
+
+    pub fn send_tlb_shootdown_ipi(&mut self, target_mask: u64) -> Result<u64, SmpError> {
+        let filtered = target_mask & self.online_mask;
+        if filtered == 0u64 {
+            return Result.Ok(0u64);
+        }
+        self.tlb_shootdown_gen = self.tlb_shootdown_gen +% 1u64;
+        let mut last_sgi: u64 = 0u64;
+        for group in 0usize..4usize {
+            let shift = (group * 16usize) as u64;
+            let list = ((filtered >> shift) & 0xFFFFu64) as% u16;
+            if list != 0u16 {
+                let sgi_val = encode_sgi1r(SGI_TLB_SHOOTDOWN_ID, list, group as% u8, 0u8, 0u8, false);
+                send_sgi_with_barrier(sgi_val);
+                last_sgi = sgi_val;
+            }
+        }
+        return Result.Ok(last_sgi);
+    }
+}
+
+pub fn current_cpu_id() -> usize {
+    let mpidr = sysreg.read_mpidr_el1();
+    let aff0 = mpidr & 0xFu64;
+    let aff1 = (mpidr >> 8) & 0x3u64;
+    return ((aff1 << 4) | aff0) as% usize;
+}

@@ -1,0 +1,1666 @@
+import hal.barriers;
+
+pub const WEBVIEW_SANDBOX_ABI_VERSION: u32 = 2u32;
+
+pub const WV_JIT_DISABLED_WX_INTERP: u32 = 0u32;
+pub const WV_PROT_READ: u32 = 1u32;
+pub const WV_PROT_WRITE: u32 = 2u32;
+pub const WV_PROT_EXEC: u32 = 4u32;
+pub const MAX_WEB_ORIGINS: usize = 16usize;
+pub const OAUTH_STATE_NONCE_BYTES: usize = 32usize;
+pub const OAUTH_DIGEST_BYTES: usize = 48usize;
+pub const OAUTH_PKCE_METHOD_CNSA2_S384: u32 = 2u32;
+pub const COOKIE_SAMESITE_STRICT: u32 = 2u32;
+pub const CSP_DEFAULT_DENY_INLINE: u32 = 1u32;
+
+pub const WV_VALID_PROT_MASK: u32 = 7u32;
+pub const MAX_WEB_PAGES: usize = 32usize;
+pub const MAX_PAGES_PER_ORIGIN: usize = 8usize;
+pub const MAX_OAUTH_FLOWS: usize = 16usize;
+pub const MAX_OAUTH_FLOWS_PER_ORIGIN: usize = 2usize;
+pub const MAX_SPENT_NONCE_TOMBSTONES: usize = 64usize;
+pub const PKCE_VERIFIER_MIN_BYTES: usize = 32usize;
+pub const PKCE_VERIFIER_MAX_BYTES: usize = 128usize;
+
+const MAX_U32: u32 = 0xFFFF_FFFFu32;
+const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+const MIN_NONCE_DISTINCT_BYTES: usize = 8usize;
+const SPENT_NONCE_RING_BYTES: usize = 3072usize;
+
+const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
+    0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
+    0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
+    0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64,
+    0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64,
+    0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64,
+    0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64,
+    0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64,
+    0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64,
+    0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64,
+    0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64,
+    0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64,
+    0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64,
+    0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64,
+    0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64,
+    0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64,
+    0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64,
+    0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64,
+    0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64,
+    0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64,
+];
+
+pub extern "C" fn brace_webview_sandbox_abi_version() -> u32 {
+    return WEBVIEW_SANDBOX_ABI_VERSION;
+}
+
+pub enum WebviewError {
+    NotInitialized,
+    ClassicalCryptoForbidden,
+    InvalidOriginId,
+    InvalidDomainId,
+    InvalidOriginHash,
+    DuplicateOrigin,
+    DomainAlreadyBound,
+    OriginRegistryFull,
+    OriginNotFound,
+    OriginGenerationMismatch,
+    CrossOriginDenied,
+    CookiePolicyViolation,
+    CspPolicyViolation,
+    JitForbidden,
+    InvalidProtMask,
+    RwxMappingForbidden,
+    WriteToExecTransitionForbidden,
+    ExecPageMutationForbidden,
+    InvalidPageAddress,
+    DuplicatePage,
+    PageFrameAliased,
+    OriginPageQuotaExceeded,
+    PageTableFull,
+    PageNotFound,
+    InvalidOAuthNonceLength,
+    InvalidPkceVerifierLength,
+    WeakOAuthNonce,
+    OAuthStatePkceCollision,
+    OriginOAuthQuotaExceeded,
+    OAuthFlowTableFull,
+    OAuthFlowNotFound,
+    OAuthFlowNotConsumed,
+    OAuthNonceAlreadyConsumed,
+    OAuthCallbackVerificationFailed,
+    OAuthOriginMismatch,
+    OAuthDomainMismatch,
+    OAuthDuplicateState,
+    GenerationExhausted,
+}
+
+impl Copy for WebviewError {}
+
+pub enum CrossOriginResource {
+    Dom,
+    Cookie,
+    Token,
+    Storage,
+    PostMessage,
+}
+
+impl Copy for CrossOriginResource {}
+
+pub struct OriginEntry {
+    pub origin_id: u32,
+    pub domain_id: u32,
+    pub origin_hash: u64,
+    pub exec_mode: u32,
+    pub cookie_samesite: u32,
+    pub csp_policy: u32,
+    pub generation: u32,
+    pub active: bool,
+}
+
+impl Copy for OriginEntry {}
+
+pub struct PageEntry {
+    pub origin_id: u32,
+    pub domain_id: u32,
+    pub origin_generation: u32,
+    pub page_id: u64,
+    pub phys_frame_id: u64,
+    pub prot: u32,
+    pub ever_writable: bool,
+    pub ever_executable: bool,
+    pub active: bool,
+}
+
+impl Copy for PageEntry {}
+
+pub struct OAuthFlowEntry {
+    flow_id: u64,
+    origin_id: u32,
+    domain_id: u32,
+    origin_generation: u32,
+    state_nonce: [u8; 32],
+    state_digest: [u8; 48],
+    pkce_challenge: [u8; 48],
+    consumed: bool,
+    active: bool,
+}
+
+pub struct WebviewSandbox {
+    initialized: bool,
+    origins: [OriginEntry; 16],
+    origin_count: usize,
+    pages: [PageEntry; 32],
+    page_count: usize,
+    oauth_flows: [OAuthFlowEntry; 16],
+    spent_nonce_ring: [u8; 3072],
+    spent_nonce_flags: [u8; 64],
+    spent_nonce_head: usize,
+    next_flow_id: u64,
+    blocked_cross_origin: u64,
+    blocked_wx_violations: u64,
+    blocked_oauth_failures: u64,
+    verified_oauth_callbacks: u64,
+    generation: u32,
+}
+
+fn sat_inc_u64(v: u64) -> u64 without(unsafe, alloc, rec, block) {
+    if v < MAX_U64 {
+        return v + 1u64;
+    }
+    return v;
+}
+
+pub fn verify_pkce_method_cnsa2(method: u32) -> Result<(), WebviewError> without(unsafe, alloc, rec, block) {
+    if method != OAUTH_PKCE_METHOD_CNSA2_S384 {
+        return Result.Err(WebviewError.ClassicalCryptoForbidden);
+    }
+    return Result.Ok(());
+}
+
+fn rotr_u64(x: u64, n: u64) -> u64 without(unsafe, alloc, rec, block) {
+    return (x >> n) | (x << (64u64 - n));
+}
+
+fn sha384_compress(state: &mut [u64; 8], block: &[u8; 128]) without(unsafe, alloc, rec, block) {
+    let mut w: [u64; 80] = [0u64; 80];
+    let mut i: usize = 0usize;
+    while i < 16usize {
+        let j: usize = i * 8usize;
+        let b0: u64 = (block[j] as u64) << 56u64;
+        let b1: u64 = (block[j + 1usize] as u64) << 48u64;
+        let b2: u64 = (block[j + 2usize] as u64) << 40u64;
+        let b3: u64 = (block[j + 3usize] as u64) << 32u64;
+        let b4: u64 = (block[j + 4usize] as u64) << 24u64;
+        let b5: u64 = (block[j + 5usize] as u64) << 16u64;
+        let b6: u64 = (block[j + 6usize] as u64) << 8u64;
+        let b7: u64 = block[j + 7usize] as u64;
+        w[i] = b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7;
+        i = i + 1usize;
+    }
+    while i < 80usize {
+        let s0: u64 = rotr_u64(w[i - 15usize], 1u64) ^ rotr_u64(w[i - 15usize], 8u64) ^ (w[i - 15usize] >> 7u64);
+        let s1: u64 = rotr_u64(w[i - 2usize], 19u64) ^ rotr_u64(w[i - 2usize], 61u64) ^ (w[i - 2usize] >> 6u64);
+        w[i] = w[i - 16usize] +% s0 +% w[i - 7usize] +% s1;
+        i = i + 1usize;
+    }
+    let mut a: u64 = state[0usize];
+    let mut b: u64 = state[1usize];
+    let mut c: u64 = state[2usize];
+    let mut d: u64 = state[3usize];
+    let mut e: u64 = state[4usize];
+    let mut f: u64 = state[5usize];
+    let mut g: u64 = state[6usize];
+    let mut h: u64 = state[7usize];
+    let mut t: usize = 0usize;
+    while t < 80usize {
+        let big_s1: u64 = rotr_u64(e, 14u64) ^ rotr_u64(e, 18u64) ^ rotr_u64(e, 41u64);
+        let ch: u64 = (e & f) ^ ((~e) & g);
+        let temp1: u64 = h +% big_s1 +% ch +% SHA512_K[t] +% w[t];
+        let big_s0: u64 = rotr_u64(a, 28u64) ^ rotr_u64(a, 34u64) ^ rotr_u64(a, 39u64);
+        let maj: u64 = (a & b) ^ (a & c) ^ (b & c);
+        let temp2: u64 = big_s0 +% maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d +% temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 +% temp2;
+        t = t + 1usize;
+    }
+    state[0usize] = state[0usize] +% a;
+    state[1usize] = state[1usize] +% b;
+    state[2usize] = state[2usize] +% c;
+    state[3usize] = state[3usize] +% d;
+    state[4usize] = state[4usize] +% e;
+    state[5usize] = state[5usize] +% f;
+    state[6usize] = state[6usize] +% g;
+    state[7usize] = state[7usize] +% h;
+}
+
+fn write_be_u64_48(out: &mut [u8; 48], off: usize, v: u64) without(unsafe, alloc, rec, block) {
+    out[off] = (v >> 56u64) as% u8;
+    out[off + 1usize] = (v >> 48u64) as% u8;
+    out[off + 2usize] = (v >> 40u64) as% u8;
+    out[off + 3usize] = (v >> 32u64) as% u8;
+    out[off + 4usize] = (v >> 24u64) as% u8;
+    out[off + 5usize] = (v >> 16u64) as% u8;
+    out[off + 6usize] = (v >> 8u64) as% u8;
+    out[off + 7usize] = v as% u8;
+}
+
+pub fn sha384_bytes(data: &[u8]) -> [u8; 48] without(unsafe, alloc, rec, block) {
+    let mut state: [u64; 8] = [
+        0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64,
+        0x9159015a3070dd17u64, 0x152fecd8f70e5939u64,
+        0x67332667ffc00b31u64, 0x8eb44a8768581511u64,
+        0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64,
+    ];
+    let mut block: [u8; 128] = [0u8; 128];
+    let mut block_len: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < data.len() {
+        block[block_len] = data[i];
+        block_len = block_len + 1usize;
+        if block_len == 128usize {
+            sha384_compress(&mut state, &block);
+            block_len = 0usize;
+        }
+        i = i + 1usize;
+    }
+    block[block_len] = 0x80u8;
+    block_len = block_len + 1usize;
+    if block_len > 112usize {
+        while block_len < 128usize {
+            block[block_len] = 0u8;
+            block_len = block_len + 1usize;
+        }
+        sha384_compress(&mut state, &block);
+        block_len = 0usize;
+    }
+    while block_len < 112usize {
+        block[block_len] = 0u8;
+        block_len = block_len + 1usize;
+    }
+    let total_len: u64 = data.len() as u64;
+    let len_hi: u64 = total_len >> 61u64;
+    let len_lo: u64 = total_len << 3u64;
+    block[112usize] = (len_hi >> 56u64) as% u8;
+    block[113usize] = (len_hi >> 48u64) as% u8;
+    block[114usize] = (len_hi >> 40u64) as% u8;
+    block[115usize] = (len_hi >> 32u64) as% u8;
+    block[116usize] = (len_hi >> 24u64) as% u8;
+    block[117usize] = (len_hi >> 16u64) as% u8;
+    block[118usize] = (len_hi >> 8u64) as% u8;
+    block[119usize] = len_hi as% u8;
+    block[120usize] = (len_lo >> 56u64) as% u8;
+    block[121usize] = (len_lo >> 48u64) as% u8;
+    block[122usize] = (len_lo >> 40u64) as% u8;
+    block[123usize] = (len_lo >> 32u64) as% u8;
+    block[124usize] = (len_lo >> 24u64) as% u8;
+    block[125usize] = (len_lo >> 16u64) as% u8;
+    block[126usize] = (len_lo >> 8u64) as% u8;
+    block[127usize] = len_lo as% u8;
+    sha384_compress(&mut state, &block);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+pub fn empty_origin_entry() -> OriginEntry without(unsafe, alloc, rec, block) {
+    return OriginEntry.{
+        origin_id: 0u32,
+        domain_id: 0u32,
+        origin_hash: 0u64,
+        exec_mode: WV_JIT_DISABLED_WX_INTERP,
+        cookie_samesite: COOKIE_SAMESITE_STRICT,
+        csp_policy: CSP_DEFAULT_DENY_INLINE,
+        generation: 0u32,
+        active: false,
+    };
+}
+
+pub fn empty_page_entry() -> PageEntry without(unsafe, alloc, rec, block) {
+    return PageEntry.{
+        origin_id: 0u32,
+        domain_id: 0u32,
+        origin_generation: 0u32,
+        page_id: 0u64,
+        phys_frame_id: 0u64,
+        prot: 0u32,
+        ever_writable: false,
+        ever_executable: false,
+        active: false,
+    };
+}
+
+fn empty_oauth_flow_entry() -> OAuthFlowEntry without(unsafe, alloc, rec, block) {
+    return OAuthFlowEntry.{
+        flow_id: 0u64,
+        origin_id: 0u32,
+        domain_id: 0u32,
+        origin_generation: 0u32,
+        state_nonce: [0u8; 32],
+        state_digest: [0u8; 48],
+        pkce_challenge: [0u8; 48],
+        consumed: false,
+        active: false,
+    };
+}
+
+pub fn is_valid_prot_mask(prot: u32) -> bool without(unsafe, alloc, rec, block) {
+    return (prot & (~WV_VALID_PROT_MASK)) == 0u32;
+}
+
+pub fn prot_is_rwx(prot: u32) -> bool without(unsafe, alloc, rec, block) {
+    return (prot & WV_PROT_WRITE) != 0u32 && (prot & WV_PROT_EXEC) != 0u32;
+}
+
+pub fn prot_is_wx_safe(prot: u32) -> bool without(unsafe, alloc, rec, block) {
+    return is_valid_prot_mask(prot) && !prot_is_rwx(prot);
+}
+
+pub fn is_strict_origin_policy(entry: OriginEntry) -> bool without(unsafe, alloc, rec, block) {
+    return entry.exec_mode == WV_JIT_DISABLED_WX_INTERP
+        && entry.cookie_samesite == COOKIE_SAMESITE_STRICT
+        && entry.csp_policy == CSP_DEFAULT_DENY_INLINE;
+}
+
+pub fn origins_are_isolated(a: OriginEntry, b: OriginEntry) -> bool without(unsafe, alloc, rec, block) {
+    if a.origin_id == b.origin_id {
+        return false;
+    }
+    if a.domain_id == b.domain_id {
+        return false;
+    }
+    if a.origin_hash == b.origin_hash {
+        return false;
+    }
+    return true;
+}
+
+pub fn sandbox_is_initialized(sb: &WebviewSandbox) -> bool without(unsafe, alloc, rec, block) {
+    return sb.initialized;
+}
+
+pub fn sandbox_origin_count(sb: &WebviewSandbox) -> usize without(unsafe, alloc, rec, block) {
+    return sb.origin_count;
+}
+
+pub fn sandbox_page_count(sb: &WebviewSandbox) -> usize without(unsafe, alloc, rec, block) {
+    return sb.page_count;
+}
+
+pub fn sandbox_blocked_cross_origin(sb: &WebviewSandbox) -> u64 without(unsafe, alloc, rec, block) {
+    return sb.blocked_cross_origin;
+}
+
+pub fn sandbox_blocked_wx_violations(sb: &WebviewSandbox) -> u64 without(unsafe, alloc, rec, block) {
+    return sb.blocked_wx_violations;
+}
+
+pub fn sandbox_blocked_oauth_failures(sb: &WebviewSandbox) -> u64 without(unsafe, alloc, rec, block) {
+    return sb.blocked_oauth_failures;
+}
+
+pub fn sandbox_verified_oauth_callbacks(sb: &WebviewSandbox) -> u64 without(unsafe, alloc, rec, block) {
+    return sb.verified_oauth_callbacks;
+}
+
+pub fn sandbox_generation(sb: &WebviewSandbox) -> u32 without(unsafe, alloc, rec, block) {
+    return sb.generation;
+}
+
+pub fn sandbox_new() -> WebviewSandbox {
+    let sb: WebviewSandbox = WebviewSandbox.{
+        initialized: true,
+        origins: [
+            empty_origin_entry(), empty_origin_entry(), empty_origin_entry(), empty_origin_entry(),
+            empty_origin_entry(), empty_origin_entry(), empty_origin_entry(), empty_origin_entry(),
+            empty_origin_entry(), empty_origin_entry(), empty_origin_entry(), empty_origin_entry(),
+            empty_origin_entry(), empty_origin_entry(), empty_origin_entry(), empty_origin_entry(),
+        ],
+        origin_count: 0usize,
+        pages: [
+            empty_page_entry(), empty_page_entry(), empty_page_entry(), empty_page_entry(),
+            empty_page_entry(), empty_page_entry(), empty_page_entry(), empty_page_entry(),
+            empty_page_entry(), empty_page_entry(), empty_page_entry(), empty_page_entry(),
+            empty_page_entry(), empty_page_entry(), empty_page_entry(), empty_page_entry(),
+            empty_page_entry(), empty_page_entry(), empty_page_entry(), empty_page_entry(),
+            empty_page_entry(), empty_page_entry(), empty_page_entry(), empty_page_entry(),
+            empty_page_entry(), empty_page_entry(), empty_page_entry(), empty_page_entry(),
+            empty_page_entry(), empty_page_entry(), empty_page_entry(), empty_page_entry(),
+        ],
+        page_count: 0usize,
+        oauth_flows: [
+            empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(),
+            empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(),
+            empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(),
+            empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(),
+        ],
+        spent_nonce_ring: [0u8; 3072],
+        spent_nonce_flags: [0u8; 64],
+        spent_nonce_head: 0usize,
+        next_flow_id: 1u64,
+        blocked_cross_origin: 0u64,
+        blocked_wx_violations: 0u64,
+        blocked_oauth_failures: 0u64,
+        verified_oauth_callbacks: 0u64,
+        generation: 1u32,
+    };
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return sb;
+}
+
+pub fn sandbox_init(sb: &mut WebviewSandbox) {
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_ORIGINS {
+        sb.origins[i] = empty_origin_entry();
+        i = i + 1usize;
+    }
+    let mut p: usize = 0usize;
+    while p < MAX_WEB_PAGES {
+        sb.pages[p] = empty_page_entry();
+        p = p + 1usize;
+    }
+    let mut f: usize = 0usize;
+    while f < MAX_OAUTH_FLOWS {
+        sb.oauth_flows[f] = empty_oauth_flow_entry();
+        f = f + 1usize;
+    }
+    let mut r: usize = 0usize;
+    while r < SPENT_NONCE_RING_BYTES {
+        sb.spent_nonce_ring[r] = 0u8;
+        r = r + 1usize;
+    }
+    let mut fl: usize = 0usize;
+    while fl < MAX_SPENT_NONCE_TOMBSTONES {
+        sb.spent_nonce_flags[fl] = 0u8;
+        fl = fl + 1usize;
+    }
+    sb.spent_nonce_head = 0usize;
+    sb.initialized = true;
+    sb.origin_count = 0usize;
+    sb.page_count = 0usize;
+    sb.next_flow_id = 1u64;
+    sb.blocked_cross_origin = 0u64;
+    sb.blocked_wx_violations = 0u64;
+    sb.blocked_oauth_failures = 0u64;
+    sb.verified_oauth_callbacks = 0u64;
+    sb.generation = 1u32;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+fn find_origin_idx(sb: &WebviewSandbox, origin_id: u32) -> usize without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_ORIGINS {
+        if sb.origins[i].active && sb.origins[i].origin_id == origin_id {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    return MAX_WEB_ORIGINS;
+}
+
+fn find_domain_idx(sb: &WebviewSandbox, domain_id: u32) -> usize without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_ORIGINS {
+        if sb.origins[i].active && sb.origins[i].domain_id == domain_id {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    return MAX_WEB_ORIGINS;
+}
+
+fn find_page_idx(sb: &WebviewSandbox, origin_id: u32, page_id: u64) -> usize without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_PAGES {
+        if sb.pages[i].active && sb.pages[i].origin_id == origin_id && sb.pages[i].page_id == page_id {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    return MAX_WEB_PAGES;
+}
+
+fn find_oauth_flow_idx(sb: &WebviewSandbox, flow_id: u64) -> usize without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_OAUTH_FLOWS {
+        if sb.oauth_flows[i].active && sb.oauth_flows[i].flow_id == flow_id {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    return MAX_OAUTH_FLOWS;
+}
+
+fn count_pages_for_origin(sb: &WebviewSandbox, origin_id: u32) -> usize without(unsafe, alloc, rec, block) {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_PAGES {
+        if sb.pages[i].active && sb.pages[i].origin_id == origin_id {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+fn count_oauth_flows_for_origin(sb: &WebviewSandbox, origin_id: u32) -> usize without(unsafe, alloc, rec, block) {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_OAUTH_FLOWS {
+        if sb.oauth_flows[i].active && sb.oauth_flows[i].origin_id == origin_id {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+fn record_spent_nonce_digest(sb: &mut WebviewSandbox, digest: &[u8; 48]) {
+    let slot: usize = sb.spent_nonce_head;
+    let base: usize = slot * OAUTH_DIGEST_BYTES;
+    let mut i: usize = 0usize;
+    while i < OAUTH_DIGEST_BYTES {
+        sb.spent_nonce_ring[base + i] = digest[i];
+        i = i + 1usize;
+    }
+    sb.spent_nonce_flags[slot] = 1u8;
+    let next_head: usize = slot + 1usize;
+    sb.spent_nonce_head = if next_head >= MAX_SPENT_NONCE_TOMBSTONES then 0usize else next_head;
+    barriers.compiler_fence();
+}
+
+fn is_spent_nonce_digest(sb: &WebviewSandbox, digest: &[u8; 48]) -> bool {
+    let mut found: u8 = 0u8;
+    let mut slot: usize = 0usize;
+    while slot < MAX_SPENT_NONCE_TOMBSTONES {
+        let base: usize = slot * OAUTH_DIGEST_BYTES;
+        let mut diff: u8 = 0u8;
+        let mut i: usize = 0usize;
+        while i < OAUTH_DIGEST_BYTES {
+            diff = diff | (sb.spent_nonce_ring[base + i] ^ digest[i]);
+            barriers.compiler_fence();
+            i = i + 1usize;
+        }
+        let flag_active: u8 = if sb.spent_nonce_flags[slot] != 0u8 then 1u8 else 0u8;
+        let matched: u8 = if diff == 0u8 then flag_active else 0u8;
+        found = found | matched;
+        slot = slot + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return found != 0u8;
+}
+
+fn zeroize_oauth_slot(slot: &mut OAuthFlowEntry) {
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        slot.state_nonce[i] = 0u8;
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    let mut d: usize = 0usize;
+    while d < OAUTH_DIGEST_BYTES {
+        slot.state_digest[d] = 0u8;
+        slot.pkce_challenge[d] = 0u8;
+        barriers.compiler_fence();
+        d = d + 1usize;
+    }
+    slot.flow_id = 0u64;
+    slot.origin_id = 0u32;
+    slot.domain_id = 0u32;
+    slot.origin_generation = 0u32;
+    slot.consumed = false;
+    slot.active = false;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn ct_bytes_eq_32(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != OAUTH_STATE_NONCE_BYTES || b.len() != OAUTH_STATE_NONCE_BYTES {
+        return false;
+    }
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return diff == 0u8;
+}
+
+pub fn ct_fixed_eq_48(a: &[u8; 48], b: &[u8; 48]) -> bool {
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_DIGEST_BYTES {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return diff == 0u8;
+}
+
+fn ct_fixed_is_zero_48(a: &[u8; 48]) -> bool {
+    let mut acc: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_DIGEST_BYTES {
+        acc = acc | a[i];
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return acc == 0u8;
+}
+
+pub fn is_nonzero_bytes_48(buf: &[u8]) -> bool {
+    if buf.len() != OAUTH_DIGEST_BYTES {
+        return false;
+    }
+    let mut acc: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_DIGEST_BYTES {
+        acc = acc | buf[i];
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return acc != 0u8;
+}
+
+fn ct_prefix_eq_32(a: &[u8], b: &[u8]) -> bool {
+    if a.len() < OAUTH_STATE_NONCE_BYTES || b.len() < OAUTH_STATE_NONCE_BYTES {
+        return false;
+    }
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return diff == 0u8;
+}
+
+pub fn ct_fixed_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return diff == 0u8;
+}
+
+fn ct_fixed_is_zero_32(a: &[u8; 32]) -> bool {
+    let mut acc: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        acc = acc | a[i];
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return acc == 0u8;
+}
+
+pub fn is_nonzero_bytes_32(buf: &[u8]) -> bool {
+    if buf.len() != OAUTH_STATE_NONCE_BYTES {
+        return false;
+    }
+    let mut acc: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        acc = acc | buf[i];
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return acc != 0u8;
+}
+
+pub fn is_strong_nonce_32(buf: &[u8]) -> bool {
+    if buf.len() != OAUTH_STATE_NONCE_BYTES {
+        return false;
+    }
+    let mut acc: u8 = 0u8;
+    let mut distinct: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        acc = acc | buf[i];
+        let mut seen_before: bool = false;
+        let mut j: usize = 0usize;
+        while j < i {
+            if buf[j] == buf[i] {
+                seen_before = true;
+            }
+            j = j + 1usize;
+        }
+        if !seen_before {
+            distinct = distinct + 1usize;
+        }
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.csdb();
+    return acc != 0u8 && distinct >= MIN_NONCE_DISTINCT_BYTES;
+}
+
+pub fn derive_oauth_nonce_from_entropy(
+    entropy: &[u8],
+    domain_tag: u64,
+    counter: u64
+) -> Result<[u8; 32], WebviewError> {
+    if entropy.len() != OAUTH_STATE_NONCE_BYTES {
+        return Result.Err(WebviewError.InvalidOAuthNonceLength);
+    }
+    if !is_strong_nonce_32(entropy) {
+        return Result.Err(WebviewError.WeakOAuthNonce);
+    }
+    let mut buf: [u8; 48] = [0u8; 48];
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        buf[i] = entropy[i];
+        i = i + 1usize;
+    }
+    let mut k: usize = 0usize;
+    while k < 8usize {
+        buf[32usize + k] = (domain_tag >> ((k * 8usize) as u64)) as% u8;
+        buf[40usize + k] = (counter >> ((k * 8usize) as u64)) as% u8;
+        k = k + 1usize;
+    }
+    let mut derived_full: [u8; 48] = sha384_bytes(&buf);
+    let mut derived: [u8; 32] = [0u8; 32];
+    let mut d: usize = 0usize;
+    while d < OAUTH_STATE_NONCE_BYTES {
+        derived[d] = derived_full[d];
+        d = d + 1usize;
+    }
+    let mut z: usize = 0usize;
+    while z < 48usize {
+        buf[z] = 0u8;
+        derived_full[z] = 0u8;
+        barriers.compiler_fence();
+        z = z + 1usize;
+    }
+    barriers.dsb_ish();
+    return Result.Ok(derived);
+}
+
+pub fn register_origin(
+    sb: &mut WebviewSandbox,
+    origin_id: u32,
+    domain_id: u32,
+    origin_hash: u64,
+    exec_mode: u32,
+    cookie_samesite: u32,
+    csp_policy: u32
+) -> Result<u32, WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if origin_id == 0u32 {
+        return Result.Err(WebviewError.InvalidOriginId);
+    }
+    if domain_id == 0u32 {
+        return Result.Err(WebviewError.InvalidDomainId);
+    }
+    if origin_hash == 0u64 {
+        return Result.Err(WebviewError.InvalidOriginHash);
+    }
+    if exec_mode != WV_JIT_DISABLED_WX_INTERP {
+        sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    if cookie_samesite != COOKIE_SAMESITE_STRICT {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CookiePolicyViolation);
+    }
+    if csp_policy != CSP_DEFAULT_DENY_INLINE {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CspPolicyViolation);
+    }
+    if sb.generation == MAX_U32 {
+        return Result.Err(WebviewError.GenerationExhausted);
+    }
+    let mut free_idx: usize = MAX_WEB_ORIGINS;
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_ORIGINS {
+        if sb.origins[i].active {
+            if sb.origins[i].origin_id == origin_id || sb.origins[i].origin_hash == origin_hash {
+                return Result.Err(WebviewError.DuplicateOrigin);
+            }
+            if sb.origins[i].domain_id == domain_id {
+                return Result.Err(WebviewError.DomainAlreadyBound);
+            }
+        } else if free_idx == MAX_WEB_ORIGINS {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if free_idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginRegistryFull);
+    }
+    let next_gen: u32 = sb.generation + 1u32;
+    sb.generation = next_gen;
+    sb.origins[free_idx] = OriginEntry.{
+        origin_id: origin_id,
+        domain_id: domain_id,
+        origin_hash: origin_hash,
+        exec_mode: WV_JIT_DISABLED_WX_INTERP,
+        cookie_samesite: COOKIE_SAMESITE_STRICT,
+        csp_policy: CSP_DEFAULT_DENY_INLINE,
+        generation: next_gen,
+        active: true,
+    };
+    sb.origin_count = sb.origin_count + 1usize;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(next_gen);
+}
+
+pub fn revoke_origin(sb: &mut WebviewSandbox, origin_id: u32) -> Result<(), WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if origin_id == 0u32 {
+        return Result.Err(WebviewError.InvalidOriginId);
+    }
+    let idx: usize = find_origin_idx(sb, origin_id);
+    if idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    if sb.generation == MAX_U32 {
+        return Result.Err(WebviewError.GenerationExhausted);
+    }
+    let domain_id: u32 = sb.origins[idx].domain_id;
+    let mut p: usize = 0usize;
+    while p < MAX_WEB_PAGES {
+        if sb.pages[p].active && (sb.pages[p].origin_id == origin_id || sb.pages[p].domain_id == domain_id) {
+            sb.pages[p] = empty_page_entry();
+            if sb.page_count > 0usize {
+                sb.page_count = sb.page_count - 1usize;
+            }
+        }
+        p = p + 1usize;
+    }
+    let mut f: usize = 0usize;
+    while f < MAX_OAUTH_FLOWS {
+        if sb.oauth_flows[f].active && (sb.oauth_flows[f].origin_id == origin_id || sb.oauth_flows[f].domain_id == domain_id) {
+            let digest_copy: [u8; 48] = sb.oauth_flows[f].state_digest;
+            record_spent_nonce_digest(sb, &digest_copy);
+            zeroize_oauth_slot(&mut sb.oauth_flows[f]);
+        }
+        f = f + 1usize;
+    }
+    sb.origins[idx] = empty_origin_entry();
+    if sb.origin_count > 0usize {
+        sb.origin_count = sb.origin_count - 1usize;
+    }
+    sb.generation = sb.generation + 1u32;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn lookup_origin(sb: &WebviewSandbox, origin_id: u32) -> Result<OriginEntry, WebviewError> without(unsafe, alloc, rec, block) {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if origin_id == 0u32 {
+        return Result.Err(WebviewError.InvalidOriginId);
+    }
+    let idx: usize = find_origin_idx(sb, origin_id);
+    if idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    return Result.Ok(sb.origins[idx]);
+}
+
+pub fn lookup_origin_by_domain(sb: &WebviewSandbox, domain_id: u32) -> Result<OriginEntry, WebviewError> without(unsafe, alloc, rec, block) {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if domain_id == 0u32 {
+        return Result.Err(WebviewError.InvalidDomainId);
+    }
+    let idx: usize = find_domain_idx(sb, domain_id);
+    if idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    return Result.Ok(sb.origins[idx]);
+}
+
+pub fn check_origin_policy_access(
+    caller_domain_id: u32,
+    target: OriginEntry,
+    expected_generation: u32,
+    cookie_samesite: u32,
+    csp_policy: u32,
+    resource: CrossOriginResource
+) -> Result<(), WebviewError> without(unsafe, alloc, rec, block) {
+    if !target.active {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    if target.generation != expected_generation {
+        return Result.Err(WebviewError.OriginGenerationMismatch);
+    }
+    if target.exec_mode != WV_JIT_DISABLED_WX_INTERP {
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    if target.cookie_samesite != COOKIE_SAMESITE_STRICT || cookie_samesite != COOKIE_SAMESITE_STRICT {
+        return Result.Err(WebviewError.CookiePolicyViolation);
+    }
+    if target.csp_policy != CSP_DEFAULT_DENY_INLINE || csp_policy != CSP_DEFAULT_DENY_INLINE {
+        return Result.Err(WebviewError.CspPolicyViolation);
+    }
+    if caller_domain_id == 0u32 || caller_domain_id != target.domain_id {
+        return Result.Err(WebviewError.CrossOriginDenied);
+    }
+    match resource {
+        CrossOriginResource.Dom => {
+            return Result.Ok(());
+        }
+        CrossOriginResource.Cookie => {
+            return Result.Ok(());
+        }
+        CrossOriginResource.Token => {
+            return Result.Ok(());
+        }
+        CrossOriginResource.Storage => {
+            return Result.Ok(());
+        }
+        CrossOriginResource.PostMessage => {
+            return Result.Ok(());
+        }
+    }
+}
+
+pub fn authorize_resource_access(
+    sb: &mut WebviewSandbox,
+    caller_domain_id: u32,
+    target_origin_id: u32,
+    target_domain_id: u32,
+    expected_generation: u32,
+    cookie_samesite: u32,
+    csp_policy: u32,
+    resource: CrossOriginResource
+) -> Result<(), WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if target_origin_id == 0u32 {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.InvalidOriginId);
+    }
+    let idx: usize = find_origin_idx(sb, target_origin_id);
+    if idx >= MAX_WEB_ORIGINS {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    let target: OriginEntry = sb.origins[idx];
+    if target.domain_id != target_domain_id {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CrossOriginDenied);
+    }
+    match check_origin_policy_access(
+        caller_domain_id,
+        target,
+        expected_generation,
+        cookie_samesite,
+        csp_policy,
+        resource
+    ) {
+        Result.Ok(_) => {
+            return Result.Ok(());
+        }
+        Result.Err(err) => {
+            sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn validate_wx_page_transition(
+    exec_mode: u32,
+    cur_prot: u32,
+    next_prot: u32,
+    ever_writable: bool,
+    ever_executable: bool
+) -> Result<(), WebviewError> without(unsafe, alloc, rec, block) {
+    if exec_mode != WV_JIT_DISABLED_WX_INTERP {
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    if !is_valid_prot_mask(cur_prot) || !is_valid_prot_mask(next_prot) {
+        return Result.Err(WebviewError.InvalidProtMask);
+    }
+    if prot_is_rwx(cur_prot) || prot_is_rwx(next_prot) {
+        return Result.Err(WebviewError.RwxMappingForbidden);
+    }
+    if (cur_prot & WV_PROT_WRITE) != 0u32 && (next_prot & WV_PROT_EXEC) != 0u32 {
+        return Result.Err(WebviewError.WriteToExecTransitionForbidden);
+    }
+    if ever_writable && (next_prot & WV_PROT_EXEC) != 0u32 {
+        return Result.Err(WebviewError.WriteToExecTransitionForbidden);
+    }
+    if (next_prot & WV_PROT_EXEC) != 0u32 {
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    if (ever_executable || (cur_prot & WV_PROT_EXEC) != 0u32) && (next_prot & WV_PROT_WRITE) != 0u32 {
+        return Result.Err(WebviewError.ExecPageMutationForbidden);
+    }
+    return Result.Ok(());
+}
+
+pub fn map_sandbox_page(
+    sb: &mut WebviewSandbox,
+    origin_id: u32,
+    domain_id: u32,
+    expected_generation: u32,
+    page_id: u64,
+    phys_frame_id: u64,
+    exec_mode: u32,
+    prot: u32
+) -> Result<usize, WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if origin_id == 0u32 {
+        return Result.Err(WebviewError.InvalidOriginId);
+    }
+    if domain_id == 0u32 {
+        return Result.Err(WebviewError.InvalidDomainId);
+    }
+    if page_id == 0u64 || phys_frame_id == 0u64 {
+        return Result.Err(WebviewError.InvalidPageAddress);
+    }
+    let origin_idx: usize = find_origin_idx(sb, origin_id);
+    if origin_idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    if sb.origins[origin_idx].generation != expected_generation {
+        return Result.Err(WebviewError.OriginGenerationMismatch);
+    }
+    if sb.origins[origin_idx].domain_id != domain_id {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CrossOriginDenied);
+    }
+    if !is_strict_origin_policy(sb.origins[origin_idx]) || exec_mode != WV_JIT_DISABLED_WX_INTERP {
+        sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+        barriers.dsb_ish();
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    if !is_valid_prot_mask(prot) {
+        sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+        return Result.Err(WebviewError.InvalidProtMask);
+    }
+    if prot_is_rwx(prot) {
+        sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+        barriers.dsb_ish();
+        return Result.Err(WebviewError.RwxMappingForbidden);
+    }
+    if (prot & WV_PROT_EXEC) != 0u32 {
+        sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+        barriers.dsb_ish();
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    if count_pages_for_origin(sb, origin_id) >= MAX_PAGES_PER_ORIGIN {
+        return Result.Err(WebviewError.OriginPageQuotaExceeded);
+    }
+    let mut free_idx: usize = MAX_WEB_PAGES;
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_PAGES {
+        if sb.pages[i].active {
+            if sb.pages[i].origin_id == origin_id && sb.pages[i].page_id == page_id {
+                return Result.Err(WebviewError.DuplicatePage);
+            }
+            if sb.pages[i].phys_frame_id == phys_frame_id {
+                sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+                return Result.Err(WebviewError.PageFrameAliased);
+            }
+        } else if free_idx == MAX_WEB_PAGES {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if free_idx >= MAX_WEB_PAGES {
+        return Result.Err(WebviewError.PageTableFull);
+    }
+    let writable_now: bool = (prot & WV_PROT_WRITE) != 0u32;
+    let executable_now: bool = (prot & WV_PROT_EXEC) != 0u32;
+    sb.pages[free_idx] = PageEntry.{
+        origin_id: origin_id,
+        domain_id: domain_id,
+        origin_generation: expected_generation,
+        page_id: page_id,
+        phys_frame_id: phys_frame_id,
+        prot: prot,
+        ever_writable: writable_now,
+        ever_executable: executable_now,
+        active: true,
+    };
+    sb.page_count = sb.page_count + 1usize;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(free_idx);
+}
+
+pub fn transition_page_prot(
+    sb: &mut WebviewSandbox,
+    origin_id: u32,
+    domain_id: u32,
+    expected_generation: u32,
+    page_id: u64,
+    exec_mode: u32,
+    next_prot: u32
+) -> Result<u32, WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    let origin_idx: usize = find_origin_idx(sb, origin_id);
+    if origin_idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    if sb.origins[origin_idx].generation != expected_generation {
+        return Result.Err(WebviewError.OriginGenerationMismatch);
+    }
+    if sb.origins[origin_idx].domain_id != domain_id {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CrossOriginDenied);
+    }
+    if !is_strict_origin_policy(sb.origins[origin_idx]) {
+        sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    let page_idx: usize = find_page_idx(sb, origin_id, page_id);
+    if page_idx >= MAX_WEB_PAGES {
+        return Result.Err(WebviewError.PageNotFound);
+    }
+    if sb.pages[page_idx].domain_id != domain_id || sb.pages[page_idx].origin_generation != expected_generation {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CrossOriginDenied);
+    }
+    let cur_prot: u32 = sb.pages[page_idx].prot;
+    let ever_writable: bool = sb.pages[page_idx].ever_writable;
+    let ever_executable: bool = sb.pages[page_idx].ever_executable;
+    match validate_wx_page_transition(exec_mode, cur_prot, next_prot, ever_writable, ever_executable) {
+        Result.Ok(_) => {
+            sb.pages[page_idx].prot = next_prot;
+            sb.pages[page_idx].ever_writable = ever_writable || (next_prot & WV_PROT_WRITE) != 0u32;
+            sb.pages[page_idx].ever_executable = ever_executable || (next_prot & WV_PROT_EXEC) != 0u32;
+            barriers.compiler_fence();
+            barriers.dsb_ish();
+            return Result.Ok(next_prot);
+        }
+        Result.Err(err) => {
+            sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+            barriers.dsb_ish();
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn unmap_sandbox_page(
+    sb: &mut WebviewSandbox,
+    origin_id: u32,
+    domain_id: u32,
+    expected_generation: u32,
+    page_id: u64
+) -> Result<(), WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    let origin_idx: usize = find_origin_idx(sb, origin_id);
+    if origin_idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    if sb.origins[origin_idx].generation != expected_generation {
+        return Result.Err(WebviewError.OriginGenerationMismatch);
+    }
+    let page_idx: usize = find_page_idx(sb, origin_id, page_id);
+    if page_idx >= MAX_WEB_PAGES {
+        return Result.Err(WebviewError.PageNotFound);
+    }
+    if sb.pages[page_idx].domain_id != domain_id || sb.pages[page_idx].origin_generation != expected_generation {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CrossOriginDenied);
+    }
+    sb.pages[page_idx] = empty_page_entry();
+    if sb.page_count > 0usize {
+        sb.page_count = sb.page_count - 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn verify_oauth_state_pkce_ct(
+    expected_state: &[u8],
+    got_state: &[u8],
+    expected_pkce_challenge: &[u8],
+    got_pkce_verifier: &[u8]
+) -> Result<(), WebviewError> {
+    if expected_state.len() != OAUTH_STATE_NONCE_BYTES
+        || got_state.len() != OAUTH_STATE_NONCE_BYTES
+        || expected_pkce_challenge.len() != OAUTH_DIGEST_BYTES {
+        return Result.Err(WebviewError.InvalidOAuthNonceLength);
+    }
+    if got_pkce_verifier.len() < PKCE_VERIFIER_MIN_BYTES
+        || got_pkce_verifier.len() > PKCE_VERIFIER_MAX_BYTES {
+        return Result.Err(WebviewError.InvalidPkceVerifierLength);
+    }
+    if !is_strong_nonce_32(expected_state) || !is_nonzero_bytes_48(expected_pkce_challenge) {
+        return Result.Err(WebviewError.WeakOAuthNonce);
+    }
+    if ct_prefix_eq_32(expected_state, expected_pkce_challenge) {
+        return Result.Err(WebviewError.OAuthStatePkceCollision);
+    }
+    let verifier_digest: [u8; 48] = sha384_bytes(got_pkce_verifier);
+    let mut state_diff: u8 = 0u8;
+    let mut pkce_diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        state_diff = state_diff | (expected_state[i] ^ got_state[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    let mut j: usize = 0usize;
+    while j < OAUTH_DIGEST_BYTES {
+        pkce_diff = pkce_diff | (expected_pkce_challenge[j] ^ verifier_digest[j]);
+        barriers.compiler_fence();
+        j = j + 1usize;
+    }
+    let combined_diff: u8 = state_diff | pkce_diff;
+    barriers.compiler_fence();
+    barriers.csdb();
+    if combined_diff != 0u8 {
+        return Result.Err(WebviewError.OAuthCallbackVerificationFailed);
+    }
+    return Result.Ok(());
+}
+
+pub fn register_oauth_flow(
+    sb: &mut WebviewSandbox,
+    origin_id: u32,
+    domain_id: u32,
+    expected_generation: u32,
+    state_nonce: &[u8],
+    pkce_challenge: &[u8]
+) -> Result<u64, WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if origin_id == 0u32 {
+        return Result.Err(WebviewError.InvalidOriginId);
+    }
+    if domain_id == 0u32 {
+        return Result.Err(WebviewError.InvalidDomainId);
+    }
+    let origin_idx: usize = find_origin_idx(sb, origin_id);
+    if origin_idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    if sb.origins[origin_idx].generation != expected_generation {
+        return Result.Err(WebviewError.OriginGenerationMismatch);
+    }
+    if sb.origins[origin_idx].domain_id != domain_id {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.OAuthDomainMismatch);
+    }
+    if !is_strict_origin_policy(sb.origins[origin_idx]) {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    if state_nonce.len() != OAUTH_STATE_NONCE_BYTES || pkce_challenge.len() != OAUTH_DIGEST_BYTES {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.InvalidOAuthNonceLength);
+    }
+    if !is_strong_nonce_32(state_nonce) || !is_nonzero_bytes_48(pkce_challenge) {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.WeakOAuthNonce);
+    }
+    if ct_prefix_eq_32(state_nonce, pkce_challenge) {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.OAuthStatePkceCollision);
+    }
+    if count_oauth_flows_for_origin(sb, origin_id) >= MAX_OAUTH_FLOWS_PER_ORIGIN {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.OriginOAuthQuotaExceeded);
+    }
+    if sb.next_flow_id == 0u64 || sb.next_flow_id == MAX_U64 {
+        return Result.Err(WebviewError.GenerationExhausted);
+    }
+    let state_digest: [u8; 48] = sha384_bytes(state_nonce);
+    let mut dup_found: bool = is_spent_nonce_digest(sb, &state_digest);
+    let mut free_idx: usize = MAX_OAUTH_FLOWS;
+    let mut slot_i: usize = 0usize;
+    while slot_i < MAX_OAUTH_FLOWS {
+        let eq_active: bool = ct_fixed_eq_48(&sb.oauth_flows[slot_i].state_digest, &state_digest);
+        if sb.oauth_flows[slot_i].active {
+            if eq_active {
+                dup_found = true;
+            }
+        } else if free_idx == MAX_OAUTH_FLOWS {
+            free_idx = slot_i;
+        }
+        slot_i = slot_i + 1usize;
+    }
+    if dup_found {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.OAuthDuplicateState);
+    }
+    if free_idx >= MAX_OAUTH_FLOWS {
+        return Result.Err(WebviewError.OAuthFlowTableFull);
+    }
+    let flow_id: u64 = sb.next_flow_id;
+    sb.next_flow_id = sb.next_flow_id + 1u64;
+    let mut state_copy: [u8; 32] = [0u8; 32];
+    let mut k: usize = 0usize;
+    while k < OAUTH_STATE_NONCE_BYTES {
+        state_copy[k] = state_nonce[k];
+        k = k + 1usize;
+    }
+    let mut pkce_copy: [u8; 48] = [0u8; 48];
+    let mut p: usize = 0usize;
+    while p < OAUTH_DIGEST_BYTES {
+        pkce_copy[p] = pkce_challenge[p];
+        p = p + 1usize;
+    }
+    sb.oauth_flows[free_idx] = OAuthFlowEntry.{
+        flow_id: flow_id,
+        origin_id: origin_id,
+        domain_id: domain_id,
+        origin_generation: expected_generation,
+        state_nonce: state_copy,
+        state_digest: state_digest,
+        pkce_challenge: pkce_copy,
+        consumed: false,
+        active: true,
+    };
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(flow_id);
+}
+
+pub fn verify_and_consume_oauth_callback(
+    sb: &mut WebviewSandbox,
+    flow_id: u64,
+    origin_id: u32,
+    domain_id: u32,
+    expected_generation: u32,
+    state_nonce: &[u8],
+    pkce_code_verifier: &[u8]
+) -> Result<(), WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if state_nonce.len() != OAUTH_STATE_NONCE_BYTES {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.InvalidOAuthNonceLength);
+    }
+    if pkce_code_verifier.len() < PKCE_VERIFIER_MIN_BYTES
+        || pkce_code_verifier.len() > PKCE_VERIFIER_MAX_BYTES {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.InvalidPkceVerifierLength);
+    }
+    let verifier_digest: [u8; 48] = sha384_bytes(pkce_code_verifier);
+    let idx: usize = find_oauth_flow_idx(sb, flow_id);
+    let origin_idx: usize = find_origin_idx(sb, origin_id);
+    let mut meta_fail: u8 = 0u8;
+    if flow_id == 0u64 || idx >= MAX_OAUTH_FLOWS || origin_idx >= MAX_WEB_ORIGINS {
+        meta_fail = 1u8;
+    }
+    let safe_idx: usize = if idx < MAX_OAUTH_FLOWS then idx else 0usize;
+    let safe_oidx: usize = if origin_idx < MAX_WEB_ORIGINS then origin_idx else 0usize;
+    if meta_fail == 0u8 {
+        if !is_strict_origin_policy(sb.origins[safe_oidx]) {
+            meta_fail = 1u8;
+        }
+        if sb.origins[safe_oidx].generation != expected_generation {
+            meta_fail = 1u8;
+        }
+        if sb.oauth_flows[safe_idx].origin_id != origin_id
+            || sb.oauth_flows[safe_idx].origin_generation != expected_generation {
+            meta_fail = 1u8;
+        }
+        if sb.oauth_flows[safe_idx].domain_id != domain_id
+            || sb.origins[safe_oidx].domain_id != domain_id {
+            meta_fail = 1u8;
+        }
+        if sb.oauth_flows[safe_idx].consumed {
+            meta_fail = 1u8;
+        }
+    }
+    let mut state_diff: u8 = 0u8;
+    let mut pkce_diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < OAUTH_STATE_NONCE_BYTES {
+        state_diff = state_diff | (sb.oauth_flows[safe_idx].state_nonce[i] ^ state_nonce[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    let mut j: usize = 0usize;
+    while j < OAUTH_DIGEST_BYTES {
+        pkce_diff = pkce_diff | (sb.oauth_flows[safe_idx].pkce_challenge[j] ^ verifier_digest[j]);
+        barriers.compiler_fence();
+        j = j + 1usize;
+    }
+    let combined_fail: u8 = state_diff | pkce_diff | meta_fail;
+    barriers.compiler_fence();
+    barriers.csdb();
+    if combined_fail != 0u8 {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.OAuthCallbackVerificationFailed);
+    }
+    let digest_copy: [u8; 48] = sb.oauth_flows[safe_idx].state_digest;
+    record_spent_nonce_digest(sb, &digest_copy);
+    sb.oauth_flows[safe_idx].consumed = true;
+    let mut z: usize = 0usize;
+    while z < OAUTH_STATE_NONCE_BYTES {
+        sb.oauth_flows[safe_idx].state_nonce[z] = 0u8;
+        barriers.compiler_fence();
+        z = z + 1usize;
+    }
+    let mut zp: usize = 0usize;
+    while zp < OAUTH_DIGEST_BYTES {
+        sb.oauth_flows[safe_idx].pkce_challenge[zp] = 0u8;
+        barriers.compiler_fence();
+        zp = zp + 1usize;
+    }
+    sb.verified_oauth_callbacks = sat_inc_u64(sb.verified_oauth_callbacks);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn release_consumed_oauth_flow(
+    sb: &mut WebviewSandbox,
+    flow_id: u64,
+    origin_id: u32,
+    domain_id: u32,
+    expected_generation: u32
+) -> Result<(), WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    let origin_idx: usize = find_origin_idx(sb, origin_id);
+    if origin_idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginNotFound);
+    }
+    if sb.origins[origin_idx].generation != expected_generation {
+        return Result.Err(WebviewError.OriginGenerationMismatch);
+    }
+    let idx: usize = find_oauth_flow_idx(sb, flow_id);
+    if idx >= MAX_OAUTH_FLOWS {
+        return Result.Err(WebviewError.OAuthFlowNotFound);
+    }
+    if sb.oauth_flows[idx].origin_id != origin_id || sb.oauth_flows[idx].origin_generation != expected_generation {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.OAuthOriginMismatch);
+    }
+    if sb.oauth_flows[idx].domain_id != domain_id {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.OAuthDomainMismatch);
+    }
+    if !sb.oauth_flows[idx].consumed {
+        return Result.Err(WebviewError.OAuthFlowNotConsumed);
+    }
+    let digest_copy: [u8; 48] = sb.oauth_flows[idx].state_digest;
+    record_spent_nonce_digest(sb, &digest_copy);
+    zeroize_oauth_slot(&mut sb.oauth_flows[idx]);
+    return Result.Ok(());
+}
+
+pub fn sandbox_invariants_hold(sb: &WebviewSandbox) -> bool {
+    if !sb.initialized {
+        return false;
+    }
+    if sb.next_flow_id == 0u64 || sb.generation == 0u32 {
+        return false;
+    }
+    if sb.spent_nonce_head >= MAX_SPENT_NONCE_TOMBSTONES {
+        return false;
+    }
+    let mut active_origins: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_ORIGINS {
+        if sb.origins[i].active {
+            active_origins = active_origins + 1usize;
+            let entry: OriginEntry = sb.origins[i];
+            if entry.origin_id == 0u32 || entry.domain_id == 0u32 || entry.origin_hash == 0u64 {
+                return false;
+            }
+            if entry.generation == 0u32 || entry.generation > sb.generation {
+                return false;
+            }
+            if !is_strict_origin_policy(entry) {
+                return false;
+            }
+            if count_pages_for_origin(sb, entry.origin_id) > MAX_PAGES_PER_ORIGIN {
+                return false;
+            }
+            if count_oauth_flows_for_origin(sb, entry.origin_id) > MAX_OAUTH_FLOWS_PER_ORIGIN {
+                return false;
+            }
+            let mut j: usize = i + 1usize;
+            while j < MAX_WEB_ORIGINS {
+                if sb.origins[j].active && !origins_are_isolated(entry, sb.origins[j]) {
+                    return false;
+                }
+                j = j + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    if active_origins != sb.origin_count {
+        return false;
+    }
+    let mut active_pages: usize = 0usize;
+    let mut p: usize = 0usize;
+    while p < MAX_WEB_PAGES {
+        if sb.pages[p].active {
+            active_pages = active_pages + 1usize;
+            let page: PageEntry = sb.pages[p];
+            if page.page_id == 0u64 || page.phys_frame_id == 0u64 || !prot_is_wx_safe(page.prot) {
+                return false;
+            }
+            if (page.prot & WV_PROT_EXEC) != 0u32 {
+                return false;
+            }
+            if page.ever_writable && page.ever_executable {
+                return false;
+            }
+            if page.ever_writable && (page.prot & WV_PROT_EXEC) != 0u32 {
+                return false;
+            }
+            if page.ever_executable && (page.prot & WV_PROT_WRITE) != 0u32 {
+                return false;
+            }
+            let oidx: usize = find_origin_idx(sb, page.origin_id);
+            if oidx >= MAX_WEB_ORIGINS
+                || sb.origins[oidx].domain_id != page.domain_id
+                || sb.origins[oidx].generation != page.origin_generation {
+                return false;
+            }
+            let mut q: usize = p + 1usize;
+            while q < MAX_WEB_PAGES {
+                if sb.pages[q].active {
+                    if sb.pages[q].phys_frame_id == page.phys_frame_id {
+                        return false;
+                    }
+                    if sb.pages[q].origin_id == page.origin_id && sb.pages[q].page_id == page.page_id {
+                        return false;
+                    }
+                }
+                q = q + 1usize;
+            }
+        }
+        p = p + 1usize;
+    }
+    if active_pages != sb.page_count {
+        return false;
+    }
+    let mut f: usize = 0usize;
+    while f < MAX_OAUTH_FLOWS {
+        if sb.oauth_flows[f].active {
+            if sb.oauth_flows[f].flow_id == 0u64 || sb.oauth_flows[f].flow_id >= sb.next_flow_id {
+                return false;
+            }
+            let oidx: usize = find_origin_idx(sb, sb.oauth_flows[f].origin_id);
+            if oidx >= MAX_WEB_ORIGINS
+                || sb.origins[oidx].domain_id != sb.oauth_flows[f].domain_id
+                || sb.origins[oidx].generation != sb.oauth_flows[f].origin_generation {
+                return false;
+            }
+            if sb.oauth_flows[f].consumed {
+                if !ct_fixed_is_zero_32(&sb.oauth_flows[f].state_nonce)
+                    || !ct_fixed_is_zero_48(&sb.oauth_flows[f].pkce_challenge) {
+                    return false;
+                }
+            } else {
+                if ct_fixed_is_zero_32(&sb.oauth_flows[f].state_nonce) {
+                    return false;
+                }
+            }
+            let mut g: usize = f + 1usize;
+            while g < MAX_OAUTH_FLOWS {
+                if sb.oauth_flows[g].active {
+                    if sb.oauth_flows[g].flow_id == sb.oauth_flows[f].flow_id {
+                        return false;
+                    }
+                    if ct_fixed_eq_48(&sb.oauth_flows[g].state_digest, &sb.oauth_flows[f].state_digest) {
+                        return false;
+                    }
+                }
+                g = g + 1usize;
+            }
+        }
+        f = f + 1usize;
+    }
+    return true;
+}

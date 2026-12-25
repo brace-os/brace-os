@@ -1,0 +1,380 @@
+import ring_proto;
+import wayland_wire;
+
+pub const MAX_SURFACES: usize = 32usize;
+
+pub enum ScanoutMode {
+    DirectZeroCopy(u32),
+    BlitComposite(u32),
+    IdleNoDamage,
+}
+
+impl Copy for ScanoutMode {}
+
+pub struct SurfaceState {
+    pub active: bool,
+    pub surface_id: u32,
+    pub domain_id: u32,
+    pub is_wayland: bool,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride_bytes: u32,
+    pub format: u32,
+    pub opaque: bool,
+    pub z_order: u32,
+    pub backing_obj_id: u64,
+    pub dirty: bool,
+    pub damage: ring_proto.DamageRect,
+}
+
+impl Copy for SurfaceState {}
+
+pub struct BraceCompositor {
+    pub screen_w: u32,
+    pub screen_h: u32,
+    pub screen_stride: u32,
+    pub surfaces: [SurfaceState; 32],
+    pub direct_scanout_obj: u64,
+    pub frames_presented: u64,
+}
+
+fn empty_surface() -> SurfaceState {
+    return SurfaceState.{
+        active: false,
+        surface_id: 0u32,
+        domain_id: 0u32,
+        is_wayland: false,
+        x: 0u32,
+        y: 0u32,
+        width: 0u32,
+        height: 0u32,
+        stride_bytes: 0u32,
+        format: ring_proto.DRM_FORMAT_XRGB8888,
+        opaque: false,
+        z_order: 0u32,
+        backing_obj_id: 0u64,
+        dirty: false,
+        damage: ring_proto.DamageRect.{ x: 0u32, y: 0u32, w: 0u32, h: 0u32 },
+    };
+}
+
+pub fn compositor_try_init(
+    screen_w: u32,
+    screen_h: u32,
+    screen_stride: u32,
+) -> Result<BraceCompositor, ring_proto.UiProtoError> {
+    if screen_w == 0u32 || screen_h == 0u32 {
+        return Result.Err(ring_proto.UiProtoError.ZeroDimension);
+    }
+    if screen_w > ring_proto.MAX_SURFACE_DIM || screen_h > ring_proto.MAX_SURFACE_DIM {
+        return Result.Err(ring_proto.UiProtoError.DimensionTooLarge);
+    }
+    let min_stride = screen_w * 4u32;
+    if screen_stride < min_stride || screen_stride > ring_proto.MAX_STRIDE_BYTES || (screen_stride & 3u32) != 0u32 {
+        return Result.Err(ring_proto.UiProtoError.BadStride);
+    }
+    return Result.Ok(BraceCompositor.{
+        screen_w: screen_w,
+        screen_h: screen_h,
+        screen_stride: screen_stride,
+        surfaces: [empty_surface(); 32],
+        direct_scanout_obj: 0u64,
+        frames_presented: 0u64,
+    });
+}
+
+pub fn compositor_init(screen_w: u32, screen_h: u32, screen_stride: u32) -> BraceCompositor {
+    let max_w = 0xFFFF_FFFFu32 / 4u32;
+    let safe_w = if screen_w > max_w then max_w else screen_w;
+    let min_stride = safe_w * 4u32;
+    let aligned_stride = if screen_stride < min_stride then min_stride else screen_stride;
+    return BraceCompositor.{
+        screen_w: safe_w,
+        screen_h: screen_h,
+        screen_stride: aligned_stride,
+        surfaces: [empty_surface(); 32],
+        direct_scanout_obj: 0u64,
+        frames_presented: 0u64,
+    };
+}
+
+pub fn register_surface(
+    comp: &mut BraceCompositor,
+    surface_id: u32,
+    domain_id: u32,
+    is_wayland: bool,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    z_order: u32,
+    opaque: bool,
+) -> Result<usize, ring_proto.UiProtoError> {
+    if surface_id == 0u32 {
+        return Result.Err(ring_proto.UiProtoError.InvalidHandle);
+    }
+    if width == 0u32 || height == 0u32 {
+        return Result.Err(ring_proto.UiProtoError.ZeroDimension);
+    }
+    if width > ring_proto.MAX_SURFACE_DIM || height > ring_proto.MAX_SURFACE_DIM {
+        return Result.Err(ring_proto.UiProtoError.DimensionTooLarge);
+    }
+    let mut dup: usize = 0usize;
+    while dup < MAX_SURFACES {
+        if comp.surfaces[dup].active && comp.surfaces[dup].surface_id == surface_id {
+            return Result.Err(ring_proto.UiProtoError.InvalidHandle);
+        }
+        dup = dup + 1usize;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_SURFACES {
+        if !comp.surfaces[i].active {
+            comp.surfaces[i] = SurfaceState.{
+                active: true,
+                surface_id: surface_id,
+                domain_id: domain_id,
+                is_wayland: is_wayland,
+                x: x,
+                y: y,
+                width: width,
+                height: height,
+                stride_bytes: width * 4u32,
+                format: ring_proto.DRM_FORMAT_XRGB8888,
+                opaque: opaque,
+                z_order: z_order,
+                backing_obj_id: 0u64,
+                dirty: false,
+                damage: ring_proto.DamageRect.{ x: 0u32, y: 0u32, w: width, h: height },
+            };
+            return Result.Ok(i);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(ring_proto.UiProtoError.RingFull);
+}
+
+pub fn apply_native_commit(
+    comp: &mut BraceCompositor,
+    caller_domain_id: u32,
+    commit: ring_proto.NativeFrameCommit,
+) -> Result<(), ring_proto.UiProtoError> {
+    match ring_proto.validate_frame_commit(commit) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_SURFACES {
+        if comp.surfaces[i].active && comp.surfaces[i].surface_id == commit.surface_id {
+            if comp.surfaces[i].domain_id != caller_domain_id {
+                return Result.Err(ring_proto.UiProtoError.InvalidHandle);
+            }
+            comp.surfaces[i].width = commit.width;
+            comp.surfaces[i].height = commit.height;
+            comp.surfaces[i].stride_bytes = commit.stride_bytes;
+            comp.surfaces[i].format = commit.format;
+            comp.surfaces[i].opaque = commit.opaque;
+            comp.surfaces[i].backing_obj_id = commit.backing_obj_id;
+            comp.surfaces[i].damage = commit.damage;
+            comp.surfaces[i].dirty = true;
+            return Result.Ok(());
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(ring_proto.UiProtoError.InvalidHandle);
+}
+
+pub fn select_present_mode(comp: &mut BraceCompositor) -> ScanoutMode {
+    let mut has_top: bool = false;
+    let mut top_idx: usize = 0usize;
+    let mut top_z: u32 = 0u32;
+    let mut dirty_count: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_SURFACES {
+        let s = comp.surfaces[i];
+        if s.active && s.backing_obj_id != 0u64 {
+            if s.dirty {
+                dirty_count = dirty_count +% 1u32;
+            }
+            if !has_top || s.z_order >= top_z {
+                has_top = true;
+                top_idx = i;
+                top_z = s.z_order;
+            }
+        }
+        i = i + 1usize;
+    }
+    if dirty_count == 0u32 {
+        return ScanoutMode.IdleNoDamage;
+    }
+    if has_top {
+        let top = comp.surfaces[top_idx];
+        let mut has_overlay: bool = false;
+        let mut j: usize = 0usize;
+        while j < MAX_SURFACES {
+            if j != top_idx {
+                let other = comp.surfaces[j];
+                if other.active && other.backing_obj_id != 0u64 && other.z_order >= top_z {
+                    has_overlay = true;
+                }
+            }
+            j = j + 1usize;
+        }
+        let covers_screen = top.x == 0u32
+            && top.y == 0u32
+            && top.width == comp.screen_w
+            && top.height == comp.screen_h;
+        let stride_matches = top.stride_bytes == comp.screen_stride;
+        let scanout_fmt_ok = top.format == ring_proto.DRM_FORMAT_XRGB8888
+            || (top.format == ring_proto.DRM_FORMAT_ARGB8888 && top.opaque);
+        if covers_screen && stride_matches && !has_overlay && top.opaque && scanout_fmt_ok {
+            if !top.dirty {
+                return ScanoutMode.IdleNoDamage;
+            }
+            comp.direct_scanout_obj = top.backing_obj_id;
+            comp.surfaces[top_idx].dirty = false;
+            comp.frames_presented = comp.frames_presented +% 1u64;
+            return ScanoutMode.DirectZeroCopy(top.surface_id);
+        }
+    }
+    comp.direct_scanout_obj = 0u64;
+    comp.frames_presented = comp.frames_presented +% 1u64;
+    return ScanoutMode.BlitComposite(dirty_count);
+}
+
+pub fn blend_argb8888_over_xrgb8888(src_argb: u32, dst_xrgb: u32) -> u32 {
+    let a = (src_argb >> 24) & 0xFFu32;
+    if a == 255u32 {
+        return src_argb & 0x00FF_FFFFu32;
+    }
+    if a == 0u32 {
+        return dst_xrgb & 0x00FF_FFFFu32;
+    }
+    let inv_a = 255u32 - a;
+    let sr = (src_argb >> 16) & 0xFFu32;
+    let sg = (src_argb >> 8) & 0xFFu32;
+    let sb = src_argb & 0xFFu32;
+    let dr = (dst_xrgb >> 16) & 0xFFu32;
+    let dg = (dst_xrgb >> 8) & 0xFFu32;
+    let db = dst_xrgb & 0xFFu32;
+    let raw_r = sr + (((dr * inv_a) + 127u32) / 255u32);
+    let raw_g = sg + (((dg * inv_a) + 127u32) / 255u32);
+    let raw_b = sb + (((db * inv_a) + 127u32) / 255u32);
+    let r = if raw_r > 255u32 then 255u32 else raw_r;
+    let g = if raw_g > 255u32 then 255u32 else raw_g;
+    let b = if raw_b > 255u32 then 255u32 else raw_b;
+    return (r << 16) | (g << 8) | b;
+}
+
+pub fn blit_damage_rect_xrgb(
+    dst_fb: &mut [u32],
+    dst_w: u32,
+    dst_h: u32,
+    dst_stride_px: u32,
+    src_buf: &[u32],
+    src_w: u32,
+    src_h: u32,
+    src_stride_px: u32,
+    dst_x: u32,
+    dst_y: u32,
+    dmg: ring_proto.DamageRect,
+    is_alpha: bool,
+) -> u32 {
+    if dst_x >= dst_w || dst_y >= dst_h {
+        return 0u32;
+    }
+    if src_stride_px < src_w || dst_stride_px < dst_w {
+        return 0u32;
+    }
+    if dmg.x >= src_w || dmg.y >= src_h || dmg.w == 0u32 || dmg.h == 0u32 {
+        return 0u32;
+    }
+    if dmg.x >= dst_w || dmg.y >= dst_h {
+        return 0u32;
+    }
+    let src_max_w = src_w - dmg.x;
+    let src_max_h = src_h - dmg.y;
+    let mut copy_w = if dmg.w < src_max_w then dmg.w else src_max_w;
+    let mut copy_h = if dmg.h < src_max_h then dmg.h else src_max_h;
+    if dst_x >= dst_w - dmg.x {
+        return 0u32;
+    }
+    if dst_y >= dst_h - dmg.y {
+        return 0u32;
+    }
+    let start_dx = dst_x + dmg.x;
+    let start_dy = dst_y + dmg.y;
+    let dst_rem_w = dst_w - start_dx;
+    let dst_rem_h = dst_h - start_dy;
+    copy_w = if copy_w < dst_rem_w then copy_w else dst_rem_w;
+    copy_h = if copy_h < dst_rem_h then copy_h else dst_rem_h;
+    let src_len_u64 = src_buf.len() as u64;
+    let dst_len_u64 = dst_fb.len() as u64;
+    let mut written: u32 = 0u32;
+    let mut row: u32 = 0u32;
+    while row < copy_h {
+        let src_row_base = ((dmg.y + row) as u64) * (src_stride_px as u64);
+        let dst_row_base = ((start_dy + row) as u64) * (dst_stride_px as u64);
+        let mut col: u32 = 0u32;
+        while col < copy_w {
+            let s_idx_u64 = src_row_base + ((dmg.x + col) as u64);
+            let d_idx_u64 = dst_row_base + ((start_dx + col) as u64);
+            if s_idx_u64 < src_len_u64 && d_idx_u64 < dst_len_u64 {
+                let s_idx = s_idx_u64 as usize;
+                let d_idx = d_idx_u64 as usize;
+                let px = src_buf[s_idx];
+                dst_fb[d_idx] = if is_alpha then blend_argb8888_over_xrgb8888(px, dst_fb[d_idx]) else px & 0x00FF_FFFFu32;
+                written = written +% 1u32;
+            }
+            col = col +% 1u32;
+        }
+        row = row +% 1u32;
+    }
+    return written;
+}
+
+pub fn route_touch_hit_test(comp: &BraceCompositor, ev: ring_proto.TouchEvent) -> Option<u32> {
+    let mut best_id: u32 = 0u32;
+    let mut best_z: u32 = 0u32;
+    let mut found: bool = false;
+    let mut i: usize = 0usize;
+    while i < MAX_SURFACES {
+        let s = comp.surfaces[i];
+        if s.active && s.backing_obj_id != 0u64 {
+            let in_x = ev.x_px >= s.x && (ev.x_px - s.x) < s.width;
+            let in_y = ev.y_px >= s.y && (ev.y_px - s.y) < s.height;
+            if in_x && in_y {
+                if !found || s.z_order >= best_z {
+                    found = true;
+                    best_id = s.surface_id;
+                    best_z = s.z_order;
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    if found {
+        return Option.Some(best_id);
+    }
+    return Option.None;
+}
+
+pub fn check_wayland_shm_surface_commit(
+    pool_bytes: u64,
+    offset: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+    hdr_bytes: &[u8],
+) -> Result<wayland_wire.WlHeader, wayland_wire.WlWireError> {
+    match wayland_wire.validate_shm_buffer_slice(pool_bytes, offset, width, height, stride) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return wayland_wire.parse_wl_header(hdr_bytes);
+}

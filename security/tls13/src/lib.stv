@@ -1,0 +1,1798 @@
+import hal.barriers;
+
+pub const TLS13_ABI_VERSION: u32 = 2u32;
+
+pub const TLS13_VERSION: u16 = 0x0304u16;
+pub const TLS12_LEGACY_VERSION: u16 = 0x0303u16;
+
+pub const TLS_CIPHER_AES_256_GCM_SHA384: u16 = 0x1302u16;
+pub const TLS_GROUP_ML_KEM_1024: u16 = 0x0202u16;
+pub const TLS_SIG_ML_DSA_87: u16 = 0x0906u16;
+
+pub const TLS_RECORD_HDR_LEN: usize = 5usize;
+pub const TLS_SERVER_RANDOM_LEN: usize = 32usize;
+pub const TLS_MAX_PLAINTEXT: usize = 16384usize;
+pub const TLS_AEAD_TAG_LEN: usize = 16usize;
+pub const TLS_MAX_CIPHERTEXT: usize = 16640usize;
+
+pub const TLS_CONTENT_CHANGE_CIPHER_SPEC: u8 = 20u8;
+pub const TLS_CONTENT_ALERT: u8 = 21u8;
+pub const TLS_CONTENT_HANDSHAKE: u8 = 22u8;
+pub const TLS_CONTENT_APPLICATION_DATA: u8 = 23u8;
+
+pub const TLS_DOWNGRADE_SENTINEL_12: u64 = 0x444F_574E_4752_4401u64;
+pub const TLS_DOWNGRADE_SENTINEL_11: u64 = 0x444F_574E_4752_4400u64;
+
+pub const TLS_HRR_RANDOM_W0: u64 = 0xCF21_AD74_E59A_6111u64;
+pub const TLS_HRR_RANDOM_W1: u64 = 0xBE1D_8C02_1E65_B891u64;
+pub const TLS_HRR_RANDOM_W2: u64 = 0xC2A2_1116_7ABB_8C5Eu64;
+pub const TLS_HRR_RANDOM_W3: u64 = 0x079E_09E2_C8A8_339Cu64;
+
+pub const TLS_MAX_RECORD_SEQ: u64 = 0xFFFF_FFFF_FFFF_FFFEu64;
+pub const TLS_MAX_TRAFFIC_EPOCH: u32 = 0xFFFF_FFFFu32;
+pub const TLS_MAX_IDLE_KEY_UPDATES: u32 = 4u32;
+
+pub const TLS_STATE_START: u32 = 0u32;
+pub const TLS_STATE_WAIT_SERVER_HELLO: u32 = 1u32;
+pub const TLS_STATE_WAIT_EE: u32 = 2u32;
+pub const TLS_STATE_WAIT_CERT: u32 = 3u32;
+pub const TLS_STATE_WAIT_CV: u32 = 4u32;
+pub const TLS_STATE_WAIT_FINISHED: u32 = 5u32;
+pub const TLS_STATE_CONNECTED: u32 = 6u32;
+pub const TLS_STATE_CLOSED: u32 = 7u32;
+pub const TLS_STATE_ABORTED: u32 = 8u32;
+
+pub const SHA384_DIGEST_LEN: usize = 48usize;
+pub const SHA512_BLOCK_LEN: usize = 128usize;
+pub const HMAC_IPAD_BYTE: u8 = 0x36u8;
+pub const HMAC_OPAD_BYTE: u8 = 0x5cu8;
+pub const HKDF_SHA384_MAX_OUTPUT_LEN: usize = 12240usize;
+
+pub const ML_KEM_1024_Q: i32 = 3329i32;
+pub const ML_KEM_1024_K: usize = 4usize;
+pub const ML_KEM_1024_N: usize = 256usize;
+pub const ML_KEM_1024_ETA1: usize = 2usize;
+pub const ML_KEM_1024_ETA2: usize = 2usize;
+pub const ML_KEM_1024_DU: u32 = 11u32;
+pub const ML_KEM_1024_DV: u32 = 5u32;
+pub const ML_KEM_1024_EK_BYTES: usize = 1568usize;
+pub const ML_KEM_1024_DK_BYTES: usize = 3168usize;
+pub const ML_KEM_1024_CT_BYTES: usize = 1568usize;
+pub const ML_KEM_1024_SS_BYTES: usize = 32usize;
+const ML_KEM_1024_DK_PKE_BYTES: usize = 1536usize;
+const ML_KEM_INV_128: i32 = 3303i32;
+
+const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
+    0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
+    0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
+    0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64,
+    0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64,
+    0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64,
+    0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64,
+    0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64,
+    0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64,
+    0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64,
+    0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64,
+    0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64,
+    0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64,
+    0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64,
+    0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64,
+    0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64,
+    0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64,
+    0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64,
+    0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64,
+    0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64,
+];
+
+const KEM_KECCAK_RC: [u64; 24] = [
+    0x0000000000000001u64, 0x0000000000008082u64, 0x800000000000808au64, 0x8000000080008000u64,
+    0x000000000000808bu64, 0x0000000080000001u64, 0x8000000080008081u64, 0x8000000000008009u64,
+    0x000000000000008au64, 0x0000000000000088u64, 0x0000000080008009u64, 0x000000008000000au64,
+    0x000000008000808bu64, 0x800000000000008bu64, 0x8000000000008089u64, 0x8000000000008003u64,
+    0x8000000000008002u64, 0x8000000000000080u64, 0x000000000000800au64, 0x800000008000000au64,
+    0x8000000080008081u64, 0x8000000000008080u64, 0x0000000080000001u64, 0x8000000080008008u64,
+];
+
+const KEM_KECCAK_ROT: [u64; 24] = [
+    1u64, 3u64, 6u64, 10u64, 15u64, 21u64, 28u64, 36u64,
+    45u64, 55u64, 2u64, 14u64, 27u64, 41u64, 56u64, 8u64,
+    25u64, 43u64, 62u64, 18u64, 39u64, 61u64, 20u64, 44u64,
+];
+
+const KEM_KECCAK_PILN: [usize; 24] = [
+    10usize, 7usize, 11usize, 17usize, 18usize, 3usize, 5usize, 16usize,
+    8usize, 21usize, 24usize, 4usize, 15usize, 23usize, 19usize, 13usize,
+    12usize, 2usize, 20usize, 14usize, 22usize, 9usize, 6usize, 1usize,
+];
+
+const ML_KEM_ZETAS: [i32; 128] = [
+    1i32, 1729i32, 2580i32, 3289i32, 2642i32, 630i32, 1897i32, 848i32,
+    1062i32, 1919i32, 193i32, 797i32, 2786i32, 3260i32, 569i32, 1746i32,
+    296i32, 2447i32, 1339i32, 1476i32, 3046i32, 56i32, 2240i32, 1333i32,
+    1426i32, 2094i32, 535i32, 2882i32, 2393i32, 2879i32, 1974i32, 821i32,
+    289i32, 331i32, 3253i32, 1756i32, 1197i32, 2304i32, 2277i32, 2055i32,
+    650i32, 1977i32, 2513i32, 632i32, 2865i32, 33i32, 1320i32, 1915i32,
+    2319i32, 1435i32, 807i32, 452i32, 1438i32, 2868i32, 1534i32, 2402i32,
+    2647i32, 2617i32, 1481i32, 648i32, 2474i32, 3110i32, 1227i32, 910i32,
+    17i32, 2761i32, 583i32, 2649i32, 1637i32, 723i32, 2288i32, 1100i32,
+    1409i32, 2662i32, 3281i32, 233i32, 756i32, 2156i32, 3015i32, 3050i32,
+    1703i32, 1651i32, 2789i32, 1789i32, 1847i32, 952i32, 1461i32, 2687i32,
+    939i32, 2308i32, 2437i32, 2388i32, 733i32, 2337i32, 268i32, 641i32,
+    1584i32, 2298i32, 2037i32, 3220i32, 375i32, 2549i32, 2090i32, 1645i32,
+    1063i32, 319i32, 2773i32, 757i32, 2099i32, 561i32, 2466i32, 2594i32,
+    2804i32, 1092i32, 403i32, 1026i32, 1143i32, 2150i32, 2775i32, 886i32,
+    1722i32, 1212i32, 1874i32, 1029i32, 2110i32, 2935i32, 885i32, 2154i32,
+];
+
+pub extern "C" fn brace_tls13_abi_version() -> u32 {
+    return TLS13_ABI_VERSION;
+}
+
+pub enum TlsError {
+    TruncatedRecord,
+    InvalidRecordLength,
+    InvalidContentType,
+    InvalidVersion,
+    InvalidRandomLength,
+    HelloRetryRequest,
+    DowngradeDetected,
+    InvalidState,
+    BadExtensions,
+    InvalidCertificate,
+    HostnameMismatch,
+    BadSignature,
+    BadFinishedMac,
+    RecordTooLarge,
+    SequenceExhausted,
+    EpochExhausted,
+    KeyUpdateRateLimited,
+    Closed,
+    Aborted,
+    ClassicalCryptoForbidden,
+}
+
+impl Copy for TlsError {}
+
+pub struct TlsRecordHeader {
+    pub content_type: u8,
+    pub legacy_version: u16,
+    pub length: usize,
+}
+
+impl Copy for TlsRecordHeader {}
+
+pub struct Tls13Conn {
+    state: u32,
+    negotiated_version: u16,
+    server_hello_ok: bool,
+    anti_downgrade_ok: bool,
+    encrypted_extensions_ok: bool,
+    cert_chain_valid: bool,
+    cert_verify_sig_ok: bool,
+    server_finished_mac_ok: bool,
+    client_finished_sent: bool,
+    tx_seq: u64,
+    rx_seq: u64,
+    tx_epoch: u32,
+    rx_epoch: u32,
+    rx_idle_key_updates: u32,
+}
+
+pub fn is_allowed_cnsa2_cipher_suite(cipher_suite: u16) -> bool {
+    return cipher_suite == TLS_CIPHER_AES_256_GCM_SHA384;
+}
+
+pub fn is_allowed_cnsa2_group(group_id: u16) -> bool {
+    return group_id == TLS_GROUP_ML_KEM_1024;
+}
+
+pub fn is_allowed_cnsa2_sig_alg(sig_alg: u16) -> bool {
+    return sig_alg == TLS_SIG_ML_DSA_87;
+}
+
+pub fn check_cnsa2_cipher_suite(cipher_suite: u16) -> Result<(), TlsError> {
+    if !is_allowed_cnsa2_cipher_suite(cipher_suite) {
+        return Result.Err(TlsError.ClassicalCryptoForbidden);
+    }
+    return Result.Ok(());
+}
+
+pub fn check_cnsa2_group(group_id: u16) -> Result<(), TlsError> {
+    if !is_allowed_cnsa2_group(group_id) {
+        return Result.Err(TlsError.ClassicalCryptoForbidden);
+    }
+    return Result.Ok(());
+}
+
+pub fn check_cnsa2_sig_alg(sig_alg: u16) -> Result<(), TlsError> {
+    if !is_allowed_cnsa2_sig_alg(sig_alg) {
+        return Result.Err(TlsError.ClassicalCryptoForbidden);
+    }
+    return Result.Ok(());
+}
+
+pub fn tls13_state(conn: &Tls13Conn) -> u32 {
+    return conn.state;
+}
+
+pub fn tls13_negotiated_version(conn: &Tls13Conn) -> u16 {
+    return conn.negotiated_version;
+}
+
+pub fn tls13_tx_seq(conn: &Tls13Conn) -> u64 {
+    return conn.tx_seq;
+}
+
+pub fn tls13_rx_seq(conn: &Tls13Conn) -> u64 {
+    return conn.rx_seq;
+}
+
+pub fn tls13_tx_epoch(conn: &Tls13Conn) -> u32 {
+    return conn.tx_epoch;
+}
+
+pub fn tls13_rx_epoch(conn: &Tls13Conn) -> u32 {
+    return conn.rx_epoch;
+}
+
+pub fn tls13_client_finished_sent(conn: &Tls13Conn) -> bool {
+    return conn.client_finished_sent;
+}
+
+pub fn tls13_is_connected(conn: &Tls13Conn) -> bool {
+    return conn.state == TLS_STATE_CONNECTED;
+}
+
+pub fn tls13_is_closed(conn: &Tls13Conn) -> bool {
+    return conn.state == TLS_STATE_CLOSED;
+}
+
+pub fn tls13_is_aborted(conn: &Tls13Conn) -> bool {
+    return conn.state == TLS_STATE_ABORTED;
+}
+
+pub fn is_valid_tls_content_type(content_type: u8) -> bool {
+    return content_type == TLS_CONTENT_CHANGE_CIPHER_SPEC
+        || content_type == TLS_CONTENT_ALERT
+        || content_type == TLS_CONTENT_HANDSHAKE
+        || content_type == TLS_CONTENT_APPLICATION_DATA;
+}
+
+pub fn read_be_u16(buf: &[u8], off: usize) -> Option<u16> {
+    if off > buf.len() || buf.len() - off < 2usize {
+        return Option.None;
+    }
+    let hi: u16 = (buf[off] as u16) << 8u16;
+    let lo: u16 = buf[off + 1usize] as u16;
+    return Option.Some(hi | lo);
+}
+
+pub fn read_be_u64(buf: &[u8], off: usize) -> Option<u64> {
+    if off > buf.len() || buf.len() - off < 8usize {
+        return Option.None;
+    }
+    let b0: u64 = (buf[off] as u64) << 56u64;
+    let b1: u64 = (buf[off + 1usize] as u64) << 48u64;
+    let b2: u64 = (buf[off + 2usize] as u64) << 40u64;
+    let b3: u64 = (buf[off + 3usize] as u64) << 32u64;
+    let b4: u64 = (buf[off + 4usize] as u64) << 24u64;
+    let b5: u64 = (buf[off + 5usize] as u64) << 16u64;
+    let b6: u64 = (buf[off + 6usize] as u64) << 8u64;
+    let b7: u64 = buf[off + 7usize] as u64;
+    return Option.Some(b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7);
+}
+
+pub fn is_hello_retry_request(server_random: &[u8]) -> bool {
+    if server_random.len() != TLS_SERVER_RANDOM_LEN {
+        return false;
+    }
+    let mut w0: u64 = 0u64;
+    let mut w1: u64 = 0u64;
+    let mut w2: u64 = 0u64;
+    let mut w3: u64 = 0u64;
+    match read_be_u64(server_random, 0usize) {
+        Option.Some(v) => {
+            w0 = v;
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    match read_be_u64(server_random, 8usize) {
+        Option.Some(v) => {
+            w1 = v;
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    match read_be_u64(server_random, 16usize) {
+        Option.Some(v) => {
+            w2 = v;
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    match read_be_u64(server_random, 24usize) {
+        Option.Some(v) => {
+            w3 = v;
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    return w0 == TLS_HRR_RANDOM_W0
+        && w1 == TLS_HRR_RANDOM_W1
+        && w2 == TLS_HRR_RANDOM_W2
+        && w3 == TLS_HRR_RANDOM_W3;
+}
+
+pub fn parse_tls_record_header(buf: &[u8]) -> Result<TlsRecordHeader, TlsError> {
+    if buf.len() < TLS_RECORD_HDR_LEN {
+        return Result.Err(TlsError.TruncatedRecord);
+    }
+    let content_type: u8 = buf[0usize];
+    if !is_valid_tls_content_type(content_type) {
+        return Result.Err(TlsError.InvalidContentType);
+    }
+    let mut legacy_version: u16 = 0u16;
+    match read_be_u16(buf, 1usize) {
+        Option.Some(v) => {
+            legacy_version = v;
+        }
+        Option.None => {
+            return Result.Err(TlsError.TruncatedRecord);
+        }
+    }
+    if legacy_version != TLS12_LEGACY_VERSION {
+        return Result.Err(TlsError.InvalidVersion);
+    }
+    let mut raw_len: u16 = 0u16;
+    match read_be_u16(buf, 3usize) {
+        Option.Some(v) => {
+            raw_len = v;
+        }
+        Option.None => {
+            return Result.Err(TlsError.TruncatedRecord);
+        }
+    }
+    let length: usize = raw_len as usize;
+    let min_len: usize = if content_type == TLS_CONTENT_APPLICATION_DATA then TLS_AEAD_TAG_LEN + 1usize else 1usize;
+    if length < min_len || length > TLS_MAX_CIPHERTEXT {
+        return Result.Err(TlsError.InvalidRecordLength);
+    }
+    if length > buf.len() - TLS_RECORD_HDR_LEN {
+        return Result.Err(TlsError.TruncatedRecord);
+    }
+    return Result.Ok(TlsRecordHeader.{
+        content_type: content_type,
+        legacy_version: legacy_version,
+        length: length,
+    });
+}
+
+pub fn parse_tls_protected_record_header(buf: &[u8]) -> Result<TlsRecordHeader, TlsError> {
+    let mut hdr: TlsRecordHeader = TlsRecordHeader.{
+        content_type: 0u8,
+        legacy_version: 0u16,
+        length: 0usize,
+    };
+    match parse_tls_record_header(buf) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if hdr.content_type != TLS_CONTENT_APPLICATION_DATA {
+        return Result.Err(TlsError.InvalidContentType);
+    }
+    if hdr.length < TLS_AEAD_TAG_LEN + 1usize || hdr.length > TLS_MAX_CIPHERTEXT {
+        return Result.Err(TlsError.InvalidRecordLength);
+    }
+    return Result.Ok(hdr);
+}
+
+pub fn check_anti_downgrade_sentinel(selected_version: u16, random_tail_be64: u64) -> Result<(), TlsError> {
+    if selected_version != TLS13_VERSION {
+        return Result.Err(TlsError.InvalidVersion);
+    }
+    if random_tail_be64 == TLS_DOWNGRADE_SENTINEL_12 || random_tail_be64 == TLS_DOWNGRADE_SENTINEL_11 {
+        return Result.Err(TlsError.DowngradeDetected);
+    }
+    return Result.Ok(());
+}
+
+pub fn check_server_hello_random(selected_version: u16, server_random: &[u8]) -> Result<(), TlsError> {
+    if server_random.len() != TLS_SERVER_RANDOM_LEN {
+        return Result.Err(TlsError.InvalidRandomLength);
+    }
+    if is_hello_retry_request(server_random) {
+        return Result.Err(TlsError.HelloRetryRequest);
+    }
+    let mut tail: u64 = 0u64;
+    match read_be_u64(server_random, 24usize) {
+        Option.Some(v) => {
+            tail = v;
+        }
+        Option.None => {
+            return Result.Err(TlsError.InvalidRandomLength);
+        }
+    }
+    return check_anti_downgrade_sentinel(selected_version, tail);
+}
+
+fn all_handshake_flags_ok(conn: &Tls13Conn) -> bool {
+    return conn.negotiated_version == TLS13_VERSION
+        && conn.server_hello_ok
+        && conn.anti_downgrade_ok
+        && conn.encrypted_extensions_ok
+        && conn.cert_chain_valid
+        && conn.cert_verify_sig_ok
+        && conn.server_finished_mac_ok;
+}
+
+pub fn tls13_new_client() -> Tls13Conn {
+    return Tls13Conn.{
+        state: TLS_STATE_START,
+        negotiated_version: 0u16,
+        server_hello_ok: false,
+        anti_downgrade_ok: false,
+        encrypted_extensions_ok: false,
+        cert_chain_valid: false,
+        cert_verify_sig_ok: false,
+        server_finished_mac_ok: false,
+        client_finished_sent: false,
+        tx_seq: 0u64,
+        rx_seq: 0u64,
+        tx_epoch: 0u32,
+        rx_epoch: 0u32,
+        rx_idle_key_updates: 0u32,
+    };
+}
+
+pub fn tls13_abort(conn: &mut Tls13Conn) {
+    conn.state = TLS_STATE_ABORTED;
+    conn.negotiated_version = 0u16;
+    conn.server_hello_ok = false;
+    conn.anti_downgrade_ok = false;
+    conn.encrypted_extensions_ok = false;
+    conn.cert_chain_valid = false;
+    conn.cert_verify_sig_ok = false;
+    conn.server_finished_mac_ok = false;
+    conn.client_finished_sent = false;
+}
+
+pub fn tls13_check_cnsa2_suite(
+    conn: &mut Tls13Conn,
+    cipher_suite: u16,
+    group_id: u16,
+    sig_alg: u16
+) -> Result<(), TlsError> {
+    if !is_allowed_cnsa2_cipher_suite(cipher_suite)
+        || !is_allowed_cnsa2_group(group_id)
+        || !is_allowed_cnsa2_sig_alg(sig_alg)
+    {
+        tls13_abort(conn);
+        return Result.Err(TlsError.ClassicalCryptoForbidden);
+    }
+    return Result.Ok(());
+}
+
+pub fn tls13_send_client_hello(conn: &mut Tls13Conn) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_START {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    conn.state = TLS_STATE_WAIT_SERVER_HELLO;
+    return Result.Ok(());
+}
+
+fn tls13_on_server_hello_bytes(conn: &mut Tls13Conn, selected_version: u16, server_random: &[u8]) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_SERVER_HELLO {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    match check_server_hello_random(selected_version, server_random) {
+        Result.Ok(_) => {
+            conn.negotiated_version = TLS13_VERSION;
+            conn.server_hello_ok = true;
+            conn.anti_downgrade_ok = true;
+            conn.state = TLS_STATE_WAIT_EE;
+            return Result.Ok(());
+        }
+        Result.Err(e) => {
+            tls13_abort(conn);
+            return Result.Err(e);
+        }
+    }
+}
+
+pub fn tls13_on_server_hello_cnsa2(
+    conn: &mut Tls13Conn,
+    selected_version: u16,
+    cipher_suite: u16,
+    group_id: u16,
+    server_random: &[u8]
+) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_SERVER_HELLO {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if !is_allowed_cnsa2_cipher_suite(cipher_suite) || !is_allowed_cnsa2_group(group_id) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.ClassicalCryptoForbidden);
+    }
+    return tls13_on_server_hello_bytes(conn, selected_version, server_random);
+}
+
+pub fn tls13_on_encrypted_extensions(conn: &mut Tls13Conn, extensions_ok: bool) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_EE || conn.negotiated_version != TLS13_VERSION || !conn.server_hello_ok || !conn.anti_downgrade_ok {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if !extensions_ok {
+        tls13_abort(conn);
+        return Result.Err(TlsError.BadExtensions);
+    }
+    conn.encrypted_extensions_ok = true;
+    conn.state = TLS_STATE_WAIT_CERT;
+    return Result.Ok(());
+}
+
+pub fn tls13_on_certificate(conn: &mut Tls13Conn, chain_valid: bool, hostname_match: bool) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_CERT || !conn.encrypted_extensions_ok {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if !chain_valid {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidCertificate);
+    }
+    if !hostname_match {
+        tls13_abort(conn);
+        return Result.Err(TlsError.HostnameMismatch);
+    }
+    conn.cert_chain_valid = true;
+    conn.state = TLS_STATE_WAIT_CV;
+    return Result.Ok(());
+}
+
+fn tls13_on_cert_verify(conn: &mut Tls13Conn, sig_ok: bool) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_CV || !conn.cert_chain_valid {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if !sig_ok {
+        tls13_abort(conn);
+        return Result.Err(TlsError.BadSignature);
+    }
+    conn.cert_verify_sig_ok = true;
+    conn.state = TLS_STATE_WAIT_FINISHED;
+    return Result.Ok(());
+}
+
+pub fn tls13_on_cert_verify_cnsa2(conn: &mut Tls13Conn, sig_alg: u16, sig_ok: bool) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_CV || !conn.cert_chain_valid {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if !is_allowed_cnsa2_sig_alg(sig_alg) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.ClassicalCryptoForbidden);
+    }
+    return tls13_on_cert_verify(conn, sig_ok);
+}
+
+pub fn tls13_on_server_finished(conn: &mut Tls13Conn, mac_ok: bool) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_FINISHED {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if !mac_ok {
+        tls13_abort(conn);
+        return Result.Err(TlsError.BadFinishedMac);
+    }
+    conn.server_finished_mac_ok = true;
+    if !all_handshake_flags_ok(&*conn) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    conn.tx_seq = 0u64;
+    conn.rx_seq = 0u64;
+    conn.tx_epoch = 0u32;
+    conn.rx_epoch = 0u32;
+    conn.rx_idle_key_updates = 0u32;
+    conn.client_finished_sent = false;
+    conn.state = TLS_STATE_CONNECTED;
+    return Result.Ok(());
+}
+
+pub fn tls13_send_client_finished(conn: &mut Tls13Conn) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || conn.client_finished_sent {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    conn.client_finished_sent = true;
+    return Result.Ok(());
+}
+
+pub fn tls13_prepare_app_write(conn: &mut Tls13Conn, plaintext_len: usize) -> Result<u64, TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || !conn.client_finished_sent {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if plaintext_len > TLS_MAX_PLAINTEXT {
+        tls13_abort(conn);
+        return Result.Err(TlsError.RecordTooLarge);
+    }
+    if conn.tx_seq >= TLS_MAX_RECORD_SEQ {
+        tls13_abort(conn);
+        return Result.Err(TlsError.SequenceExhausted);
+    }
+    let seq: u64 = conn.tx_seq;
+    conn.tx_seq = seq + 1u64;
+    return Result.Ok(seq);
+}
+
+pub fn tls13_accept_app_read(conn: &mut Tls13Conn, cipher_len: usize) -> Result<u64, TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if cipher_len < TLS_AEAD_TAG_LEN + 1usize || cipher_len > TLS_MAX_CIPHERTEXT {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidRecordLength);
+    }
+    if conn.rx_seq >= TLS_MAX_RECORD_SEQ {
+        tls13_abort(conn);
+        return Result.Err(TlsError.SequenceExhausted);
+    }
+    let seq: u64 = conn.rx_seq;
+    conn.rx_seq = seq + 1u64;
+    conn.rx_idle_key_updates = 0u32;
+    return Result.Ok(seq);
+}
+
+pub fn tls13_accept_app_read_framed(conn: &mut Tls13Conn, buf: &[u8]) -> Result<u64, TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    let mut hdr: TlsRecordHeader = TlsRecordHeader.{
+        content_type: 0u8,
+        legacy_version: 0u16,
+        length: 0usize,
+    };
+    match parse_tls_protected_record_header(buf) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(e) => {
+            tls13_abort(conn);
+            return Result.Err(e);
+        }
+    }
+    return tls13_accept_app_read(conn, hdr.length);
+}
+
+pub fn tls13_on_tx_key_update(conn: &mut Tls13Conn) -> Result<u32, TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || !conn.client_finished_sent {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if conn.tx_seq == 0u64 {
+        return Result.Err(TlsError.KeyUpdateRateLimited);
+    }
+    if conn.tx_epoch >= TLS_MAX_TRAFFIC_EPOCH {
+        tls13_abort(conn);
+        return Result.Err(TlsError.EpochExhausted);
+    }
+    let next_epoch: u32 = conn.tx_epoch + 1u32;
+    conn.tx_epoch = next_epoch;
+    conn.tx_seq = 0u64;
+    return Result.Ok(next_epoch);
+}
+
+pub fn tls13_on_rx_key_update(conn: &mut Tls13Conn) -> Result<u32, TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if conn.rx_seq == 0u64 {
+        if conn.rx_idle_key_updates >= TLS_MAX_IDLE_KEY_UPDATES {
+            tls13_abort(conn);
+            return Result.Err(TlsError.KeyUpdateRateLimited);
+        }
+        conn.rx_idle_key_updates = conn.rx_idle_key_updates + 1u32;
+    } else {
+        conn.rx_idle_key_updates = 0u32;
+    }
+    if conn.rx_epoch >= TLS_MAX_TRAFFIC_EPOCH {
+        tls13_abort(conn);
+        return Result.Err(TlsError.EpochExhausted);
+    }
+    let next_epoch: u32 = conn.rx_epoch + 1u32;
+    conn.rx_epoch = next_epoch;
+    conn.rx_seq = 0u64;
+    return Result.Ok(next_epoch);
+}
+
+pub fn tls13_on_close_notify(conn: &mut Tls13Conn) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    conn.state = TLS_STATE_CLOSED;
+    return Result.Ok(());
+}
+
+fn rotr_u64(x: u64, n: u64) -> u64 {
+    return (x >> n) | (x << (64u64 - n));
+}
+
+fn rotl_u64(x: u64, n: u64) -> u64 {
+    return (x << n) | (x >> (64u64 - n));
+}
+
+fn write_be_u64_48(out: &mut [u8; 48], off: usize, v: u64) {
+    out[off] = (v >> 56u64) as% u8;
+    out[off + 1usize] = (v >> 48u64) as% u8;
+    out[off + 2usize] = (v >> 40u64) as% u8;
+    out[off + 3usize] = (v >> 32u64) as% u8;
+    out[off + 4usize] = (v >> 24u64) as% u8;
+    out[off + 5usize] = (v >> 16u64) as% u8;
+    out[off + 6usize] = (v >> 8u64) as% u8;
+    out[off + 7usize] = v as% u8;
+}
+
+fn sha512_compress(state: &mut [u64; 8], block: &[u8; 128]) {
+    let mut w: [u64; 80] = [0u64; 80];
+    let mut i: usize = 0usize;
+    while i < 16usize {
+        let j: usize = i * 8usize;
+        let b0: u64 = (block[j] as u64) << 56u64;
+        let b1: u64 = (block[j + 1usize] as u64) << 48u64;
+        let b2: u64 = (block[j + 2usize] as u64) << 40u64;
+        let b3: u64 = (block[j + 3usize] as u64) << 32u64;
+        let b4: u64 = (block[j + 4usize] as u64) << 24u64;
+        let b5: u64 = (block[j + 5usize] as u64) << 16u64;
+        let b6: u64 = (block[j + 6usize] as u64) << 8u64;
+        let b7: u64 = block[j + 7usize] as u64;
+        w[i] = b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7;
+        i = i + 1usize;
+    }
+    while i < 80usize {
+        let s0: u64 = rotr_u64(w[i - 15usize], 1u64) ^ rotr_u64(w[i - 15usize], 8u64) ^ (w[i - 15usize] >> 7u64);
+        let s1: u64 = rotr_u64(w[i - 2usize], 19u64) ^ rotr_u64(w[i - 2usize], 61u64) ^ (w[i - 2usize] >> 6u64);
+        w[i] = w[i - 16usize] +% s0 +% w[i - 7usize] +% s1;
+        i = i + 1usize;
+    }
+    let mut a: u64 = state[0usize];
+    let mut b: u64 = state[1usize];
+    let mut c: u64 = state[2usize];
+    let mut d: u64 = state[3usize];
+    let mut e: u64 = state[4usize];
+    let mut f: u64 = state[5usize];
+    let mut g: u64 = state[6usize];
+    let mut h: u64 = state[7usize];
+    let mut t: usize = 0usize;
+    while t < 80usize {
+        let big_s1: u64 = rotr_u64(e, 14u64) ^ rotr_u64(e, 18u64) ^ rotr_u64(e, 41u64);
+        let ch: u64 = (e & f) ^ ((~e) & g);
+        let temp1: u64 = h +% big_s1 +% ch +% SHA512_K[t] +% w[t];
+        let big_s0: u64 = rotr_u64(a, 28u64) ^ rotr_u64(a, 34u64) ^ rotr_u64(a, 39u64);
+        let maj: u64 = (a & b) ^ (a & c) ^ (b & c);
+        let temp2: u64 = big_s0 +% maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d +% temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 +% temp2;
+        t = t + 1usize;
+    }
+    state[0usize] = state[0usize] +% a;
+    state[1usize] = state[1usize] +% b;
+    state[2usize] = state[2usize] +% c;
+    state[3usize] = state[3usize] +% d;
+    state[4usize] = state[4usize] +% e;
+    state[5usize] = state[5usize] +% f;
+    state[6usize] = state[6usize] +% g;
+    state[7usize] = state[7usize] +% h;
+}
+
+struct Sha384Ctx {
+    state: [u64; 8],
+    block: [u8; 128],
+    block_len: usize,
+    total_len: u64,
+}
+
+fn sha384_init() -> Sha384Ctx {
+    return Sha384Ctx.{
+        state: [
+            0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64,
+            0x9159015a3070dd17u64, 0x152fecd8f70e5939u64,
+            0x67332667ffc00b31u64, 0x8eb44a8768581511u64,
+            0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64,
+        ],
+        block: [0u8; 128],
+        block_len: 0usize,
+        total_len: 0u64,
+    };
+}
+
+fn sha384_update(ctx: &mut Sha384Ctx, data: &[u8]) {
+    ctx.total_len = ctx.total_len +% (data.len() as u64);
+    let mut i: usize = 0usize;
+    while i < data.len() {
+        ctx.block[ctx.block_len] = data[i];
+        ctx.block_len = ctx.block_len + 1usize;
+        if ctx.block_len == SHA512_BLOCK_LEN {
+            let blk: [u8; 128] = ctx.block;
+            sha512_compress(&mut ctx.state, &blk);
+            ctx.block_len = 0usize;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn sha384_finish(ctx: &mut Sha384Ctx) -> [u8; 48] {
+    ctx.block[ctx.block_len] = 0x80u8;
+    ctx.block_len = ctx.block_len + 1usize;
+    if ctx.block_len > 112usize {
+        while ctx.block_len < SHA512_BLOCK_LEN {
+            ctx.block[ctx.block_len] = 0u8;
+            ctx.block_len = ctx.block_len + 1usize;
+        }
+        let blk_pad: [u8; 128] = ctx.block;
+        sha512_compress(&mut ctx.state, &blk_pad);
+        ctx.block_len = 0usize;
+    }
+    while ctx.block_len < 112usize {
+        ctx.block[ctx.block_len] = 0u8;
+        ctx.block_len = ctx.block_len + 1usize;
+    }
+    let len_hi: u64 = ctx.total_len >> 61u64;
+    let len_lo: u64 = ctx.total_len << 3u64;
+    ctx.block[112usize] = (len_hi >> 56u64) as% u8;
+    ctx.block[113usize] = (len_hi >> 48u64) as% u8;
+    ctx.block[114usize] = (len_hi >> 40u64) as% u8;
+    ctx.block[115usize] = (len_hi >> 32u64) as% u8;
+    ctx.block[116usize] = (len_hi >> 24u64) as% u8;
+    ctx.block[117usize] = (len_hi >> 16u64) as% u8;
+    ctx.block[118usize] = (len_hi >> 8u64) as% u8;
+    ctx.block[119usize] = len_hi as% u8;
+    ctx.block[120usize] = (len_lo >> 56u64) as% u8;
+    ctx.block[121usize] = (len_lo >> 48u64) as% u8;
+    ctx.block[122usize] = (len_lo >> 40u64) as% u8;
+    ctx.block[123usize] = (len_lo >> 32u64) as% u8;
+    ctx.block[124usize] = (len_lo >> 24u64) as% u8;
+    ctx.block[125usize] = (len_lo >> 16u64) as% u8;
+    ctx.block[126usize] = (len_lo >> 8u64) as% u8;
+    ctx.block[127usize] = len_lo as% u8;
+    let blk_final: [u8; 128] = ctx.block;
+    sha512_compress(&mut ctx.state, &blk_final);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+pub fn sha384_digest(data: &[u8]) -> [u8; 48] {
+    let mut ctx: Sha384Ctx = sha384_init();
+    sha384_update(&mut ctx, data);
+    return sha384_finish(&mut ctx);
+}
+
+fn hmac_prepare_key_128(key: &[u8]) -> [u8; 128] {
+    let mut k_block: [u8; 128] = [0u8; 128];
+    if key.len() > SHA512_BLOCK_LEN {
+        let hashed: [u8; 48] = sha384_digest(key);
+        let mut i: usize = 0usize;
+        while i < SHA384_DIGEST_LEN {
+            k_block[i] = hashed[i];
+            i = i + 1usize;
+        }
+    } else {
+        let mut i: usize = 0usize;
+        while i < key.len() {
+            k_block[i] = key[i];
+            i = i + 1usize;
+        }
+    }
+    return k_block;
+}
+
+fn hmac_sha384_3part(key: &[u8], p1: &[u8], p2: &[u8], p3: &[u8]) -> [u8; 48] {
+    let k_block: [u8; 128] = hmac_prepare_key_128(key);
+    let mut ipad: [u8; 128] = [0u8; 128];
+    let mut opad: [u8; 128] = [0u8; 128];
+    let mut i: usize = 0usize;
+    while i < SHA512_BLOCK_LEN {
+        ipad[i] = k_block[i] ^ HMAC_IPAD_BYTE;
+        opad[i] = k_block[i] ^ HMAC_OPAD_BYTE;
+        i = i + 1usize;
+    }
+    let mut inner: Sha384Ctx = sha384_init();
+    sha384_update(&mut inner, &ipad);
+    sha384_update(&mut inner, p1);
+    sha384_update(&mut inner, p2);
+    sha384_update(&mut inner, p3);
+    let inner_hash: [u8; 48] = sha384_finish(&mut inner);
+    let mut outer: Sha384Ctx = sha384_init();
+    sha384_update(&mut outer, &opad);
+    sha384_update(&mut outer, &inner_hash);
+    return sha384_finish(&mut outer);
+}
+
+pub fn hmac_sha384(key: &[u8], msg: &[u8]) -> [u8; 48] {
+    let empty: [u8; 0] = [];
+    return hmac_sha384_3part(key, msg, &empty, &empty);
+}
+
+pub fn hkdf_extract_sha384(salt: &[u8], ikm: &[u8]) -> [u8; 48] {
+    if salt.len() == 0usize {
+        let zero_salt: [u8; 48] = [0u8; 48];
+        return hmac_sha384(&zero_salt, ikm);
+    }
+    return hmac_sha384(salt, ikm);
+}
+
+pub fn hkdf_expand_sha384(prk: &[u8; 48], info: &[u8], out: &mut [u8]) -> bool {
+    if out.len() > HKDF_SHA384_MAX_OUTPUT_LEN {
+        return false;
+    }
+    if out.len() == 0usize {
+        return true;
+    }
+    let mut prev: [u8; 48] = [0u8; 48];
+    let mut prev_len: usize = 0usize;
+    let mut written: usize = 0usize;
+    let mut counter: u8 = 1u8;
+    while written < out.len() {
+        let ctr_arr: [u8; 1] = [counter];
+        let t: [u8; 48] = hmac_sha384_3part(prk, &prev[0usize..prev_len], info, &ctr_arr);
+        let rem: usize = out.len() - written;
+        let copy_len: usize = if rem < SHA384_DIGEST_LEN then rem else SHA384_DIGEST_LEN;
+        let mut i: usize = 0usize;
+        while i < copy_len {
+            out[written + i] = t[i];
+            i = i + 1usize;
+        }
+        prev = t;
+        prev_len = SHA384_DIGEST_LEN;
+        written = written + copy_len;
+        counter = counter +% 1u8;
+    }
+    return true;
+}
+
+pub fn tls13_hkdf_expand_label_sha384(
+    secret: &[u8; 48],
+    label: &[u8],
+    ctx: &[u8],
+    out: &mut [u8]
+) -> bool {
+    if out.len() > HKDF_SHA384_MAX_OUTPUT_LEN {
+        return false;
+    }
+    if label.len() > 249usize {
+        return false;
+    }
+    if ctx.len() > 255usize {
+        return false;
+    }
+    let mut info: [u8; 514] = [0u8; 514];
+    let out_len_u16: u16 = out.len() as% u16;
+    info[0usize] = (out_len_u16 >> 8u16) as% u8;
+    info[1usize] = out_len_u16 as% u8;
+    info[2usize] = (6usize + label.len()) as% u8;
+    info[3usize] = 0x74u8;
+    info[4usize] = 0x6cu8;
+    info[5usize] = 0x73u8;
+    info[6usize] = 0x31u8;
+    info[7usize] = 0x33u8;
+    info[8usize] = 0x20u8;
+    let mut pos: usize = 9usize;
+    let mut i: usize = 0usize;
+    while i < label.len() {
+        info[pos + i] = label[i];
+        i = i + 1usize;
+    }
+    pos = pos + label.len();
+    info[pos] = ctx.len() as% u8;
+    pos = pos + 1usize;
+    let mut j: usize = 0usize;
+    while j < ctx.len() {
+        info[pos + j] = ctx[j];
+        j = j + 1usize;
+    }
+    pos = pos + ctx.len();
+    return hkdf_expand_sha384(secret, &info[0usize..pos], out);
+}
+
+fn kem_keccak_f1600(st: &mut [u64; 25]) {
+    let mut bc: [u64; 5] = [0u64; 5];
+    let mut round: usize = 0usize;
+    while round < 24usize {
+        let mut i: usize = 0usize;
+        while i < 5usize {
+            bc[i] = st[i] ^ st[i + 5usize] ^ st[i + 10usize] ^ st[i + 15usize] ^ st[i + 20usize];
+            i = i + 1usize;
+        }
+        let mut j: usize = 0usize;
+        while j < 5usize {
+            let t: u64 = bc[(j + 4usize) % 5usize] ^ rotl_u64(bc[(j + 1usize) % 5usize], 1u64);
+            st[j] = st[j] ^ t;
+            st[j + 5usize] = st[j + 5usize] ^ t;
+            st[j + 10usize] = st[j + 10usize] ^ t;
+            st[j + 15usize] = st[j + 15usize] ^ t;
+            st[j + 20usize] = st[j + 20usize] ^ t;
+            j = j + 1usize;
+        }
+        let mut cur: u64 = st[1usize];
+        let mut p: usize = 0usize;
+        while p < 24usize {
+            let dst: usize = KEM_KECCAK_PILN[p];
+            let tmp: u64 = st[dst];
+            st[dst] = rotl_u64(cur, KEM_KECCAK_ROT[p]);
+            cur = tmp;
+            p = p + 1usize;
+        }
+        let mut row: usize = 0usize;
+        while row < 25usize {
+            let b0: u64 = st[row];
+            let b1: u64 = st[row + 1usize];
+            let b2: u64 = st[row + 2usize];
+            let b3: u64 = st[row + 3usize];
+            let b4: u64 = st[row + 4usize];
+            st[row] = b0 ^ ((~b1) & b2);
+            st[row + 1usize] = b1 ^ ((~b2) & b3);
+            st[row + 2usize] = b2 ^ ((~b3) & b4);
+            st[row + 3usize] = b3 ^ ((~b4) & b0);
+            st[row + 4usize] = b4 ^ ((~b0) & b1);
+            row = row + 5usize;
+        }
+        st[0usize] = st[0usize] ^ KEM_KECCAK_RC[round];
+        round = round + 1usize;
+    }
+}
+
+struct KemSponge {
+    st: [u64; 25],
+    rate: usize,
+    pos: usize,
+}
+
+fn kem_sponge_init(rate: usize) -> KemSponge {
+    return KemSponge.{
+        st: [0u64; 25],
+        rate: rate,
+        pos: 0usize,
+    };
+}
+
+fn kem_sponge_xor_byte(s: &mut KemSponge, byte_idx: usize, val: u8) {
+    let lane: usize = byte_idx >> 3usize;
+    let shift: u64 = ((byte_idx & 7usize) as u64) << 3u64;
+    s.st[lane] = s.st[lane] ^ ((val as u64) << shift);
+}
+
+fn kem_sponge_read_byte(s: &KemSponge, byte_idx: usize) -> u8 {
+    let lane: usize = byte_idx >> 3usize;
+    let shift: u64 = ((byte_idx & 7usize) as u64) << 3u64;
+    return ((s.st[lane] >> shift) & 0xFFu64) as% u8;
+}
+
+fn kem_sponge_absorb(s: &mut KemSponge, data: &[u8]) {
+    let mut i: usize = 0usize;
+    while i < data.len() {
+        kem_sponge_xor_byte(s, s.pos, data[i]);
+        s.pos = s.pos + 1usize;
+        if s.pos == s.rate {
+            kem_keccak_f1600(&mut s.st);
+            s.pos = 0usize;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn kem_sponge_finalize(s: &mut KemSponge, domain: u8) {
+    kem_sponge_xor_byte(s, s.pos, domain);
+    kem_sponge_xor_byte(s, s.rate - 1usize, 0x80u8);
+    kem_keccak_f1600(&mut s.st);
+    s.pos = 0usize;
+}
+
+fn kem_sponge_squeeze(s: &mut KemSponge, out: &mut [u8]) {
+    let mut i: usize = 0usize;
+    while i < out.len() {
+        if s.pos == s.rate {
+            kem_keccak_f1600(&mut s.st);
+            s.pos = 0usize;
+        }
+        out[i] = kem_sponge_read_byte(s, s.pos);
+        s.pos = s.pos + 1usize;
+        i = i + 1usize;
+    }
+}
+
+fn kem_sha3_256(data: &[u8]) -> [u8; 32] {
+    let mut s: KemSponge = kem_sponge_init(136usize);
+    kem_sponge_absorb(&mut s, data);
+    kem_sponge_finalize(&mut s, 0x06u8);
+    let mut out: [u8; 32] = [0u8; 32];
+    kem_sponge_squeeze(&mut s, &mut out);
+    return out;
+}
+
+fn kem_sha3_512_2(p1: &[u8], p2: &[u8]) -> [u8; 64] {
+    let mut s: KemSponge = kem_sponge_init(72usize);
+    kem_sponge_absorb(&mut s, p1);
+    kem_sponge_absorb(&mut s, p2);
+    kem_sponge_finalize(&mut s, 0x06u8);
+    let mut out: [u8; 64] = [0u8; 64];
+    kem_sponge_squeeze(&mut s, &mut out);
+    return out;
+}
+
+fn kem_shake256_j(z: &[u8], ct: &[u8]) -> [u8; 32] {
+    let mut s: KemSponge = kem_sponge_init(136usize);
+    kem_sponge_absorb(&mut s, z);
+    kem_sponge_absorb(&mut s, ct);
+    kem_sponge_finalize(&mut s, 0x1Fu8);
+    let mut out: [u8; 32] = [0u8; 32];
+    kem_sponge_squeeze(&mut s, &mut out);
+    return out;
+}
+
+fn kem_shake256_prf_eta2(seed: &[u8; 32], nonce: u8) -> [u8; 128] {
+    let mut s: KemSponge = kem_sponge_init(136usize);
+    kem_sponge_absorb(&mut s, seed);
+    let nb: [u8; 1] = [nonce];
+    kem_sponge_absorb(&mut s, &nb);
+    kem_sponge_finalize(&mut s, 0x1Fu8);
+    let mut out: [u8; 128] = [0u8; 128];
+    kem_sponge_squeeze(&mut s, &mut out);
+    return out;
+}
+
+fn kem_mod_q(x: i32) -> i32 {
+    let t: i64 = ((x as i64) * 20159i64) >> 26i64;
+    let mut r: i32 = x - ((t as% i32) * ML_KEM_1024_Q);
+    let m1: i32 = r >> 31i32;
+    r = r + (ML_KEM_1024_Q & m1);
+    let d: i32 = r - ML_KEM_1024_Q;
+    let m2: i32 = d >> 31i32;
+    r = d + (ML_KEM_1024_Q & m2);
+    return r;
+}
+
+fn kem_add_mod_q(a: i32, b: i32) -> i32 {
+    let s: i32 = a + b;
+    let d: i32 = s - ML_KEM_1024_Q;
+    let mask: i32 = d >> 31i32;
+    return d + (ML_KEM_1024_Q & mask);
+}
+
+fn kem_sub_mod_q(a: i32, b: i32) -> i32 {
+    let d: i32 = a - b;
+    let mask: i32 = d >> 31i32;
+    return d + (ML_KEM_1024_Q & mask);
+}
+
+fn kem_mul_mod_q(a: i32, b: i32) -> i32 {
+    let prod: i32 = a * b;
+    return kem_mod_q(prod);
+}
+
+fn kem_sample_ntt(rho: &[u8; 32], col: u8, row: u8, out: &mut [i32; 256]) {
+    let mut s: KemSponge = kem_sponge_init(168usize);
+    kem_sponge_absorb(&mut s, rho);
+    let idx: [u8; 2] = [col, row];
+    kem_sponge_absorb(&mut s, &idx);
+    kem_sponge_finalize(&mut s, 0x1Fu8);
+    let mut buf: [u8; 3] = [0u8; 3];
+    let mut j: usize = 0usize;
+    while j < ML_KEM_1024_N {
+        kem_sponge_squeeze(&mut s, &mut buf);
+        let d1: i32 = (buf[0usize] as i32) | (((buf[1usize] as i32) & 0x0Fi32) << 8i32);
+        let d2: i32 = ((buf[1usize] as i32) >> 4i32) | ((buf[2usize] as i32) << 4i32);
+        if d1 < ML_KEM_1024_Q {
+            out[j] = d1;
+            j = j + 1usize;
+        }
+        if d2 < ML_KEM_1024_Q && j < ML_KEM_1024_N {
+            out[j] = d2;
+            j = j + 1usize;
+        }
+    }
+}
+
+fn kem_sample_cbd_eta2(buf: &[u8; 128], out: &mut [i32; 256]) {
+    let mut i: usize = 0usize;
+    while i < ML_KEM_1024_N {
+        let byte_idx: usize = i >> 1usize;
+        let nibble: u8 = if (i & 1usize) == 0usize then (buf[byte_idx] & 0x0Fu8) else ((buf[byte_idx] >> 4u8) & 0x0Fu8);
+        let a: i32 = ((nibble & 1u8) as i32) + (((nibble >> 1u8) & 1u8) as i32);
+        let b: i32 = (((nibble >> 2u8) & 1u8) as i32) + (((nibble >> 3u8) & 1u8) as i32);
+        out[i] = kem_sub_mod_q(a, b);
+        i = i + 1usize;
+    }
+}
+
+fn kem_ntt(f: &mut [i32; 256]) {
+    let mut k: usize = 1usize;
+    let mut len: usize = 128usize;
+    while len >= 2usize {
+        let mut start: usize = 0usize;
+        while start < ML_KEM_1024_N {
+            let zeta: i32 = ML_KEM_ZETAS[k];
+            k = k + 1usize;
+            let mut j: usize = start;
+            while j < start + len {
+                let t: i32 = kem_mul_mod_q(zeta, f[j + len]);
+                let fj: i32 = f[j];
+                f[j + len] = kem_sub_mod_q(fj, t);
+                f[j] = kem_add_mod_q(fj, t);
+                j = j + 1usize;
+            }
+            start = start + (len << 1usize);
+        }
+        len = len >> 1usize;
+    }
+}
+
+fn kem_inv_ntt(f: &mut [i32; 256]) {
+    let mut k: usize = 127usize;
+    let mut len: usize = 2usize;
+    while len <= 128usize {
+        let mut start: usize = 0usize;
+        while start < ML_KEM_1024_N {
+            let zeta: i32 = ML_KEM_ZETAS[k];
+            k = k - 1usize;
+            let mut j: usize = start;
+            while j < start + len {
+                let t: i32 = f[j];
+                let fl: i32 = f[j + len];
+                f[j] = kem_add_mod_q(t, fl);
+                f[j + len] = kem_mul_mod_q(zeta, kem_sub_mod_q(fl, t));
+                j = j + 1usize;
+            }
+            start = start + (len << 1usize);
+        }
+        len = len << 1usize;
+    }
+    let mut i: usize = 0usize;
+    while i < ML_KEM_1024_N {
+        f[i] = kem_mul_mod_q(f[i], ML_KEM_INV_128);
+        i = i + 1usize;
+    }
+}
+
+fn kem_mul_ntts_add(acc: &mut [i32; 256], f: &[i32; 256], g: &[i32; 256]) {
+    let mut i: usize = 0usize;
+    while i < 128usize {
+        let z: i32 = ML_KEM_ZETAS[64usize + (i >> 1usize)];
+        let gamma: i32 = if (i & 1usize) == 0usize then z else (ML_KEM_1024_Q - z);
+        let a0: i32 = f[2usize * i];
+        let a1: i32 = f[2usize * i + 1usize];
+        let b0: i32 = g[2usize * i];
+        let b1: i32 = g[2usize * i + 1usize];
+        let c0: i32 = kem_add_mod_q(kem_mul_mod_q(a0, b0), kem_mul_mod_q(kem_mul_mod_q(a1, b1), gamma));
+        let c1: i32 = kem_add_mod_q(kem_mul_mod_q(a0, b1), kem_mul_mod_q(a1, b0));
+        acc[2usize * i] = kem_add_mod_q(acc[2usize * i], c0);
+        acc[2usize * i + 1usize] = kem_add_mod_q(acc[2usize * i + 1usize], c1);
+        i = i + 1usize;
+    }
+}
+
+pub fn ml_kem_compress(x: i32, d: u32) -> i32 {
+    if d == 0u32 || d > 12u32 {
+        return 0i32;
+    }
+    let xn: i32 = kem_mod_q(x);
+    let mask: i32 = (1i32 << (d as i32)) - 1i32;
+    let num: i64 = ((xn as i64) << (d as i64)) + 1664i64;
+    let mut q_est: i64 = (num * 20159i64) >> 26i64;
+    let rem: i64 = num - q_est * (ML_KEM_1024_Q as i64);
+    q_est = q_est + (rem >> 63i64);
+    return (q_est as% i32) & mask;
+}
+
+pub fn ml_kem_decompress(y: i32, d: u32) -> i32 {
+    if d == 0u32 || d > 12u32 {
+        return 0i32;
+    }
+    let mask: i32 = (1i32 << (d as i32)) - 1i32;
+    let yn: i32 = y & mask;
+    let num: i64 = (yn as i64) * (ML_KEM_1024_Q as i64) + (1i64 << ((d - 1u32) as i64));
+    return (num >> (d as i64)) as% i32;
+}
+
+fn kem_byte_encode(f: &[i32; 256], d: u32, out: &mut [u8], off: usize) {
+    let mut bit_buf: u64 = 0u64;
+    let mut bits: u32 = 0u32;
+    let mut out_pos: usize = off;
+    let mask: u64 = (1u64 << (d as u64)) - 1u64;
+    let mut i: usize = 0usize;
+    while i < ML_KEM_1024_N {
+        bit_buf = bit_buf | (((f[i] as u64) & mask) << (bits as u64));
+        bits = bits + d;
+        while bits >= 8u32 {
+            out[out_pos] = (bit_buf & 0xFFu64) as% u8;
+            out_pos = out_pos + 1usize;
+            bit_buf = bit_buf >> 8u64;
+            bits = bits - 8u32;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn kem_byte_decode(data: &[u8], off: usize, d: u32, out: &mut [i32; 256]) {
+    let mut bit_buf: u64 = 0u64;
+    let mut bits: u32 = 0u32;
+    let mut in_pos: usize = off;
+    let mask: u64 = (1u64 << (d as u64)) - 1u64;
+    let mut i: usize = 0usize;
+    while i < ML_KEM_1024_N {
+        while bits < d {
+            bit_buf = bit_buf | ((data[in_pos] as u64) << (bits as u64));
+            in_pos = in_pos + 1usize;
+            bits = bits + 8u32;
+        }
+        out[i] = (bit_buf & mask) as% i32;
+        bit_buf = bit_buf >> (d as u64);
+        bits = bits - d;
+        i = i + 1usize;
+    }
+}
+
+pub fn byte_decode_12_checked(data: &[u8], off: usize, out: &mut [i32; 256]) -> bool {
+    if off > data.len() || data.len() - off < 384usize {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < 128usize {
+        let b0: i32 = data[off + 3usize * i] as i32;
+        let b1: i32 = data[off + 3usize * i + 1usize] as i32;
+        let b2: i32 = data[off + 3usize * i + 2usize] as i32;
+        let c0: i32 = b0 | ((b1 & 0x0Fi32) << 8i32);
+        let c1: i32 = (b1 >> 4i32) | (b2 << 4i32);
+        if c0 >= ML_KEM_1024_Q || c1 >= ML_KEM_1024_Q {
+            return false;
+        }
+        out[2usize * i] = c0;
+        out[2usize * i + 1usize] = c1;
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn ml_kem_1024_check_ek(ek: &[u8]) -> bool {
+    if ek.len() != ML_KEM_1024_EK_BYTES {
+        return false;
+    }
+    let mut poly: [i32; 256] = [0i32; 256];
+    let mut i: usize = 0usize;
+    while i < ML_KEM_1024_K {
+        if !byte_decode_12_checked(ek, i * 384usize, &mut poly) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+fn kem_ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff: u8 = 0u8;
+    let mut i: usize = 0usize;
+    while i < 32usize {
+        diff = diff | (a[i] ^ b[i]);
+        barriers.compiler_fence();
+        i = i + 1usize;
+    }
+    return diff == 0u8;
+}
+
+fn kem_kpke_encrypt(ek: &[u8; 1568], m: &[u8; 32], r: &[u8; 32], ct_out: &mut [u8; 1568]) -> bool {
+    let mut t_hat: [i32; 1024] = [0i32; 1024];
+    let mut poly: [i32; 256] = [0i32; 256];
+    let mut i: usize = 0usize;
+    while i < ML_KEM_1024_K {
+        if !byte_decode_12_checked(ek, i * 384usize, &mut poly) {
+            return false;
+        }
+        let base: usize = i * 256usize;
+        let mut c: usize = 0usize;
+        while c < 256usize {
+            t_hat[base + c] = poly[c];
+            c = c + 1usize;
+        }
+        i = i + 1usize;
+    }
+    let mut rho: [u8; 32] = [0u8; 32];
+    let mut ri: usize = 0usize;
+    while ri < 32usize {
+        rho[ri] = ek[ML_KEM_1024_DK_PKE_BYTES + ri];
+        ri = ri + 1usize;
+    }
+    let mut y_hat: [i32; 1024] = [0i32; 1024];
+    let mut n: u8 = 0u8;
+    let mut yi: usize = 0usize;
+    while yi < ML_KEM_1024_K {
+        let prf: [u8; 128] = kem_shake256_prf_eta2(r, n);
+        n = n + 1u8;
+        kem_sample_cbd_eta2(&prf, &mut poly);
+        kem_ntt(&mut poly);
+        let base: usize = yi * 256usize;
+        let mut c: usize = 0usize;
+        while c < 256usize {
+            y_hat[base + c] = poly[c];
+            c = c + 1usize;
+        }
+        yi = yi + 1usize;
+    }
+    let mut a_poly: [i32; 256] = [0i32; 256];
+    let mut y_poly: [i32; 256] = [0i32; 256];
+    let mut u_row: usize = 0usize;
+    while u_row < ML_KEM_1024_K {
+        let mut acc: [i32; 256] = [0i32; 256];
+        let mut u_col: usize = 0usize;
+        while u_col < ML_KEM_1024_K {
+            kem_sample_ntt(&rho, u_row as% u8, u_col as% u8, &mut a_poly);
+            let ybase: usize = u_col * 256usize;
+            let mut c: usize = 0usize;
+            while c < 256usize {
+                y_poly[c] = y_hat[ybase + c];
+                c = c + 1usize;
+            }
+            kem_mul_ntts_add(&mut acc, &a_poly, &y_poly);
+            u_col = u_col + 1usize;
+        }
+        kem_inv_ntt(&mut acc);
+        let e1_prf: [u8; 128] = kem_shake256_prf_eta2(r, n);
+        n = n + 1u8;
+        let mut e1: [i32; 256] = [0i32; 256];
+        kem_sample_cbd_eta2(&e1_prf, &mut e1);
+        let mut c: usize = 0usize;
+        while c < 256usize {
+            acc[c] = ml_kem_compress(kem_add_mod_q(acc[c], e1[c]), ML_KEM_1024_DU);
+            c = c + 1usize;
+        }
+        kem_byte_encode(&acc, ML_KEM_1024_DU, ct_out, u_row * 352usize);
+        u_row = u_row + 1usize;
+    }
+    let mut v_acc: [i32; 256] = [0i32; 256];
+    let mut vi: usize = 0usize;
+    while vi < ML_KEM_1024_K {
+        let base: usize = vi * 256usize;
+        let mut c: usize = 0usize;
+        while c < 256usize {
+            a_poly[c] = t_hat[base + c];
+            y_poly[c] = y_hat[base + c];
+            c = c + 1usize;
+        }
+        kem_mul_ntts_add(&mut v_acc, &a_poly, &y_poly);
+        vi = vi + 1usize;
+    }
+    kem_inv_ntt(&mut v_acc);
+    let e2_prf: [u8; 128] = kem_shake256_prf_eta2(r, n);
+    let mut e2: [i32; 256] = [0i32; 256];
+    kem_sample_cbd_eta2(&e2_prf, &mut e2);
+    let mut mu_bits: [i32; 256] = [0i32; 256];
+    kem_byte_decode(m, 0usize, 1u32, &mut mu_bits);
+    let mut c: usize = 0usize;
+    while c < 256usize {
+        let mu: i32 = ml_kem_decompress(mu_bits[c], 1u32);
+        v_acc[c] = ml_kem_compress(kem_add_mod_q(kem_add_mod_q(v_acc[c], e2[c]), mu), ML_KEM_1024_DV);
+        c = c + 1usize;
+    }
+    kem_byte_encode(&v_acc, ML_KEM_1024_DV, ct_out, 1408usize);
+    return true;
+}
+
+fn kem_kpke_decrypt(dk_pke: &[u8], ct: &[u8; 1568], m_out: &mut [u8; 32]) {
+    let mut acc: [i32; 256] = [0i32; 256];
+    let mut s_poly: [i32; 256] = [0i32; 256];
+    let mut u_poly: [i32; 256] = [0i32; 256];
+    let mut i: usize = 0usize;
+    while i < ML_KEM_1024_K {
+        kem_byte_decode(ct, i * 352usize, ML_KEM_1024_DU, &mut u_poly);
+        let mut c: usize = 0usize;
+        while c < 256usize {
+            u_poly[c] = ml_kem_decompress(u_poly[c], ML_KEM_1024_DU);
+            c = c + 1usize;
+        }
+        kem_ntt(&mut u_poly);
+        kem_byte_decode(dk_pke, i * 384usize, 12u32, &mut s_poly);
+        kem_mul_ntts_add(&mut acc, &s_poly, &u_poly);
+        i = i + 1usize;
+    }
+    kem_inv_ntt(&mut acc);
+    let mut v_poly: [i32; 256] = [0i32; 256];
+    kem_byte_decode(ct, 1408usize, ML_KEM_1024_DV, &mut v_poly);
+    let mut w_poly: [i32; 256] = [0i32; 256];
+    let mut c: usize = 0usize;
+    while c < 256usize {
+        let vd: i32 = ml_kem_decompress(v_poly[c], ML_KEM_1024_DV);
+        w_poly[c] = ml_kem_compress(kem_sub_mod_q(vd, acc[c]), 1u32);
+        c = c + 1usize;
+    }
+    kem_byte_encode(&w_poly, 1u32, m_out, 0usize);
+}
+
+pub fn ml_kem_1024_keygen_deterministic(
+    d: &[u8; 32],
+    z: &[u8; 32],
+    ek_out: &mut [u8; 1568],
+    dk_out: &mut [u8; 3168]
+) {
+    let k_byte: [u8; 1] = [ML_KEM_1024_K as% u8];
+    let g_out: [u8; 64] = kem_sha3_512_2(d, &k_byte);
+    let mut rho: [u8; 32] = [0u8; 32];
+    let mut sigma: [u8; 32] = [0u8; 32];
+    let mut i: usize = 0usize;
+    while i < 32usize {
+        rho[i] = g_out[i];
+        sigma[i] = g_out[32usize + i];
+        i = i + 1usize;
+    }
+    let mut s_hat: [i32; 1024] = [0i32; 1024];
+    let mut poly: [i32; 256] = [0i32; 256];
+    let mut n: u8 = 0u8;
+    let mut si: usize = 0usize;
+    while si < ML_KEM_1024_K {
+        let prf: [u8; 128] = kem_shake256_prf_eta2(&sigma, n);
+        n = n + 1u8;
+        kem_sample_cbd_eta2(&prf, &mut poly);
+        kem_ntt(&mut poly);
+        let base: usize = si * 256usize;
+        let mut c: usize = 0usize;
+        while c < 256usize {
+            s_hat[base + c] = poly[c];
+            c = c + 1usize;
+        }
+        kem_byte_encode(&poly, 12u32, dk_out, si * 384usize);
+        si = si + 1usize;
+    }
+    let mut e_hat: [i32; 1024] = [0i32; 1024];
+    let mut ei: usize = 0usize;
+    while ei < ML_KEM_1024_K {
+        let prf: [u8; 128] = kem_shake256_prf_eta2(&sigma, n);
+        n = n + 1u8;
+        kem_sample_cbd_eta2(&prf, &mut poly);
+        kem_ntt(&mut poly);
+        let base: usize = ei * 256usize;
+        let mut c: usize = 0usize;
+        while c < 256usize {
+            e_hat[base + c] = poly[c];
+            c = c + 1usize;
+        }
+        ei = ei + 1usize;
+    }
+    let mut a_poly: [i32; 256] = [0i32; 256];
+    let mut s_poly: [i32; 256] = [0i32; 256];
+    let mut row: usize = 0usize;
+    while row < ML_KEM_1024_K {
+        let mut t_acc: [i32; 256] = [0i32; 256];
+        let mut col: usize = 0usize;
+        while col < ML_KEM_1024_K {
+            kem_sample_ntt(&rho, col as% u8, row as% u8, &mut a_poly);
+            let sbase: usize = col * 256usize;
+            let mut c: usize = 0usize;
+            while c < 256usize {
+                s_poly[c] = s_hat[sbase + c];
+                c = c + 1usize;
+            }
+            kem_mul_ntts_add(&mut t_acc, &a_poly, &s_poly);
+            col = col + 1usize;
+        }
+        let ebase: usize = row * 256usize;
+        let mut c: usize = 0usize;
+        while c < 256usize {
+            t_acc[c] = kem_add_mod_q(t_acc[c], e_hat[ebase + c]);
+            c = c + 1usize;
+        }
+        kem_byte_encode(&t_acc, 12u32, ek_out, row * 384usize);
+        row = row + 1usize;
+    }
+    let mut ri: usize = 0usize;
+    while ri < 32usize {
+        ek_out[ML_KEM_1024_DK_PKE_BYTES + ri] = rho[ri];
+        ri = ri + 1usize;
+    }
+    let h_ek: [u8; 32] = kem_sha3_256(ek_out);
+    let mut ki: usize = 0usize;
+    while ki < ML_KEM_1024_EK_BYTES {
+        dk_out[ML_KEM_1024_DK_PKE_BYTES + ki] = ek_out[ki];
+        ki = ki + 1usize;
+    }
+    let mut hi: usize = 0usize;
+    while hi < 32usize {
+        dk_out[3104usize + hi] = h_ek[hi];
+        dk_out[3136usize + hi] = z[hi];
+        hi = hi + 1usize;
+    }
+}
+
+pub fn ml_kem_1024_encaps_deterministic(
+    ek: &[u8; 1568],
+    m: &[u8; 32],
+    ct_out: &mut [u8; 1568],
+    ss_out: &mut [u8; 32]
+) -> bool {
+    if !ml_kem_1024_check_ek(ek) {
+        return false;
+    }
+    let h_ek: [u8; 32] = kem_sha3_256(ek);
+    let kr: [u8; 64] = kem_sha3_512_2(m, &h_ek);
+    let mut r: [u8; 32] = [0u8; 32];
+    let mut i: usize = 0usize;
+    while i < 32usize {
+        ss_out[i] = kr[i];
+        r[i] = kr[32usize + i];
+        i = i + 1usize;
+    }
+    return kem_kpke_encrypt(ek, m, &r, ct_out);
+}
+
+pub fn ml_kem_1024_decaps(
+    dk: &[u8; 3168],
+    ct: &[u8; 1568],
+    ss_out: &mut [u8; 32]
+) -> bool {
+    let mut ek: [u8; 1568] = [0u8; 1568];
+    let mut i: usize = 0usize;
+    while i < ML_KEM_1024_EK_BYTES {
+        ek[i] = dk[ML_KEM_1024_DK_PKE_BYTES + i];
+        i = i + 1usize;
+    }
+    let mut h_stored: [u8; 32] = [0u8; 32];
+    let mut z: [u8; 32] = [0u8; 32];
+    let mut hi: usize = 0usize;
+    while hi < 32usize {
+        h_stored[hi] = dk[3104usize + hi];
+        z[hi] = dk[3136usize + hi];
+        hi = hi + 1usize;
+    }
+    let h_calc: [u8; 32] = kem_sha3_256(&ek);
+    if !kem_ct_eq_32(&h_calc, &h_stored) {
+        return false;
+    }
+    let mut m_prime: [u8; 32] = [0u8; 32];
+    kem_kpke_decrypt(&dk[0usize..ML_KEM_1024_DK_PKE_BYTES], ct, &mut m_prime);
+    let kr_prime: [u8; 64] = kem_sha3_512_2(&m_prime, &h_stored);
+    let mut k_prime: [u8; 32] = [0u8; 32];
+    let mut r_prime: [u8; 32] = [0u8; 32];
+    let mut ki: usize = 0usize;
+    while ki < 32usize {
+        k_prime[ki] = kr_prime[ki];
+        r_prime[ki] = kr_prime[32usize + ki];
+        ki = ki + 1usize;
+    }
+    let k_bar: [u8; 32] = kem_shake256_j(&z, ct);
+    let mut ct_prime: [u8; 1568] = [0u8; 1568];
+    if !kem_kpke_encrypt(&ek, &m_prime, &r_prime, &mut ct_prime) {
+        return false;
+    }
+    let mut diff: u8 = 0u8;
+    let mut ci: usize = 0usize;
+    while ci < ML_KEM_1024_CT_BYTES {
+        diff = diff | (ct[ci] ^ ct_prime[ci]);
+        barriers.compiler_fence();
+        ci = ci + 1usize;
+    }
+    let d32: u32 = diff as u32;
+    let nz: u32 = (d32 | (0u32 -% d32)) >> 31u32;
+    let eq_mask: u8 = ((nz -% 1u32) & 0xFFu32) as% u8;
+    let neq_mask: u8 = ~eq_mask;
+    barriers.compiler_fence();
+    let mut si: usize = 0usize;
+    while si < ML_KEM_1024_SS_BYTES {
+        ss_out[si] = (k_prime[si] & eq_mask) | (k_bar[si] & neq_mask);
+        barriers.compiler_fence();
+        si = si + 1usize;
+    }
+    return true;
+}

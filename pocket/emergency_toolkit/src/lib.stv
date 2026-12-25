@@ -1,0 +1,1425 @@
+pub const EMERGENCY_TOOLKIT_ABI_VERSION: u32 = 1u32;
+
+pub const DIAL_NORMAL_CALL: u32 = 0u32;
+pub const DIAL_EMERGENCY_112_911: u32 = 1u32;
+pub const EMERGENCY_EXPOSED_USER_CAPS: u32 = 0u32;
+
+pub const UTF8_REPLACEMENT_CP: u32 = 0xFFFDu32;
+pub const UNICODE_MAX_CP: u32 = 0x10FFFFu32;
+pub const SURROGATE_MIN_CP: u32 = 0xD800u32;
+pub const SURROGATE_MAX_CP: u32 = 0xDFFFu32;
+
+pub const GLYPH_ATLAS_WIDTH: usize = 512usize;
+pub const GLYPH_ATLAS_HEIGHT: usize = 512usize;
+pub const MAX_DECLARATIVE_NODES: usize = 64usize;
+pub const MIN_TOUCH_TARGET_DP: u32 = 48u32;
+
+pub const EMERGENCY_CODE_112: u32 = 112u32;
+pub const EMERGENCY_CODE_911: u32 = 911u32;
+pub const EMERGENCY_CODE_999: u32 = 999u32;
+pub const MAX_NORMAL_CALL_QUEUE: u32 = 16u32;
+pub const MAX_ATLAS_GLYPHS: usize = 64usize;
+pub const MAX_DIFF_OPS: usize = 128usize;
+
+pub const USER_CAP_CONTACTS: u32 = 0x01u32;
+pub const USER_CAP_FILES: u32 = 0x02u32;
+pub const USER_CAP_KEYS: u32 = 0x04u32;
+pub const USER_CAP_CLIPBOARD: u32 = 0x08u32;
+pub const ALLOWED_NORMAL_USER_CAPS_MASK: u32 = 0x0Fu32;
+
+pub const UTF8_ERR_NONE: u8 = 0u8;
+pub const UTF8_ERR_EMPTY: u8 = 1u8;
+pub const UTF8_ERR_TRUNCATED: u8 = 2u8;
+pub const UTF8_ERR_INVALID_LEAD: u8 = 3u8;
+pub const UTF8_ERR_INVALID_CONT: u8 = 4u8;
+pub const UTF8_ERR_OVERLONG: u8 = 5u8;
+pub const UTF8_ERR_SURROGATE: u8 = 6u8;
+pub const UTF8_ERR_ABOVE_MAX: u8 = 7u8;
+
+pub const NODE_KIND_CONTAINER: u32 = 0u32;
+pub const NODE_KIND_TEXT: u32 = 1u32;
+pub const NODE_KIND_BUTTON: u32 = 2u32;
+pub const NODE_KIND_INPUT: u32 = 3u32;
+
+pub const DIFF_OP_NONE: u32 = 0u32;
+pub const DIFF_OP_INSERT: u32 = 1u32;
+pub const DIFF_OP_REMOVE: u32 = 2u32;
+pub const DIFF_OP_UPDATE: u32 = 3u32;
+
+pub const DIFF_DIRTY_NONE: u32 = 0u32;
+pub const DIFF_DIRTY_PARENT: u32 = 0x01u32;
+pub const DIFF_DIRTY_KIND: u32 = 0x02u32;
+pub const DIFF_DIRTY_WIDTH: u32 = 0x04u32;
+pub const DIFF_DIRTY_HEIGHT: u32 = 0x08u32;
+pub const DIFF_DIRTY_CONTENT: u32 = 0x10u32;
+pub const DIFF_DIRTY_INTERACTIVE: u32 = 0x20u32;
+pub const DIFF_DIRTY_ENABLED: u32 = 0x40u32;
+
+const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+const MAX_U32_VAL: u32 = 0xFFFF_FFFFu32;
+
+pub extern "C" fn brace_emergency_toolkit_abi_version() -> u32 {
+    return EMERGENCY_TOOLKIT_ABI_VERSION;
+}
+
+pub enum DeviceLockState {
+    BFU,
+    ScreenLocked,
+    Unlocked,
+    EmergencyWiped,
+}
+
+impl Copy for DeviceLockState {}
+
+pub enum EmergencyNumber {
+    E112,
+    E911,
+    E999,
+}
+
+impl Copy for EmergencyNumber {}
+
+pub enum EmergencyError {
+    InvalidDialNumber,
+    NormalCallBlockedWhileLocked,
+    QueueFull,
+    ExposedUserCapsNonZero,
+    InvalidUserCapMask,
+    InvalidDialKind,
+    EmergencyCallActive,
+}
+
+impl Copy for EmergencyError {}
+
+pub enum Utf8Error {
+    EmptyInput,
+    TruncatedSequence,
+    InvalidLeadByte,
+    InvalidContinuationByte,
+    OverlongEncoding,
+    SurrogateCodepoint,
+    AboveUnicodeMax,
+}
+
+impl Copy for Utf8Error {}
+
+pub enum AtlasError {
+    ZeroDimension,
+    WidthExceedsAtlas,
+    HeightExceedsAtlas,
+    AtlasFull,
+    ShelfOverflow,
+    OverlapDetected,
+    InvalidGlyphId,
+    DuplicateGlyphId,
+}
+
+impl Copy for AtlasError {}
+
+pub enum ToolkitError {
+    TooManyNodes,
+    DuplicateNodeId,
+    InvalidParentId,
+    InvalidNodeKind,
+    TouchTargetTooSmall,
+    ZeroNodeId,
+}
+
+impl Copy for ToolkitError {}
+
+pub struct EmergencyCapGrant {
+    pub contacts_exposed: u32,
+    pub files_exposed: u32,
+    pub keys_exposed: u32,
+}
+
+impl Copy for EmergencyCapGrant {}
+
+pub struct CallRequest {
+    pub dial_kind: u32,
+    pub number_code: u32,
+    pub priority: u8,
+    pub caller_uid: u32,
+    pub user_caps_requested: u32,
+}
+
+impl Copy for CallRequest {}
+
+pub struct QueuedNormalCall {
+    pub number_code: u32,
+    pub user_caps_requested: u32,
+    pub valid: bool,
+}
+
+impl Copy for QueuedNormalCall {}
+
+pub struct ActiveCallSlot {
+    pub active: bool,
+    pub queued: bool,
+    pub dial_kind: u32,
+    pub number_code: u32,
+    pub exposed_user_caps: u32,
+    pub preempted_normal_count: u32,
+}
+
+impl Copy for ActiveCallSlot {}
+
+pub struct EmergencyDialerState {
+    lock_state: DeviceLockState,
+    queued_normal_calls: u32,
+    normal_queue: [QueuedNormalCall; 16],
+    active_call: ActiveCallSlot,
+    total_emergency_calls: u64,
+    total_preemptions: u64,
+    blocked_normal_while_locked: u64,
+    blocked_cap_leaks: u64,
+    exposed_user_caps: u32,
+}
+
+pub struct Utf8Decoded {
+    pub codepoint: u32,
+    pub bytes_consumed: usize,
+}
+
+impl Copy for Utf8Decoded {}
+
+pub struct Utf8DecodeStep {
+    pub codepoint: u32,
+    pub bytes_consumed: usize,
+    pub valid: bool,
+    pub error_code: u8,
+}
+
+impl Copy for Utf8DecodeStep {}
+
+pub struct AtlasRect {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Copy for AtlasRect {}
+
+pub struct AtlasGlyphEntry {
+    pub glyph_id: u32,
+    pub rect: AtlasRect,
+    pub valid: bool,
+}
+
+impl Copy for AtlasGlyphEntry {}
+
+pub struct GlyphAtlasAllocator {
+    width: usize,
+    height: usize,
+    cursor_x: usize,
+    cursor_y: usize,
+    shelf_height: usize,
+    count: usize,
+    entries: [AtlasGlyphEntry; 64],
+}
+
+pub struct UiNode {
+    pub node_id: u32,
+    pub parent_id: u32,
+    pub kind: u32,
+    pub width_dp: u32,
+    pub height_dp: u32,
+    pub content_hash: u64,
+    pub interactive: bool,
+    pub enabled: bool,
+    pub valid: bool,
+}
+
+impl Copy for UiNode {}
+
+pub struct UiDiffOp {
+    pub op_kind: u32,
+    pub node_id: u32,
+    pub old_hash: u64,
+    pub new_hash: u64,
+    pub dirty_mask: u32,
+    pub node: UiNode,
+    pub valid: bool,
+}
+
+impl Copy for UiDiffOp {}
+
+pub struct UiViewTree {
+    nodes: [UiNode; 64],
+    count: usize,
+}
+
+pub struct UiDiffResult {
+    ops: [UiDiffOp; 128],
+    op_count: usize,
+    inserted: usize,
+    removed: usize,
+    updated: usize,
+    unchanged: usize,
+}
+
+fn sat_inc_u32(v: u32) -> u32 {
+    if v < MAX_U32_VAL {
+        return v + 1u32;
+    }
+    return v;
+}
+
+fn sat_inc_u64(v: u64) -> u64 {
+    if v < MAX_U64_VAL {
+        return v + 1u64;
+    }
+    return v;
+}
+
+fn sat_add_u64(a: u64, b: u64) -> u64 {
+    if b > MAX_U64_VAL - a {
+        return MAX_U64_VAL;
+    }
+    return a + b;
+}
+
+fn empty_queued_normal_call() -> QueuedNormalCall {
+    return QueuedNormalCall.{
+        number_code: 0u32,
+        user_caps_requested: EMERGENCY_EXPOSED_USER_CAPS,
+        valid: false,
+    };
+}
+
+fn clear_normal_queue(state: &mut EmergencyDialerState) {
+    let mut i: usize = 0usize;
+    while i < 16usize {
+        state.normal_queue[i] = empty_queued_normal_call();
+        i = i + 1usize;
+    }
+    state.queued_normal_calls = 0u32;
+}
+
+pub fn is_valid_normal_user_cap_mask(caps: u32) -> bool {
+    let known: u32 = USER_CAP_CONTACTS | USER_CAP_FILES | USER_CAP_KEYS | USER_CAP_CLIPBOARD;
+    return (caps & ~known) == 0u32 && (caps & ~ALLOWED_NORMAL_USER_CAPS_MASK) == 0u32;
+}
+
+pub fn emergency_cap_grant() -> EmergencyCapGrant {
+    return EmergencyCapGrant.{
+        contacts_exposed: EMERGENCY_EXPOSED_USER_CAPS,
+        files_exposed: EMERGENCY_EXPOSED_USER_CAPS,
+        keys_exposed: EMERGENCY_EXPOSED_USER_CAPS,
+    };
+}
+
+pub fn empty_active_call_slot() -> ActiveCallSlot {
+    return ActiveCallSlot.{
+        active: false,
+        queued: false,
+        dial_kind: DIAL_NORMAL_CALL,
+        number_code: 0u32,
+        exposed_user_caps: EMERGENCY_EXPOSED_USER_CAPS,
+        preempted_normal_count: 0u32,
+    };
+}
+
+pub fn emergency_dialer_new(lock_state: DeviceLockState) -> EmergencyDialerState {
+    let q: QueuedNormalCall = empty_queued_normal_call();
+    return EmergencyDialerState.{
+        lock_state: lock_state,
+        queued_normal_calls: 0u32,
+        normal_queue: [q; 16],
+        active_call: empty_active_call_slot(),
+        total_emergency_calls: 0u64,
+        total_preemptions: 0u64,
+        blocked_normal_while_locked: 0u64,
+        blocked_cap_leaks: 0u64,
+        exposed_user_caps: EMERGENCY_EXPOSED_USER_CAPS,
+    };
+}
+
+pub fn dialer_lock_state(state: &EmergencyDialerState) -> DeviceLockState {
+    return state.lock_state;
+}
+
+pub fn dialer_queued_normal_calls(state: &EmergencyDialerState) -> u32 {
+    return state.queued_normal_calls;
+}
+
+pub fn dialer_active_call(state: &EmergencyDialerState) -> ActiveCallSlot {
+    return state.active_call;
+}
+
+pub fn dialer_total_emergency_calls(state: &EmergencyDialerState) -> u64 {
+    return state.total_emergency_calls;
+}
+
+pub fn dialer_total_preemptions(state: &EmergencyDialerState) -> u64 {
+    return state.total_preemptions;
+}
+
+pub fn dialer_blocked_normal_while_locked(state: &EmergencyDialerState) -> u64 {
+    return state.blocked_normal_while_locked;
+}
+
+pub fn dialer_blocked_cap_leaks(state: &EmergencyDialerState) -> u64 {
+    return state.blocked_cap_leaks;
+}
+
+pub fn dialer_exposed_user_caps(state: &EmergencyDialerState) -> u32 {
+    return state.exposed_user_caps;
+}
+
+pub fn is_emergency_number(number_code: u32) -> bool {
+    return number_code == EMERGENCY_CODE_112 || number_code == EMERGENCY_CODE_911 || number_code == EMERGENCY_CODE_999;
+}
+
+pub fn classify_emergency_number(number_code: u32) -> Option<EmergencyNumber> {
+    if number_code == EMERGENCY_CODE_112 {
+        return Option.Some(EmergencyNumber.E112);
+    }
+    if number_code == EMERGENCY_CODE_911 {
+        return Option.Some(EmergencyNumber.E911);
+    }
+    if number_code == EMERGENCY_CODE_999 {
+        return Option.Some(EmergencyNumber.E999);
+    }
+    return Option.None;
+}
+
+pub fn is_device_unlocked(lock_state: DeviceLockState) -> bool {
+    match lock_state {
+        DeviceLockState.Unlocked => {
+            return true;
+        }
+        DeviceLockState.BFU => {
+            return false;
+        }
+        DeviceLockState.ScreenLocked => {
+            return false;
+        }
+        DeviceLockState.EmergencyWiped => {
+            return false;
+        }
+    }
+}
+
+pub fn validate_emergency_cap_isolation(exposed_caps: u32) -> Result<(), EmergencyError> {
+    if exposed_caps != EMERGENCY_EXPOSED_USER_CAPS {
+        return Result.Err(EmergencyError.ExposedUserCapsNonZero);
+    }
+    return Result.Ok(());
+}
+
+pub fn emergency_dial_allowed(lock_state: DeviceLockState, number_code: u32) -> bool {
+    match lock_state {
+        DeviceLockState.BFU => {
+            return is_emergency_number(number_code);
+        }
+        DeviceLockState.ScreenLocked => {
+            return is_emergency_number(number_code);
+        }
+        DeviceLockState.Unlocked => {
+            return is_emergency_number(number_code);
+        }
+        DeviceLockState.EmergencyWiped => {
+            return is_emergency_number(number_code);
+        }
+    }
+}
+
+pub fn emergency_set_lock_state(state: &mut EmergencyDialerState, next_state: DeviceLockState) {
+    state.lock_state = next_state;
+    if !is_device_unlocked(next_state) {
+        clear_normal_queue(state);
+        if state.active_call.active && state.active_call.dial_kind == DIAL_NORMAL_CALL {
+            state.active_call = empty_active_call_slot();
+        }
+        state.active_call.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+        state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+    }
+}
+
+pub fn dialer_request_user_caps(state: &mut EmergencyDialerState, requested_caps: u32) -> Result<(), EmergencyError> {
+    let emergency_active: bool = state.active_call.active && state.active_call.dial_kind == DIAL_EMERGENCY_112_911;
+    if emergency_active || !is_device_unlocked(state.lock_state) {
+        if requested_caps != EMERGENCY_EXPOSED_USER_CAPS {
+            state.blocked_cap_leaks = sat_inc_u64(state.blocked_cap_leaks);
+            return Result.Err(EmergencyError.ExposedUserCapsNonZero);
+        }
+        state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+        return Result.Ok(());
+    }
+    if !is_valid_normal_user_cap_mask(requested_caps) {
+        state.blocked_cap_leaks = sat_inc_u64(state.blocked_cap_leaks);
+        return Result.Err(EmergencyError.InvalidUserCapMask);
+    }
+    state.exposed_user_caps = requested_caps;
+    return Result.Ok(());
+}
+
+pub fn emergency_place_call(state: &mut EmergencyDialerState, req: CallRequest) -> Result<ActiveCallSlot, EmergencyError> {
+    if req.dial_kind != DIAL_NORMAL_CALL && req.dial_kind != DIAL_EMERGENCY_112_911 {
+        return Result.Err(EmergencyError.InvalidDialKind);
+    }
+    let is_emergency: bool = req.dial_kind == DIAL_EMERGENCY_112_911 || is_emergency_number(req.number_code);
+    if is_emergency {
+        if !is_emergency_number(req.number_code) {
+            return Result.Err(EmergencyError.InvalidDialNumber);
+        }
+        if req.user_caps_requested != EMERGENCY_EXPOSED_USER_CAPS {
+            state.blocked_cap_leaks = sat_inc_u64(state.blocked_cap_leaks);
+        }
+        if state.active_call.active && state.active_call.dial_kind == DIAL_EMERGENCY_112_911 {
+            return Result.Err(EmergencyError.EmergencyCallActive);
+        }
+        let mut preempted: u32 = state.queued_normal_calls;
+        if state.active_call.active && state.active_call.dial_kind == DIAL_NORMAL_CALL {
+            preempted = sat_inc_u32(preempted);
+        }
+        clear_normal_queue(state);
+        state.queued_normal_calls = 0u32;
+        state.total_preemptions = sat_add_u64(state.total_preemptions, preempted as u64);
+        state.total_emergency_calls = sat_inc_u64(state.total_emergency_calls);
+        state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+        let slot: ActiveCallSlot = ActiveCallSlot.{
+            active: true,
+            queued: false,
+            dial_kind: DIAL_EMERGENCY_112_911,
+            number_code: req.number_code,
+            exposed_user_caps: EMERGENCY_EXPOSED_USER_CAPS,
+            preempted_normal_count: preempted,
+        };
+        state.active_call = slot;
+        return Result.Ok(slot);
+    }
+    if !is_device_unlocked(state.lock_state) {
+        state.blocked_normal_while_locked = sat_inc_u64(state.blocked_normal_while_locked);
+        return Result.Err(EmergencyError.NormalCallBlockedWhileLocked);
+    }
+    if state.active_call.active && state.active_call.dial_kind == DIAL_EMERGENCY_112_911 {
+        return Result.Err(EmergencyError.EmergencyCallActive);
+    }
+    if !is_valid_normal_user_cap_mask(req.user_caps_requested) {
+        state.blocked_cap_leaks = sat_inc_u64(state.blocked_cap_leaks);
+        return Result.Err(EmergencyError.InvalidUserCapMask);
+    }
+    if state.active_call.active {
+        if state.queued_normal_calls >= MAX_NORMAL_CALL_QUEUE {
+            return Result.Err(EmergencyError.QueueFull);
+        }
+        let qidx: usize = state.queued_normal_calls as usize;
+        state.normal_queue[qidx] = QueuedNormalCall.{
+            number_code: req.number_code,
+            user_caps_requested: req.user_caps_requested,
+            valid: true,
+        };
+        state.queued_normal_calls = state.queued_normal_calls + 1u32;
+        return Result.Ok(ActiveCallSlot.{
+            active: false,
+            queued: true,
+            dial_kind: DIAL_NORMAL_CALL,
+            number_code: req.number_code,
+            exposed_user_caps: req.user_caps_requested,
+            preempted_normal_count: 0u32,
+        });
+    }
+    let slot: ActiveCallSlot = ActiveCallSlot.{
+        active: true,
+        queued: false,
+        dial_kind: DIAL_NORMAL_CALL,
+        number_code: req.number_code,
+        exposed_user_caps: req.user_caps_requested,
+        preempted_normal_count: 0u32,
+    };
+    state.active_call = slot;
+    state.exposed_user_caps = req.user_caps_requested;
+    return Result.Ok(slot);
+}
+
+pub fn end_emergency_call(state: &mut EmergencyDialerState) -> ActiveCallSlot {
+    if state.active_call.active && state.active_call.dial_kind == DIAL_EMERGENCY_112_911 {
+        clear_normal_queue(state);
+        let cleared: ActiveCallSlot = empty_active_call_slot();
+        state.active_call = cleared;
+        state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+        return cleared;
+    }
+    return state.active_call;
+}
+
+pub fn end_normal_call(state: &mut EmergencyDialerState) -> ActiveCallSlot {
+    if state.active_call.active && state.active_call.dial_kind == DIAL_NORMAL_CALL {
+        if state.queued_normal_calls > 0u32 && state.normal_queue[0usize].valid {
+            let next_call: QueuedNormalCall = state.normal_queue[0usize];
+            let mut i: usize = 0usize;
+            while i + 1usize < state.queued_normal_calls as usize && i + 1usize < 16usize {
+                state.normal_queue[i] = state.normal_queue[i + 1usize];
+                i = i + 1usize;
+            }
+            let last_idx: usize = (state.queued_normal_calls - 1u32) as usize;
+            if last_idx < 16usize {
+                state.normal_queue[last_idx] = empty_queued_normal_call();
+            }
+            state.queued_normal_calls = state.queued_normal_calls - 1u32;
+            let promoted: ActiveCallSlot = ActiveCallSlot.{
+                active: true,
+                queued: false,
+                dial_kind: DIAL_NORMAL_CALL,
+                number_code: next_call.number_code,
+                exposed_user_caps: next_call.user_caps_requested,
+                preempted_normal_count: 0u32,
+            };
+            state.active_call = promoted;
+            state.exposed_user_caps = next_call.user_caps_requested;
+            return promoted;
+        }
+        clear_normal_queue(state);
+        let cleared: ActiveCallSlot = empty_active_call_slot();
+        state.active_call = cleared;
+        state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+        return cleared;
+    }
+    return state.active_call;
+}
+
+pub fn emergency_end_call(state: &mut EmergencyDialerState) -> ActiveCallSlot {
+    if state.active_call.active && state.active_call.dial_kind == DIAL_EMERGENCY_112_911 {
+        return end_emergency_call(state);
+    }
+    if state.active_call.active && state.active_call.dial_kind == DIAL_NORMAL_CALL {
+        return end_normal_call(state);
+    }
+    clear_normal_queue(state);
+    let cleared: ActiveCallSlot = empty_active_call_slot();
+    state.active_call = cleared;
+    state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+    return cleared;
+}
+
+fn is_utf8_cont(b: u8) -> bool {
+    return (b & 0xC0u8) == 0x80u8;
+}
+
+pub fn is_valid_unicode_scalar(cp: u32) -> bool {
+    if cp > UNICODE_MAX_CP {
+        return false;
+    }
+    if cp >= SURROGATE_MIN_CP && cp <= SURROGATE_MAX_CP {
+        return false;
+    }
+    return true;
+}
+
+fn utf8_error_to_code(err: Utf8Error) -> u8 {
+    match err {
+        Utf8Error.EmptyInput => {
+            return UTF8_ERR_EMPTY;
+        }
+        Utf8Error.TruncatedSequence => {
+            return UTF8_ERR_TRUNCATED;
+        }
+        Utf8Error.InvalidLeadByte => {
+            return UTF8_ERR_INVALID_LEAD;
+        }
+        Utf8Error.InvalidContinuationByte => {
+            return UTF8_ERR_INVALID_CONT;
+        }
+        Utf8Error.OverlongEncoding => {
+            return UTF8_ERR_OVERLONG;
+        }
+        Utf8Error.SurrogateCodepoint => {
+            return UTF8_ERR_SURROGATE;
+        }
+        Utf8Error.AboveUnicodeMax => {
+            return UTF8_ERR_ABOVE_MAX;
+        }
+    }
+}
+
+pub fn utf8_decode_one_strict(bytes: &[u8], offset: usize) -> Result<Utf8Decoded, Utf8Error> {
+    if offset >= bytes.len() {
+        return Result.Err(Utf8Error.EmptyInput);
+    }
+    let avail: usize = bytes.len() - offset;
+    let b0: u8 = bytes[offset];
+    if b0 <= 0x7Fu8 {
+        return Result.Ok(Utf8Decoded.{
+            codepoint: b0 as u32,
+            bytes_consumed: 1usize,
+        });
+    }
+    if b0 >= 0x80u8 && b0 <= 0xBFu8 {
+        return Result.Err(Utf8Error.InvalidLeadByte);
+    }
+    if b0 >= 0xF5u8 {
+        return Result.Err(Utf8Error.InvalidLeadByte);
+    }
+    if b0 == 0xC0u8 || b0 == 0xC1u8 {
+        if avail >= 2usize && !is_utf8_cont(bytes[offset + 1usize]) {
+            return Result.Err(Utf8Error.InvalidContinuationByte);
+        }
+        return Result.Err(Utf8Error.OverlongEncoding);
+    }
+    if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+        if avail < 2usize {
+            return Result.Err(Utf8Error.TruncatedSequence);
+        }
+        let b1: u8 = bytes[offset + 1usize];
+        if !is_utf8_cont(b1) {
+            return Result.Err(Utf8Error.InvalidContinuationByte);
+        }
+        let cp: u32 = (((b0 & 0x1Fu8) as u32) << 6u32) | ((b1 & 0x3Fu8) as u32);
+        if cp < 0x80u32 {
+            return Result.Err(Utf8Error.OverlongEncoding);
+        }
+        return Result.Ok(Utf8Decoded.{
+            codepoint: cp,
+            bytes_consumed: 2usize,
+        });
+    }
+    if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
+        if avail >= 2usize {
+            let b1_peek: u8 = bytes[offset + 1usize];
+            if !is_utf8_cont(b1_peek) {
+                return Result.Err(Utf8Error.InvalidContinuationByte);
+            }
+            if b0 == 0xE0u8 && b1_peek < 0xA0u8 {
+                return Result.Err(Utf8Error.OverlongEncoding);
+            }
+            if b0 == 0xEDu8 && b1_peek >= 0xA0u8 {
+                return Result.Err(Utf8Error.SurrogateCodepoint);
+            }
+        }
+        if avail < 3usize {
+            return Result.Err(Utf8Error.TruncatedSequence);
+        }
+        let b1: u8 = bytes[offset + 1usize];
+        let b2: u8 = bytes[offset + 2usize];
+        if !is_utf8_cont(b1) || !is_utf8_cont(b2) {
+            return Result.Err(Utf8Error.InvalidContinuationByte);
+        }
+        let cp: u32 = (((b0 & 0x0Fu8) as u32) << 12u32)
+            | (((b1 & 0x3Fu8) as u32) << 6u32)
+            | ((b2 & 0x3Fu8) as u32);
+        if cp < 0x800u32 {
+            return Result.Err(Utf8Error.OverlongEncoding);
+        }
+        if cp >= SURROGATE_MIN_CP && cp <= SURROGATE_MAX_CP {
+            return Result.Err(Utf8Error.SurrogateCodepoint);
+        }
+        return Result.Ok(Utf8Decoded.{
+            codepoint: cp,
+            bytes_consumed: 3usize,
+        });
+    }
+    if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
+        if avail >= 2usize {
+            let b1_peek: u8 = bytes[offset + 1usize];
+            if !is_utf8_cont(b1_peek) {
+                return Result.Err(Utf8Error.InvalidContinuationByte);
+            }
+            if b0 == 0xF0u8 && b1_peek < 0x90u8 {
+                return Result.Err(Utf8Error.OverlongEncoding);
+            }
+            if b0 == 0xF4u8 && b1_peek > 0x8Fu8 {
+                return Result.Err(Utf8Error.AboveUnicodeMax);
+            }
+        }
+        if avail < 4usize {
+            return Result.Err(Utf8Error.TruncatedSequence);
+        }
+        let b1: u8 = bytes[offset + 1usize];
+        let b2: u8 = bytes[offset + 2usize];
+        let b3: u8 = bytes[offset + 3usize];
+        if !is_utf8_cont(b1) || !is_utf8_cont(b2) || !is_utf8_cont(b3) {
+            return Result.Err(Utf8Error.InvalidContinuationByte);
+        }
+        let cp: u32 = (((b0 & 0x07u8) as u32) << 18u32)
+            | (((b1 & 0x3Fu8) as u32) << 12u32)
+            | (((b2 & 0x3Fu8) as u32) << 6u32)
+            | ((b3 & 0x3Fu8) as u32);
+        if cp < 0x10000u32 {
+            return Result.Err(Utf8Error.OverlongEncoding);
+        }
+        if cp > UNICODE_MAX_CP {
+            return Result.Err(Utf8Error.AboveUnicodeMax);
+        }
+        return Result.Ok(Utf8Decoded.{
+            codepoint: cp,
+            bytes_consumed: 4usize,
+        });
+    }
+    return Result.Err(Utf8Error.InvalidLeadByte);
+}
+
+pub fn utf8_decode_one(bytes: &[u8], offset: usize) -> Utf8DecodeStep {
+    if offset >= bytes.len() {
+        return Utf8DecodeStep.{
+            codepoint: UTF8_REPLACEMENT_CP,
+            bytes_consumed: 0usize,
+            valid: false,
+            error_code: UTF8_ERR_EMPTY,
+        };
+    }
+    match utf8_decode_one_strict(bytes, offset) {
+        Result.Ok(decoded) => {
+            return Utf8DecodeStep.{
+                codepoint: decoded.codepoint,
+                bytes_consumed: decoded.bytes_consumed,
+                valid: true,
+                error_code: UTF8_ERR_NONE,
+            };
+        }
+        Result.Err(err) => {
+            return Utf8DecodeStep.{
+                codepoint: UTF8_REPLACEMENT_CP,
+                bytes_consumed: 1usize,
+                valid: false,
+                error_code: utf8_error_to_code(err),
+            };
+        }
+    }
+}
+
+pub fn utf8_validate(bytes: &[u8]) -> Result<usize, Utf8Error> {
+    let mut offset: usize = 0usize;
+    let mut scalar_count: usize = 0usize;
+    while offset < bytes.len() {
+        match utf8_decode_one_strict(bytes, offset) {
+            Result.Ok(decoded) => {
+                offset = offset + decoded.bytes_consumed;
+                scalar_count = scalar_count + 1usize;
+            }
+            Result.Err(err) => {
+                return Result.Err(err);
+            }
+        }
+    }
+    return Result.Ok(scalar_count);
+}
+
+pub fn empty_atlas_rect() -> AtlasRect {
+    return AtlasRect.{
+        x: 0usize,
+        y: 0usize,
+        width: 0usize,
+        height: 0usize,
+    };
+}
+
+pub fn empty_atlas_entry() -> AtlasGlyphEntry {
+    return AtlasGlyphEntry.{
+        glyph_id: 0u32,
+        rect: empty_atlas_rect(),
+        valid: false,
+    };
+}
+
+pub fn rects_overlap(a: AtlasRect, b: AtlasRect) -> bool {
+    if a.width == 0usize || a.height == 0usize || b.width == 0usize || b.height == 0usize {
+        return false;
+    }
+    let a_left_of_b: bool = a.x <= b.x && b.x - a.x >= a.width;
+    let b_left_of_a: bool = b.x <= a.x && a.x - b.x >= b.width;
+    let a_above_b: bool = a.y <= b.y && b.y - a.y >= a.height;
+    let b_above_a: bool = b.y <= a.y && a.y - b.y >= b.height;
+    if a_left_of_b || b_left_of_a || a_above_b || b_above_a {
+        return false;
+    }
+    return true;
+}
+
+pub fn rect_in_bounds(rect: AtlasRect, atlas_w: usize, atlas_h: usize) -> bool {
+    if rect.width == 0usize || rect.height == 0usize {
+        return false;
+    }
+    if rect.x > atlas_w || rect.y > atlas_h {
+        return false;
+    }
+    if rect.width > atlas_w - rect.x {
+        return false;
+    }
+    if rect.height > atlas_h - rect.y {
+        return false;
+    }
+    return true;
+}
+
+pub fn atlas_new() -> GlyphAtlasAllocator {
+    let e: AtlasGlyphEntry = empty_atlas_entry();
+    return GlyphAtlasAllocator.{
+        width: GLYPH_ATLAS_WIDTH,
+        height: GLYPH_ATLAS_HEIGHT,
+        cursor_x: 0usize,
+        cursor_y: 0usize,
+        shelf_height: 0usize,
+        count: 0usize,
+        entries: [e; 64],
+    };
+}
+
+pub fn atlas_width(atlas: &GlyphAtlasAllocator) -> usize {
+    return atlas.width;
+}
+
+pub fn atlas_height(atlas: &GlyphAtlasAllocator) -> usize {
+    return atlas.height;
+}
+
+pub fn atlas_cursor_x(atlas: &GlyphAtlasAllocator) -> usize {
+    return atlas.cursor_x;
+}
+
+pub fn atlas_cursor_y(atlas: &GlyphAtlasAllocator) -> usize {
+    return atlas.cursor_y;
+}
+
+pub fn atlas_shelf_height(atlas: &GlyphAtlasAllocator) -> usize {
+    return atlas.shelf_height;
+}
+
+pub fn atlas_count(atlas: &GlyphAtlasAllocator) -> usize {
+    return atlas.count;
+}
+
+pub fn atlas_reset(atlas: &mut GlyphAtlasAllocator) {
+    let mut i: usize = 0usize;
+    while i < MAX_ATLAS_GLYPHS {
+        atlas.entries[i] = empty_atlas_entry();
+        i = i + 1usize;
+    }
+    atlas.cursor_x = 0usize;
+    atlas.cursor_y = 0usize;
+    atlas.shelf_height = 0usize;
+    atlas.count = 0usize;
+}
+
+pub fn atlas_evict_glyph(atlas: &mut GlyphAtlasAllocator, glyph_id: u32) -> bool {
+    if glyph_id == 0u32 {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < atlas.count && i < MAX_ATLAS_GLYPHS {
+        if atlas.entries[i].valid && atlas.entries[i].glyph_id == glyph_id {
+            let mut j: usize = i;
+            while j + 1usize < atlas.count && j + 1usize < MAX_ATLAS_GLYPHS {
+                atlas.entries[j] = atlas.entries[j + 1usize];
+                j = j + 1usize;
+            }
+            let last_idx: usize = atlas.count - 1usize;
+            atlas.entries[last_idx] = empty_atlas_entry();
+            atlas.count = last_idx;
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+pub fn atlas_lookup(atlas: &GlyphAtlasAllocator, glyph_id: u32) -> Option<AtlasRect> {
+    if glyph_id == 0u32 {
+        return Option.None;
+    }
+    let mut i: usize = 0usize;
+    while i < atlas.count && i < MAX_ATLAS_GLYPHS {
+        if atlas.entries[i].valid && atlas.entries[i].glyph_id == glyph_id {
+            return Option.Some(atlas.entries[i].rect);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn atlas_alloc_glyph(atlas: &mut GlyphAtlasAllocator, glyph_id: u32, w: usize, h: usize) -> Result<AtlasRect, AtlasError> {
+    if glyph_id == 0u32 {
+        return Result.Err(AtlasError.InvalidGlyphId);
+    }
+    if w == 0usize || h == 0usize {
+        return Result.Err(AtlasError.ZeroDimension);
+    }
+    if w > atlas.width {
+        return Result.Err(AtlasError.WidthExceedsAtlas);
+    }
+    if h > atlas.height {
+        return Result.Err(AtlasError.HeightExceedsAtlas);
+    }
+    if atlas.count >= MAX_ATLAS_GLYPHS {
+        return Result.Err(AtlasError.AtlasFull);
+    }
+    let mut dup_idx: usize = 0usize;
+    while dup_idx < atlas.count {
+        if atlas.entries[dup_idx].valid && atlas.entries[dup_idx].glyph_id == glyph_id {
+            return Result.Err(AtlasError.DuplicateGlyphId);
+        }
+        dup_idx = dup_idx + 1usize;
+    }
+    let mut next_x: usize = atlas.cursor_x;
+    let mut next_y: usize = atlas.cursor_y;
+    let mut next_shelf_h: usize = atlas.shelf_height;
+    let fits_x: bool = next_x <= atlas.width && w <= atlas.width - next_x;
+    if !fits_x {
+        if next_y > atlas.height || next_shelf_h > atlas.height - next_y {
+            return Result.Err(AtlasError.ShelfOverflow);
+        }
+        next_y = next_y + next_shelf_h;
+        next_x = 0usize;
+        next_shelf_h = 0usize;
+    }
+    if next_y > atlas.height || h > atlas.height - next_y {
+        return Result.Err(AtlasError.ShelfOverflow);
+    }
+    let rect: AtlasRect = AtlasRect.{
+        x: next_x,
+        y: next_y,
+        width: w,
+        height: h,
+    };
+    if !rect_in_bounds(rect, atlas.width, atlas.height) {
+        return Result.Err(AtlasError.ShelfOverflow);
+    }
+    let mut chk_idx: usize = 0usize;
+    while chk_idx < atlas.count {
+        if atlas.entries[chk_idx].valid && rects_overlap(atlas.entries[chk_idx].rect, rect) {
+            return Result.Err(AtlasError.OverlapDetected);
+        }
+        chk_idx = chk_idx + 1usize;
+    }
+    let slot: usize = atlas.count;
+    atlas.entries[slot] = AtlasGlyphEntry.{
+        glyph_id: glyph_id,
+        rect: rect,
+        valid: true,
+    };
+    atlas.count = slot + 1usize;
+    atlas.cursor_x = next_x + w;
+    atlas.cursor_y = next_y;
+    atlas.shelf_height = if h > next_shelf_h then h else next_shelf_h;
+    return Result.Ok(rect);
+}
+
+fn rect_in_atlas_shelf_region(rect: AtlasRect, cursor_x: usize, cursor_y: usize, shelf_h: usize) -> bool {
+    let in_prev_shelf: bool = rect.y <= cursor_y && rect.height <= cursor_y - rect.y;
+    if in_prev_shelf {
+        return true;
+    }
+    let in_cur_shelf_y: bool = rect.y >= cursor_y
+        && rect.height <= shelf_h
+        && rect.y - cursor_y <= shelf_h - rect.height;
+    let in_cur_shelf_x: bool = rect.x <= cursor_x && rect.width <= cursor_x - rect.x;
+    return in_cur_shelf_y && in_cur_shelf_x;
+}
+
+pub fn atlas_verify_invariants(atlas: &GlyphAtlasAllocator) -> bool {
+    if atlas.width != GLYPH_ATLAS_WIDTH || atlas.height != GLYPH_ATLAS_HEIGHT {
+        return false;
+    }
+    if atlas.count > MAX_ATLAS_GLYPHS {
+        return false;
+    }
+    if atlas.cursor_x > atlas.width || atlas.cursor_y > atlas.height {
+        return false;
+    }
+    if atlas.shelf_height > atlas.height - atlas.cursor_y {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < atlas.count {
+        let ei: AtlasGlyphEntry = atlas.entries[i];
+        if !ei.valid || ei.glyph_id == 0u32 {
+            return false;
+        }
+        if !rect_in_bounds(ei.rect, atlas.width, atlas.height) {
+            return false;
+        }
+        if !rect_in_atlas_shelf_region(ei.rect, atlas.cursor_x, atlas.cursor_y, atlas.shelf_height) {
+            return false;
+        }
+        let mut j: usize = i + 1usize;
+        while j < atlas.count {
+            let ej: AtlasGlyphEntry = atlas.entries[j];
+            if ej.valid {
+                if ej.glyph_id == ei.glyph_id {
+                    return false;
+                }
+                if rects_overlap(ei.rect, ej.rect) {
+                    return false;
+                }
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn empty_ui_node() -> UiNode {
+    return UiNode.{
+        node_id: 0u32,
+        parent_id: 0u32,
+        kind: NODE_KIND_CONTAINER,
+        width_dp: 0u32,
+        height_dp: 0u32,
+        content_hash: 0u64,
+        interactive: false,
+        enabled: false,
+        valid: false,
+    };
+}
+
+pub fn empty_ui_diff_op() -> UiDiffOp {
+    return UiDiffOp.{
+        op_kind: DIFF_OP_NONE,
+        node_id: 0u32,
+        old_hash: 0u64,
+        new_hash: 0u64,
+        dirty_mask: DIFF_DIRTY_NONE,
+        node: empty_ui_node(),
+        valid: false,
+    };
+}
+
+pub fn ui_tree_new() -> UiViewTree {
+    let n: UiNode = empty_ui_node();
+    return UiViewTree.{
+        nodes: [n; 64],
+        count: 0usize,
+    };
+}
+
+pub fn ui_diff_result_new() -> UiDiffResult {
+    let op: UiDiffOp = empty_ui_diff_op();
+    return UiDiffResult.{
+        ops: [op; 128],
+        op_count: 0usize,
+        inserted: 0usize,
+        removed: 0usize,
+        updated: 0usize,
+        unchanged: 0usize,
+    };
+}
+
+pub fn ui_tree_count(tree: &UiViewTree) -> usize {
+    return tree.count;
+}
+
+pub fn ui_diff_op_count(diff: &UiDiffResult) -> usize {
+    return diff.op_count;
+}
+
+pub fn ui_diff_inserted(diff: &UiDiffResult) -> usize {
+    return diff.inserted;
+}
+
+pub fn ui_diff_removed(diff: &UiDiffResult) -> usize {
+    return diff.removed;
+}
+
+pub fn ui_diff_updated(diff: &UiDiffResult) -> usize {
+    return diff.updated;
+}
+
+pub fn ui_diff_unchanged(diff: &UiDiffResult) -> usize {
+    return diff.unchanged;
+}
+
+pub fn ui_diff_get_op(diff: &UiDiffResult, index: usize) -> Option<UiDiffOp> {
+    if index >= diff.op_count || index >= MAX_DIFF_OPS {
+        return Option.None;
+    }
+    if !diff.ops[index].valid {
+        return Option.None;
+    }
+    return Option.Some(diff.ops[index]);
+}
+
+pub fn is_valid_node_kind(kind: u32) -> bool {
+    return kind == NODE_KIND_CONTAINER || kind == NODE_KIND_TEXT || kind == NODE_KIND_BUTTON || kind == NODE_KIND_INPUT;
+}
+
+pub fn is_interactive_node(node: UiNode) -> bool {
+    return node.interactive || node.kind == NODE_KIND_BUTTON || node.kind == NODE_KIND_INPUT;
+}
+
+pub fn hit_test_node(node: UiNode, px: u32, py: u32) -> bool {
+    return node.valid && is_interactive_node(node) && node.enabled && px < node.width_dp && py < node.height_dp;
+}
+
+pub fn validate_touch_target(node: UiNode) -> Result<(), ToolkitError> {
+    if is_interactive_node(node) {
+        if node.width_dp < MIN_TOUCH_TARGET_DP || node.height_dp < MIN_TOUCH_TARGET_DP {
+            return Result.Err(ToolkitError.TouchTargetTooSmall);
+        }
+    }
+    return Result.Ok(());
+}
+
+fn find_node_index(tree: &UiViewTree, node_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < tree.count && i < MAX_DECLARATIVE_NODES {
+        if tree.nodes[i].valid && tree.nodes[i].node_id == node_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn has_parent_cycle(tree: &UiViewTree, start_id: u32) -> bool {
+    let mut cur: u32 = start_id;
+    let mut steps: usize = 0usize;
+    while cur != 0u32 && steps < MAX_DECLARATIVE_NODES {
+        match find_node_index(tree, cur) {
+            Option.Some(idx) => {
+                let next: u32 = tree.nodes[idx].parent_id;
+                if next == start_id {
+                    return true;
+                }
+                cur = next;
+            }
+            Option.None => {
+                return false;
+            }
+        }
+        steps = steps + 1usize;
+    }
+    return cur != 0u32;
+}
+
+fn compute_dirty_mask(a: UiNode, b: UiNode) -> u32 {
+    let mut mask: u32 = DIFF_DIRTY_NONE;
+    if a.parent_id != b.parent_id {
+        mask = mask | DIFF_DIRTY_PARENT;
+    }
+    if a.kind != b.kind {
+        mask = mask | DIFF_DIRTY_KIND;
+    }
+    if a.width_dp != b.width_dp {
+        mask = mask | DIFF_DIRTY_WIDTH;
+    }
+    if a.height_dp != b.height_dp {
+        mask = mask | DIFF_DIRTY_HEIGHT;
+    }
+    if a.content_hash != b.content_hash {
+        mask = mask | DIFF_DIRTY_CONTENT;
+    }
+    if a.interactive != b.interactive {
+        mask = mask | DIFF_DIRTY_INTERACTIVE;
+    }
+    if a.enabled != b.enabled {
+        mask = mask | DIFF_DIRTY_ENABLED;
+    }
+    return mask;
+}
+
+fn nodes_equal(a: UiNode, b: UiNode) -> bool {
+    return a.node_id == b.node_id && compute_dirty_mask(a, b) == DIFF_DIRTY_NONE;
+}
+
+pub fn ui_tree_push_node(tree: &mut UiViewTree, node: UiNode) -> Result<usize, ToolkitError> {
+    if tree.count >= MAX_DECLARATIVE_NODES {
+        return Result.Err(ToolkitError.TooManyNodes);
+    }
+    if node.node_id == 0u32 {
+        return Result.Err(ToolkitError.ZeroNodeId);
+    }
+    if !is_valid_node_kind(node.kind) {
+        return Result.Err(ToolkitError.InvalidNodeKind);
+    }
+    match validate_touch_target(node) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match find_node_index(tree, node.node_id) {
+        Option.Some(_) => {
+            return Result.Err(ToolkitError.DuplicateNodeId);
+        }
+        Option.None => {}
+    }
+    if node.parent_id != 0u32 {
+        if node.parent_id == node.node_id {
+            return Result.Err(ToolkitError.InvalidParentId);
+        }
+        match find_node_index(tree, node.parent_id) {
+            Option.Some(_) => {}
+            Option.None => {
+                return Result.Err(ToolkitError.InvalidParentId);
+            }
+        }
+    }
+    let idx: usize = tree.count;
+    tree.nodes[idx] = UiNode.{
+        node_id: node.node_id,
+        parent_id: node.parent_id,
+        kind: node.kind,
+        width_dp: node.width_dp,
+        height_dp: node.height_dp,
+        content_hash: node.content_hash,
+        interactive: node.interactive,
+        enabled: node.enabled,
+        valid: true,
+    };
+    tree.count = idx + 1usize;
+    return Result.Ok(idx);
+}
+
+pub fn ui_validate_tree(tree: &UiViewTree) -> Result<(), ToolkitError> {
+    if tree.count > MAX_DECLARATIVE_NODES {
+        return Result.Err(ToolkitError.TooManyNodes);
+    }
+    let mut i: usize = 0usize;
+    while i < tree.count {
+        let node: UiNode = tree.nodes[i];
+        if !node.valid || node.node_id == 0u32 {
+            return Result.Err(ToolkitError.ZeroNodeId);
+        }
+        if !is_valid_node_kind(node.kind) {
+            return Result.Err(ToolkitError.InvalidNodeKind);
+        }
+        match validate_touch_target(node) {
+            Result.Ok(_) => {}
+            Result.Err(err) => {
+                return Result.Err(err);
+            }
+        }
+        let mut j: usize = i + 1usize;
+        while j < tree.count {
+            if tree.nodes[j].valid && tree.nodes[j].node_id == node.node_id {
+                return Result.Err(ToolkitError.DuplicateNodeId);
+            }
+            j = j + 1usize;
+        }
+        if node.parent_id != 0u32 {
+            if node.parent_id == node.node_id {
+                return Result.Err(ToolkitError.InvalidParentId);
+            }
+            match find_node_index(tree, node.parent_id) {
+                Option.Some(_) => {}
+                Option.None => {
+                    return Result.Err(ToolkitError.InvalidParentId);
+                }
+            }
+            if has_parent_cycle(tree, node.node_id) {
+                return Result.Err(ToolkitError.InvalidParentId);
+            }
+        }
+        i = i + 1usize;
+    }
+    return Result.Ok(());
+}
+
+fn diff_reset(out: &mut UiDiffResult) {
+    let mut i: usize = 0usize;
+    while i < MAX_DIFF_OPS {
+        out.ops[i] = empty_ui_diff_op();
+        i = i + 1usize;
+    }
+    out.op_count = 0usize;
+    out.inserted = 0usize;
+    out.removed = 0usize;
+    out.updated = 0usize;
+    out.unchanged = 0usize;
+}
+
+fn diff_emit(
+    out: &mut UiDiffResult,
+    op_kind: u32,
+    node_id: u32,
+    old_hash: u64,
+    new_hash: u64,
+    dirty_mask: u32,
+    node: UiNode
+) -> bool {
+    if out.op_count >= MAX_DIFF_OPS {
+        return false;
+    }
+    let idx: usize = out.op_count;
+    out.ops[idx] = UiDiffOp.{
+        op_kind: op_kind,
+        node_id: node_id,
+        old_hash: old_hash,
+        new_hash: new_hash,
+        dirty_mask: dirty_mask,
+        node: node,
+        valid: true,
+    };
+    out.op_count = idx + 1usize;
+    return true;
+}
+
+pub fn ui_diff_trees(old_tree: &UiViewTree, new_tree: &UiViewTree, out: &mut UiDiffResult) -> Result<usize, ToolkitError> {
+    match ui_validate_tree(old_tree) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    match ui_validate_tree(new_tree) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    diff_reset(out);
+    let mut i: usize = 0usize;
+    while i < old_tree.count {
+        let old_node: UiNode = old_tree.nodes[i];
+        match find_node_index(new_tree, old_node.node_id) {
+            Option.Some(new_idx) => {
+                let new_node: UiNode = new_tree.nodes[new_idx];
+                if nodes_equal(old_node, new_node) {
+                    out.unchanged = out.unchanged + 1usize;
+                } else {
+                    let dirty_mask: u32 = compute_dirty_mask(old_node, new_node);
+                    if diff_emit(
+                        out,
+                        DIFF_OP_UPDATE,
+                        old_node.node_id,
+                        old_node.content_hash,
+                        new_node.content_hash,
+                        dirty_mask,
+                        new_node
+                    ) {
+                        out.updated = out.updated + 1usize;
+                    }
+                }
+            }
+            Option.None => {
+                if diff_emit(
+                    out,
+                    DIFF_OP_REMOVE,
+                    old_node.node_id,
+                    old_node.content_hash,
+                    0u64,
+                    DIFF_DIRTY_NONE,
+                    empty_ui_node()
+                ) {
+                    out.removed = out.removed + 1usize;
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    let mut k: usize = 0usize;
+    while k < new_tree.count {
+        let new_node: UiNode = new_tree.nodes[k];
+        match find_node_index(old_tree, new_node.node_id) {
+            Option.Some(_) => {}
+            Option.None => {
+                if diff_emit(
+                    out,
+                    DIFF_OP_INSERT,
+                    new_node.node_id,
+                    0u64,
+                    new_node.content_hash,
+                    DIFF_DIRTY_NONE,
+                    new_node
+                ) {
+                    out.inserted = out.inserted + 1usize;
+                }
+            }
+        }
+        k = k + 1usize;
+    }
+    return Result.Ok(out.op_count);
+}

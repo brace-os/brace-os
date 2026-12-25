@@ -1,0 +1,5 @@
+name = "local_pkg_perm"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

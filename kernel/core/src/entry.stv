@@ -1,0 +1,101 @@
+allocator kernel_core.slab;
+
+import hal.barriers;
+import hal.gicv3;
+import hal.mmio;
+import hal.smmuv3;
+import hal.sysreg;
+import kernel_core.broker;
+import kernel_core.cap;
+import kernel_core.sched;
+import kernel_core.slab;
+import kernel_core.vmsa;
+
+pub const BOOT_GICD_BASE: usize = 0x0800_0000usize;
+pub const BOOT_GICR_BASE: usize = 0x080a_0000usize;
+pub const BOOT_SMMU_BASE: usize = 0x0905_0000usize;
+pub const BOOT_CMDQ_VA: usize = 0xffff_8000_4040_0000usize;
+pub const BOOT_EVENTQ_VA: usize = 0xffff_8000_4041_0000usize;
+pub const BOOT_CMDQ_LOG2: u32 = 8u32;
+pub const BOOT_EVENTQ_LOG2: u32 = 8u32;
+
+extern "C" fn kernel_entry(dtb_pa: usize, boot_el: usize) -> isize {
+    let _ = dtb_pa;
+    let _ = boot_el;
+    vmsa.enforce_kernel_wxn_and_pan();
+    let mut per_core = slab.PerCoreState.{
+        core_id: (sysreg.read_mpidr_el1() & 0xffu64) as% u32,
+        irq_depth: 0u32,
+        current_asid: 0u16,
+        need_resched: 0u16,
+        flags: 0u32,
+        alt_stack_top: 0usize,
+        alt_stack_size: 0usize,
+        header_pad: [0u64; 12],
+        pool: slab.CpuFramePool.{
+            head_free: 0usize,
+            free_count: 0usize,
+            alloc_count: 0u64,
+            class_heads: [0usize; 8],
+            local_pad: [0u64; 5],
+            remote_mpsc_head: 0usize,
+            remote_pad: [0u64; 15],
+        },
+    };
+    slab.bind_per_core(&mut per_core as *mut slab.PerCoreState);
+    let mut claims = mmio.BoardClaims.new();
+    match claims.claim_mmio(0u32, BOOT_GICD_BASE, 0x10000usize) {
+        Option.Some(gicd_reg) => {
+            match claims.claim_mmio(1u32, BOOT_GICR_BASE, 0x20000usize) {
+                Option.Some(gicr_reg) => {
+                    match gicv3.Gicv3.from_regions(gicd_reg, gicr_reg) {
+                        Option.Some(gic) => {
+                            gic.init_cpu_iface();
+                            let _ = gic.enable_distributor();
+                        }
+                        Option.None => {
+                            return -1isize;
+                        }
+                    }
+                }
+                Option.None => {
+                    return -1isize;
+                }
+            }
+        }
+        Option.None => {
+            return -1isize;
+        }
+    }
+    match claims.claim_mmio(2u32, BOOT_SMMU_BASE, 0x20000usize) {
+        Option.Some(smmu_reg) => {
+            match smmuv3.Smmuv3.from_region(
+                smmu_reg,
+                BOOT_CMDQ_VA,
+                BOOT_CMDQ_LOG2,
+                BOOT_EVENTQ_VA,
+                BOOT_EVENTQ_LOG2,
+            ) {
+                Option.Some(smmu) => {
+                    let _ = smmu.enable_enforce_abort_bypass();
+                }
+                Option.None => {
+                    return -1isize;
+                }
+            }
+        }
+        Option.None => {
+            return -1isize;
+        }
+    }
+    let _cs = cap.cspace_new();
+    let _brk = broker.broker_new();
+    let _sched = sched.mcs_init();
+    if boot_el == 0usize {
+        return 0isize;
+    }
+    loop {
+        barriers.wfi();
+    }
+    return 0isize;
+}

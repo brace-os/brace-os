@@ -1,0 +1,5 @@
+pub const HAL_ABI_VERSION: u32 = 1u32;
+
+pub fn hal_abi_version() -> u32 {
+    return HAL_ABI_VERSION;
+}

@@ -1,0 +1,5 @@
+name = "virtio_net"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

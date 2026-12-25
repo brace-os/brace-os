@@ -1,0 +1,151 @@
+import hal.barriers;
+import hal.gicv3;
+import hal.hw_state;
+import hal.smmuv3;
+
+pub const RESET_WINDOW_NS: u64 = 10_000_000_000u64;
+pub const RESET_MAX_FAULTS: u32 = 3u32;
+pub const FLR_TIMEOUT_MS: u32 = 100u32;
+
+pub enum DeviceState {
+    Active,
+    MaskingIrq,
+    Resetting,
+    DetachingSmmu,
+    Scrubbing,
+    Fenced,
+}
+
+impl Copy for DeviceState {}
+
+pub enum ResetKind {
+    Flr,
+    SecondaryBusReset,
+}
+
+impl Copy for ResetKind {}
+
+pub struct DeviceFaultTracker {
+    pub dev_id: u32,
+    pub irq_intid: u32,
+    pub stream_id: u32,
+    pub vmid: u16,
+    pub has_ats: bool,
+    pub dev_gen: u32,
+    pub state: DeviceState,
+    pub fault_timestamps_ns: [u64; 3],
+    pub fault_count: u32,
+    pub same_domain_siblings: bool,
+    pub siblings_quiesced: bool,
+}
+
+impl Copy for DeviceFaultTracker {}
+
+pub fn record_fault_and_check_breaker(dev: &mut DeviceFaultTracker, now_ns: u64) -> bool {
+    let mut recent: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < 3usize {
+        let ts = dev.fault_timestamps_ns[i];
+        if ts != 0u64 && now_ns >= ts && (now_ns - ts) <= RESET_WINDOW_NS {
+            recent = recent +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    let slot = (dev.fault_count % RESET_MAX_FAULTS) as usize;
+    dev.fault_timestamps_ns[slot] = now_ns;
+    dev.fault_count = dev.fault_count +% 1u32;
+    if recent + 1u32 >= RESET_MAX_FAULTS {
+        dev.state = DeviceState.Fenced;
+        return false;
+    }
+    return true;
+}
+
+pub fn can_use_sbr(dev: &DeviceFaultTracker) -> bool {
+    return dev.same_domain_siblings || dev.siblings_quiesced;
+}
+
+pub fn supervise_device_reset(
+    dev: &mut DeviceFaultTracker,
+    gic: &gicv3.Gicv3,
+    smmu: &mut smmuv3.Smmuv3,
+    now_ns: u64,
+    reset_kind: ResetKind,
+    dma_buf_va: usize,
+    dma_buf_bytes: usize,
+    coherent: bool,
+    dline_bytes: usize,
+) -> DeviceState {
+    if !record_fault_and_check_breaker(dev, now_ns) {
+        return DeviceState.Fenced;
+    }
+    dev.state = DeviceState.MaskingIrq;
+    match gic.mask_spi_and_wait_rwp(dev.irq_intid) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            dev.state = DeviceState.Fenced;
+            return DeviceState.Fenced;
+        }
+    }
+    gic.eoi_irq(dev.irq_intid);
+    gic.deactivate_irq(dev.irq_intid);
+    dev.state = DeviceState.Resetting;
+    match reset_kind {
+        ResetKind.Flr => {}
+        ResetKind.SecondaryBusReset => {
+            if !can_use_sbr(dev) {
+                dev.state = DeviceState.Fenced;
+                return DeviceState.Fenced;
+            }
+        }
+    }
+    dev.state = DeviceState.DetachingSmmu;
+    match smmu.issue_cfgi_ste(dev.stream_id) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            dev.state = DeviceState.Fenced;
+            return DeviceState.Fenced;
+        }
+    }
+    if dev.has_ats {
+        match smmu.issue_atc_inv(dev.stream_id, 0u64, 63u8) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                dev.state = DeviceState.Fenced;
+                return DeviceState.Fenced;
+            }
+        }
+    }
+    match smmu.issue_cmd_sync_and_wait(dev.has_ats) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            dev.state = DeviceState.Fenced;
+            return DeviceState.Fenced;
+        }
+    }
+    match smmu.issue_tlbi_nh_all(dev.vmid) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            dev.state = DeviceState.Fenced;
+            return DeviceState.Fenced;
+        }
+    }
+    match smmu.issue_cmd_sync_and_wait(false) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            dev.state = DeviceState.Fenced;
+            return DeviceState.Fenced;
+        }
+    }
+    dev.state = DeviceState.Scrubbing;
+    if !coherent && dma_buf_bytes > 0usize {
+        if !hw_state.dma_clean_inval_range_checked(dma_buf_va, dma_buf_bytes, dline_bytes) {
+            dev.state = DeviceState.Fenced;
+            return DeviceState.Fenced;
+        }
+        barriers.dsb_osh();
+    }
+    dev.dev_gen = dev.dev_gen +% 1u32;
+    dev.state = DeviceState.Active;
+    return DeviceState.Active;
+}

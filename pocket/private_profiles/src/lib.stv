@@ -1,0 +1,697 @@
+import hal.barriers;
+
+pub const PRIVATE_PROFILES_ABI_VERSION: u32 = 1u32;
+
+pub const PROFILE_OWNER_PERSONAL: u32 = 0u32;
+pub const PROFILE_WORK_MANAGED: u32 = 1u32;
+pub const PROFILE_PRIVATE_SPACE: u32 = 2u32;
+pub const MAX_PROFILES: usize = 4usize;
+pub const PROFILE_STATE_STOPPED_LOCKED: u32 = 0u32;
+pub const PROFILE_STATE_RUNNING_UNLOCKED: u32 = 1u32;
+
+const MAX_PROFILE_ID_EXCLUSIVE: u32 = 4u32;
+const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+pub extern "C" fn brace_private_profiles_abi_version() -> u32 {
+    return PRIVATE_PROFILES_ABI_VERSION;
+}
+
+pub enum ProfileError {
+    InvalidProfileId,
+    InvalidProfileKind,
+    InvalidKeySlot,
+    InvalidNamespaceId,
+    InvalidKeyWord,
+    DuplicateProfileId,
+    DuplicateKeyWord,
+    DisjointKeySlotViolation,
+    DisjointNamespaceViolation,
+    ProfileStoreFull,
+    ProfileNotFound,
+    NotPrivateSpaceProfile,
+    ProfileLocked,
+    ProfileKeyZeroed,
+    ProfileFrozen,
+    CrossProfileVfsDenied,
+    CrossProfileDbDenied,
+    CrossProfileClipboardDenied,
+    CrossProfileBinderDenied,
+    ShareSheetUnconfirmed,
+    ShareSheetNotReadOnly,
+    ShareSheetMultipleFilesDenied,
+    ShareSheetInvalidHandle,
+}
+
+impl Copy for ProfileError {}
+
+pub enum CrossProfileResource {
+    Vfs,
+    MvccDb,
+    Clipboard,
+    Binder,
+    ShareSheet,
+}
+
+impl Copy for CrossProfileResource {}
+
+pub struct ProfileRecord {
+    pub profile_id: u32,
+    pub profile_kind: u32,
+    pub state: u32,
+    pub fbe_key_slot: u32,
+    pub fbe_root_key_word: u64,
+    pub vfs_ns_id: u32,
+    pub mvcc_db_id: u32,
+    pub clipboard_id: u32,
+    pub binder_table_id: u32,
+    pub notifications_visible: bool,
+    pub apps_frozen: bool,
+    pub dsb_ish_issued: bool,
+    pub barrier_count: u64,
+    pub active: bool,
+}
+
+impl Copy for ProfileRecord {}
+
+pub struct CrossProfileRequest {
+    pub src_profile_id: u32,
+    pub dst_profile_id: u32,
+    pub resource: CrossProfileResource,
+    pub user_confirmed: bool,
+    pub read_only: bool,
+    pub single_file: bool,
+    pub file_handle: u64,
+}
+
+impl Copy for CrossProfileRequest {}
+
+pub struct ProfileManager {
+    profiles: [ProfileRecord; 4],
+    profile_count: usize,
+    lock_transitions: u64,
+    unlock_transitions: u64,
+    blocked_cross_profile_vfs: u64,
+    blocked_cross_profile_db: u64,
+    blocked_cross_profile_clipboard: u64,
+    blocked_cross_profile_binder: u64,
+    blocked_sharesheet_attempts: u64,
+    blocked_other_denials: u64,
+    allowed_sharesheet_transfers: u64,
+}
+
+fn sat_inc_u64(v: u64) -> u64 {
+    if v < MAX_U64_VAL {
+        return v + 1u64;
+    }
+    return v;
+}
+
+pub fn empty_profile_record() -> ProfileRecord {
+    return ProfileRecord.{
+        profile_id: 0u32,
+        profile_kind: PROFILE_PRIVATE_SPACE,
+        state: PROFILE_STATE_STOPPED_LOCKED,
+        fbe_key_slot: 0u32,
+        fbe_root_key_word: 0u64,
+        vfs_ns_id: 0u32,
+        mvcc_db_id: 0u32,
+        clipboard_id: 0u32,
+        binder_table_id: 0u32,
+        notifications_visible: false,
+        apps_frozen: true,
+        dsb_ish_issued: false,
+        barrier_count: 0u64,
+        active: false,
+    };
+}
+
+pub fn profile_manager_new() -> ProfileManager {
+    let empty: ProfileRecord = empty_profile_record();
+    return ProfileManager.{
+        profiles: [empty; 4],
+        profile_count: 0usize,
+        lock_transitions: 0u64,
+        unlock_transitions: 0u64,
+        blocked_cross_profile_vfs: 0u64,
+        blocked_cross_profile_db: 0u64,
+        blocked_cross_profile_clipboard: 0u64,
+        blocked_cross_profile_binder: 0u64,
+        blocked_sharesheet_attempts: 0u64,
+        blocked_other_denials: 0u64,
+        allowed_sharesheet_transfers: 0u64,
+    };
+}
+
+pub fn is_valid_profile_kind(kind: u32) -> bool {
+    return kind == PROFILE_OWNER_PERSONAL || kind == PROFILE_WORK_MANAGED || kind == PROFILE_PRIVATE_SPACE;
+}
+
+pub fn is_valid_profile_state(state: u32) -> bool {
+    return state == PROFILE_STATE_STOPPED_LOCKED || state == PROFILE_STATE_RUNNING_UNLOCKED;
+}
+
+pub fn is_profile_locked_zeroized(rec: ProfileRecord) -> bool {
+    return rec.active
+        && rec.state == PROFILE_STATE_STOPPED_LOCKED
+        && rec.fbe_root_key_word == 0u64
+        && !rec.notifications_visible
+        && rec.apps_frozen;
+}
+
+pub fn is_profile_unlocked_ready(rec: ProfileRecord) -> bool {
+    return rec.active
+        && rec.state == PROFILE_STATE_RUNNING_UNLOCKED
+        && rec.fbe_root_key_word != 0u64
+        && !rec.apps_frozen;
+}
+
+pub fn profiles_are_disjoint(a: ProfileRecord, b: ProfileRecord) -> bool {
+    if a.profile_id == b.profile_id {
+        return false;
+    }
+    if a.fbe_key_slot == b.fbe_key_slot {
+        return false;
+    }
+    if a.vfs_ns_id == b.vfs_ns_id {
+        return false;
+    }
+    if a.mvcc_db_id == b.mvcc_db_id {
+        return false;
+    }
+    if a.clipboard_id == b.clipboard_id {
+        return false;
+    }
+    if a.binder_table_id == b.binder_table_id {
+        return false;
+    }
+    if a.state == PROFILE_STATE_RUNNING_UNLOCKED
+        && b.state == PROFILE_STATE_RUNNING_UNLOCKED
+        && a.fbe_root_key_word == b.fbe_root_key_word {
+        return false;
+    }
+    return true;
+}
+
+pub fn profile_count(mgr: &ProfileManager) -> usize {
+    return mgr.profile_count;
+}
+
+pub fn lock_transitions(mgr: &ProfileManager) -> u64 {
+    return mgr.lock_transitions;
+}
+
+pub fn unlock_transitions(mgr: &ProfileManager) -> u64 {
+    return mgr.unlock_transitions;
+}
+
+pub fn blocked_cross_profile_vfs(mgr: &ProfileManager) -> u64 {
+    return mgr.blocked_cross_profile_vfs;
+}
+
+pub fn blocked_cross_profile_db(mgr: &ProfileManager) -> u64 {
+    return mgr.blocked_cross_profile_db;
+}
+
+pub fn blocked_cross_profile_clipboard(mgr: &ProfileManager) -> u64 {
+    return mgr.blocked_cross_profile_clipboard;
+}
+
+pub fn blocked_cross_profile_binder(mgr: &ProfileManager) -> u64 {
+    return mgr.blocked_cross_profile_binder;
+}
+
+pub fn blocked_sharesheet_attempts(mgr: &ProfileManager) -> u64 {
+    return mgr.blocked_sharesheet_attempts;
+}
+
+pub fn blocked_other_denials(mgr: &ProfileManager) -> u64 {
+    return mgr.blocked_other_denials;
+}
+
+pub fn allowed_sharesheet_transfers(mgr: &ProfileManager) -> u64 {
+    return mgr.allowed_sharesheet_transfers;
+}
+
+pub fn profile_manager_init(mgr: &mut ProfileManager) {
+    let mut i: usize = 0usize;
+    while i < MAX_PROFILES {
+        mgr.profiles[i] = empty_profile_record();
+        i = i + 1usize;
+    }
+    mgr.profile_count = 0usize;
+    mgr.lock_transitions = 0u64;
+    mgr.unlock_transitions = 0u64;
+    mgr.blocked_cross_profile_vfs = 0u64;
+    mgr.blocked_cross_profile_db = 0u64;
+    mgr.blocked_cross_profile_clipboard = 0u64;
+    mgr.blocked_cross_profile_binder = 0u64;
+    mgr.blocked_sharesheet_attempts = 0u64;
+    mgr.blocked_other_denials = 0u64;
+    mgr.allowed_sharesheet_transfers = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+fn find_profile_slot(mgr: &ProfileManager, profile_id: u32) -> usize {
+    let mut i: usize = 0usize;
+    while i < MAX_PROFILES {
+        if mgr.profiles[i].active && mgr.profiles[i].profile_id == profile_id {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    return MAX_PROFILES;
+}
+
+pub fn get_profile(mgr: &ProfileManager, profile_id: u32) -> Result<ProfileRecord, ProfileError> {
+    if profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+        return Result.Err(ProfileError.InvalidProfileId);
+    }
+    let idx: usize = find_profile_slot(mgr, profile_id);
+    if idx >= MAX_PROFILES {
+        return Result.Err(ProfileError.ProfileNotFound);
+    }
+    return Result.Ok(mgr.profiles[idx]);
+}
+
+pub fn provision_profile(
+    mgr: &mut ProfileManager,
+    profile_id: u32,
+    profile_kind: u32,
+    fbe_key_slot: u32,
+    vfs_ns_id: u32,
+    mvcc_db_id: u32,
+    clipboard_id: u32,
+    binder_table_id: u32
+) -> Result<usize, ProfileError> {
+    if profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+        return Result.Err(ProfileError.InvalidProfileId);
+    }
+    if !is_valid_profile_kind(profile_kind) {
+        return Result.Err(ProfileError.InvalidProfileKind);
+    }
+    if fbe_key_slot == 0u32 {
+        return Result.Err(ProfileError.InvalidKeySlot);
+    }
+    if vfs_ns_id == 0u32 || mvcc_db_id == 0u32 || clipboard_id == 0u32 || binder_table_id == 0u32 {
+        return Result.Err(ProfileError.InvalidNamespaceId);
+    }
+    let mut free_idx: usize = MAX_PROFILES;
+    let mut i: usize = 0usize;
+    while i < MAX_PROFILES {
+        if mgr.profiles[i].active {
+            if mgr.profiles[i].profile_id == profile_id {
+                return Result.Err(ProfileError.DuplicateProfileId);
+            }
+            if mgr.profiles[i].fbe_key_slot == fbe_key_slot {
+                return Result.Err(ProfileError.DisjointKeySlotViolation);
+            }
+            if mgr.profiles[i].vfs_ns_id == vfs_ns_id
+                || mgr.profiles[i].mvcc_db_id == mvcc_db_id
+                || mgr.profiles[i].clipboard_id == clipboard_id
+                || mgr.profiles[i].binder_table_id == binder_table_id {
+                return Result.Err(ProfileError.DisjointNamespaceViolation);
+            }
+        } else if free_idx == MAX_PROFILES {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if free_idx >= MAX_PROFILES {
+        return Result.Err(ProfileError.ProfileStoreFull);
+    }
+    mgr.profiles[free_idx] = ProfileRecord.{
+        profile_id: profile_id,
+        profile_kind: profile_kind,
+        state: PROFILE_STATE_STOPPED_LOCKED,
+        fbe_key_slot: fbe_key_slot,
+        fbe_root_key_word: 0u64,
+        vfs_ns_id: vfs_ns_id,
+        mvcc_db_id: mvcc_db_id,
+        clipboard_id: clipboard_id,
+        binder_table_id: binder_table_id,
+        notifications_visible: false,
+        apps_frozen: true,
+        dsb_ish_issued: false,
+        barrier_count: 0u64,
+        active: true,
+    };
+    mgr.profile_count = mgr.profile_count + 1usize;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(free_idx);
+}
+
+fn zeroize_and_lock_slot(mgr: &mut ProfileManager, idx: usize) -> bool {
+    let was_unlocked: bool = mgr.profiles[idx].state == PROFILE_STATE_RUNNING_UNLOCKED;
+    mgr.profiles[idx].fbe_root_key_word = 0u64;
+    barriers.compiler_fence();
+    mgr.profiles[idx].notifications_visible = false;
+    mgr.profiles[idx].apps_frozen = true;
+    mgr.profiles[idx].state = PROFILE_STATE_STOPPED_LOCKED;
+    mgr.profiles[idx].dsb_ish_issued = true;
+    mgr.profiles[idx].barrier_count = sat_inc_u64(mgr.profiles[idx].barrier_count);
+    if was_unlocked {
+        mgr.lock_transitions = sat_inc_u64(mgr.lock_transitions);
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return was_unlocked;
+}
+
+pub fn unlock_profile(mgr: &mut ProfileManager, profile_id: u32, key_word: u64) -> Result<(), ProfileError> {
+    if profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+        return Result.Err(ProfileError.InvalidProfileId);
+    }
+    if key_word == 0u64 {
+        return Result.Err(ProfileError.InvalidKeyWord);
+    }
+    let idx: usize = find_profile_slot(mgr, profile_id);
+    if idx >= MAX_PROFILES {
+        return Result.Err(ProfileError.ProfileNotFound);
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_PROFILES {
+        if i != idx && mgr.profiles[i].active {
+            if mgr.profiles[i].state == PROFILE_STATE_RUNNING_UNLOCKED
+                && mgr.profiles[i].fbe_root_key_word == key_word {
+                return Result.Err(ProfileError.DuplicateKeyWord);
+            }
+        }
+        i = i + 1usize;
+    }
+    let base: ProfileRecord = mgr.profiles[idx];
+    let candidate: ProfileRecord = ProfileRecord.{
+        profile_id: base.profile_id,
+        profile_kind: base.profile_kind,
+        state: PROFILE_STATE_RUNNING_UNLOCKED,
+        fbe_key_slot: base.fbe_key_slot,
+        fbe_root_key_word: key_word,
+        vfs_ns_id: base.vfs_ns_id,
+        mvcc_db_id: base.mvcc_db_id,
+        clipboard_id: base.clipboard_id,
+        binder_table_id: base.binder_table_id,
+        notifications_visible: true,
+        apps_frozen: false,
+        dsb_ish_issued: base.dsb_ish_issued,
+        barrier_count: base.barrier_count,
+        active: base.active,
+    };
+    let mut j: usize = 0usize;
+    while j < MAX_PROFILES {
+        if j != idx && mgr.profiles[j].active {
+            if !profiles_are_disjoint(candidate, mgr.profiles[j]) {
+                return Result.Err(ProfileError.DisjointNamespaceViolation);
+            }
+        }
+        j = j + 1usize;
+    }
+    if base.state == PROFILE_STATE_RUNNING_UNLOCKED {
+        mgr.profiles[idx].fbe_root_key_word = 0u64;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        mgr.profiles[idx].dsb_ish_issued = true;
+        mgr.profiles[idx].barrier_count = sat_inc_u64(mgr.profiles[idx].barrier_count);
+    }
+    mgr.profiles[idx].fbe_root_key_word = key_word;
+    mgr.profiles[idx].notifications_visible = true;
+    mgr.profiles[idx].apps_frozen = false;
+    barriers.compiler_fence();
+    mgr.profiles[idx].state = PROFILE_STATE_RUNNING_UNLOCKED;
+    mgr.unlock_transitions = sat_inc_u64(mgr.unlock_transitions);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn lock_profile(mgr: &mut ProfileManager, profile_id: u32) -> Result<(), ProfileError> {
+    if profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+        return Result.Err(ProfileError.InvalidProfileId);
+    }
+    let idx: usize = find_profile_slot(mgr, profile_id);
+    if idx >= MAX_PROFILES {
+        return Result.Err(ProfileError.ProfileNotFound);
+    }
+    let _did_transition: bool = zeroize_and_lock_slot(mgr, idx);
+    return Result.Ok(());
+}
+
+pub fn lock_private_space(mgr: &mut ProfileManager, profile_id: u32) -> Result<(), ProfileError> {
+    if profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+        return Result.Err(ProfileError.InvalidProfileId);
+    }
+    let idx: usize = find_profile_slot(mgr, profile_id);
+    if idx >= MAX_PROFILES {
+        return Result.Err(ProfileError.ProfileNotFound);
+    }
+    if mgr.profiles[idx].profile_kind != PROFILE_PRIVATE_SPACE {
+        return Result.Err(ProfileError.NotPrivateSpaceProfile);
+    }
+    let _did_transition: bool = zeroize_and_lock_slot(mgr, idx);
+    return Result.Ok(());
+}
+
+pub fn lock_all_private_spaces(mgr: &mut ProfileManager) -> usize {
+    let mut locked_count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_PROFILES {
+        if mgr.profiles[i].active && mgr.profiles[i].profile_kind == PROFILE_PRIVATE_SPACE {
+            if zeroize_and_lock_slot(mgr, i) {
+                locked_count = locked_count + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    return locked_count;
+}
+
+pub fn evaluate_cross_profile_gate(src: ProfileRecord, dst: ProfileRecord, req: CrossProfileRequest) -> Result<(), ProfileError> {
+    if !src.active || !dst.active {
+        return Result.Err(ProfileError.ProfileNotFound);
+    }
+    if src.profile_id != req.src_profile_id || dst.profile_id != req.dst_profile_id {
+        return Result.Err(ProfileError.InvalidProfileId);
+    }
+    if src.profile_id == dst.profile_id {
+        if src.state != PROFILE_STATE_RUNNING_UNLOCKED {
+            return Result.Err(ProfileError.ProfileLocked);
+        }
+        if src.fbe_root_key_word == 0u64 {
+            return Result.Err(ProfileError.ProfileKeyZeroed);
+        }
+        if src.apps_frozen {
+            return Result.Err(ProfileError.ProfileFrozen);
+        }
+        return Result.Ok(());
+    }
+    if !profiles_are_disjoint(src, dst) {
+        return Result.Err(ProfileError.DisjointNamespaceViolation);
+    }
+    match req.resource {
+        CrossProfileResource.Vfs => {
+            return Result.Err(ProfileError.CrossProfileVfsDenied);
+        }
+        CrossProfileResource.MvccDb => {
+            return Result.Err(ProfileError.CrossProfileDbDenied);
+        }
+        CrossProfileResource.Clipboard => {
+            return Result.Err(ProfileError.CrossProfileClipboardDenied);
+        }
+        CrossProfileResource.Binder => {
+            return Result.Err(ProfileError.CrossProfileBinderDenied);
+        }
+        CrossProfileResource.ShareSheet => {
+            if src.state != PROFILE_STATE_RUNNING_UNLOCKED || dst.state != PROFILE_STATE_RUNNING_UNLOCKED {
+                return Result.Err(ProfileError.ProfileLocked);
+            }
+            if src.fbe_root_key_word == 0u64 || dst.fbe_root_key_word == 0u64 {
+                return Result.Err(ProfileError.ProfileKeyZeroed);
+            }
+            if src.apps_frozen || dst.apps_frozen {
+                return Result.Err(ProfileError.ProfileFrozen);
+            }
+            if !req.user_confirmed {
+                return Result.Err(ProfileError.ShareSheetUnconfirmed);
+            }
+            if !req.read_only {
+                return Result.Err(ProfileError.ShareSheetNotReadOnly);
+            }
+            if !req.single_file {
+                return Result.Err(ProfileError.ShareSheetMultipleFilesDenied);
+            }
+            if req.file_handle == 0u64 {
+                return Result.Err(ProfileError.ShareSheetInvalidHandle);
+            }
+            return Result.Ok(());
+        }
+    }
+}
+
+fn record_channel_denial(mgr: &mut ProfileManager, resource: CrossProfileResource) {
+    match resource {
+        CrossProfileResource.Vfs => {
+            mgr.blocked_cross_profile_vfs = sat_inc_u64(mgr.blocked_cross_profile_vfs);
+        }
+        CrossProfileResource.MvccDb => {
+            mgr.blocked_cross_profile_db = sat_inc_u64(mgr.blocked_cross_profile_db);
+        }
+        CrossProfileResource.Clipboard => {
+            mgr.blocked_cross_profile_clipboard = sat_inc_u64(mgr.blocked_cross_profile_clipboard);
+        }
+        CrossProfileResource.Binder => {
+            mgr.blocked_cross_profile_binder = sat_inc_u64(mgr.blocked_cross_profile_binder);
+        }
+        CrossProfileResource.ShareSheet => {
+            mgr.blocked_sharesheet_attempts = sat_inc_u64(mgr.blocked_sharesheet_attempts);
+        }
+    }
+}
+
+fn record_access_denial(mgr: &mut ProfileManager, resource: CrossProfileResource, err: ProfileError) {
+    match err {
+        ProfileError.CrossProfileVfsDenied => {
+            mgr.blocked_cross_profile_vfs = sat_inc_u64(mgr.blocked_cross_profile_vfs);
+        }
+        ProfileError.CrossProfileDbDenied => {
+            mgr.blocked_cross_profile_db = sat_inc_u64(mgr.blocked_cross_profile_db);
+        }
+        ProfileError.CrossProfileClipboardDenied => {
+            mgr.blocked_cross_profile_clipboard = sat_inc_u64(mgr.blocked_cross_profile_clipboard);
+        }
+        ProfileError.CrossProfileBinderDenied => {
+            mgr.blocked_cross_profile_binder = sat_inc_u64(mgr.blocked_cross_profile_binder);
+        }
+        ProfileError.ShareSheetUnconfirmed => {
+            mgr.blocked_sharesheet_attempts = sat_inc_u64(mgr.blocked_sharesheet_attempts);
+        }
+        ProfileError.ShareSheetNotReadOnly => {
+            mgr.blocked_sharesheet_attempts = sat_inc_u64(mgr.blocked_sharesheet_attempts);
+        }
+        ProfileError.ShareSheetMultipleFilesDenied => {
+            mgr.blocked_sharesheet_attempts = sat_inc_u64(mgr.blocked_sharesheet_attempts);
+        }
+        ProfileError.ShareSheetInvalidHandle => {
+            mgr.blocked_sharesheet_attempts = sat_inc_u64(mgr.blocked_sharesheet_attempts);
+        }
+        ProfileError.ProfileLocked => {
+            record_channel_denial(mgr, resource);
+        }
+        ProfileError.ProfileKeyZeroed => {
+            record_channel_denial(mgr, resource);
+        }
+        ProfileError.ProfileFrozen => {
+            record_channel_denial(mgr, resource);
+        }
+        ProfileError.DisjointNamespaceViolation => {
+            mgr.blocked_other_denials = sat_inc_u64(mgr.blocked_other_denials);
+        }
+        ProfileError.InvalidProfileId => {
+            mgr.blocked_other_denials = sat_inc_u64(mgr.blocked_other_denials);
+        }
+        ProfileError.ProfileNotFound => {
+            mgr.blocked_other_denials = sat_inc_u64(mgr.blocked_other_denials);
+        }
+        _ => {
+            mgr.blocked_other_denials = sat_inc_u64(mgr.blocked_other_denials);
+        }
+    }
+}
+
+pub fn check_cross_profile_access(mgr: &mut ProfileManager, req: CrossProfileRequest) -> Result<(), ProfileError> {
+    if req.src_profile_id >= MAX_PROFILE_ID_EXCLUSIVE || req.dst_profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+        record_access_denial(mgr, req.resource, ProfileError.InvalidProfileId);
+        return Result.Err(ProfileError.InvalidProfileId);
+    }
+    let src_idx: usize = find_profile_slot(mgr, req.src_profile_id);
+    let dst_idx: usize = find_profile_slot(mgr, req.dst_profile_id);
+    if src_idx >= MAX_PROFILES || dst_idx >= MAX_PROFILES {
+        record_access_denial(mgr, req.resource, ProfileError.ProfileNotFound);
+        return Result.Err(ProfileError.ProfileNotFound);
+    }
+    let src: ProfileRecord = mgr.profiles[src_idx];
+    let dst: ProfileRecord = mgr.profiles[dst_idx];
+    match evaluate_cross_profile_gate(src, dst, req) {
+        Result.Ok(_) => {
+            if req.src_profile_id != req.dst_profile_id {
+                mgr.allowed_sharesheet_transfers = sat_inc_u64(mgr.allowed_sharesheet_transfers);
+                barriers.compiler_fence();
+            }
+            return Result.Ok(());
+        }
+        Result.Err(err) => {
+            record_access_denial(mgr, req.resource, err);
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn authorize_sharesheet_transfer(
+    mgr: &mut ProfileManager,
+    src_profile_id: u32,
+    dst_profile_id: u32,
+    user_confirmed: bool,
+    read_only: bool,
+    single_file: bool,
+    file_handle: u64
+) -> Result<(), ProfileError> {
+    let req: CrossProfileRequest = CrossProfileRequest.{
+        src_profile_id: src_profile_id,
+        dst_profile_id: dst_profile_id,
+        resource: CrossProfileResource.ShareSheet,
+        user_confirmed: user_confirmed,
+        read_only: read_only,
+        single_file: single_file,
+        file_handle: file_handle,
+    };
+    return check_cross_profile_access(mgr, req);
+}
+
+pub fn manager_invariants_hold(mgr: &ProfileManager) -> bool {
+    if mgr.profile_count > MAX_PROFILES {
+        return false;
+    }
+    let mut active_count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_PROFILES {
+        if mgr.profiles[i].active {
+            active_count = active_count + 1usize;
+            let rec: ProfileRecord = mgr.profiles[i];
+            if !is_valid_profile_kind(rec.profile_kind) || !is_valid_profile_state(rec.state) {
+                return false;
+            }
+            if rec.profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+                return false;
+            }
+            if rec.fbe_key_slot == 0u32
+                || rec.vfs_ns_id == 0u32
+                || rec.mvcc_db_id == 0u32
+                || rec.clipboard_id == 0u32
+                || rec.binder_table_id == 0u32 {
+                return false;
+            }
+            if rec.state == PROFILE_STATE_STOPPED_LOCKED && !is_profile_locked_zeroized(rec) {
+                return false;
+            }
+            if rec.state == PROFILE_STATE_RUNNING_UNLOCKED && !is_profile_unlocked_ready(rec) {
+                return false;
+            }
+            let mut j: usize = i + 1usize;
+            while j < MAX_PROFILES {
+                if mgr.profiles[j].active {
+                    if mgr.profiles[j].profile_id == rec.profile_id {
+                        return false;
+                    }
+                    if !profiles_are_disjoint(rec, mgr.profiles[j]) {
+                        return false;
+                    }
+                }
+                j = j + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    if active_count != mgr.profile_count {
+        return false;
+    }
+    return true;
+}

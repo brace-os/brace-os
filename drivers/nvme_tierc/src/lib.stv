@@ -1,0 +1,447 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.mmio;
+import hal.smmuv3;
+import kernel_core.dma;
+
+pub const NVME_ADMIN_BAR_LIMIT: usize = 0x1000;
+pub const NVME_PAGE_SIZE: usize = 4096;
+pub const NVME_SQE_BYTES: usize = 64;
+pub const NVME_CQE_BYTES: usize = 16;
+pub const NVME_MIN_QDEPTH: u32 = 2u32;
+pub const NVME_MAX_QDEPTH: u32 = 65535u32;
+pub const NVME_STD_DB_STRIDE: usize = 4;
+
+pub enum TierCError {
+    PlainMultiqueueForbidden,
+    AdminRegMappingForbidden,
+    DoorbellUnaligned,
+    DoorbellOutOfBounds,
+    InvalidQueueDepth,
+    PasidRequired,
+    StreamMismatch,
+    BufferTooSmall,
+    QueueFull,
+    OffsetOutOfRange,
+    MmioFailed,
+    ReclaimUnsafe,
+    InvalidDoorbellStride,
+}
+
+impl Copy for TierCError {}
+
+pub struct TierCCapability {
+    pub has_sriov_vf: bool,
+    pub has_pasid: bool,
+    pub has_ats: bool,
+    pub stream_id: u32,
+    pub pasid: u32,
+    pub bar_size: usize,
+    pub db_stride_bytes: usize,
+}
+
+impl Copy for TierCCapability {}
+
+pub struct BoundDmaBuf<T: Flat, const DOM: u32> {
+    inner: dma.DmaBuf<T, DOM>,
+    iova: u64,
+    stream_id: u32,
+    pasid: u32,
+}
+
+impl<T: Flat, const DOM: u32> BoundDmaBuf<T, DOM> {
+    pub fn new(
+        cap: TierCCapability,
+        inner: dma.DmaBuf<T, DOM>,
+        iova: u64,
+    ) -> Result<BoundDmaBuf<T, DOM>, (dma.DmaBuf<T, DOM>, TierCError)> {
+        match validate_tierc_isolation(cap) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err((inner, e));
+            }
+        }
+        if iova > dma_ring.MAX_ADDR_U64 - (inner.len_bytes as u64) {
+            return Result.Err((inner, TierCError.OffsetOutOfRange));
+        }
+        return Result.Ok(BoundDmaBuf::<T, DOM>.{
+            inner: inner,
+            iova: iova,
+            stream_id: cap.stream_id,
+            pasid: cap.pasid,
+        });
+    }
+
+    pub fn slot_id(&self) -> u32 {
+        return self.inner.slot_id;
+    }
+
+    pub fn len_bytes(&self) -> u32 {
+        return self.inner.len_bytes;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.inner.epoch;
+    }
+
+    pub fn iova(&self) -> u64 {
+        return self.iova;
+    }
+
+    pub fn stream_id(&self) -> u32 {
+        return self.stream_id;
+    }
+
+    pub fn pasid(&self) -> u32 {
+        return self.pasid;
+    }
+
+    pub fn into_inner(self) -> dma.DmaBuf<T, DOM> {
+        let BoundDmaBuf.{ inner, iova: _, stream_id: _, pasid: _ } = self;
+        return inner;
+    }
+}
+
+pub struct DoorbellWindow<const DOM: u32> {
+    reg: mmio.MmioRegion,
+    bar_base: usize,
+    offset: usize,
+    span: usize,
+    stride_bytes: usize,
+}
+
+impl<const DOM: u32> Copy for DoorbellWindow<DOM> {}
+
+impl<const DOM: u32> DoorbellWindow<DOM> {
+    pub fn bar_base(&self) -> usize {
+        return self.bar_base;
+    }
+
+    pub fn offset(&self) -> usize {
+        return self.offset;
+    }
+
+    pub fn span(&self) -> usize {
+        return self.span;
+    }
+
+    pub fn stride_bytes(&self) -> usize {
+        return self.stride_bytes;
+    }
+}
+
+pub struct NvmeUserQueuePair<const DOM: u32> {
+    stream_id: u32,
+    pasid: u32,
+    qid: u16,
+    qdepth: u32,
+    sq_tail: u32,
+    cq_head: u32,
+    sq_buf: BoundDmaBuf<u8, DOM>,
+    cq_buf: BoundDmaBuf<u8, DOM>,
+    db_window: DoorbellWindow<DOM>,
+    has_sriov_vf: bool,
+    has_pasid: bool,
+    has_ats: bool,
+}
+
+pub fn validate_tierc_isolation(cap: TierCCapability) -> Result<(), TierCError> {
+    if !(cap.has_sriov_vf || cap.has_pasid) {
+        return Result.Err(TierCError.PlainMultiqueueForbidden);
+    }
+    if cap.has_pasid && !cap.has_sriov_vf && cap.pasid == 0u32 {
+        return Result.Err(TierCError.PasidRequired);
+    }
+    return Result.Ok(());
+}
+
+pub fn validate_doorbell_window(offset: usize, span: usize, bar_size: usize) -> Result<(), TierCError> {
+    if offset < NVME_ADMIN_BAR_LIMIT {
+        return Result.Err(TierCError.AdminRegMappingForbidden);
+    }
+    if (offset & (NVME_PAGE_SIZE - 1usize)) != 0usize {
+        return Result.Err(TierCError.DoorbellUnaligned);
+    }
+    if span == 0usize || (span & (NVME_PAGE_SIZE - 1usize)) != 0usize {
+        return Result.Err(TierCError.DoorbellUnaligned);
+    }
+    if offset > bar_size || bar_size - offset < span {
+        return Result.Err(TierCError.DoorbellOutOfBounds);
+    }
+    return Result.Ok(());
+}
+
+fn checked_add_usize(a: usize, b: usize) -> Result<usize, TierCError> {
+    if a > mmio.MMIO_MAX_ADDR - b {
+        return Result.Err(TierCError.OffsetOutOfRange);
+    }
+    return Result.Ok(a + b);
+}
+
+fn checked_db_qid_offset(qid: u16, stride_bytes: usize, window_span: usize, is_vf_isolated: bool) -> Result<usize, TierCError> {
+    if stride_bytes < NVME_STD_DB_STRIDE || (stride_bytes & (stride_bytes - 1usize)) != 0usize {
+        return Result.Err(TierCError.InvalidDoorbellStride);
+    }
+    let mut rel_off: usize = 0usize;
+    if !(is_vf_isolated && stride_bytes >= NVME_PAGE_SIZE) {
+        let idx = (qid as usize) * 2usize;
+        if idx > 0usize && stride_bytes > mmio.MMIO_MAX_ADDR / idx {
+            return Result.Err(TierCError.OffsetOutOfRange);
+        }
+        rel_off = idx * stride_bytes;
+    }
+    if rel_off > window_span || window_span - rel_off < 4usize {
+        return Result.Err(TierCError.DoorbellOutOfBounds);
+    }
+    return Result.Ok(rel_off);
+}
+
+pub fn setup_user_sq_cq_from_region<const DOM: u32>(
+    cap: TierCCapability,
+    bar: mmio.MmioRegion,
+    db_offset: usize,
+    db_span: usize,
+    qid: u16,
+    qdepth: u32,
+    sq_buf: BoundDmaBuf<u8, DOM>,
+    cq_buf: BoundDmaBuf<u8, DOM>,
+) -> Result<NvmeUserQueuePair<DOM>, (BoundDmaBuf<u8, DOM>, BoundDmaBuf<u8, DOM>, TierCError)> {
+    match validate_tierc_isolation(cap) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err((sq_buf, cq_buf, e));
+        }
+    }
+    let eff_bar_size = if bar.size() < cap.bar_size then bar.size() else cap.bar_size;
+    match validate_doorbell_window(db_offset, db_span, eff_bar_size) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err((sq_buf, cq_buf, e));
+        }
+    }
+    match checked_add_usize(bar.base(), db_offset) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err((sq_buf, cq_buf, e));
+        }
+    }
+    let eff_stride = if cap.db_stride_bytes == 0usize then NVME_STD_DB_STRIDE else cap.db_stride_bytes;
+    match checked_db_qid_offset(qid, eff_stride, db_span, cap.has_sriov_vf) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err((sq_buf, cq_buf, e));
+        }
+    }
+    if qdepth < NVME_MIN_QDEPTH || qdepth > NVME_MAX_QDEPTH {
+        return Result.Err((sq_buf, cq_buf, TierCError.InvalidQueueDepth));
+    }
+    if sq_buf.stream_id() != cap.stream_id || sq_buf.pasid() != cap.pasid {
+        return Result.Err((sq_buf, cq_buf, TierCError.StreamMismatch));
+    }
+    if cq_buf.stream_id() != cap.stream_id || cq_buf.pasid() != cap.pasid {
+        return Result.Err((sq_buf, cq_buf, TierCError.StreamMismatch));
+    }
+    let req_sq = (qdepth as usize) * NVME_SQE_BYTES;
+    let req_cq = (qdepth as usize) * NVME_CQE_BYTES;
+    if (sq_buf.len_bytes() as usize) < req_sq || (cq_buf.len_bytes() as usize) < req_cq {
+        return Result.Err((sq_buf, cq_buf, TierCError.BufferTooSmall));
+    }
+    let mut db_reg = bar;
+    match bar.subregion(db_offset, db_span) {
+        Result.Ok(r) => {
+            db_reg = r;
+        }
+        Result.Err(_) => {
+            return Result.Err((sq_buf, cq_buf, TierCError.DoorbellOutOfBounds));
+        }
+    }
+    return Result.Ok(NvmeUserQueuePair::<DOM>.{
+        stream_id: cap.stream_id,
+        pasid: cap.pasid,
+        qid: qid,
+        qdepth: qdepth,
+        sq_tail: 0u32,
+        cq_head: 0u32,
+        sq_buf: sq_buf,
+        cq_buf: cq_buf,
+        db_window: DoorbellWindow::<DOM>.{
+            reg: db_reg,
+            bar_base: bar.base(),
+            offset: db_offset,
+            span: db_span,
+            stride_bytes: eff_stride,
+        },
+        has_sriov_vf: cap.has_sriov_vf,
+        has_pasid: cap.has_pasid,
+        has_ats: cap.has_ats,
+    });
+}
+
+pub fn setup_user_sq_cq<const DOM: u32>(
+    cap: TierCCapability,
+    bar_base: usize,
+    db_offset: usize,
+    db_span: usize,
+    qid: u16,
+    qdepth: u32,
+    sq_buf: BoundDmaBuf<u8, DOM>,
+    cq_buf: BoundDmaBuf<u8, DOM>,
+) -> Result<NvmeUserQueuePair<DOM>, (BoundDmaBuf<u8, DOM>, BoundDmaBuf<u8, DOM>, TierCError)> {
+    match validate_tierc_isolation(cap) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err((sq_buf, cq_buf, e));
+        }
+    }
+    match validate_doorbell_window(db_offset, db_span, cap.bar_size) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err((sq_buf, cq_buf, e));
+        }
+    }
+    let mut db_addr: usize = 0usize;
+    match checked_add_usize(bar_base, db_offset) {
+        Result.Ok(addr) => {
+            db_addr = addr;
+        }
+        Result.Err(e) => {
+            return Result.Err((sq_buf, cq_buf, e));
+        }
+    }
+    if bar_base == 0usize || db_addr == 0usize {
+        return Result.Err((sq_buf, cq_buf, TierCError.DoorbellOutOfBounds));
+    }
+    if (bar_base & mmio.MMIO_PAGE_MASK) != 0usize {
+        return Result.Err((sq_buf, cq_buf, TierCError.DoorbellUnaligned));
+    }
+    match mmio.open_device_mmio(bar_base, cap.bar_size) {
+        Option.Some(bar_reg) => {
+            return setup_user_sq_cq_from_region::<DOM>(
+                cap,
+                bar_reg,
+                db_offset,
+                db_span,
+                qid,
+                qdepth,
+                sq_buf,
+                cq_buf,
+            );
+        }
+        Option.None => {
+            return Result.Err((sq_buf, cq_buf, TierCError.DoorbellOutOfBounds));
+        }
+    }
+}
+
+impl<const DOM: u32> NvmeUserQueuePair<DOM> {
+    pub fn stream_id(&self) -> u32 {
+        return self.stream_id;
+    }
+
+    pub fn pasid(&self) -> u32 {
+        return self.pasid;
+    }
+
+    pub fn qid(&self) -> u16 {
+        return self.qid;
+    }
+
+    pub fn qdepth(&self) -> u32 {
+        return self.qdepth;
+    }
+
+    pub fn sq_tail(&self) -> u32 {
+        return self.sq_tail;
+    }
+
+    pub fn cq_head(&self) -> u32 {
+        return self.cq_head;
+    }
+
+    pub fn sq_iova(&self) -> u64 {
+        return self.sq_buf.iova();
+    }
+
+    pub fn cq_iova(&self) -> u64 {
+        return self.cq_buf.iova();
+    }
+
+    pub fn sq_epoch(&self) -> u64 {
+        return self.sq_buf.epoch();
+    }
+
+    pub fn cq_epoch(&self) -> u64 {
+        return self.cq_buf.epoch();
+    }
+
+    pub fn ring_sq_doorbell(&mut self, next_tail: u32) -> Result<(), TierCError> {
+        if !(self.has_sriov_vf || self.has_pasid) {
+            return Result.Err(TierCError.PlainMultiqueueForbidden);
+        }
+        if self.has_pasid && !self.has_sriov_vf && self.pasid == 0u32 {
+            return Result.Err(TierCError.PasidRequired);
+        }
+        if self.db_window.offset < NVME_ADMIN_BAR_LIMIT {
+            return Result.Err(TierCError.AdminRegMappingForbidden);
+        }
+        if (self.db_window.offset & (NVME_PAGE_SIZE - 1usize)) != 0usize {
+            return Result.Err(TierCError.DoorbellUnaligned);
+        }
+        if self.db_window.span < 4usize {
+            return Result.Err(TierCError.DoorbellOutOfBounds);
+        }
+        if next_tail >= self.qdepth {
+            return Result.Err(TierCError.QueueFull);
+        }
+        let qid_off = checked_db_qid_offset(self.qid, self.db_window.stride_bytes, self.db_window.span, self.has_sriov_vf)?;
+        let total_off = checked_add_usize(self.db_window.offset, qid_off)?;
+        if total_off < NVME_ADMIN_BAR_LIMIT {
+            return Result.Err(TierCError.AdminRegMappingForbidden);
+        }
+        let db_addr = checked_add_usize(self.db_window.bar_base, self.db_window.offset)?;
+        let _ = checked_add_usize(db_addr, qid_off)?;
+        barriers.dmb_oshst();
+        match self.db_window.reg.write_u32(qid_off, next_tail) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                return Result.Err(TierCError.MmioFailed);
+            }
+        }
+        barriers.pause_spin();
+        self.sq_tail = next_tail;
+        return Result.Ok(());
+    }
+
+    pub fn reclaim_safe(&self, smmu: &smmuv3.Smmuv3) -> bool {
+        return smmu.dma_reclaim_safe(self.sq_buf.epoch(), self.has_ats)
+            && smmu.dma_reclaim_safe(self.cq_buf.epoch(), self.has_ats);
+    }
+
+    pub fn teardown(
+        self,
+        smmu: &smmuv3.Smmuv3,
+    ) -> Result<(BoundDmaBuf<u8, DOM>, BoundDmaBuf<u8, DOM>), (NvmeUserQueuePair<DOM>, TierCError)> {
+        if !self.reclaim_safe(smmu) {
+            return Result.Err((self, TierCError.ReclaimUnsafe));
+        }
+        let NvmeUserQueuePair.{
+            stream_id: _,
+            pasid: _,
+            qid: _,
+            qdepth: _,
+            sq_tail: _,
+            cq_head: _,
+            sq_buf,
+            cq_buf,
+            db_window: _,
+            has_sriov_vf: _,
+            has_pasid: _,
+            has_ats: _,
+        } = self;
+        return Result.Ok((sq_buf, cq_buf));
+    }
+}
+
+extern "C" fn brace_nvme_tierc_admin_bar_limit() -> usize {
+    return NVME_ADMIN_BAR_LIMIT;
+}

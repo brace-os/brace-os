@@ -1,0 +1,936 @@
+pub const LIFECYCLE_DOZE_ABI_VERSION: u32 = 1u32;
+
+pub const LIFE_CREATED: u32 = 0u32;
+pub const LIFE_FOREGROUND_ACTIVE: u32 = 1u32;
+pub const LIFE_VISIBLE_PAUSED: u32 = 2u32;
+pub const LIFE_FG_SERVICE_LEASE: u32 = 3u32;
+pub const LIFE_CACHED_FROZEN: u32 = 4u32;
+pub const LIFE_CHECKPOINTED_SWAPPED: u32 = 5u32;
+pub const LIFE_EVICTED: u32 = 6u32;
+
+pub const GRACE_FREEZE_TICKS: u32 = 3u32;
+pub const MAX_WAKELOCK_HOLD_MS: u32 = 5000u32;
+pub const DOZE_COALESCE_WINDOW_MS: u32 = 60000u32;
+pub const FG_CPU_QUOTA_US: u32 = 6500u32;
+pub const FROZEN_CPU_QUOTA_US: u32 = 0u32;
+pub const MAX_APPS: usize = 32usize;
+pub const MAX_PROTECTED_HUD_LEASES: usize = 4usize;
+
+pub const SENSOR_CAMERA: u32 = 1u32;
+pub const SENSOR_MIC: u32 = 2u32;
+pub const SENSOR_LOCATION: u32 = 4u32;
+pub const SENSOR_MASK_ALL: u32 = 7u32;
+
+const VISIBLE_PAUSED_CPU_QUOTA_US: u32 = 1000u32;
+const SERVICE_LEASE_CPU_QUOTA_US: u32 = 2500u32;
+const MAX_U32: u32 = 0xFFFF_FFFFu32;
+const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+pub extern "C" fn brace_lifecycle_doze_abi_version() -> u32 {
+    return LIFECYCLE_DOZE_ABI_VERSION;
+}
+
+pub enum LifeError {
+    InvalidAppId,
+    DuplicateAppId,
+    AppNotFound,
+    TableFull,
+    InvalidState,
+    InvalidTransition,
+    MissingLiveActivityHud,
+    HudNotAttested,
+    HudLeaseCapReached,
+    WakelockExhausted,
+    NotFrozen,
+    NotCheckpointed,
+    CheckpointAppMismatch,
+    CheckpointEmpty,
+    NoEvictableVictim,
+}
+
+impl Copy for LifeError {}
+
+pub struct ResumeCheckpoint {
+    valid: bool,
+    app_id: u32,
+    route_id: u32,
+    scroll_y_px: u32,
+    state_hash: u64,
+    checkpoint_tick: u64,
+}
+
+impl Copy for ResumeCheckpoint {}
+
+pub struct AppLifecycleSlot {
+    occupied: bool,
+    app_id: u32,
+    state: u32,
+    bg_ticks: u32,
+    cpu_quota_us: u32,
+    has_live_activity_hud: bool,
+    sensors_mask: u32,
+    wakelock_active: bool,
+    wakelock_held_ms: u32,
+    bg_wakelock_exhausted: bool,
+    next_wakeup_ms: u64,
+    rss_kb: u64,
+    last_active_tick: u64,
+    checkpoint: ResumeCheckpoint,
+}
+
+impl Copy for AppLifecycleSlot {}
+
+pub struct LifecycleGovernor {
+    slots: [AppLifecycleSlot; 32],
+    app_count: usize,
+    foreground_app_id: u32,
+    current_tick: u64,
+}
+
+pub fn checkpoint_valid(cp: &ResumeCheckpoint) -> bool without(unsafe, alloc, rec, block) {
+    return cp.valid;
+}
+
+pub fn checkpoint_app_id(cp: &ResumeCheckpoint) -> u32 without(unsafe, alloc, rec, block) {
+    return cp.app_id;
+}
+
+pub fn checkpoint_route_id(cp: &ResumeCheckpoint) -> u32 without(unsafe, alloc, rec, block) {
+    return cp.route_id;
+}
+
+pub fn checkpoint_scroll_y_px(cp: &ResumeCheckpoint) -> u32 without(unsafe, alloc, rec, block) {
+    return cp.scroll_y_px;
+}
+
+pub fn checkpoint_state_hash(cp: &ResumeCheckpoint) -> u64 without(unsafe, alloc, rec, block) {
+    return cp.state_hash;
+}
+
+pub fn checkpoint_tick(cp: &ResumeCheckpoint) -> u64 without(unsafe, alloc, rec, block) {
+    return cp.checkpoint_tick;
+}
+
+pub fn slot_occupied(slot: &AppLifecycleSlot) -> bool without(unsafe, alloc, rec, block) {
+    return slot.occupied;
+}
+
+pub fn slot_app_id(slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
+    return slot.app_id;
+}
+
+pub fn slot_state(slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
+    return slot.state;
+}
+
+pub fn slot_bg_ticks(slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
+    return slot.bg_ticks;
+}
+
+pub fn slot_cpu_quota_us(slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
+    return slot.cpu_quota_us;
+}
+
+pub fn slot_has_live_activity_hud(slot: &AppLifecycleSlot) -> bool without(unsafe, alloc, rec, block) {
+    return slot.has_live_activity_hud;
+}
+
+pub fn slot_sensors_mask(slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
+    return slot.sensors_mask;
+}
+
+pub fn slot_wakelock_active(slot: &AppLifecycleSlot) -> bool without(unsafe, alloc, rec, block) {
+    return slot.wakelock_active;
+}
+
+pub fn slot_wakelock_held_ms(slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
+    return slot.wakelock_held_ms;
+}
+
+pub fn slot_bg_wakelock_exhausted(slot: &AppLifecycleSlot) -> bool without(unsafe, alloc, rec, block) {
+    return slot.bg_wakelock_exhausted;
+}
+
+pub fn slot_next_wakeup_ms(slot: &AppLifecycleSlot) -> u64 without(unsafe, alloc, rec, block) {
+    return slot.next_wakeup_ms;
+}
+
+pub fn slot_rss_kb(slot: &AppLifecycleSlot) -> u64 without(unsafe, alloc, rec, block) {
+    return slot.rss_kb;
+}
+
+pub fn slot_last_active_tick(slot: &AppLifecycleSlot) -> u64 without(unsafe, alloc, rec, block) {
+    return slot.last_active_tick;
+}
+
+pub fn slot_checkpoint(slot: &AppLifecycleSlot) -> ResumeCheckpoint without(unsafe, alloc, rec, block) {
+    return slot.checkpoint;
+}
+
+pub fn governor_app_count(gov: &LifecycleGovernor) -> usize without(unsafe, alloc, rec, block) {
+    return gov.app_count;
+}
+
+pub fn governor_foreground_app_id(gov: &LifecycleGovernor) -> u32 without(unsafe, alloc, rec, block) {
+    return gov.foreground_app_id;
+}
+
+pub fn governor_current_tick(gov: &LifecycleGovernor) -> u64 without(unsafe, alloc, rec, block) {
+    return gov.current_tick;
+}
+
+pub fn governor_slot_at(gov: &LifecycleGovernor, idx: usize) -> Option<AppLifecycleSlot> without(unsafe, alloc, rec, block) {
+    if idx >= MAX_APPS {
+        return Option.None;
+    }
+    return Option.Some(gov.slots[idx]);
+}
+
+pub fn is_valid_life_state(state: u32) -> bool without(unsafe, alloc, rec, block) {
+    return state <= LIFE_EVICTED;
+}
+
+pub fn is_allowed_transition(cur_state: u32, target_state: u32) -> bool without(unsafe, alloc, rec, block) {
+    if !is_valid_life_state(cur_state) || !is_valid_life_state(target_state) {
+        return false;
+    }
+    if cur_state == LIFE_EVICTED {
+        return false;
+    }
+    if cur_state == LIFE_CREATED {
+        return target_state == LIFE_CREATED
+            || target_state == LIFE_FOREGROUND_ACTIVE
+            || target_state == LIFE_EVICTED;
+    }
+    if cur_state == LIFE_FOREGROUND_ACTIVE {
+        return target_state == LIFE_FOREGROUND_ACTIVE
+            || target_state == LIFE_VISIBLE_PAUSED
+            || target_state == LIFE_FG_SERVICE_LEASE
+            || target_state == LIFE_CACHED_FROZEN;
+    }
+    if cur_state == LIFE_VISIBLE_PAUSED {
+        return target_state == LIFE_VISIBLE_PAUSED
+            || target_state == LIFE_FOREGROUND_ACTIVE
+            || target_state == LIFE_FG_SERVICE_LEASE
+            || target_state == LIFE_CACHED_FROZEN
+            || target_state == LIFE_EVICTED;
+    }
+    if cur_state == LIFE_FG_SERVICE_LEASE {
+        return target_state == LIFE_FG_SERVICE_LEASE
+            || target_state == LIFE_FOREGROUND_ACTIVE
+            || target_state == LIFE_VISIBLE_PAUSED
+            || target_state == LIFE_CACHED_FROZEN
+            || target_state == LIFE_EVICTED;
+    }
+    if cur_state == LIFE_CACHED_FROZEN {
+        return target_state == LIFE_CACHED_FROZEN
+            || target_state == LIFE_FOREGROUND_ACTIVE
+            || target_state == LIFE_CHECKPOINTED_SWAPPED
+            || target_state == LIFE_EVICTED;
+    }
+    if cur_state == LIFE_CHECKPOINTED_SWAPPED {
+        return target_state == LIFE_CHECKPOINTED_SWAPPED
+            || target_state == LIFE_EVICTED;
+    }
+    return false;
+}
+
+pub fn empty_checkpoint() -> ResumeCheckpoint without(unsafe, alloc, rec, block) {
+    return ResumeCheckpoint.{
+        valid: false,
+        app_id: 0u32,
+        route_id: 0u32,
+        scroll_y_px: 0u32,
+        state_hash: 0u64,
+        checkpoint_tick: 0u64,
+    };
+}
+
+pub fn empty_slot() -> AppLifecycleSlot without(unsafe, alloc, rec, block) {
+    return AppLifecycleSlot.{
+        occupied: false,
+        app_id: 0u32,
+        state: LIFE_EVICTED,
+        bg_ticks: 0u32,
+        cpu_quota_us: FROZEN_CPU_QUOTA_US,
+        has_live_activity_hud: false,
+        sensors_mask: 0u32,
+        wakelock_active: false,
+        wakelock_held_ms: 0u32,
+        bg_wakelock_exhausted: false,
+        next_wakeup_ms: 0u64,
+        rss_kb: 0u64,
+        last_active_tick: 0u64,
+        checkpoint: empty_checkpoint(),
+    };
+}
+
+pub fn governor_init(gov: &mut LifecycleGovernor) without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_APPS {
+        gov.slots[i] = empty_slot();
+        i = i + 1usize;
+    }
+    gov.app_count = 0usize;
+    gov.foreground_app_id = 0u32;
+    gov.current_tick = 0u64;
+}
+
+pub fn find_app_index(gov: &LifecycleGovernor, app_id: u32) -> Option<usize> without(unsafe, alloc, rec, block) {
+    if app_id == 0u32 {
+        return Option.None;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_APPS {
+        if gov.slots[i].occupied && gov.slots[i].app_id == app_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn count_non_fg_hud_leases(gov: &LifecycleGovernor) -> usize without(unsafe, alloc, rec, block) {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_APPS {
+        if gov.slots[i].occupied
+            && gov.slots[i].state != LIFE_FOREGROUND_ACTIVE
+            && gov.slots[i].state != LIFE_EVICTED
+            && gov.slots[i].has_live_activity_hud
+        {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn coalesce_doze_wakeup_ms(requested_ms: u64) -> u64 without(unsafe, alloc, rec, block) {
+    let window: u64 = DOZE_COALESCE_WINDOW_MS as u64;
+    let rem = requested_ms % window;
+    if rem == 0u64 {
+        return requested_ms;
+    }
+    let pad = window - rem;
+    if requested_ms > MAX_U64 - pad {
+        return MAX_U64;
+    }
+    return requested_ms + pad;
+}
+
+pub fn coalesce_doze_wakeup_checked_ms(requested_ms: u64) -> Option<u64> without(unsafe, alloc, rec, block) {
+    let window: u64 = DOZE_COALESCE_WINDOW_MS as u64;
+    let rem = requested_ms % window;
+    if rem == 0u64 {
+        return Option.Some(requested_ms);
+    }
+    let pad = window - rem;
+    if requested_ms > MAX_U64 - pad {
+        return Option.None;
+    }
+    return Option.Some(requested_ms + pad);
+}
+
+pub fn slot_is_jetsam_protected(slot: &AppLifecycleSlot) -> bool without(unsafe, alloc, rec, block) {
+    if !slot.occupied {
+        return true;
+    }
+    if slot.state == LIFE_FOREGROUND_ACTIVE {
+        return true;
+    }
+    if slot.state == LIFE_FG_SERVICE_LEASE && slot.has_live_activity_hud {
+        return true;
+    }
+    if slot.state == LIFE_EVICTED {
+        return true;
+    }
+    return false;
+}
+
+fn jetsam_evict_rank(slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
+    if slot_is_jetsam_protected(slot) {
+        return 0u32;
+    }
+    if slot.state == LIFE_CHECKPOINTED_SWAPPED {
+        return 5u32;
+    }
+    if slot.state == LIFE_CACHED_FROZEN {
+        return 4u32;
+    }
+    if slot.state == LIFE_FG_SERVICE_LEASE {
+        return 3u32;
+    }
+    if slot.state == LIFE_VISIBLE_PAUSED {
+        return 2u32;
+    }
+    if slot.state == LIFE_CREATED {
+        return 1u32;
+    }
+    return 0u32;
+}
+
+fn expire_wakelock_if_over_budget(slot: &mut AppLifecycleSlot) without(unsafe, alloc, rec, block) {
+    if slot.wakelock_active && slot.wakelock_held_ms >= MAX_WAKELOCK_HOLD_MS {
+        slot.wakelock_active = false;
+        slot.wakelock_held_ms = 0u32;
+        slot.bg_wakelock_exhausted = true;
+    }
+}
+
+fn demote_other_foreground(gov: &mut LifecycleGovernor, keep_app_id: u32) without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_APPS {
+        if gov.slots[i].occupied && gov.slots[i].app_id != keep_app_id && gov.slots[i].state == LIFE_FOREGROUND_ACTIVE {
+            expire_wakelock_if_over_budget(&mut gov.slots[i]);
+            let can_keep_hud = gov.slots[i].has_live_activity_hud && count_non_fg_hud_leases(gov) < MAX_PROTECTED_HUD_LEASES;
+            if can_keep_hud {
+                gov.slots[i].state = LIFE_FG_SERVICE_LEASE;
+                gov.slots[i].cpu_quota_us = SERVICE_LEASE_CPU_QUOTA_US;
+                gov.slots[i].bg_ticks = 1u32;
+            } else {
+                gov.slots[i].has_live_activity_hud = false;
+                gov.slots[i].state = LIFE_VISIBLE_PAUSED;
+                gov.slots[i].cpu_quota_us = VISIBLE_PAUSED_CPU_QUOTA_US;
+                gov.slots[i].bg_ticks = 1u32;
+                gov.slots[i].sensors_mask = 0u32;
+            }
+        }
+        i = i + 1usize;
+    }
+}
+
+fn sat_add_u32(a: u32, b: u32) -> u32 without(unsafe, alloc, rec, block) {
+    if b > MAX_U32 - a {
+        return MAX_U32;
+    }
+    return a + b;
+}
+
+fn advance_tick(gov: &mut LifecycleGovernor) without(unsafe, alloc, rec, block) {
+    if gov.current_tick < MAX_U64 {
+        gov.current_tick = gov.current_tick + 1u64;
+    }
+}
+
+fn clear_slot_evicted(gov: &mut LifecycleGovernor, idx: usize) without(unsafe, alloc, rec, block) {
+    let evicted_id = gov.slots[idx].app_id;
+    gov.slots[idx] = empty_slot();
+    if gov.app_count > 0usize {
+        gov.app_count = gov.app_count - 1usize;
+    }
+    if gov.foreground_app_id == evicted_id {
+        gov.foreground_app_id = 0u32;
+    }
+}
+
+fn freeze_slot_in_place(slot: &mut AppLifecycleSlot, wakeup_ms: u64) without(unsafe, alloc, rec, block) {
+    slot.state = LIFE_CACHED_FROZEN;
+    if slot.bg_ticks < GRACE_FREEZE_TICKS {
+        slot.bg_ticks = GRACE_FREEZE_TICKS;
+    }
+    slot.cpu_quota_us = FROZEN_CPU_QUOTA_US;
+    slot.has_live_activity_hud = false;
+    slot.sensors_mask = 0u32;
+    slot.wakelock_active = false;
+    slot.wakelock_held_ms = 0u32;
+    slot.bg_wakelock_exhausted = true;
+    slot.next_wakeup_ms = if wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(wakeup_ms);
+}
+
+pub fn register_app(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    rss_kb: u64
+) -> Result<usize, LifeError> without(unsafe, alloc, rec, block) {
+    if app_id == 0u32 {
+        return Result.Err(LifeError.InvalidAppId);
+    }
+    let existing = find_app_index(gov, app_id);
+    match existing {
+        Option.Some(_) => {
+            return Result.Err(LifeError.DuplicateAppId);
+        }
+        Option.None => {}
+    }
+    let mut free_idx: usize = MAX_APPS;
+    let mut i: usize = 0usize;
+    while i < MAX_APPS {
+        if !gov.slots[i].occupied {
+            free_idx = i;
+            break;
+        }
+        i = i + 1usize;
+    }
+    if free_idx >= MAX_APPS {
+        return Result.Err(LifeError.TableFull);
+    }
+    gov.slots[free_idx] = AppLifecycleSlot.{
+        occupied: true,
+        app_id: app_id,
+        state: LIFE_CREATED,
+        bg_ticks: 0u32,
+        cpu_quota_us: FROZEN_CPU_QUOTA_US,
+        has_live_activity_hud: false,
+        sensors_mask: 0u32,
+        wakelock_active: false,
+        wakelock_held_ms: 0u32,
+        bg_wakelock_exhausted: false,
+        next_wakeup_ms: 0u64,
+        rss_kb: rss_kb,
+        last_active_tick: gov.current_tick,
+        checkpoint: empty_checkpoint(),
+    };
+    if gov.app_count < MAX_APPS {
+        gov.app_count = gov.app_count + 1usize;
+    }
+    return Result.Ok(free_idx);
+}
+
+pub fn set_app_wakelock(gov: &mut LifecycleGovernor, app_id: u32, active: bool) -> Result<(), LifeError> without(unsafe, alloc, rec, block) {
+    let found = find_app_index(gov, app_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(LifeError.AppNotFound);
+    };
+    if !active {
+        gov.slots[idx].wakelock_active = false;
+        if gov.slots[idx].state == LIFE_FOREGROUND_ACTIVE {
+            gov.slots[idx].wakelock_held_ms = 0u32;
+        }
+        return Result.Ok(());
+    }
+    let st = gov.slots[idx].state;
+    if st == LIFE_CREATED
+        || st == LIFE_CACHED_FROZEN
+        || st == LIFE_CHECKPOINTED_SWAPPED
+        || st == LIFE_EVICTED
+    {
+        return Result.Err(LifeError.InvalidTransition);
+    }
+    if st != LIFE_FOREGROUND_ACTIVE && gov.slots[idx].bg_wakelock_exhausted {
+        return Result.Err(LifeError.WakelockExhausted);
+    }
+    if !gov.slots[idx].wakelock_active {
+        gov.slots[idx].wakelock_active = true;
+    }
+    return Result.Ok(());
+}
+
+pub fn set_live_activity_hud(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    visible: bool,
+    compositor_attested: bool
+) -> Result<(), LifeError> without(unsafe, alloc, rec, block) {
+    if !compositor_attested {
+        return Result.Err(LifeError.HudNotAttested);
+    }
+    let found = find_app_index(gov, app_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(LifeError.AppNotFound);
+    };
+    let st = gov.slots[idx].state;
+    if st == LIFE_EVICTED {
+        return Result.Err(LifeError.InvalidTransition);
+    }
+    if visible {
+        if st == LIFE_CREATED || st == LIFE_CACHED_FROZEN || st == LIFE_CHECKPOINTED_SWAPPED {
+            return Result.Err(LifeError.InvalidTransition);
+        }
+        if st != LIFE_FOREGROUND_ACTIVE && !gov.slots[idx].has_live_activity_hud {
+            if count_non_fg_hud_leases(gov) >= MAX_PROTECTED_HUD_LEASES {
+                return Result.Err(LifeError.HudLeaseCapReached);
+            }
+        }
+    }
+    gov.slots[idx].has_live_activity_hud = visible;
+    if !visible && st == LIFE_FG_SERVICE_LEASE {
+        gov.slots[idx].state = LIFE_VISIBLE_PAUSED;
+        gov.slots[idx].cpu_quota_us = VISIBLE_PAUSED_CPU_QUOTA_US;
+        gov.slots[idx].sensors_mask = 0u32;
+    }
+    return Result.Ok(());
+}
+
+pub fn enforce_wakelock_timeout(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    held_delta_ms: u32
+) -> Result<bool, LifeError> without(unsafe, alloc, rec, block) {
+    let found = find_app_index(gov, app_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(LifeError.AppNotFound);
+    };
+    if !gov.slots[idx].wakelock_active {
+        if gov.slots[idx].state == LIFE_FOREGROUND_ACTIVE {
+            gov.slots[idx].wakelock_held_ms = 0u32;
+        }
+        return Result.Ok(false);
+    }
+    let next_held = sat_add_u32(gov.slots[idx].wakelock_held_ms, held_delta_ms);
+    if gov.slots[idx].state == LIFE_FOREGROUND_ACTIVE {
+        gov.slots[idx].wakelock_held_ms = next_held;
+        return Result.Ok(false);
+    }
+    if gov.slots[idx].state == LIFE_CACHED_FROZEN
+        || gov.slots[idx].state == LIFE_CHECKPOINTED_SWAPPED
+        || gov.slots[idx].state == LIFE_EVICTED
+        || next_held >= MAX_WAKELOCK_HOLD_MS
+    {
+        gov.slots[idx].wakelock_active = false;
+        gov.slots[idx].wakelock_held_ms = 0u32;
+        gov.slots[idx].bg_wakelock_exhausted = true;
+        return Result.Ok(true);
+    }
+    gov.slots[idx].wakelock_held_ms = next_held;
+    return Result.Ok(false);
+}
+
+pub fn step_app_lifecycle_tick(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    target_state: u32,
+    requested_sensors: u32,
+    wakelock_delta_ms: u32,
+    requested_wakeup_ms: u64
+) -> Result<AppLifecycleSlot, LifeError> without(unsafe, alloc, rec, block) {
+    if !is_valid_life_state(target_state) {
+        return Result.Err(LifeError.InvalidState);
+    }
+    let found = find_app_index(gov, app_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(LifeError.AppNotFound);
+    };
+    let cur_state = gov.slots[idx].state;
+    let stored_hud = gov.slots[idx].has_live_activity_hud;
+    if !is_allowed_transition(cur_state, target_state) {
+        return Result.Err(LifeError.InvalidTransition);
+    }
+    if target_state == LIFE_FG_SERVICE_LEASE && !stored_hud {
+        return Result.Err(LifeError.MissingLiveActivityHud);
+    }
+    if target_state == LIFE_CHECKPOINTED_SWAPPED {
+        if cur_state != LIFE_CACHED_FROZEN && cur_state != LIFE_CHECKPOINTED_SWAPPED {
+            return Result.Err(LifeError.NotFrozen);
+        }
+        if !gov.slots[idx].checkpoint.valid || gov.slots[idx].checkpoint.app_id != app_id {
+            return Result.Err(LifeError.CheckpointEmpty);
+        }
+    }
+    if target_state == LIFE_EVICTED && slot_is_jetsam_protected(&gov.slots[idx]) {
+        return Result.Err(LifeError.InvalidTransition);
+    }
+
+    advance_tick(gov);
+
+    if target_state == LIFE_EVICTED {
+        let mut evicted_snap = gov.slots[idx];
+        evicted_snap.state = LIFE_EVICTED;
+        evicted_snap.cpu_quota_us = FROZEN_CPU_QUOTA_US;
+        evicted_snap.has_live_activity_hud = false;
+        evicted_snap.sensors_mask = 0u32;
+        evicted_snap.wakelock_active = false;
+        evicted_snap.wakelock_held_ms = 0u32;
+        evicted_snap.bg_wakelock_exhausted = true;
+        evicted_snap.checkpoint = empty_checkpoint();
+        clear_slot_evicted(gov, idx);
+        return Result.Ok(evicted_snap);
+    }
+
+    if target_state == LIFE_FOREGROUND_ACTIVE {
+        demote_other_foreground(gov, app_id);
+        let next_held = if cur_state == LIFE_FOREGROUND_ACTIVE && gov.slots[idx].wakelock_active then sat_add_u32(gov.slots[idx].wakelock_held_ms, wakelock_delta_ms) else 0u32;
+        gov.slots[idx].state = LIFE_FOREGROUND_ACTIVE;
+        gov.slots[idx].bg_ticks = 0u32;
+        gov.slots[idx].cpu_quota_us = FG_CPU_QUOTA_US;
+        gov.slots[idx].sensors_mask = requested_sensors & SENSOR_MASK_ALL;
+        gov.slots[idx].wakelock_held_ms = next_held;
+        gov.slots[idx].bg_wakelock_exhausted = false;
+        gov.slots[idx].next_wakeup_ms = requested_wakeup_ms;
+        gov.slots[idx].last_active_tick = gov.current_tick;
+        gov.slots[idx].checkpoint = empty_checkpoint();
+        gov.foreground_app_id = app_id;
+        return Result.Ok(gov.slots[idx]);
+    }
+
+    if gov.foreground_app_id == app_id {
+        gov.foreground_app_id = 0u32;
+    }
+
+    if target_state == LIFE_FG_SERVICE_LEASE {
+        gov.slots[idx].state = LIFE_FG_SERVICE_LEASE;
+        gov.slots[idx].cpu_quota_us = SERVICE_LEASE_CPU_QUOTA_US;
+        gov.slots[idx].sensors_mask = gov.slots[idx].sensors_mask & requested_sensors & SENSOR_MASK_ALL;
+        gov.slots[idx].checkpoint = empty_checkpoint();
+        gov.slots[idx].next_wakeup_ms = if requested_wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(requested_wakeup_ms);
+        if gov.slots[idx].wakelock_active {
+            let next_held = sat_add_u32(gov.slots[idx].wakelock_held_ms, wakelock_delta_ms);
+            if next_held >= MAX_WAKELOCK_HOLD_MS {
+                gov.slots[idx].wakelock_active = false;
+                gov.slots[idx].wakelock_held_ms = 0u32;
+                gov.slots[idx].bg_wakelock_exhausted = true;
+            } else {
+                gov.slots[idx].wakelock_held_ms = next_held;
+            }
+        }
+        return Result.Ok(gov.slots[idx]);
+    }
+
+    if target_state == LIFE_VISIBLE_PAUSED {
+        let next_bg = sat_add_u32(gov.slots[idx].bg_ticks, 1u32);
+        gov.slots[idx].bg_ticks = next_bg;
+        gov.slots[idx].checkpoint = empty_checkpoint();
+        if next_bg >= GRACE_FREEZE_TICKS && !stored_hud {
+            freeze_slot_in_place(&mut gov.slots[idx], requested_wakeup_ms);
+            return Result.Ok(gov.slots[idx]);
+        }
+        if next_bg >= GRACE_FREEZE_TICKS && stored_hud {
+            gov.slots[idx].state = LIFE_FG_SERVICE_LEASE;
+            gov.slots[idx].cpu_quota_us = SERVICE_LEASE_CPU_QUOTA_US;
+            gov.slots[idx].sensors_mask = gov.slots[idx].sensors_mask & requested_sensors & SENSOR_MASK_ALL;
+        } else {
+            gov.slots[idx].state = LIFE_VISIBLE_PAUSED;
+            gov.slots[idx].cpu_quota_us = VISIBLE_PAUSED_CPU_QUOTA_US;
+            gov.slots[idx].sensors_mask = 0u32;
+        }
+        gov.slots[idx].next_wakeup_ms = if requested_wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(requested_wakeup_ms);
+        if gov.slots[idx].wakelock_active {
+            let next_held = sat_add_u32(gov.slots[idx].wakelock_held_ms, wakelock_delta_ms);
+            if next_held >= MAX_WAKELOCK_HOLD_MS {
+                gov.slots[idx].wakelock_active = false;
+                gov.slots[idx].wakelock_held_ms = 0u32;
+                gov.slots[idx].bg_wakelock_exhausted = true;
+            } else {
+                gov.slots[idx].wakelock_held_ms = next_held;
+            }
+        }
+        return Result.Ok(gov.slots[idx]);
+    }
+
+    if target_state == LIFE_CACHED_FROZEN {
+        if cur_state != LIFE_CACHED_FROZEN {
+            gov.slots[idx].checkpoint = empty_checkpoint();
+        }
+        freeze_slot_in_place(&mut gov.slots[idx], requested_wakeup_ms);
+        return Result.Ok(gov.slots[idx]);
+    }
+
+    if target_state == LIFE_CHECKPOINTED_SWAPPED {
+        gov.slots[idx].state = LIFE_CHECKPOINTED_SWAPPED;
+        gov.slots[idx].cpu_quota_us = FROZEN_CPU_QUOTA_US;
+        gov.slots[idx].has_live_activity_hud = false;
+        gov.slots[idx].sensors_mask = 0u32;
+        gov.slots[idx].wakelock_active = false;
+        gov.slots[idx].wakelock_held_ms = 0u32;
+        gov.slots[idx].bg_wakelock_exhausted = true;
+        gov.slots[idx].next_wakeup_ms = if requested_wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(requested_wakeup_ms);
+        return Result.Ok(gov.slots[idx]);
+    }
+
+    gov.slots[idx].state = LIFE_CREATED;
+    gov.slots[idx].bg_ticks = 0u32;
+    gov.slots[idx].cpu_quota_us = FROZEN_CPU_QUOTA_US;
+    gov.slots[idx].has_live_activity_hud = false;
+    gov.slots[idx].sensors_mask = 0u32;
+    gov.slots[idx].wakelock_active = false;
+    gov.slots[idx].wakelock_held_ms = 0u32;
+    gov.slots[idx].bg_wakelock_exhausted = false;
+    gov.slots[idx].checkpoint = empty_checkpoint();
+    gov.slots[idx].next_wakeup_ms = if requested_wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(requested_wakeup_ms);
+    return Result.Ok(gov.slots[idx]);
+}
+
+pub fn checkpoint_frozen_app(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    route_id: u32,
+    scroll_y_px: u32,
+    state_hash: u64
+) -> Result<ResumeCheckpoint, LifeError> without(unsafe, alloc, rec, block) {
+    let found = find_app_index(gov, app_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(LifeError.AppNotFound);
+    };
+    if gov.slots[idx].state != LIFE_CACHED_FROZEN {
+        return Result.Err(LifeError.NotFrozen);
+    }
+    if state_hash == 0u64 {
+        return Result.Err(LifeError.CheckpointEmpty);
+    }
+    advance_tick(gov);
+    let cp = ResumeCheckpoint.{
+        valid: true,
+        app_id: app_id,
+        route_id: route_id,
+        scroll_y_px: scroll_y_px,
+        state_hash: state_hash,
+        checkpoint_tick: gov.current_tick,
+    };
+    gov.slots[idx].checkpoint = cp;
+    gov.slots[idx].state = LIFE_CHECKPOINTED_SWAPPED;
+    gov.slots[idx].cpu_quota_us = FROZEN_CPU_QUOTA_US;
+    gov.slots[idx].has_live_activity_hud = false;
+    gov.slots[idx].sensors_mask = 0u32;
+    gov.slots[idx].wakelock_active = false;
+    gov.slots[idx].wakelock_held_ms = 0u32;
+    gov.slots[idx].bg_wakelock_exhausted = true;
+    return Result.Ok(cp);
+}
+
+pub fn resume_checkpointed_app(
+    gov: &mut LifecycleGovernor,
+    app_id: u32
+) -> Result<ResumeCheckpoint, LifeError> without(unsafe, alloc, rec, block) {
+    let found = find_app_index(gov, app_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(LifeError.AppNotFound);
+    };
+    if gov.slots[idx].state != LIFE_CHECKPOINTED_SWAPPED {
+        return Result.Err(LifeError.NotCheckpointed);
+    }
+    if !gov.slots[idx].checkpoint.valid {
+        return Result.Err(LifeError.CheckpointEmpty);
+    }
+    if gov.slots[idx].checkpoint.app_id != app_id {
+        return Result.Err(LifeError.CheckpointAppMismatch);
+    }
+    let cp = gov.slots[idx].checkpoint;
+    advance_tick(gov);
+    demote_other_foreground(gov, app_id);
+    gov.slots[idx].state = LIFE_FOREGROUND_ACTIVE;
+    gov.slots[idx].bg_ticks = 0u32;
+    gov.slots[idx].cpu_quota_us = FG_CPU_QUOTA_US;
+    gov.slots[idx].has_live_activity_hud = false;
+    gov.slots[idx].sensors_mask = 0u32;
+    gov.slots[idx].wakelock_active = false;
+    gov.slots[idx].wakelock_held_ms = 0u32;
+    gov.slots[idx].bg_wakelock_exhausted = false;
+    gov.slots[idx].next_wakeup_ms = 0u64;
+    gov.slots[idx].last_active_tick = gov.current_tick;
+    gov.slots[idx].checkpoint = empty_checkpoint();
+    gov.foreground_app_id = app_id;
+    return Result.Ok(cp);
+}
+
+pub fn select_jetsam_oom_victim(gov: &LifecycleGovernor) -> Option<u32> without(unsafe, alloc, rec, block) {
+    let mut best_found = false;
+    let mut best_rank: u32 = 0u32;
+    let mut best_rss: u64 = 0u64;
+    let mut best_tick: u64 = 0u64;
+    let mut best_app_id: u32 = 0u32;
+
+    let mut i: usize = 0usize;
+    while i < MAX_APPS {
+        let rank = jetsam_evict_rank(&gov.slots[i]);
+        if rank > 0u32 {
+            let rss = gov.slots[i].rss_kb;
+            let tick = gov.slots[i].last_active_tick;
+            let aid = gov.slots[i].app_id;
+            let mut take = false;
+            if !best_found {
+                take = true;
+            } else if rank > best_rank {
+                take = true;
+            } else if rank == best_rank && rss > best_rss {
+                take = true;
+            } else if rank == best_rank && rss == best_rss && tick < best_tick {
+                take = true;
+            } else if rank == best_rank && rss == best_rss && tick == best_tick && aid < best_app_id {
+                take = true;
+            }
+            if take {
+                best_found = true;
+                best_rank = rank;
+                best_rss = rss;
+                best_tick = tick;
+                best_app_id = aid;
+            }
+        }
+        i = i + 1usize;
+    }
+
+    if !best_found {
+        return Option.None;
+    }
+    return Option.Some(best_app_id);
+}
+
+pub fn select_jetsam_oom_victim_under_pressure(
+    gov: &LifecycleGovernor,
+    critical_pressure: bool
+) -> Option<u32> without(unsafe, alloc, rec, block) {
+    let normal = select_jetsam_oom_victim(gov);
+    match normal {
+        Option.Some(aid) => {
+            return Option.Some(aid);
+        }
+        Option.None => {}
+    }
+    if !critical_pressure {
+        return Option.None;
+    }
+    let mut best_found = false;
+    let mut best_rss: u64 = 0u64;
+    let mut best_tick: u64 = 0u64;
+    let mut best_app_id: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_APPS {
+        if gov.slots[i].occupied
+            && gov.slots[i].state == LIFE_FG_SERVICE_LEASE
+        {
+            let rss = gov.slots[i].rss_kb;
+            let tick = gov.slots[i].last_active_tick;
+            let aid = gov.slots[i].app_id;
+            let mut take = false;
+            if !best_found {
+                take = true;
+            } else if rss > best_rss {
+                take = true;
+            } else if rss == best_rss && tick < best_tick {
+                take = true;
+            } else if rss == best_rss && tick == best_tick && aid < best_app_id {
+                take = true;
+            }
+            if take {
+                best_found = true;
+                best_rss = rss;
+                best_tick = tick;
+                best_app_id = aid;
+            }
+        }
+        i = i + 1usize;
+    }
+    if !best_found {
+        return Option.None;
+    }
+    return Option.Some(best_app_id);
+}
+
+pub fn evict_jetsam_victim(gov: &mut LifecycleGovernor) -> Result<u32, LifeError> without(unsafe, alloc, rec, block) {
+    let victim_opt = select_jetsam_oom_victim(gov);
+    let Option.Some(victim_id) = victim_opt else {
+        return Result.Err(LifeError.NoEvictableVictim);
+    };
+    let found = find_app_index(gov, victim_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(LifeError.NoEvictableVictim);
+    };
+    clear_slot_evicted(gov, idx);
+    return Result.Ok(victim_id);
+}
+
+pub fn evict_jetsam_victim_under_pressure(
+    gov: &mut LifecycleGovernor,
+    critical_pressure: bool
+) -> Result<u32, LifeError> without(unsafe, alloc, rec, block) {
+    let victim_opt = select_jetsam_oom_victim_under_pressure(gov, critical_pressure);
+    let Option.Some(victim_id) = victim_opt else {
+        return Result.Err(LifeError.NoEvictableVictim);
+    };
+    let found = find_app_index(gov, victim_id);
+    let Option.Some(idx) = found else {
+        return Result.Err(LifeError.NoEvictableVictim);
+    };
+    clear_slot_evicted(gov, idx);
+    return Result.Ok(victim_id);
+}

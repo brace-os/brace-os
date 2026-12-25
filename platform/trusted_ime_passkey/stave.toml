@@ -1,0 +1,5 @@
+name = "trusted_ime_passkey"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

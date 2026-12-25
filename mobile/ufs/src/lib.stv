@@ -1,0 +1,1179 @@
+import hal.barriers;
+import hal.dma_ring;
+import hal.hw_state;
+import hal.mmio;
+
+pub const PCI_VENDOR_QEMU_UFS: u16 = 0x1B36u16;
+pub const PCI_DEVICE_QEMU_UFS: u16 = 0x0013u16;
+
+pub const REG_CAP: usize = 0x00;
+pub const REG_VER: usize = 0x08;
+pub const REG_IS: usize = 0x20;
+pub const REG_IE: usize = 0x24;
+pub const REG_HCS: usize = 0x30;
+pub const REG_HCE: usize = 0x34;
+pub const REG_UTRLBA: usize = 0x50;
+pub const REG_UTRLBAU: usize = 0x54;
+pub const REG_UTRLDBR: usize = 0x58;
+pub const REG_UTRLCLR: usize = 0x5C;
+pub const REG_UTRLRSR: usize = 0x60;
+pub const REG_UTMRLBA: usize = 0x70;
+pub const REG_UTMRLBAU: usize = 0x74;
+pub const REG_UICCMD: usize = 0x90;
+pub const REG_UICCMDARG1: usize = 0x94;
+pub const REG_UICCMDARG2: usize = 0x98;
+pub const REG_UICCMDARG3: usize = 0x9C;
+
+pub const CAP_NUTRS_MASK: u32 = 0x1Fu32;
+pub const CAP_64AS_BIT: u32 = 1u32 << 24;
+
+pub const HCE_ENABLE: u32 = 1u32;
+pub const UTRLRSR_RUN: u32 = 1u32;
+
+pub const HCS_DP: u32 = 1u32;
+pub const HCS_UTRLRDY: u32 = 2u32;
+pub const HCS_UTMRLRDY: u32 = 4u32;
+pub const HCS_UCRDY: u32 = 8u32;
+
+pub const IS_UTRCS: u32 = 1u32;
+pub const IS_UCCS: u32 = 1u32 << 10;
+
+pub const UIC_DME_LINK_STARTUP: u32 = 0x16u32;
+pub const UIC_RESULT_OK: u32 = 0u32;
+pub const UFS_MAX_SLOTS: u32 = 32u32;
+
+pub const UPIU_TX_NOP_OUT: u8 = 0x00u8;
+pub const UPIU_TX_COMMAND: u8 = 0x01u8;
+
+pub const SCSI_READ_10: u8 = 0x28u8;
+pub const SCSI_WRITE_10: u8 = 0x2Au8;
+
+pub const UTRD_DD_NONE: u32 = 0x0000_0000u32;
+pub const UTRD_DD_HOST_TO_DEV: u32 = 0x0200_0000u32;
+pub const UTRD_DD_DEV_TO_HOST: u32 = 0x0400_0000u32;
+pub const UTRD_CT_UFS_STORAGE: u32 = 0x1000_0000u32;
+pub const UTRD_INTERRUPT: u32 = 0x0100_0000u32;
+
+pub const UTRD_OCS_SUCCESS: u8 = 0x00u8;
+pub const UTRD_OCS_INVALID: u8 = 0x0Fu8;
+
+pub const UPIU_RESP_TARGET_SUCCESS: u8 = 0x00u8;
+pub const SCSI_STATUS_GOOD: u8 = 0x00u8;
+
+pub const UPIU_FLAGS_READ: u8 = 0x40u8;
+pub const UPIU_FLAGS_WRITE: u8 = 0x20u8;
+
+pub const UFS_BLOCK_BYTES: u32 = 4096u32;
+pub const UFS_MAX_PRDT_BYTES: u32 = 0x40000u32;
+pub const UTRD_BYTES: usize = 32usize;
+pub const PRDT_ENTRY_BYTES: usize = 16usize;
+pub const UPIU_CMD_BYTES: usize = 32usize;
+pub const UCD_RESP_OFF_DW: u16 = 8u16;
+pub const UCD_RESP_OFF_BYTES: usize = 32usize;
+pub const UCD_NOP_RESP_DW: u16 = 8u16;
+pub const UCD_NOP_RESP_BYTES: usize = 32usize;
+pub const UCD_SCSI_RESP_DW: u16 = 16u16;
+pub const UCD_SCSI_RESP_BYTES: usize = 64usize;
+pub const UCD_NOP_PRDT_OFF_DW: u16 = 16u16;
+pub const UCD_SCSI_PRDT_OFF_DW: u16 = 24u16;
+pub const UCD_SCSI_PRDT_OFF_BYTES: usize = 96usize;
+pub const UCD_NOP_CLEAN_BYTES: usize = 64usize;
+pub const UCD_SCSI_CLEAN_BYTES: usize = 112usize;
+pub const MAX_POLL_ITERS: u32 = 100000u32;
+pub const MAX_QUARANTINE: usize = 32usize;
+
+pub enum UfsFault {
+    OffsetOutOfRange,
+    EnableTimeout,
+    UicNotReady,
+    LinkStartupTimeout,
+    LinkStartupFailed,
+    DeviceNotPresent,
+    InvalidSlot,
+    SlotBusy,
+    InvalidRange,
+    UnalignedAddress,
+    AddressingUnsupported,
+    ZeroLengthTransfer,
+    TransferTooLarge,
+    QueueFull,
+    DoorbellFaultNeedReset,
+    NeedsReset,
+    QuarantineFull,
+    InvalidOcs,
+    DeviceResponseError,
+    ScsiCheckStatus,
+    AbortMmioFault,
+}
+
+impl Copy for UfsFault {}
+
+pub struct MmioBar<const DOM: u32> {
+    inner: mmio.MmioRegion,
+}
+
+impl<const DOM: u32> MmioBar<DOM> {
+    pub fn from_region(inner: mmio.MmioRegion) -> MmioBar<DOM> {
+        return MmioBar::<DOM>.{ inner: inner };
+    }
+
+    pub fn new(base: usize, size: usize) -> Option<MmioBar<DOM>> {
+        match mmio.open_device_mmio(base, size) {
+            Option.Some(inner) => {
+                return Option.Some(MmioBar::<DOM>.from_region(inner));
+            }
+            Option.None => {
+                return Option.None;
+            }
+        }
+    }
+
+    pub fn base(&self) -> usize {
+        return self.inner.base();
+    }
+
+    pub fn size(&self) -> usize {
+        return self.inner.size();
+    }
+
+    pub fn read_u32(&self, off: usize) -> Result<u32, UfsFault> {
+        match self.inner.read_u32(off) {
+            Result.Ok(v) => {
+                return Result.Ok(v);
+            }
+            Result.Err(_) => {
+                return Result.Err(UfsFault.OffsetOutOfRange);
+            }
+        }
+    }
+
+    pub fn write_u32(&self, off: usize, val: u32) -> Result<(), UfsFault> {
+        match self.inner.write_u32(off, val) {
+            Result.Ok(()) => {
+                return Result.Ok(());
+            }
+            Result.Err(_) => {
+                return Result.Err(UfsFault.OffsetOutOfRange);
+            }
+        }
+    }
+}
+
+pub struct DmaBuf<T: Flat, const DOM: u32> {
+    slot_id: u32,
+    len_bytes: u32,
+    epoch: u64,
+    iova: u64,
+}
+
+impl<T: Flat, const DOM: u32> DmaBuf<T, DOM> {
+    pub fn from_dma_region(region: dma_ring.DmaRegion) -> Option<DmaBuf<T, DOM>> {
+        if region.size() > (0xFFFF_FFFFu32 as usize) {
+            return Option.None;
+        }
+        return Option.Some(DmaBuf::<T, DOM>.{
+            slot_id: region.slot_id(),
+            len_bytes: region.size() as% u32,
+            epoch: region.epoch(),
+            iova: region.iova(),
+        });
+    }
+
+    pub fn new(slot_id: u32, len_bytes: u32, epoch: u64, iova: u64) -> DmaBuf<T, DOM> {
+        return DmaBuf::<T, DOM>.{ slot_id: slot_id, len_bytes: len_bytes, epoch: epoch, iova: iova };
+    }
+
+    pub fn slot_id(&self) -> u32 {
+        return self.slot_id;
+    }
+
+    pub fn len_bytes(&self) -> u32 {
+        return self.len_bytes;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.epoch;
+    }
+
+    pub fn iova(&self) -> u64 {
+        return self.iova;
+    }
+
+    pub fn release(self) -> u32 {
+        return self.slot_id;
+    }
+}
+
+pub struct DmaTicket<const DOM: u32> {
+    slot_id: u32,
+    epoch: u64,
+    gen: u32,
+    utrd_slot: u32,
+}
+
+impl<const DOM: u32> Copy for DmaTicket<DOM> {}
+
+impl<const DOM: u32> DmaTicket<DOM> {
+    pub fn slot_id(&self) -> u32 {
+        return self.slot_id;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        return self.epoch;
+    }
+
+    pub fn gen(&self) -> u32 {
+        return self.gen;
+    }
+
+    pub fn utrd_slot(&self) -> u32 {
+        return self.utrd_slot;
+    }
+}
+
+pub struct QuarantineEntry {
+    pub slot_id: u32,
+    pub epoch: u64,
+    pub gen: u32,
+    pub utrd_slot: u32,
+}
+
+impl Copy for QuarantineEntry {}
+
+pub struct UtrdDesc {
+    pub dw0_header: u32,
+    pub dw1_reserved: u32,
+    pub dw2_ocs: u32,
+    pub dw3_reserved: u32,
+    pub ucd_base_lo: u32,
+    pub ucd_base_hi: u32,
+    pub resp_upiu_len_off: u32,
+    pub prdt_len_off: u32,
+}
+
+impl Copy for UtrdDesc {}
+
+pub struct UpiuCmd {
+    pub tx_type: u8,
+    pub flags: u8,
+    pub lun: u8,
+    pub task_tag: u8,
+    pub cmd_set_type: u8,
+    pub query_fn: u8,
+    pub response: u8,
+    pub status: u8,
+    pub ehs_len: u8,
+    pub device_info: u8,
+    pub data_seg_len_be: u16,
+    pub expected_len_be: u32,
+    pub cdb: [u8; 16],
+}
+
+impl Copy for UpiuCmd {}
+
+pub struct UpiuRespStatus {
+    pub response: u8,
+    pub status: u8,
+}
+
+impl Copy for UpiuRespStatus {}
+
+pub struct PrdtEntry {
+    pub addr_lo: u32,
+    pub addr_hi: u32,
+    pub reserved: u32,
+    pub byte_count_m1: u32,
+}
+
+impl Copy for PrdtEntry {}
+
+pub struct UfsCompletion {
+    pub utrd_slot: u32,
+    pub ocs: u8,
+    pub response: u8,
+    pub scsi_status: u8,
+    pub gen: u32,
+}
+
+impl Copy for UfsCompletion {}
+
+pub struct UfsHost<const DOM: u32> {
+    bar: MmioBar<DOM>,
+    coherent: bool,
+    version: u32,
+    capabilities: u32,
+    max_slots: u32,
+    supports_64bit: bool,
+    needs_reset: bool,
+    utrl_region: dma_ring.DmaRegion,
+    utrl_base: usize,
+    utrl_iova: u64,
+    utmrl_iova: u64,
+    active_mask: u32,
+    dev_gen: u32,
+    ucd_cpu_addrs: [usize; 32],
+    ucd_iovas: [u64; 32],
+    resp_bytes: [usize; 32],
+    is_scsi: [bool; 32],
+    quarantine_count: usize,
+    quarantine: [QuarantineEntry; 32],
+}
+
+fn map_dma_err(e: mmio.MmioError) -> UfsFault {
+    match e {
+        mmio.MmioError.Unaligned => {
+            return UfsFault.UnalignedAddress;
+        }
+        mmio.MmioError.OutOfBounds => {
+            return UfsFault.InvalidRange;
+        }
+    }
+}
+
+fn to_be16(v: u16) -> u16 {
+    return v.bswap();
+}
+
+fn to_be32(v: u32) -> u32 {
+    return v.bswap();
+}
+
+fn write_once_utrd(utrl: &dma_ring.DmaRegion, off: usize, desc: &UtrdDesc) -> Result<(), UfsFault> {
+    match utrl.write_once_u32(off, desc.dw0_header) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.write_once_u32(off +% 4usize, desc.dw1_reserved) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.write_once_u32(off +% 8usize, desc.dw2_ocs) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.write_once_u32(off +% 12usize, desc.dw3_reserved) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.write_once_u32(off +% 16usize, desc.ucd_base_lo) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.write_once_u32(off +% 20usize, desc.ucd_base_hi) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.write_once_u32(off +% 24usize, desc.resp_upiu_len_off) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.write_once_u32(off +% 28usize, desc.prdt_len_off) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    return Result.Ok(());
+}
+
+fn read_once_utrd(utrl: &dma_ring.DmaRegion, off: usize) -> Result<UtrdDesc, UfsFault> {
+    let mut dw0: u32 = 0u32;
+    let mut dw1: u32 = 0u32;
+    let mut dw2: u32 = 0u32;
+    let mut dw3: u32 = 0u32;
+    let mut lo: u32 = 0u32;
+    let mut hi: u32 = 0u32;
+    let mut resp: u32 = 0u32;
+    let mut prdt: u32 = 0u32;
+    match utrl.read_once_u32(off) { Result.Ok(v) => { dw0 = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.read_once_u32(off +% 4usize) { Result.Ok(v) => { dw1 = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.read_once_u32(off +% 8usize) { Result.Ok(v) => { dw2 = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.read_once_u32(off +% 12usize) { Result.Ok(v) => { dw3 = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.read_once_u32(off +% 16usize) { Result.Ok(v) => { lo = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.read_once_u32(off +% 20usize) { Result.Ok(v) => { hi = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.read_once_u32(off +% 24usize) { Result.Ok(v) => { resp = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match utrl.read_once_u32(off +% 28usize) { Result.Ok(v) => { prdt = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    return Result.Ok(UtrdDesc.{
+        dw0_header: dw0,
+        dw1_reserved: dw1,
+        dw2_ocs: dw2,
+        dw3_reserved: dw3,
+        ucd_base_lo: lo,
+        ucd_base_hi: hi,
+        resp_upiu_len_off: resp,
+        prdt_len_off: prdt,
+    });
+}
+
+fn write_once_prdt(ucd: &dma_ring.DmaRegion, off: usize, prdt: &PrdtEntry) -> Result<(), UfsFault> {
+    match ucd.write_once_u32(off, prdt.addr_lo) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u32(off +% 4usize, prdt.addr_hi) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u32(off +% 8usize, prdt.reserved) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u32(off +% 12usize, prdt.byte_count_m1) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    return Result.Ok(());
+}
+
+fn write_once_upiu_cmd(ucd: &dma_ring.DmaRegion, off: usize, upiu: &UpiuCmd) -> Result<(), UfsFault> {
+    match ucd.write_once_u8(off, upiu.tx_type) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 1usize, upiu.flags) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 2usize, upiu.lun) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 3usize, upiu.task_tag) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 4usize, upiu.cmd_set_type) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 5usize, upiu.query_fn) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 6usize, upiu.response) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 7usize, upiu.status) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 8usize, upiu.ehs_len) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u8(off +% 9usize, upiu.device_info) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u16(off +% 10usize, upiu.data_seg_len_be) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.write_once_u32(off +% 12usize, upiu.expected_len_be) { Result.Ok(()) => {} Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    let mut k: usize = 0usize;
+    while k < 16usize {
+        match ucd.write_once_u8(off +% 16usize +% k, upiu.cdb[k]) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(map_dma_err(e));
+            }
+        }
+        k = k + 1usize;
+    }
+    return Result.Ok(());
+}
+
+fn read_once_upiu_resp_status(ucd: &dma_ring.DmaRegion, resp_off: usize) -> Result<UpiuRespStatus, UfsFault> {
+    let mut response: u8 = 0u8;
+    let mut status: u8 = 0u8;
+    match ucd.read_once_u8(resp_off +% 6usize) { Result.Ok(v) => { response = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    match ucd.read_once_u8(resp_off +% 7usize) { Result.Ok(v) => { status = v; } Result.Err(e) => { return Result.Err(map_dma_err(e)); } }
+    return Result.Ok(UpiuRespStatus.{ response: response, status: status });
+}
+
+fn check_addr_range(base: usize, len: usize) -> bool {
+    let max_usize: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
+    return len <= max_usize - base;
+}
+
+fn check_iova_width(supports_64bit: bool, iova: u64, len: u64) -> Result<(), UfsFault> {
+    let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+    if len > max_u64 - iova {
+        return Result.Err(UfsFault.InvalidRange);
+    }
+    if !supports_64bit {
+        if (iova >>% 32u64) != 0u64 {
+            return Result.Err(UfsFault.AddressingUnsupported);
+        }
+        if len > 0u64 {
+            let last = iova + (len - 1u64);
+            if (last >>% 32u64) != 0u64 {
+                return Result.Err(UfsFault.AddressingUnsupported);
+            }
+        }
+    }
+    return Result.Ok(());
+}
+
+pub fn validate_buf_range<const DOM: u32>(buf: &DmaBuf<u8, DOM>, offset: u32, len: u32) -> Result<u64, UfsFault> {
+    let cap = buf.len_bytes();
+    if len == 0u32 {
+        return Result.Err(UfsFault.ZeroLengthTransfer);
+    }
+    if offset > cap || len > cap - offset {
+        return Result.Err(UfsFault.InvalidRange);
+    }
+    if len > UFS_MAX_PRDT_BYTES {
+        return Result.Err(UfsFault.TransferTooLarge);
+    }
+    if (len & 3u32) != 0u32 {
+        return Result.Err(UfsFault.UnalignedAddress);
+    }
+    let base_iova = buf.iova();
+    let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+    let off_u64 = offset as u64;
+    if off_u64 > max_u64 - base_iova {
+        return Result.Err(UfsFault.InvalidRange);
+    }
+    let seg_iova = base_iova + off_u64;
+    if (len as u64) > max_u64 - seg_iova {
+        return Result.Err(UfsFault.InvalidRange);
+    }
+    if (seg_iova & 3u64) != 0u64 {
+        return Result.Err(UfsFault.UnalignedAddress);
+    }
+    return Result.Ok(seg_iova);
+}
+
+pub fn build_prdt_entry<const DOM: u32>(buf: &DmaBuf<u8, DOM>, offset: u32, len: u32) -> Result<PrdtEntry, UfsFault> {
+    let seg_iova = validate_buf_range::<DOM>(buf, offset, len)?;
+    return Result.Ok(PrdtEntry.{
+        addr_lo: seg_iova as% u32,
+        addr_hi: (seg_iova >>% 32u64) as% u32,
+        reserved: 0u32,
+        byte_count_m1: len - 1u32,
+    });
+}
+
+pub fn build_nop_out_upiu(task_tag: u8) -> UpiuCmd {
+    return UpiuCmd.{
+        tx_type: UPIU_TX_NOP_OUT,
+        flags: 0u8,
+        lun: 0u8,
+        task_tag: task_tag,
+        cmd_set_type: 0u8,
+        query_fn: 0u8,
+        response: 0u8,
+        status: 0u8,
+        ehs_len: 0u8,
+        device_info: 0u8,
+        data_seg_len_be: 0u16,
+        expected_len_be: 0u32,
+        cdb: [0u8; 16],
+    };
+}
+
+pub fn build_scsi_rw10_upiu(is_write: bool, lun: u8, task_tag: u8, lba: u32, block_count: u16, xfer_bytes: u32) -> UpiuCmd {
+    let mut cdb: [u8; 16] = [0u8; 16];
+    let opcode = if is_write then SCSI_WRITE_10 else SCSI_READ_10;
+    cdb[0] = opcode;
+    cdb[2] = (lba >>% 24u32) as% u8;
+    cdb[3] = (lba >>% 16u32) as% u8;
+    cdb[4] = (lba >>% 8u32) as% u8;
+    cdb[5] = lba as% u8;
+    cdb[7] = (block_count >>% 8u16) as% u8;
+    cdb[8] = block_count as% u8;
+    let flags = if is_write then UPIU_FLAGS_WRITE else UPIU_FLAGS_READ;
+    return UpiuCmd.{
+        tx_type: UPIU_TX_COMMAND,
+        flags: flags,
+        lun: lun,
+        task_tag: task_tag,
+        cmd_set_type: 0u8,
+        query_fn: 0u8,
+        response: 0u8,
+        status: 0u8,
+        ehs_len: 0u8,
+        device_info: 0u8,
+        data_seg_len_be: to_be16(0u16),
+        expected_len_be: to_be32(xfer_bytes),
+        cdb: cdb,
+    };
+}
+
+pub fn build_utrd_desc(
+    dir_flags: u32,
+    ucd_iova: u64,
+    resp_upiu_dw: u16,
+    resp_off_dw: u16,
+    prdt_entries: u16,
+    prdt_off_dw: u16,
+) -> UtrdDesc {
+    let dw0 = UTRD_CT_UFS_STORAGE | dir_flags | UTRD_INTERRUPT;
+    let resp_word = (resp_upiu_dw as u32) | ((resp_off_dw as u32) <<% 16u32);
+    let prdt_word = (prdt_entries as u32) | ((prdt_off_dw as u32) <<% 16u32);
+    return UtrdDesc.{
+        dw0_header: dw0,
+        dw1_reserved: 0u32,
+        dw2_ocs: UTRD_OCS_INVALID as u32,
+        dw3_reserved: 0u32,
+        ucd_base_lo: ucd_iova as% u32,
+        ucd_base_hi: (ucd_iova >>% 32u64) as% u32,
+        resp_upiu_len_off: resp_word,
+        prdt_len_off: prdt_word,
+    };
+}
+
+impl<const DOM: u32> UfsHost<DOM> {
+    pub fn probe_and_init(
+        bar: MmioBar<DOM>,
+        coherent: bool,
+        utrl_base: usize,
+        utrl_iova: u64,
+        utmrl_iova: u64,
+    ) -> Result<UfsHost<DOM>, UfsFault> {
+        if (utrl_iova & 0x3FFu64) != 0u64 || (utmrl_iova & 0x3FFu64) != 0u64 {
+            return Result.Err(UfsFault.UnalignedAddress);
+        }
+        if (utrl_base & 3usize) != 0usize {
+            return Result.Err(UfsFault.UnalignedAddress);
+        }
+
+        let caps = bar.read_u32(REG_CAP)?;
+        let max_slots = (caps & CAP_NUTRS_MASK) + 1u32;
+        let utrl_span = (max_slots as usize) * UTRD_BYTES;
+        if !check_addr_range(utrl_base, utrl_span) {
+            return Result.Err(UfsFault.InvalidRange);
+        }
+        match dma_ring.claim_dma_region(0u32, utrl_base, utrl_span, 1u64, utrl_iova, DOM) {
+            Option.Some(utrl_region) => {
+                return UfsHost::<DOM>.probe_and_init_region(bar, coherent, utrl_region, utmrl_iova);
+            }
+            Option.None => {
+                return Result.Err(UfsFault.InvalidRange);
+            }
+        }
+    }
+
+    pub fn probe_and_init_region(
+        bar: MmioBar<DOM>,
+        coherent: bool,
+        utrl_region: dma_ring.DmaRegion,
+        utmrl_iova: u64,
+    ) -> Result<UfsHost<DOM>, UfsFault> {
+        let utrl_base = utrl_region.base();
+        let utrl_iova = utrl_region.iova();
+        if (utrl_iova & 0x3FFu64) != 0u64 || (utmrl_iova & 0x3FFu64) != 0u64 {
+            return Result.Err(UfsFault.UnalignedAddress);
+        }
+        if (utrl_base & 3usize) != 0usize {
+            return Result.Err(UfsFault.UnalignedAddress);
+        }
+
+        let caps = bar.read_u32(REG_CAP)?;
+        let ver = bar.read_u32(REG_VER)?;
+        let max_slots = (caps & CAP_NUTRS_MASK) + 1u32;
+        let supports_64bit = (caps & CAP_64AS_BIT) != 0u32;
+
+        let utrl_span = (max_slots as usize) * UTRD_BYTES;
+        if utrl_region.size() < utrl_span || !check_addr_range(utrl_base, utrl_span) {
+            return Result.Err(UfsFault.InvalidRange);
+        }
+        check_iova_width(supports_64bit, utrl_iova, utrl_span as u64)?;
+        check_iova_width(supports_64bit, utmrl_iova, 1024u64)?;
+
+        bar.write_u32(REG_HCE, 0u32)?;
+        barriers.dsb_oshst();
+        let mut disable_polls: u32 = 0u32;
+        while disable_polls < MAX_POLL_ITERS {
+            let hce_val = bar.read_u32(REG_HCE)?;
+            if (hce_val & HCE_ENABLE) == 0u32 {
+                break;
+            }
+            barriers.pause_spin();
+            disable_polls = disable_polls +% 1u32;
+        }
+        if disable_polls >= MAX_POLL_ITERS {
+            return Result.Err(UfsFault.EnableTimeout);
+        }
+
+        bar.write_u32(REG_HCE, HCE_ENABLE)?;
+        barriers.dsb_oshst();
+        let mut enable_polls: u32 = 0u32;
+        while enable_polls < MAX_POLL_ITERS {
+            let hce_val = bar.read_u32(REG_HCE)?;
+            if (hce_val & HCE_ENABLE) != 0u32 {
+                break;
+            }
+            barriers.pause_spin();
+            enable_polls = enable_polls +% 1u32;
+        }
+        if enable_polls >= MAX_POLL_ITERS {
+            return Result.Err(UfsFault.EnableTimeout);
+        }
+
+        let hcs_pre = bar.read_u32(REG_HCS)?;
+        if (hcs_pre & HCS_UCRDY) == 0u32 {
+            return Result.Err(UfsFault.UicNotReady);
+        }
+
+        bar.write_u32(REG_IS, IS_UCCS)?;
+        bar.write_u32(REG_UICCMDARG1, 0u32)?;
+        bar.write_u32(REG_UICCMDARG2, 0u32)?;
+        bar.write_u32(REG_UICCMDARG3, 0u32)?;
+        barriers.dsb_oshst();
+        bar.write_u32(REG_UICCMD, UIC_DME_LINK_STARTUP)?;
+
+        let mut uic_polls: u32 = 0u32;
+        while uic_polls < MAX_POLL_ITERS {
+            let is_val = bar.read_u32(REG_IS)?;
+            if (is_val & IS_UCCS) != 0u32 {
+                bar.write_u32(REG_IS, IS_UCCS)?;
+                break;
+            }
+            barriers.pause_spin();
+            uic_polls = uic_polls +% 1u32;
+        }
+        if uic_polls >= MAX_POLL_ITERS {
+            return Result.Err(UfsFault.LinkStartupTimeout);
+        }
+
+        let uic_res = bar.read_u32(REG_UICCMDARG2)?;
+        if (uic_res & 0xFFu32) != UIC_RESULT_OK {
+            return Result.Err(UfsFault.LinkStartupFailed);
+        }
+
+        let hcs_post = bar.read_u32(REG_HCS)?;
+        if (hcs_post & HCS_DP) == 0u32 || (hcs_post & HCS_UTRLRDY) == 0u32 || (hcs_post & HCS_UTMRLRDY) == 0u32 {
+            return Result.Err(UfsFault.DeviceNotPresent);
+        }
+
+        bar.write_u32(REG_UTRLBA, utrl_iova as% u32)?;
+        bar.write_u32(REG_UTRLBAU, (utrl_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_UTMRLBA, utmrl_iova as% u32)?;
+        bar.write_u32(REG_UTMRLBAU, (utmrl_iova >>% 32u64) as% u32)?;
+        bar.write_u32(REG_IE, IS_UTRCS | IS_UCCS)?;
+        barriers.dsb_oshst();
+        bar.write_u32(REG_UTRLRSR, UTRLRSR_RUN)?;
+
+        let empty_q = QuarantineEntry.{ slot_id: 0u32, epoch: 0u64, gen: 0u32, utrd_slot: 0u32 };
+        return Result.Ok(UfsHost::<DOM>.{
+            bar: bar,
+            coherent: coherent,
+            version: ver,
+            capabilities: caps,
+            max_slots: max_slots,
+            supports_64bit: supports_64bit,
+            needs_reset: false,
+            utrl_region: utrl_region,
+            utrl_base: utrl_base,
+            utrl_iova: utrl_iova,
+            utmrl_iova: utmrl_iova,
+            active_mask: 0u32,
+            dev_gen: 1u32,
+            ucd_cpu_addrs: [0usize; 32],
+            ucd_iovas: [0u64; 32],
+            resp_bytes: [0usize; 32],
+            is_scsi: [false; 32],
+            quarantine_count: 0usize,
+            quarantine: [empty_q; 32],
+        });
+    }
+
+    pub fn version(&self) -> u32 {
+        return self.version;
+    }
+
+    pub fn capabilities(&self) -> u32 {
+        return self.capabilities;
+    }
+
+    pub fn max_slots(&self) -> u32 {
+        return self.max_slots;
+    }
+
+    pub fn supports_64bit(&self) -> bool {
+        return self.supports_64bit;
+    }
+
+    pub fn needs_reset(&self) -> bool {
+        return self.needs_reset;
+    }
+
+    pub fn dev_gen(&self) -> u32 {
+        return self.dev_gen;
+    }
+
+    pub fn active_mask(&self) -> u32 {
+        return self.active_mask;
+    }
+
+    pub fn quarantine_count(&self) -> usize {
+        return self.quarantine_count;
+    }
+
+    pub fn quarantine_at(&self, idx: usize) -> Option<QuarantineEntry> {
+        if idx >= self.quarantine_count {
+            return Option.None;
+        }
+        return Option.Some(self.quarantine[idx]);
+    }
+
+    pub fn pop_quarantine(&mut self) -> Option<QuarantineEntry> {
+        if self.quarantine_count == 0usize {
+            return Option.None;
+        }
+        self.quarantine_count = self.quarantine_count - 1usize;
+        return Option.Some(self.quarantine[self.quarantine_count]);
+    }
+
+    pub fn utrl_iova(&self) -> u64 {
+        return self.utrl_iova;
+    }
+
+    pub fn utmrl_iova(&self) -> u64 {
+        return self.utmrl_iova;
+    }
+
+    fn record_quarantine(&mut self, slot: u32, slot_id: u32, epoch: u64) -> bool {
+        if self.quarantine_count >= MAX_QUARANTINE {
+            self.needs_reset = true;
+            return false;
+        }
+        self.quarantine[self.quarantine_count] = QuarantineEntry.{
+            slot_id: slot_id,
+            epoch: epoch,
+            gen: self.dev_gen,
+            utrd_slot: slot,
+        };
+        self.quarantine_count = self.quarantine_count +% 1usize;
+        return true;
+    }
+
+    fn publish_slot(&self, utrd_off: usize, ucd_reg: &dma_ring.DmaRegion, ucd_bytes: usize, is_write: bool, buf_addr: usize, buf_len: usize) -> Result<(), UfsFault> {
+        if self.coherent {
+            barriers.dmb_ishst();
+            return Result.Ok(());
+        }
+        match self.utrl_region.clean_cache_range(utrd_off, UTRD_BYTES, barriers.DEFAULT_CACHE_LINE) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(map_dma_err(e));
+            }
+        }
+        match ucd_reg.clean_cache_range(0usize, ucd_bytes, barriers.DEFAULT_CACHE_LINE) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(map_dma_err(e));
+            }
+        }
+        if is_write && buf_len > 0usize {
+            if !hw_state.dma_clean_range_checked(buf_addr, buf_len, barriers.DEFAULT_CACHE_LINE) {
+                return Result.Err(UfsFault.InvalidRange);
+            }
+        }
+        barriers.dsb_oshst();
+        return Result.Ok(());
+    }
+
+    pub fn submit_nop_out(
+        &mut self,
+        slot: u32,
+        ucd_cpu_addr: usize,
+        ucd_iova: u64,
+        task_tag: u8,
+    ) -> Result<u32, UfsFault> {
+        if self.needs_reset {
+            return Result.Err(UfsFault.NeedsReset);
+        }
+        if self.quarantine_count >= MAX_QUARANTINE {
+            return Result.Err(UfsFault.QuarantineFull);
+        }
+        if slot >= self.max_slots || slot >= UFS_MAX_SLOTS {
+            return Result.Err(UfsFault.InvalidSlot);
+        }
+        let bit = 1u32 << slot;
+        if (self.active_mask & bit) != 0u32 {
+            return Result.Err(UfsFault.SlotBusy);
+        }
+        if (ucd_iova & 0x7Fu64) != 0u64 || (ucd_cpu_addr & 3usize) != 0usize {
+            return Result.Err(UfsFault.UnalignedAddress);
+        }
+        if !check_addr_range(ucd_cpu_addr, UCD_NOP_CLEAN_BYTES) {
+            return Result.Err(UfsFault.InvalidRange);
+        }
+        check_iova_width(self.supports_64bit, ucd_iova, UCD_NOP_CLEAN_BYTES as u64)?;
+        let mut ucd_reg = self.utrl_region;
+        match dma_ring.claim_dma_region(slot, ucd_cpu_addr, UCD_NOP_CLEAN_BYTES, 1u64, ucd_iova, DOM) {
+            Option.Some(r) => {
+                ucd_reg = r;
+            }
+            Option.None => {
+                return Result.Err(UfsFault.InvalidRange);
+            }
+        }
+
+        let upiu = build_nop_out_upiu(task_tag);
+        let desc = build_utrd_desc(UTRD_DD_NONE, ucd_iova, UCD_NOP_RESP_DW, UCD_RESP_OFF_DW, 0u16, UCD_NOP_PRDT_OFF_DW);
+        let utrd_off = (slot as usize) * UTRD_BYTES;
+
+        write_once_upiu_cmd(&ucd_reg, 0usize, &upiu)?;
+        write_once_utrd(&self.utrl_region, utrd_off, &desc)?;
+        self.publish_slot(utrd_off, &ucd_reg, UCD_NOP_CLEAN_BYTES, false, 0usize, 0usize)?;
+
+        let db_res = self.bar.write_u32(REG_UTRLDBR, bit);
+        match db_res {
+            Result.Ok(()) => {
+                self.active_mask = self.active_mask | bit;
+                self.ucd_cpu_addrs[slot as usize] = ucd_cpu_addr;
+                self.ucd_iovas[slot as usize] = ucd_iova;
+                self.resp_bytes[slot as usize] = UCD_NOP_RESP_BYTES;
+                self.is_scsi[slot as usize] = false;
+                return Result.Ok(slot);
+            }
+            Result.Err(_) => {
+                self.needs_reset = true;
+                self.dev_gen = self.dev_gen +% 1u32;
+                return Result.Err(UfsFault.DoorbellFaultNeedReset);
+            }
+        }
+    }
+
+    pub fn submit_scsi_rw10(
+        &mut self,
+        slot: u32,
+        is_write: bool,
+        lun: u8,
+        task_tag: u8,
+        lba: u32,
+        offset: u32,
+        xfer_bytes: u32,
+        buf: DmaBuf<u8, DOM>,
+        buf_cpu_addr: usize,
+        ucd_cpu_addr: usize,
+        ucd_iova: u64,
+    ) -> Result<DmaTicket<DOM>, UfsFault> {
+        if self.needs_reset {
+            let _ = buf.release();
+            return Result.Err(UfsFault.NeedsReset);
+        }
+        if self.quarantine_count >= MAX_QUARANTINE {
+            let _ = buf.release();
+            return Result.Err(UfsFault.QuarantineFull);
+        }
+        if slot >= self.max_slots || slot >= UFS_MAX_SLOTS {
+            let _ = buf.release();
+            return Result.Err(UfsFault.InvalidSlot);
+        }
+        let bit = 1u32 << slot;
+        if (self.active_mask & bit) != 0u32 {
+            let _ = buf.release();
+            return Result.Err(UfsFault.SlotBusy);
+        }
+        if (ucd_iova & 0x7Fu64) != 0u64 || (ucd_cpu_addr & 3usize) != 0usize {
+            let _ = buf.release();
+            return Result.Err(UfsFault.UnalignedAddress);
+        }
+        if !check_addr_range(ucd_cpu_addr, UCD_SCSI_CLEAN_BYTES) {
+            let _ = buf.release();
+            return Result.Err(UfsFault.InvalidRange);
+        }
+        match check_iova_width(self.supports_64bit, ucd_iova, UCD_SCSI_CLEAN_BYTES as u64) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+        if xfer_bytes == 0u32 || (xfer_bytes % UFS_BLOCK_BYTES) != 0u32 {
+            let _ = buf.release();
+            return Result.Err(UfsFault.InvalidRange);
+        }
+        let blk_u32 = xfer_bytes / UFS_BLOCK_BYTES;
+        if blk_u32 > 65535u32 {
+            let _ = buf.release();
+            return Result.Err(UfsFault.TransferTooLarge);
+        }
+        if !check_addr_range(buf_cpu_addr, offset as usize) || !check_addr_range(buf_cpu_addr + (offset as usize), xfer_bytes as usize) {
+            let _ = buf.release();
+            return Result.Err(UfsFault.InvalidRange);
+        }
+
+        let prdt_res = build_prdt_entry::<DOM>(&buf, offset, xfer_bytes);
+        let mut prdt = PrdtEntry.{ addr_lo: 0u32, addr_hi: 0u32, reserved: 0u32, byte_count_m1: 0u32 };
+        match prdt_res {
+            Result.Ok(p) => {
+                prdt = p;
+            }
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+        let seg_iova = (prdt.addr_lo as u64) | ((prdt.addr_hi as u64) <<% 32u64);
+        match check_iova_width(self.supports_64bit, seg_iova, xfer_bytes as u64) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+
+        let mut ucd_reg = self.utrl_region;
+        match dma_ring.claim_dma_region(slot, ucd_cpu_addr, UCD_SCSI_CLEAN_BYTES, 1u64, ucd_iova, DOM) {
+            Option.Some(r) => {
+                ucd_reg = r;
+            }
+            Option.None => {
+                let _ = buf.release();
+                return Result.Err(UfsFault.InvalidRange);
+            }
+        }
+
+        let dir_flags = if is_write then UTRD_DD_HOST_TO_DEV else UTRD_DD_DEV_TO_HOST;
+        let upiu = build_scsi_rw10_upiu(is_write, lun, task_tag, lba, blk_u32 as% u16, xfer_bytes);
+        let desc = build_utrd_desc(dir_flags, ucd_iova, UCD_SCSI_RESP_DW, UCD_RESP_OFF_DW, 1u16, UCD_SCSI_PRDT_OFF_DW);
+        let utrd_off = (slot as usize) * UTRD_BYTES;
+
+        match write_once_upiu_cmd(&ucd_reg, 0usize, &upiu) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+        match write_once_prdt(&ucd_reg, UCD_SCSI_PRDT_OFF_BYTES, &prdt) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+        match write_once_utrd(&self.utrl_region, utrd_off, &desc) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+
+        match self.publish_slot(utrd_off, &ucd_reg, UCD_SCSI_CLEAN_BYTES, is_write, buf_cpu_addr + (offset as usize), xfer_bytes as usize) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                let _ = buf.release();
+                return Result.Err(e);
+            }
+        }
+
+        let db_res = self.bar.write_u32(REG_UTRLDBR, bit);
+        match db_res {
+            Result.Ok(()) => {
+                self.active_mask = self.active_mask | bit;
+                self.ucd_cpu_addrs[slot as usize] = ucd_cpu_addr;
+                self.ucd_iovas[slot as usize] = ucd_iova;
+                self.resp_bytes[slot as usize] = UCD_SCSI_RESP_BYTES;
+                self.is_scsi[slot as usize] = true;
+                let ticket = DmaTicket::<DOM>.{
+                    slot_id: buf.slot_id(),
+                    epoch: buf.epoch(),
+                    gen: self.dev_gen,
+                    utrd_slot: slot,
+                };
+                let _ = buf.release();
+                return Result.Ok(ticket);
+            }
+            Result.Err(_) => {
+                self.needs_reset = true;
+                let _ = self.record_quarantine(slot, buf.slot_id(), buf.epoch());
+                self.dev_gen = self.dev_gen +% 1u32;
+                let _ = buf.release();
+                return Result.Err(UfsFault.DoorbellFaultNeedReset);
+            }
+        }
+    }
+
+    pub fn poll_completion(
+        &mut self,
+        slot: u32,
+        is_read: bool,
+        buf_cpu_addr: usize,
+        buf_len: usize,
+    ) -> Result<Option<UfsCompletion>, UfsFault> {
+        if slot >= self.max_slots || slot >= UFS_MAX_SLOTS {
+            return Result.Err(UfsFault.InvalidSlot);
+        }
+        let bit = 1u32 << slot;
+        if (self.active_mask & bit) == 0u32 {
+            return Result.Ok(Option.None);
+        }
+        let dbr = self.bar.read_u32(REG_UTRLDBR)?;
+        if (dbr & bit) != 0u32 {
+            return Result.Ok(Option.None);
+        }
+
+        let utrd_off = (slot as usize) * UTRD_BYTES;
+        let ucd_addr = self.ucd_cpu_addrs[slot as usize];
+        let ucd_iova = self.ucd_iovas[slot as usize];
+        let resp_len = self.resp_bytes[slot as usize];
+        let was_scsi = self.is_scsi[slot as usize];
+        let mut has_ucd: bool = false;
+        let mut ucd_reg = self.utrl_region;
+        if ucd_addr != 0usize && resp_len > 0usize && check_addr_range(ucd_addr, UCD_RESP_OFF_BYTES) && check_addr_range(ucd_addr + UCD_RESP_OFF_BYTES, resp_len) {
+            match dma_ring.claim_dma_region(slot, ucd_addr, UCD_RESP_OFF_BYTES + resp_len, 1u64, ucd_iova, DOM) {
+                Option.Some(r) => {
+                    ucd_reg = r;
+                    has_ucd = true;
+                }
+                Option.None => {}
+            }
+        }
+        if !self.coherent {
+            match self.utrl_region.clean_inval_cache_range(utrd_off, UTRD_BYTES, barriers.DEFAULT_CACHE_LINE) {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(map_dma_err(e));
+                }
+            }
+            if has_ucd {
+                match ucd_reg.clean_inval_cache_range(UCD_RESP_OFF_BYTES, resp_len, barriers.DEFAULT_CACHE_LINE) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        return Result.Err(map_dma_err(e));
+                    }
+                }
+            }
+            if is_read && buf_len > 0usize {
+                if !hw_state.dma_clean_inval_range_checked(buf_cpu_addr, buf_len, barriers.DEFAULT_CACHE_LINE) {
+                    return Result.Err(UfsFault.InvalidRange);
+                }
+            }
+            barriers.dsb_osh();
+        }
+
+        let done_desc = read_once_utrd(&self.utrl_region, utrd_off)?;
+        self.active_mask = self.active_mask & ~bit;
+        self.ucd_cpu_addrs[slot as usize] = 0usize;
+        self.ucd_iovas[slot as usize] = 0u64;
+        self.resp_bytes[slot as usize] = 0usize;
+        self.is_scsi[slot as usize] = false;
+
+        let ocs = (done_desc.dw2_ocs & 0xFFu32) as% u8;
+        if ocs != UTRD_OCS_SUCCESS {
+            return Result.Err(UfsFault.InvalidOcs);
+        }
+        if !has_ucd || resp_len < 8usize {
+            return Result.Err(UfsFault.DeviceResponseError);
+        }
+        let resp_sts = read_once_upiu_resp_status(&ucd_reg, UCD_RESP_OFF_BYTES)?;
+        if resp_sts.response != UPIU_RESP_TARGET_SUCCESS {
+            return Result.Err(UfsFault.DeviceResponseError);
+        }
+        if was_scsi && resp_sts.status != SCSI_STATUS_GOOD {
+            return Result.Err(UfsFault.ScsiCheckStatus);
+        }
+        return Result.Ok(Option.Some(UfsCompletion.{
+            utrd_slot: slot,
+            ocs: ocs,
+            response: resp_sts.response,
+            scsi_status: resp_sts.status,
+            gen: self.dev_gen,
+        }));
+    }
+
+    pub fn abort_slot(&mut self, slot: u32, buf: DmaBuf<u8, DOM>) -> Result<u32, UfsFault> {
+        if slot >= self.max_slots || slot >= UFS_MAX_SLOTS {
+            let _ = buf.release();
+            return Result.Err(UfsFault.InvalidSlot);
+        }
+        let bit = 1u32 << slot;
+        if (self.active_mask & bit) == 0u32 {
+            let _ = buf.release();
+            return Result.Err(UfsFault.InvalidSlot);
+        }
+        let clr_mask: u32 = ~(1u32 << slot);
+        let clr_res = self.bar.write_u32(REG_UTRLCLR, clr_mask);
+        barriers.dsb_oshst();
+        let q_ok = self.record_quarantine(slot, buf.slot_id(), buf.epoch());
+        self.dev_gen = self.dev_gen +% 1u32;
+        let _ = buf.release();
+
+        match clr_res {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                self.needs_reset = true;
+                return Result.Err(UfsFault.AbortMmioFault);
+            }
+        }
+
+        let mut polls: u32 = 0u32;
+        let mut cleared: bool = false;
+        while polls < MAX_POLL_ITERS {
+            match self.bar.read_u32(REG_UTRLDBR) {
+                Result.Ok(dbr) => {
+                    if (dbr & bit) == 0u32 {
+                        cleared = true;
+                        break;
+                    }
+                }
+                Result.Err(_) => {
+                    self.needs_reset = true;
+                    return Result.Err(UfsFault.AbortMmioFault);
+                }
+            }
+            barriers.pause_spin();
+            polls = polls +% 1u32;
+        }
+        if !cleared {
+            self.needs_reset = true;
+            return Result.Err(UfsFault.AbortMmioFault);
+        }
+
+        self.active_mask = self.active_mask & ~bit;
+        self.ucd_cpu_addrs[slot as usize] = 0usize;
+        self.ucd_iovas[slot as usize] = 0u64;
+        self.resp_bytes[slot as usize] = 0usize;
+        self.is_scsi[slot as usize] = false;
+        if !q_ok {
+            return Result.Err(UfsFault.QuarantineFull);
+        }
+        return Result.Ok(self.dev_gen);
+    }
+
+    pub fn ack_irq(&self) -> Result<u32, UfsFault> {
+        let is_val = self.bar.read_u32(REG_IS)?;
+        if is_val != 0u32 {
+            self.bar.write_u32(REG_IS, is_val)?;
+        }
+        return Result.Ok(is_val);
+    }
+}

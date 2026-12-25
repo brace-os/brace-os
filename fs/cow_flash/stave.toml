@@ -1,0 +1,5 @@
+name = "cow_flash"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

@@ -1,0 +1,1329 @@
+import nr;
+import elf_loader;
+import vma_fork;
+import signal;
+import procfs;
+import epoll_pipe;
+import socket_pty;
+import dyn_reloc;
+
+pub const DEFAULT_BRK_BASE: u64 = 0x0000_0000_0100_0000u64;
+pub const MAX_EPOLLS: usize = 4;
+pub const MAX_PIPES: usize = 4;
+pub const MAX_EVENTFDS: usize = 8;
+pub const MAX_SOCKS: usize = 8;
+pub const MAX_PTYS: usize = 4;
+
+pub enum FdKind {
+    Unused,
+    DevNull,
+    Memfd,
+    Epoll,
+    PipeRead,
+    PipeWrite,
+    EventFd,
+    UnixSock,
+    PtyMaster,
+    PtySlave,
+}
+
+impl Copy for FdKind {}
+
+pub struct SyscallArgs {
+    pub nr_id: usize,
+    pub a0: usize,
+    pub a1: usize,
+    pub a2: usize,
+    pub a3: usize,
+    pub a4: usize,
+    pub a5: usize,
+    pub saved_x5: u64,
+}
+
+impl Copy for SyscallArgs {}
+
+pub struct LinuxdContext {
+    pub pid: i32,
+    pub tid: i32,
+    pub ppid: i32,
+    pub uid: u32,
+    pub euid: u32,
+    pub gid: u32,
+    pub egid: u32,
+    pub next_tid: i32,
+    pub exit_code: i32,
+    pub exited: bool,
+    pub vma: vma_fork.VmaSpace,
+    pub proc: procfs.ProcfsState,
+    pub last_image: elf_loader.LoadedImage,
+    pub has_image: bool,
+    pub last_broker_msg: Option<vma_fork.BrokerMsg>,
+    pub last_futex_word: u32,
+    pub has_futex_word: bool,
+    pub last_parent_tid: i32,
+    pub last_clone_tls: u64,
+    pub last_clone_cleartid: u64,
+    pub suspend_vfork: bool,
+    pub brk_base: u64,
+    pub brk_current: u64,
+    pub interp_base: u64,
+    pub tid_address: u64,
+    pub next_ofd_id: u64,
+    pub fd_ofd_ids: [u64; 256],
+    pub fd_kinds: [FdKind; 256],
+    pub fd_obj_idx: [u8; 256],
+    pub fd_nonblock: [bool; 256],
+    pub epolls: [epoll_pipe.EpollInstance; 4],
+    pub epoll_active: [bool; 4],
+    pub pipes: [epoll_pipe.PipeRing; 4],
+    pub pipe_active: [bool; 4],
+    pub eventfds: [epoll_pipe.EventFd; 8],
+    pub socks: [socket_pty.UnixSockEnd; 8],
+    pub sock_peer_idx: [u8; 8],
+    pub ptys: [socket_pty.PtyPair; 4],
+    pub socketpair_count: u32,
+}
+
+fn empty_epoll() -> epoll_pipe.EpollInstance {
+    return epoll_pipe.EpollInstance.{
+        id: 0u64,
+        cloexec: false,
+        entries: [epoll_pipe.empty_interest(); 64],
+    };
+}
+
+fn empty_eventfd() -> epoll_pipe.EventFd {
+    return epoll_pipe.EventFd.{
+        active: false,
+        counter: 0u64,
+        semaphore: false,
+        nonblock: false,
+        cloexec: false,
+        ofd_id: 0u64,
+        ready_gen: 0u64,
+        prev_mask: 0u32,
+    };
+}
+
+fn empty_pty() -> socket_pty.PtyPair {
+    return socket_pty.PtyPair.{
+        active: false,
+        pts_index: 0u32,
+        locked: true,
+        pgrp: 0i32,
+        winsz: socket_pty.WinSize.{ rows: 24u16, cols: 80u16, xpixel: 0u16, ypixel: 0u16 },
+        termios: socket_pty.PtyTermios.{ lflag: socket_pty.LFLAG_ISIG | socket_pty.LFLAG_ICANON | socket_pty.LFLAG_ECHO },
+        master_to_slave: [0u8; 1024],
+        m2s_len: 0usize,
+        slave_to_master: [0u8; 1024],
+        s2m_len: 0usize,
+        line_ready: false,
+    };
+}
+
+pub fn init_context(pid: i32, domain_id: u32, aspace_id: u64) -> LinuxdContext {
+    let empty_tls = elf_loader.TlsLayout.{
+        present: false,
+        file_offset: 0u64,
+        filesz: 0u64,
+        memsz: 0u64,
+        alignment: 16u64,
+        tcb_size: 16u64,
+        tpidr_el0: 0u64,
+        total_alloc: 0u64,
+    };
+    let empty_img = elf_loader.LoadedImage.{
+        is_pie: false,
+        load_bias: 0u64,
+        entry_pc: 0u64,
+        phdr_va: 0u64,
+        phent: 56u16,
+        phnum: 0u16,
+        text_start: 0u64,
+        text_end: 0u64,
+        data_start: 0u64,
+        data_end: 0u64,
+        state_va: 0u64,
+        vdso_va: 0u64,
+        shared_lib_va: 0u64,
+        relro_start: 0u64,
+        relro_end: 0u64,
+        has_interp: false,
+        tls: empty_tls,
+    };
+    return LinuxdContext.{
+        pid: pid,
+        tid: pid,
+        ppid: 1i32,
+        uid: 0u32,
+        euid: 0u32,
+        gid: 0u32,
+        egid: 0u32,
+        next_tid: pid + 1i32,
+        exit_code: 0i32,
+        exited: false,
+        vma: vma_fork.init_vma_space(aspace_id, domain_id),
+        proc: procfs.init_procfs(),
+        last_image: empty_img,
+        has_image: false,
+        last_broker_msg: Option.None,
+        last_futex_word: 0u32,
+        has_futex_word: false,
+        last_parent_tid: 0i32,
+        last_clone_tls: 0u64,
+        last_clone_cleartid: 0u64,
+        suspend_vfork: false,
+        brk_base: DEFAULT_BRK_BASE,
+        brk_current: DEFAULT_BRK_BASE,
+        interp_base: dyn_reloc.DEFAULT_INTERP_BASE,
+        tid_address: 0u64,
+        next_ofd_id: 1u64,
+        fd_ofd_ids: [0u64; 256],
+        fd_kinds: [FdKind.Unused; 256],
+        fd_obj_idx: [0u8; 256],
+        fd_nonblock: [false; 256],
+        epolls: [empty_epoll(); 4],
+        epoll_active: [false; 4],
+        pipes: [epoll_pipe.pipe_init(0u64, 0u64); 4],
+        pipe_active: [false; 4],
+        eventfds: [empty_eventfd(); 8],
+        socks: [socket_pty.empty_unix_sock(); 8],
+        sock_peer_idx: [0u8; 8],
+        ptys: [empty_pty(); 4],
+        socketpair_count: 0u32,
+    };
+}
+
+fn alloc_ofd_id(ctx: &mut LinuxdContext) -> u64 {
+    let id = ctx.next_ofd_id;
+    let nxt = ctx.next_ofd_id +% 1u64;
+    ctx.next_ofd_id = if nxt == 0u64 then 1u64 else nxt;
+    return id;
+}
+
+fn fd_valid(ctx: &LinuxdContext, raw_fd: usize) -> Option<usize> {
+    if raw_fd >= procfs.MAX_FDS {
+        return Option.None;
+    }
+    if !ctx.proc.fds[raw_fd].active {
+        return Option.None;
+    }
+    return Option.Some(raw_fd);
+}
+
+fn alloc_epoll_slot(ctx: &LinuxdContext) -> Option<usize> {
+    for i in 0usize..MAX_EPOLLS {
+        if !ctx.epoll_active[i] {
+            return Option.Some(i);
+        }
+    }
+    return Option.None;
+}
+
+fn alloc_pipe_slot(ctx: &LinuxdContext) -> Option<usize> {
+    for i in 0usize..MAX_PIPES {
+        if !ctx.pipe_active[i] {
+            return Option.Some(i);
+        }
+    }
+    return Option.None;
+}
+
+fn alloc_eventfd_slot(ctx: &LinuxdContext) -> Option<usize> {
+    for i in 0usize..MAX_EVENTFDS {
+        if !ctx.eventfds[i].active {
+            return Option.Some(i);
+        }
+    }
+    return Option.None;
+}
+
+fn alloc_sock_slot(ctx: &LinuxdContext, skip: usize) -> Option<usize> {
+    for i in 0usize..MAX_SOCKS {
+        if i != skip && !ctx.socks[i].active {
+            return Option.Some(i);
+        }
+    }
+    return Option.None;
+}
+
+fn alloc_pty_slot(ctx: &LinuxdContext) -> Option<usize> {
+    for i in 0usize..MAX_PTYS {
+        if !ctx.ptys[i].active {
+            return Option.Some(i);
+        }
+    }
+    return Option.None;
+}
+
+fn count_ofd_refs(ctx: &LinuxdContext, ofd_id: u64) -> usize {
+    let mut refs: usize = 0usize;
+    for i in 0usize..procfs.MAX_FDS {
+        if ctx.proc.fds[i].active && ctx.fd_ofd_ids[i] == ofd_id {
+            refs = refs + 1usize;
+        }
+    }
+    return refs;
+}
+
+fn close_fd_with_kind(ctx: &mut LinuxdContext, fd: i32) -> isize {
+    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let idx = fd as% usize;
+    if !ctx.proc.fds[idx].active {
+        return -nr.EBADF;
+    }
+    let kind = ctx.fd_kinds[idx];
+    let obj_idx = ctx.fd_obj_idx[idx] as usize;
+    let ofd_id = ctx.fd_ofd_ids[idx];
+    let Result.Ok(()) = ctx.proc.close_fd(fd) else {
+        return -nr.EBADF;
+    };
+    ctx.fd_ofd_ids[idx] = 0u64;
+    ctx.fd_kinds[idx] = FdKind.Unused;
+    ctx.fd_obj_idx[idx] = 0u8;
+    ctx.fd_nonblock[idx] = false;
+    let rem = count_ofd_refs(ctx, ofd_id);
+    if rem == 0usize {
+        match kind {
+            FdKind.Epoll => {
+                if obj_idx < MAX_EPOLLS {
+                    ctx.epoll_active[obj_idx] = false;
+                    ctx.epolls[obj_idx] = empty_epoll();
+                }
+            }
+            FdKind.PipeRead => {
+                if obj_idx < MAX_PIPES {
+                    ctx.pipes[obj_idx].close_reader();
+                    if ctx.pipes[obj_idx].readers == 0u32 && ctx.pipes[obj_idx].writers == 0u32 {
+                        ctx.pipe_active[obj_idx] = false;
+                    }
+                }
+            }
+            FdKind.PipeWrite => {
+                if obj_idx < MAX_PIPES {
+                    ctx.pipes[obj_idx].close_writer();
+                    if ctx.pipes[obj_idx].readers == 0u32 && ctx.pipes[obj_idx].writers == 0u32 {
+                        ctx.pipe_active[obj_idx] = false;
+                    }
+                }
+            }
+            FdKind.EventFd => {
+                if obj_idx < MAX_EVENTFDS {
+                    ctx.eventfds[obj_idx].active = false;
+                }
+            }
+            FdKind.UnixSock => {
+                if obj_idx < MAX_SOCKS {
+                    ctx.socks[obj_idx].active = false;
+                }
+            }
+            FdKind.PtyMaster => {
+                if obj_idx < MAX_PTYS {
+                    ctx.ptys[obj_idx].active = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    return 0isize;
+}
+
+pub fn dispatch_execve_path(ctx: &mut LinuxdContext, path: &[u8]) -> isize {
+    let exec_res = ctx.proc.resolve_exec_memfd(path);
+    match exec_res {
+        Result.Ok(_obj_id) => {
+            for i in 0usize..procfs.MAX_FDS {
+                if ctx.proc.fds[i].active && ctx.proc.fds[i].cloexec {
+                    let _ = close_fd_with_kind(ctx, i as% i32);
+                }
+            }
+            return 0isize;
+        }
+        Result.Err(procfs.ProcfsError.BadFd) => {
+            return -nr.EBADF;
+        }
+        Result.Err(_) => {
+            return -nr.ENOENT;
+        }
+    }
+}
+
+pub fn dispatch_readlink_magic(ctx: &LinuxdContext, path: &[u8], out: &mut [u8]) -> isize {
+    match ctx.proc.readlink_magic(path, out) {
+        Result.Ok(n) => {
+            return n as% isize;
+        }
+        Result.Err(procfs.ProcfsError.BadFd) => {
+            return -nr.EBADF;
+        }
+        Result.Err(procfs.ProcfsError.NotSymlink) => {
+            return -nr.EINVAL;
+        }
+        Result.Err(procfs.ProcfsError.BufferTooSmall) => {
+            return -nr.EINVAL;
+        }
+        Result.Err(_) => {
+            return -nr.ENOENT;
+        }
+    }
+}
+
+pub fn dispatch_openat_path(ctx: &mut LinuxdContext, path: &[u8], flags: u32) -> isize {
+    let cloexec = (flags & nr.O_CLOEXEC) != 0u32;
+    let nonblock = (flags & nr.O_NONBLOCK) != 0u32;
+    match procfs.classify_path(path) {
+        procfs.SpecialNode.DevNull => {
+            let Result.Ok(fd) = ctx.proc.open_dev_null(flags) else {
+                return -nr.EMFILE;
+            };
+            let idx = fd as% usize;
+            ctx.fd_ofd_ids[idx] = alloc_ofd_id(ctx);
+            ctx.fd_kinds[idx] = FdKind.DevNull;
+            ctx.fd_obj_idx[idx] = 0u8;
+            ctx.fd_nonblock[idx] = nonblock;
+            return fd as% isize;
+        }
+        procfs.SpecialNode.DevPtmx => {
+            let Option.Some(pidx) = alloc_pty_slot(ctx) else {
+                return -nr.EMFILE;
+            };
+            let Result.Ok(fd) = ctx.proc.open_generic_fd(cloexec) else {
+                return -nr.EMFILE;
+            };
+            ctx.ptys[pidx] = socket_pty.pty_open_ptmx(pidx as% u32);
+            let idx = fd as% usize;
+            ctx.fd_ofd_ids[idx] = alloc_ofd_id(ctx);
+            ctx.fd_kinds[idx] = FdKind.PtyMaster;
+            ctx.fd_obj_idx[idx] = pidx as% u8;
+            ctx.fd_nonblock[idx] = nonblock;
+            return fd as% isize;
+        }
+        procfs.SpecialNode.DevPts(pts_num) => {
+            let pidx = pts_num as% usize;
+            if pidx >= MAX_PTYS {
+                return -nr.ENOENT;
+            }
+            let Result.Ok(_) = socket_pty.pty_open_slave(&ctx.ptys[pidx]) else {
+                return -nr.EIO;
+            };
+            let Result.Ok(fd) = ctx.proc.open_generic_fd(cloexec) else {
+                return -nr.EMFILE;
+            };
+            let idx = fd as% usize;
+            ctx.fd_ofd_ids[idx] = alloc_ofd_id(ctx);
+            ctx.fd_kinds[idx] = FdKind.PtySlave;
+            ctx.fd_obj_idx[idx] = pidx as% u8;
+            ctx.fd_nonblock[idx] = nonblock;
+            return fd as% isize;
+        }
+        _ => {
+            return -nr.ENOENT;
+        }
+    }
+}
+
+pub fn dispatch_pipe2_out(ctx: &mut LinuxdContext, flags: u32, out_fds: &mut [i32]) -> isize {
+    let valid = nr.O_CLOEXEC | nr.O_NONBLOCK;
+    if (flags & (~valid)) != 0u32 {
+        return -nr.EINVAL;
+    }
+    if out_fds.len() < 2usize {
+        return -nr.EFAULT;
+    }
+    let Option.Some(pidx) = alloc_pipe_slot(ctx) else {
+        return -nr.EMFILE;
+    };
+    let cloexec = (flags & nr.O_CLOEXEC) != 0u32;
+    let nonblock = (flags & nr.O_NONBLOCK) != 0u32;
+    let ofd_r = alloc_ofd_id(ctx);
+    let ofd_w = alloc_ofd_id(ctx);
+    let Result.Ok(fd_r) = ctx.proc.open_generic_fd(cloexec) else {
+        return -nr.EMFILE;
+    };
+    let Result.Ok(fd_w) = ctx.proc.open_generic_fd(cloexec) else {
+        let _ = ctx.proc.close_fd(fd_r);
+        return -nr.EMFILE;
+    };
+    ctx.pipe_active[pidx] = true;
+    ctx.pipes[pidx] = epoll_pipe.pipe_init(ofd_r, ofd_w);
+    let ri = fd_r as% usize;
+    let wi = fd_w as% usize;
+    ctx.fd_ofd_ids[ri] = ofd_r;
+    ctx.fd_kinds[ri] = FdKind.PipeRead;
+    ctx.fd_obj_idx[ri] = pidx as% u8;
+    ctx.fd_nonblock[ri] = nonblock;
+    ctx.fd_ofd_ids[wi] = ofd_w;
+    ctx.fd_kinds[wi] = FdKind.PipeWrite;
+    ctx.fd_obj_idx[wi] = pidx as% u8;
+    ctx.fd_nonblock[wi] = nonblock;
+    out_fds[0] = fd_r;
+    out_fds[1] = fd_w;
+    return 0isize;
+}
+
+pub fn dispatch_socketpair_out(
+    ctx: &mut LinuxdContext,
+    domain: u32,
+    sock_type: u32,
+    protocol: u32,
+    out_fds: &mut [i32],
+) -> isize {
+    if out_fds.len() < 2usize {
+        return -nr.EFAULT;
+    }
+    let Option.Some(si_a) = alloc_sock_slot(ctx, MAX_SOCKS) else {
+        return -nr.EMFILE;
+    };
+    let Option.Some(si_b) = alloc_sock_slot(ctx, si_a) else {
+        return -nr.EMFILE;
+    };
+    let ofd_a = alloc_ofd_id(ctx);
+    let ofd_b = alloc_ofd_id(ctx);
+    let Result.Ok((sa, sb)) = socket_pty.socketpair_unix(domain, sock_type, protocol, ofd_a, ofd_b) else {
+        return -nr.EINVAL;
+    };
+    let Result.Ok(fd_a) = ctx.proc.open_generic_fd(sa.cloexec) else {
+        return -nr.EMFILE;
+    };
+    let Result.Ok(fd_b) = ctx.proc.open_generic_fd(sb.cloexec) else {
+        let _ = ctx.proc.close_fd(fd_a);
+        return -nr.EMFILE;
+    };
+    let nb = sa.nonblock;
+    ctx.socks[si_a] = sa;
+    ctx.socks[si_b] = sb;
+    ctx.sock_peer_idx[si_a] = si_b as% u8;
+    ctx.sock_peer_idx[si_b] = si_a as% u8;
+    let ia = fd_a as% usize;
+    let ib = fd_b as% usize;
+    ctx.fd_ofd_ids[ia] = ofd_a;
+    ctx.fd_kinds[ia] = FdKind.UnixSock;
+    ctx.fd_obj_idx[ia] = si_a as% u8;
+    ctx.fd_nonblock[ia] = nb;
+    ctx.fd_ofd_ids[ib] = ofd_b;
+    ctx.fd_kinds[ib] = FdKind.UnixSock;
+    ctx.fd_obj_idx[ib] = si_b as% u8;
+    ctx.fd_nonblock[ib] = nb;
+    ctx.socketpair_count = ctx.socketpair_count +% 1u32;
+    out_fds[0] = fd_a;
+    out_fds[1] = fd_b;
+    return 0isize;
+}
+
+pub fn dispatch_sendmsg(
+    ctx: &mut LinuxdContext,
+    fd: i32,
+    payload: &[u8],
+    rights: Option<socket_pty.ScmRightsResult>,
+) -> isize {
+    if fd < 0i32 {
+        return -nr.EBADF;
+    }
+    let Option.Some(idx) = fd_valid(ctx, fd as% usize) else {
+        return -nr.EBADF;
+    };
+    let is_sock = match ctx.fd_kinds[idx] {
+        FdKind.UnixSock => true,
+        _ => false,
+    };
+    if !is_sock {
+        return -nr.ENOTSOCK;
+    }
+    let si = ctx.fd_obj_idx[idx] as usize;
+    if si >= MAX_SOCKS || !ctx.socks[si].active {
+        return -nr.EBADF;
+    }
+    let peer = ctx.sock_peer_idx[si] as usize;
+    if peer >= MAX_SOCKS {
+        return -nr.EPIPE;
+    }
+    match socket_pty.unix_send_msg(&mut ctx.socks[peer], payload, rights) {
+        Result.Ok(n) => {
+            return n as% isize;
+        }
+        Result.Err(e) => {
+            return e;
+        }
+    }
+}
+
+pub fn dispatch_recvmsg(
+    ctx: &mut LinuxdContext,
+    fd: i32,
+    out: &mut [u8],
+    msg_flags: u32,
+    out_fds: &mut [socket_pty.CapFdTransfer],
+) -> Result<(usize, u32, usize), isize> {
+    if fd < 0i32 {
+        return Result.Err(-nr.EBADF);
+    }
+    let Option.Some(idx) = fd_valid(ctx, fd as% usize) else {
+        return Result.Err(-nr.EBADF);
+    };
+    let is_sock = match ctx.fd_kinds[idx] {
+        FdKind.UnixSock => true,
+        _ => false,
+    };
+    if !is_sock {
+        return Result.Err(-nr.ENOTSOCK);
+    }
+    let si = ctx.fd_obj_idx[idx] as usize;
+    if si >= MAX_SOCKS || !ctx.socks[si].active {
+        return Result.Err(-nr.EBADF);
+    }
+    return socket_pty.unix_recv_msg(&mut ctx.socks[si], out, msg_flags, out_fds);
+}
+
+pub fn dispatch_read_fd(ctx: &mut LinuxdContext, fd: i32, out: &mut [u8]) -> isize {
+    if fd < 0i32 {
+        return -nr.EBADF;
+    }
+    let Option.Some(idx) = fd_valid(ctx, fd as% usize) else {
+        return -nr.EBADF;
+    };
+    let obj_idx = ctx.fd_obj_idx[idx] as usize;
+    let nb = ctx.fd_nonblock[idx];
+    match ctx.fd_kinds[idx] {
+        FdKind.DevNull => {
+            return ctx.proc.dev_null_read();
+        }
+        FdKind.PipeRead => {
+            if obj_idx >= MAX_PIPES {
+                return -nr.EBADF;
+            }
+            return ctx.pipes[obj_idx].read(out, nb);
+        }
+        FdKind.PtySlave => {
+            if obj_idx >= MAX_PTYS {
+                return -nr.EBADF;
+            }
+            return socket_pty.pty_read_slave(&mut ctx.ptys[obj_idx], out);
+        }
+        _ => {
+            return -nr.EINVAL;
+        }
+    }
+}
+
+pub fn dispatch_write_fd(ctx: &mut LinuxdContext, fd: i32, data: &[u8]) -> isize {
+    if fd < 0i32 {
+        return -nr.EBADF;
+    }
+    let Option.Some(idx) = fd_valid(ctx, fd as% usize) else {
+        return -nr.EBADF;
+    };
+    let obj_idx = ctx.fd_obj_idx[idx] as usize;
+    let nb = ctx.fd_nonblock[idx];
+    match ctx.fd_kinds[idx] {
+        FdKind.DevNull => {
+            return ctx.proc.dev_null_write(data.len());
+        }
+        FdKind.PipeWrite => {
+            if obj_idx >= MAX_PIPES {
+                return -nr.EBADF;
+            }
+            return ctx.pipes[obj_idx].write(data, nb);
+        }
+        FdKind.PtyMaster => {
+            if obj_idx >= MAX_PTYS {
+                return -nr.EBADF;
+            }
+            return socket_pty.pty_write_master(&mut ctx.ptys[obj_idx], data);
+        }
+        _ => {
+            return -nr.EINVAL;
+        }
+    }
+}
+
+pub fn dispatch_pty_ioctl(
+    ctx: &mut LinuxdContext,
+    fd: i32,
+    cmd: u64,
+    arg: socket_pty.PtyIoctlArg,
+) -> Result<socket_pty.PtyIoctlOut, isize> {
+    if fd < 0i32 {
+        return Result.Err(-nr.EBADF);
+    }
+    let Option.Some(idx) = fd_valid(ctx, fd as% usize) else {
+        return Result.Err(-nr.EBADF);
+    };
+    let is_pty = match ctx.fd_kinds[idx] {
+        FdKind.PtyMaster => true,
+        FdKind.PtySlave => true,
+        _ => false,
+    };
+    if !is_pty {
+        return Result.Err(-nr.ENOTTY);
+    }
+    let pidx = ctx.fd_obj_idx[idx] as usize;
+    if pidx >= MAX_PTYS {
+        return Result.Err(-nr.EBADF);
+    }
+    return socket_pty.pty_ioctl_typed(&mut ctx.ptys[pidx], cmd, arg);
+}
+
+pub fn dispatch_epoll_pwait_events(
+    ctx: &mut LinuxdContext,
+    epfd: i32,
+    out: &mut [epoll_pipe.EpollEvent],
+    maxevents: usize,
+) -> isize {
+    if epfd < 0i32 {
+        return -nr.EBADF;
+    }
+    let Option.Some(eidx) = fd_valid(ctx, epfd as% usize) else {
+        return -nr.EBADF;
+    };
+    let is_ep = match ctx.fd_kinds[eidx] {
+        FdKind.Epoll => true,
+        _ => false,
+    };
+    if !is_ep {
+        return -nr.EINVAL;
+    }
+    let slot = ctx.fd_obj_idx[eidx] as usize;
+    if slot >= MAX_EPOLLS || !ctx.epoll_active[slot] {
+        return -nr.EINVAL;
+    }
+    let limit = if maxevents < out.len() then maxevents else out.len();
+    if limit == 0usize {
+        return -nr.EINVAL;
+    }
+    let mut emitted: usize = 0usize;
+    for p in 0usize..MAX_PIPES {
+        if ctx.pipe_active[p] && emitted < limit {
+            let rmask = ctx.pipes[p].ready_mask_read();
+            let rofd = ctx.pipes[p].ofd_read_id;
+            let rgen = ctx.pipes[p].read_ready_gen;
+            match ctx.epolls[slot].poll_ofd(rofd, rmask, rgen) {
+                Option.Some(ev) => {
+                    out[emitted] = ev;
+                    emitted = emitted + 1usize;
+                }
+                Option.None => {}
+            }
+            if emitted < limit {
+                let wmask = ctx.pipes[p].ready_mask_write();
+                let wofd = ctx.pipes[p].ofd_write_id;
+                let wgen = ctx.pipes[p].write_ready_gen;
+                match ctx.epolls[slot].poll_ofd(wofd, wmask, wgen) {
+                    Option.Some(ev) => {
+                        out[emitted] = ev;
+                        emitted = emitted + 1usize;
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+    }
+    for e in 0usize..MAX_EVENTFDS {
+        if ctx.eventfds[e].active && emitted < limit {
+            let emask = ctx.eventfds[e].ready_mask();
+            let eofd = ctx.eventfds[e].ofd_id;
+            let egen = ctx.eventfds[e].ready_gen;
+            match ctx.epolls[slot].poll_ofd(eofd, emask, egen) {
+                Option.Some(ev) => {
+                    out[emitted] = ev;
+                    emitted = emitted + 1usize;
+                }
+                Option.None => {}
+            }
+        }
+    }
+    return emitted as% isize;
+}
+
+fn poll_epoll_count(ctx: &mut LinuxdContext, slot: usize, maxevents: usize) -> isize {
+    let mut ready_count: usize = 0usize;
+    for p in 0usize..MAX_PIPES {
+        if ctx.pipe_active[p] && ready_count < maxevents {
+            let rmask = ctx.pipes[p].ready_mask_read();
+            let rofd = ctx.pipes[p].ofd_read_id;
+            let rgen = ctx.pipes[p].read_ready_gen;
+            match ctx.epolls[slot].poll_ofd(rofd, rmask, rgen) {
+                Option.Some(_) => {
+                    ready_count = ready_count + 1usize;
+                }
+                Option.None => {}
+            }
+            if ready_count < maxevents {
+                let wmask = ctx.pipes[p].ready_mask_write();
+                let wofd = ctx.pipes[p].ofd_write_id;
+                let wgen = ctx.pipes[p].write_ready_gen;
+                match ctx.epolls[slot].poll_ofd(wofd, wmask, wgen) {
+                    Option.Some(_) => {
+                        ready_count = ready_count + 1usize;
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+    }
+    for e in 0usize..MAX_EVENTFDS {
+        if ctx.eventfds[e].active && ready_count < maxevents {
+            let emask = ctx.eventfds[e].ready_mask();
+            let eofd = ctx.eventfds[e].ofd_id;
+            let egen = ctx.eventfds[e].ready_gen;
+            match ctx.epolls[slot].poll_ofd(eofd, emask, egen) {
+                Option.Some(_) => {
+                    ready_count = ready_count + 1usize;
+                }
+                Option.None => {}
+            }
+        }
+    }
+    return ready_count as% isize;
+}
+
+pub fn dispatch_syscall(ctx: &mut LinuxdContext, sc: SyscallArgs) -> isize {
+    let n = sc.nr_id;
+    if n == nr.NR_DUP {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        let oi = sc.a0;
+        for i in 3usize..procfs.MAX_FDS {
+            if !ctx.proc.fds[i].active {
+                let mut copy_slot = ctx.proc.fds[oi];
+                copy_slot.cloexec = false;
+                ctx.proc.fds[i] = copy_slot;
+                ctx.fd_ofd_ids[i] = ctx.fd_ofd_ids[oi];
+                ctx.fd_kinds[i] = ctx.fd_kinds[oi];
+                ctx.fd_obj_idx[i] = ctx.fd_obj_idx[oi];
+                ctx.fd_nonblock[i] = ctx.fd_nonblock[oi];
+                return i as% isize;
+            }
+        }
+        return -nr.EMFILE;
+    } else if n == nr.NR_DUP3 {
+        if sc.a0 >= procfs.MAX_FDS || sc.a1 >= procfs.MAX_FDS {
+            return -nr.EBADF;
+        }
+        let old_fd = sc.a0 as% i32;
+        let new_fd = sc.a1 as% i32;
+        if old_fd < 0i32 || new_fd < 0i32 {
+            return -nr.EBADF;
+        }
+        if old_fd == new_fd {
+            return -nr.EINVAL;
+        }
+        let flags = sc.a2 as% u32;
+        if (sc.a2 & (~(nr.O_CLOEXEC as usize))) != 0usize {
+            return -nr.EINVAL;
+        }
+        let oi = old_fd as% usize;
+        let ni = new_fd as% usize;
+        if !ctx.proc.fds[oi].active {
+            return -nr.EBADF;
+        }
+        if ctx.proc.fds[ni].active {
+            let _ = close_fd_with_kind(ctx, new_fd);
+        }
+        let mut copy_slot = ctx.proc.fds[oi];
+        copy_slot.cloexec = (flags & nr.O_CLOEXEC) != 0u32;
+        ctx.proc.fds[ni] = copy_slot;
+        ctx.fd_ofd_ids[ni] = ctx.fd_ofd_ids[oi];
+        ctx.fd_kinds[ni] = ctx.fd_kinds[oi];
+        ctx.fd_obj_idx[ni] = ctx.fd_obj_idx[oi];
+        ctx.fd_nonblock[ni] = ctx.fd_nonblock[oi];
+        return new_fd as% isize;
+    } else if n == nr.NR_EPOLL_CREATE1 {
+        let flags = sc.a0 as% u32;
+        let Option.Some(slot) = alloc_epoll_slot(ctx) else {
+            return -nr.EMFILE;
+        };
+        let ofd = alloc_ofd_id(ctx);
+        match epoll_pipe.epoll_create1(ofd, flags) {
+            Result.Ok(inst) => {
+                let Result.Ok(fd) = ctx.proc.open_generic_fd((flags & epoll_pipe.EPOLL_CLOEXEC) != 0u32) else {
+                    return -nr.EMFILE;
+                };
+                ctx.epoll_active[slot] = true;
+                ctx.epolls[slot] = inst;
+                let fi = fd as% usize;
+                ctx.fd_ofd_ids[fi] = ofd;
+                ctx.fd_kinds[fi] = FdKind.Epoll;
+                ctx.fd_obj_idx[fi] = slot as% u8;
+                ctx.fd_nonblock[fi] = false;
+                return fd as% isize;
+            }
+            Result.Err(_) => {
+                return -nr.EINVAL;
+            }
+        }
+    } else if n == nr.NR_EPOLL_CTL {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        if sc.a2 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a2].active {
+            return -nr.EBADF;
+        }
+        if sc.a0 == sc.a2 {
+            return -nr.EINVAL;
+        }
+        let is_ep = match ctx.fd_kinds[sc.a0] {
+            FdKind.Epoll => true,
+            _ => false,
+        };
+        if !is_ep {
+            return -nr.EINVAL;
+        }
+        let slot = ctx.fd_obj_idx[sc.a0] as usize;
+        if slot >= MAX_EPOLLS || !ctx.epoll_active[slot] {
+            return -nr.EINVAL;
+        }
+        let target_ofd = ctx.fd_ofd_ids[sc.a2];
+        let op = sc.a1 as% u32;
+        let events = sc.a3 as% u32;
+        let data = sc.a4 as u64;
+        match ctx.epolls[slot].ctl(op, target_ofd, events, data) {
+            Result.Ok(()) => {
+                return 0isize;
+            }
+            Result.Err(epoll_pipe.EpollError.AlreadyExists) => {
+                return -nr.EEXIST;
+            }
+            Result.Err(epoll_pipe.EpollError.NotFound) => {
+                return -nr.ENOENT;
+            }
+            Result.Err(epoll_pipe.EpollError.TableFull) => {
+                return -nr.ENOMEM;
+            }
+            Result.Err(_) => {
+                return -nr.EINVAL;
+            }
+        }
+    } else if n == nr.NR_EPOLL_PWAIT || n == nr.NR_EPOLL_PWAIT2 {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        let is_ep = match ctx.fd_kinds[sc.a0] {
+            FdKind.Epoll => true,
+            _ => false,
+        };
+        if !is_ep {
+            return -nr.EINVAL;
+        }
+        let maxevents = sc.a2 as% i32;
+        if sc.a1 == 0usize || maxevents <= 0i32 {
+            return -nr.EINVAL;
+        }
+        let slot = ctx.fd_obj_idx[sc.a0] as usize;
+        if slot >= MAX_EPOLLS || !ctx.epoll_active[slot] {
+            return -nr.EINVAL;
+        }
+        return poll_epoll_count(ctx, slot, maxevents as% usize);
+    } else if n == nr.NR_EVENTFD2 {
+        let initval = sc.a0 as u64;
+        let flags = sc.a1 as% u32;
+        let Option.Some(slot) = alloc_eventfd_slot(ctx) else {
+            return -nr.EMFILE;
+        };
+        let ofd = alloc_ofd_id(ctx);
+        match epoll_pipe.eventfd2(ofd, initval, flags) {
+            Result.Ok(efd) => {
+                let Result.Ok(fd) = ctx.proc.open_generic_fd(efd.cloexec) else {
+                    return -nr.EMFILE;
+                };
+                ctx.eventfds[slot] = efd;
+                let fi = fd as% usize;
+                ctx.fd_ofd_ids[fi] = ofd;
+                ctx.fd_kinds[fi] = FdKind.EventFd;
+                ctx.fd_obj_idx[fi] = slot as% u8;
+                ctx.fd_nonblock[fi] = efd.nonblock;
+                return fd as% isize;
+            }
+            Result.Err(_) => {
+                return -nr.EINVAL;
+            }
+        }
+    } else if n == nr.NR_FCNTL {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        let cmd = sc.a1 as% i32;
+        if cmd == nr.F_DUPFD_CLOEXEC {
+            if sc.a2 >= procfs.MAX_FDS {
+                return -nr.EINVAL;
+            }
+            for i in sc.a2..procfs.MAX_FDS {
+                if !ctx.proc.fds[i].active {
+                    let mut copy_slot = ctx.proc.fds[sc.a0];
+                    copy_slot.cloexec = true;
+                    ctx.proc.fds[i] = copy_slot;
+                    ctx.fd_ofd_ids[i] = ctx.fd_ofd_ids[sc.a0];
+                    ctx.fd_kinds[i] = ctx.fd_kinds[sc.a0];
+                    ctx.fd_obj_idx[i] = ctx.fd_obj_idx[sc.a0];
+                    ctx.fd_nonblock[i] = ctx.fd_nonblock[sc.a0];
+                    return i as% isize;
+                }
+            }
+            return -nr.EMFILE;
+        }
+        return 0isize;
+    } else if n == nr.NR_IOCTL {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        let is_pty = match ctx.fd_kinds[sc.a0] {
+            FdKind.PtyMaster => true,
+            FdKind.PtySlave => true,
+            _ => false,
+        };
+        if !is_pty {
+            return -nr.ENOTTY;
+        }
+        let pidx = ctx.fd_obj_idx[sc.a0] as usize;
+        if pidx >= MAX_PTYS {
+            return -nr.EBADF;
+        }
+        match socket_pty.pty_ioctl(&mut ctx.ptys[pidx], sc.a1 as u64, sc.a2 as u64) {
+            Result.Ok(v) => {
+                return v as% isize;
+            }
+            Result.Err(e) => {
+                return e;
+            }
+        }
+    } else if n == nr.NR_SOCKETPAIR {
+        if sc.a3 == 0usize {
+            return -nr.EFAULT;
+        }
+        let mut pair: [i32; 2] = [0i32; 2];
+        return dispatch_socketpair_out(ctx, sc.a0 as% u32, sc.a1 as% u32, sc.a2 as% u32, &mut pair);
+    } else if n == nr.NR_SENDMSG || n == nr.NR_RECVMSG {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        let is_sock = match ctx.fd_kinds[sc.a0] {
+            FdKind.UnixSock => true,
+            _ => false,
+        };
+        if !is_sock {
+            return -nr.ENOTSOCK;
+        }
+        if sc.a1 == 0usize {
+            return -nr.EFAULT;
+        }
+        return -nr.EAGAIN;
+    } else if n == nr.NR_FLOCK {
+        return 0isize;
+    } else if n == nr.NR_MKDIRAT {
+        return 0isize;
+    } else if n == nr.NR_UNLINKAT {
+        return 0isize;
+    } else if n == nr.NR_FTRUNCATE {
+        return 0isize;
+    } else if n == nr.NR_CHDIR {
+        return 0isize;
+    } else if n == nr.NR_FACCESSAT || n == nr.NR_FACCESSAT2 {
+        if sc.a1 == 0usize {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_FCHMOD {
+        return 0isize;
+    } else if n == nr.NR_OPENAT {
+        if sc.a1 == 0usize {
+            return -nr.EFAULT;
+        }
+        return -nr.ENOENT;
+    } else if n == nr.NR_CLOSE {
+        return close_fd_with_kind(ctx, sc.a0 as% i32);
+    } else if n == nr.NR_PIPE2 {
+        if sc.a0 == 0usize {
+            return -nr.EFAULT;
+        }
+        let mut pair: [i32; 2] = [0i32; 2];
+        return dispatch_pipe2_out(ctx, sc.a1 as% u32, &mut pair);
+    } else if n == nr.NR_GETCWD {
+        if sc.a0 == 0usize {
+            return -nr.EFAULT;
+        }
+        if sc.a1 == 0usize {
+            return -nr.EINVAL;
+        }
+        return 2isize;
+    } else if n == nr.NR_GETDENTS64 {
+        return 0isize;
+    } else if n == nr.NR_LSEEK {
+        return 0isize;
+    } else if n == nr.NR_READ {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        match ctx.fd_kinds[sc.a0] {
+            FdKind.DevNull => {
+                return ctx.proc.dev_null_read();
+            }
+            _ => {
+                return -nr.EAGAIN;
+            }
+        }
+    } else if n == nr.NR_WRITE {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        match ctx.fd_kinds[sc.a0] {
+            FdKind.DevNull => {
+                return ctx.proc.dev_null_write(sc.a2);
+            }
+            _ => {
+                return -nr.EAGAIN;
+            }
+        }
+    } else if n == nr.NR_PREAD64 {
+        return 0isize;
+    } else if n == nr.NR_PWRITE64 {
+        return sc.a2 as% isize;
+    } else if n == nr.NR_PPOLL {
+        return 0isize;
+    } else if n == nr.NR_READLINKAT {
+        if sc.a1 == 0usize || sc.a2 == 0usize || sc.a3 == 0usize {
+            return -nr.EINVAL;
+        }
+        return -nr.ENOENT;
+    } else if n == nr.NR_FSTAT {
+        return 0isize;
+    } else if n == nr.NR_STATX {
+        if sc.a1 == 0usize || sc.a4 == 0usize {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_FSYNC {
+        return 0isize;
+    } else if n == nr.NR_FDATASYNC {
+        return 0isize;
+    } else if n == nr.NR_UTIMENSAT {
+        return 0isize;
+    } else if n == nr.NR_EXIT {
+        ctx.exit_code = sc.a0 as% i32;
+        ctx.exited = true;
+        return 0isize;
+    } else if n == nr.NR_EXIT_GROUP {
+        ctx.exit_code = sc.a0 as% i32;
+        ctx.exited = true;
+        return 0isize;
+    } else if n == nr.NR_SET_TID_ADDRESS {
+        ctx.tid_address = sc.a0 as u64;
+        return ctx.tid as% isize;
+    } else if n == nr.NR_FUTEX {
+        let op = (sc.a1 as% u32) & 0x7Fu32;
+        let op_flags = sc.a1 as% u32;
+        let va = sc.a0 as u64;
+        let val = sc.a2 as% u32;
+        if op == vma_fork.FUTEX_WAIT {
+            if va == 0u64 || !ctx.has_futex_word {
+                return -nr.EFAULT;
+            }
+            match ctx.vma.futex_wait(va, op_flags, ctx.tid, val, ctx.last_futex_word) {
+                Result.Ok(msg) => {
+                    ctx.last_broker_msg = msg;
+                    return 0isize;
+                }
+                Result.Err(e) => {
+                    return e;
+                }
+            }
+        }
+        if op == vma_fork.FUTEX_WAKE {
+            let (woken, msg) = ctx.vma.futex_wake(va, op_flags, val);
+            ctx.last_broker_msg = msg;
+            return woken as% isize;
+        }
+        return -nr.ENOSYS;
+    } else if n == nr.NR_CLOCK_GETTIME || n == nr.NR_CLOCK_GETRES {
+        let clk = sc.a0 as% i32;
+        if clk != nr.CLOCK_REALTIME && clk != nr.CLOCK_MONOTONIC {
+            return -nr.EINVAL;
+        }
+        return 0isize;
+    } else if n == nr.NR_SCHED_GETAFFINITY {
+        if sc.a1 < 8usize || sc.a2 == 0usize {
+            return -nr.EINVAL;
+        }
+        return 8isize;
+    } else if n == nr.NR_SCHED_YIELD {
+        return 0isize;
+    } else if n == nr.NR_KILL {
+        let msg = ctx.vma.broker_handoff(vma_fork.BrokerOp.CrossDomainKill, 0u32, sc.a0 as u64, sc.a1 as u64, 0u64);
+        ctx.last_broker_msg = Option.Some(msg);
+        return 0isize;
+    } else if n == nr.NR_TGKILL {
+        let msg = ctx.vma.broker_handoff(vma_fork.BrokerOp.CrossDomainKill, 0u32, sc.a0 as u64, sc.a1 as u64, sc.a2 as u64);
+        ctx.last_broker_msg = Option.Some(msg);
+        return 0isize;
+    } else if n == nr.NR_SIGALTSTACK {
+        return 0isize;
+    } else if n == nr.NR_RT_SIGACTION {
+        let sigsetsize = sc.a3;
+        if sigsetsize != 8usize {
+            return -nr.EINVAL;
+        }
+        return 0isize;
+    } else if n == nr.NR_RT_SIGPROCMASK {
+        let sigsetsize = sc.a3;
+        if sigsetsize != 8usize {
+            return -nr.EINVAL;
+        }
+        return 0isize;
+    } else if n == nr.NR_RT_SIGTIMEDWAIT {
+        return -nr.EAGAIN;
+    } else if n == nr.NR_RT_SIGRETURN {
+        return 0isize;
+    } else if n == nr.NR_UNAME {
+        if sc.a0 == 0usize {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_GETPID {
+        return ctx.pid as% isize;
+    } else if n == nr.NR_GETPPID {
+        return ctx.ppid as% isize;
+    } else if n == nr.NR_GETUID {
+        return ctx.uid as% isize;
+    } else if n == nr.NR_GETEUID {
+        return ctx.euid as% isize;
+    } else if n == nr.NR_GETGID {
+        return ctx.gid as% isize;
+    } else if n == nr.NR_GETEGID {
+        return ctx.egid as% isize;
+    } else if n == nr.NR_GETTID {
+        return ctx.tid as% isize;
+    } else if n == nr.NR_BRK {
+        let req = sc.a0 as u64;
+        if req == 0u64 {
+            return ctx.brk_current as% isize;
+        }
+        if req < ctx.brk_base || req >= vma_fork.EL0_USER_LIMIT {
+            return ctx.brk_current as% isize;
+        }
+        if ctx.has_image && ctx.last_image.state_va > ctx.brk_base && req >= ctx.last_image.state_va {
+            return ctx.brk_current as% isize;
+        }
+        if ctx.has_image && ctx.last_image.shared_lib_va > ctx.brk_base && req >= ctx.last_image.shared_lib_va {
+            return ctx.brk_current as% isize;
+        }
+        if ctx.has_image && ctx.last_image.vdso_va > ctx.brk_base && req >= ctx.last_image.vdso_va {
+            return ctx.brk_current as% isize;
+        }
+        if ctx.interp_base > ctx.brk_base && req >= ctx.interp_base {
+            return ctx.brk_current as% isize;
+        }
+        if req > ctx.brk_base && ctx.vma.overlaps_range(ctx.brk_base, req - ctx.brk_base) {
+            return ctx.brk_current as% isize;
+        }
+        ctx.brk_current = req;
+        return ctx.brk_current as% isize;
+    } else if n == nr.NR_MUNMAP {
+        return ctx.vma.munmap(sc.a0 as u64, sc.a1 as u64);
+    } else if n == nr.NR_MREMAP {
+        return ctx.vma.mremap(sc.a0 as u64, sc.a1 as u64, sc.a2 as u64, sc.a3 as% u32);
+    } else if n == nr.NR_CLONE {
+        let flags = sc.a0 as u64;
+        if (flags & vma_fork.CLONE_PARENT_SETTID) != 0u64 && sc.a2 == 0usize {
+            return -nr.EFAULT;
+        }
+        let mut parent_tid_slot: i32 = 0i32;
+        let ctid = ctx.next_tid;
+        ctx.next_tid = ctx.next_tid + 1i32;
+        let args = vma_fork.CloneArgs.{
+            flags: flags,
+            pidfd: 0u64,
+            child_tid: sc.a4 as u64,
+            parent_tid: sc.a2 as u64,
+            exit_signal: flags & 0xFFu64,
+            stack_base: sc.a1 as u64,
+            stack_size: 0u64,
+            tls: sc.a3 as u64,
+            saved_x5: sc.saved_x5,
+        };
+        match ctx.vma.prepare_clone(args, ctid, &mut parent_tid_slot) {
+            Result.Ok(res) => {
+                if res.parent_settid_done {
+                    ctx.last_parent_tid = parent_tid_slot;
+                }
+                ctx.last_clone_tls = res.child_tls;
+                ctx.last_clone_cleartid = res.child_cleartid_va;
+                ctx.suspend_vfork = res.suspend_parent_vfork;
+                if (flags & vma_fork.CLONE_VM) == 0u64 {
+                    let _child_vma = ctx.vma.fork_into(ctid as u64);
+                }
+                return res.child_tid as% isize;
+            }
+            Result.Err(e) => {
+                return e;
+            }
+        }
+    } else if n == nr.NR_EXECVE {
+        if sc.a0 == 0usize {
+            return -nr.EFAULT;
+        }
+        return -nr.ENOENT;
+    } else if n == nr.NR_MMAP {
+        let kind = if (sc.a3 & (vma_fork.MAP_ANONYMOUS as usize)) != 0usize then vma_fork.VmaKind.Anonymous else vma_fork.VmaKind.FileBacked;
+        return ctx.vma.mmap(
+            sc.a0 as u64,
+            sc.a1 as u64,
+            sc.a2 as% u32,
+            sc.a3 as% u32,
+            kind,
+            sc.a4 as u64,
+            sc.a5 as u64,
+        );
+    } else if n == nr.NR_MPROTECT {
+        return ctx.vma.mprotect(sc.a0 as u64, sc.a1 as u64, sc.a2 as% u32);
+    } else if n == nr.NR_MADVISE {
+        return ctx.vma.madvise(sc.a0 as u64, sc.a1 as u64, sc.a2 as% u32);
+    } else if n == nr.NR_WAIT4 {
+        let msg = ctx.vma.broker_handoff(vma_fork.BrokerOp.CrossDomainWait4, 0u32, sc.a0 as u64, sc.a2 as u64, 0u64);
+        ctx.last_broker_msg = Option.Some(msg);
+        return -nr.ECHILD;
+    } else if n == nr.NR_RENAMEAT2 {
+        return 0isize;
+    } else if n == nr.NR_GETRANDOM {
+        if sc.a0 == 0usize && sc.a1 != 0usize {
+            return -nr.EFAULT;
+        }
+        return sc.a1 as% isize;
+    } else if n == nr.NR_MEMFD_CREATE {
+        match ctx.proc.memfd_create(sc.a1 as% u32) {
+            Result.Ok(fd) => {
+                let fi = fd as% usize;
+                ctx.fd_ofd_ids[fi] = alloc_ofd_id(ctx);
+                ctx.fd_kinds[fi] = FdKind.Memfd;
+                ctx.fd_obj_idx[fi] = 0u8;
+                ctx.fd_nonblock[fi] = false;
+                return fd as% isize;
+            }
+            Result.Err(procfs.ProcfsError.TableFull) => {
+                return -nr.EMFILE;
+            }
+            Result.Err(_) => {
+                return -nr.EINVAL;
+            }
+        }
+    } else if n == nr.NR_RSEQ {
+        return -nr.ENOSYS;
+    } else if n == nr.NR_CLONE3 {
+        if sc.a1 < 64usize {
+            return -nr.EINVAL;
+        }
+        return -nr.ENOSYS;
+    } else {
+        return -nr.ENOSYS;
+    }
+}
+
+pub fn dispatch_with_restart(
+    ctx: &mut LinuxdContext,
+    sc: SyscallArgs,
+    sa_flags: u64,
+    regs: &mut signal.SavedRegs,
+) -> isize {
+    let raw = dispatch_syscall(ctx, sc);
+    return signal.apply_syscall_restart(raw, sa_flags, sc.a0 as u64, sc.nr_id as u64, regs);
+}

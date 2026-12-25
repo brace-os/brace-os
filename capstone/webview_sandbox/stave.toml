@@ -1,0 +1,5 @@
+name = "webview_sandbox"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }

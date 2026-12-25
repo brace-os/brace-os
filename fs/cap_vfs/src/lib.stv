@@ -1,0 +1,254 @@
+pub const CAP_VFS_ABI_VERSION: u32 = 1u32;
+
+pub const RIGHT_READ: u32 = 1u32;
+pub const RIGHT_WRITE: u32 = 2u32;
+pub const RIGHT_APPEND: u32 = 4u32;
+pub const RIGHT_EXEC: u32 = 8u32;
+pub const RIGHTS_ALL: u32 = 15u32;
+
+pub const MAX_SEGMENT_LEN: usize = 64usize;
+pub const BRFS_BLOCK_BYTES: u64 = 4096u64;
+pub const MAX_FILE_SIZE: u64 = 0xFFFF_FFFF_FFFF_F000u64;
+
+const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325u64;
+const FNV1A_PRIME: u64 = 0x0000_0100_0000_01B3u64;
+const BYTE_SLASH: u8 = 47u8;
+const BYTE_BACKSLASH: u8 = 92u8;
+const BYTE_DOT: u8 = 46u8;
+const BYTE_NUL: u8 = 0u8;
+
+pub extern "C" fn brace_cap_vfs_abi_version() -> u32 {
+    return CAP_VFS_ABI_VERSION;
+}
+
+pub enum VfsError {
+    UnknownRights,
+    RightsEscalation,
+    InsufficientRights,
+    StaleCapability,
+    DepthLimitExceeded,
+    EmptyPath,
+    AbsolutePath,
+    NullByte,
+    InvalidChar,
+    EmptySegment,
+    SegmentTooLong,
+    PathEscape,
+    SegmentBufferFull,
+    OffsetOutOfBounds,
+    Overflow,
+}
+
+impl Copy for VfsError {}
+
+pub struct FileCap {
+    pub inode_id: u64,
+    pub rights: u32,
+    pub dir_gen: u64,
+}
+
+impl Copy for FileCap {}
+
+pub struct DirCap {
+    pub dir_inode_id: u64,
+    pub rights: u32,
+    pub max_depth: usize,
+}
+
+impl Copy for DirCap {}
+
+pub struct PathSegment {
+    pub len: u8,
+    pub bytes: [u8; 64],
+    pub hash_hint: u64,
+}
+
+impl Copy for PathSegment {}
+
+pub fn empty_path_segment() -> PathSegment {
+    return PathSegment.{
+        len: 0u8,
+        bytes: [0u8; 64],
+        hash_hint: 0u64,
+    };
+}
+
+pub fn attenuate_file_cap(parent: FileCap, requested_rights: u32) -> Result<FileCap, VfsError> {
+    if (parent.rights & (~RIGHTS_ALL)) != 0u32 {
+        return Result.Err(VfsError.UnknownRights);
+    }
+    if (requested_rights & (~RIGHTS_ALL)) != 0u32 {
+        return Result.Err(VfsError.UnknownRights);
+    }
+    if (requested_rights & parent.rights) != requested_rights {
+        return Result.Err(VfsError.RightsEscalation);
+    }
+    return Result.Ok(FileCap.{
+        inode_id: parent.inode_id,
+        rights: requested_rights,
+        dir_gen: parent.dir_gen,
+    });
+}
+
+pub fn attenuate_dir_cap(parent: DirCap, requested_rights: u32, requested_max_depth: usize) -> Result<DirCap, VfsError> {
+    if (parent.rights & (~RIGHTS_ALL)) != 0u32 {
+        return Result.Err(VfsError.UnknownRights);
+    }
+    if (requested_rights & (~RIGHTS_ALL)) != 0u32 {
+        return Result.Err(VfsError.UnknownRights);
+    }
+    if (requested_rights & parent.rights) != requested_rights {
+        return Result.Err(VfsError.RightsEscalation);
+    }
+    if requested_max_depth > parent.max_depth {
+        return Result.Err(VfsError.DepthLimitExceeded);
+    }
+    return Result.Ok(DirCap.{
+        dir_inode_id: parent.dir_inode_id,
+        rights: requested_rights,
+        max_depth: requested_max_depth,
+    });
+}
+
+fn build_path_segment(path_bytes: &[u8], start: usize, end: usize) -> Result<PathSegment, VfsError> {
+    let seg_len: usize = end - start;
+    if seg_len > MAX_SEGMENT_LEN {
+        return Result.Err(VfsError.SegmentTooLong);
+    }
+    let mut buf: [u8; 64] = [0u8; 64];
+    let mut hash: u64 = FNV1A_OFFSET_BASIS;
+    let mut idx: usize = 0usize;
+    while idx < seg_len {
+        let b: u8 = path_bytes[start +% idx];
+        buf[idx] = b;
+        hash = hash ^ (b as u64);
+        hash = hash *% FNV1A_PRIME;
+        idx = idx +% 1usize;
+    }
+    return Result.Ok(PathSegment.{
+        len: seg_len as% u8,
+        bytes: buf,
+        hash_hint: hash,
+    });
+}
+
+pub fn resolve_rel_path_no_escape(cap: DirCap, path_bytes: &[u8], out_segments: &mut [PathSegment]) -> Result<usize, VfsError> {
+    if (cap.rights & (~RIGHTS_ALL)) != 0u32 {
+        return Result.Err(VfsError.UnknownRights);
+    }
+    let len: usize = path_bytes.len();
+    if len == 0usize {
+        return Result.Err(VfsError.EmptyPath);
+    }
+    if path_bytes[0] == BYTE_SLASH {
+        return Result.Err(VfsError.AbsolutePath);
+    }
+    let max_out: usize = out_segments.len();
+    let mut depth: usize = 0usize;
+    let mut seg_start: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i <= len {
+        let at_end: bool = i == len;
+        let is_sep: bool = if at_end then true else path_bytes[i] == BYTE_SLASH;
+        if !at_end {
+            let cur_b: u8 = path_bytes[i];
+            if cur_b == BYTE_NUL {
+                return Result.Err(VfsError.NullByte);
+            }
+            if cur_b == BYTE_BACKSLASH {
+                return Result.Err(VfsError.InvalidChar);
+            }
+        }
+        if is_sep {
+            let seg_len: usize = i - seg_start;
+            if seg_len == 0usize {
+                return Result.Err(VfsError.EmptySegment);
+            }
+            if seg_len == 1usize && path_bytes[seg_start] == BYTE_DOT {
+                seg_start = if at_end then i else i +% 1usize;
+            } else if seg_len == 2usize && path_bytes[seg_start] == BYTE_DOT && path_bytes[seg_start +% 1usize] == BYTE_DOT {
+                if depth == 0usize {
+                    return Result.Err(VfsError.PathEscape);
+                }
+                depth = depth - 1usize;
+                out_segments[depth] = empty_path_segment();
+                seg_start = if at_end then i else i +% 1usize;
+            } else {
+                if depth >= cap.max_depth {
+                    return Result.Err(VfsError.DepthLimitExceeded);
+                }
+                if depth >= max_out {
+                    return Result.Err(VfsError.SegmentBufferFull);
+                }
+                let mut seg: PathSegment = empty_path_segment();
+                match build_path_segment(path_bytes, seg_start, i) {
+                    Result.Ok(s) => {
+                        seg = s;
+                    }
+                    Result.Err(e) => {
+                        return Result.Err(e);
+                    }
+                }
+                out_segments[depth] = seg;
+                depth = depth +% 1usize;
+                seg_start = if at_end then i else i +% 1usize;
+            }
+        }
+        if at_end {
+            break;
+        }
+        i = i +% 1usize;
+    }
+    return Result.Ok(depth);
+}
+
+pub fn validate_pread_slice(cap: FileCap, current_dir_gen: u64, file_size: u64, offset: u64, len: u64) -> Result<u64, VfsError> {
+    if (cap.rights & (~RIGHTS_ALL)) != 0u32 {
+        return Result.Err(VfsError.UnknownRights);
+    }
+    if cap.dir_gen != current_dir_gen {
+        return Result.Err(VfsError.StaleCapability);
+    }
+    if (cap.rights & RIGHT_READ) != RIGHT_READ {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    if offset > file_size {
+        return Result.Err(VfsError.OffsetOutOfBounds);
+    }
+    let avail: u64 = file_size - offset;
+    if len > avail {
+        return Result.Err(VfsError.OffsetOutOfBounds);
+    }
+    return Result.Ok(offset + len);
+}
+
+pub fn prepare_append_or_pwrite(cap: FileCap, current_dir_gen: u64, file_size: u64, offset: u64, len: u64, is_append: bool) -> Result<u64, VfsError> {
+    if (cap.rights & (~RIGHTS_ALL)) != 0u32 {
+        return Result.Err(VfsError.UnknownRights);
+    }
+    if cap.dir_gen != current_dir_gen {
+        return Result.Err(VfsError.StaleCapability);
+    }
+    if file_size > MAX_FILE_SIZE {
+        return Result.Err(VfsError.Overflow);
+    }
+    if is_append {
+        if (cap.rights & RIGHT_APPEND) != RIGHT_APPEND {
+            return Result.Err(VfsError.InsufficientRights);
+        }
+        if len > MAX_FILE_SIZE - file_size {
+            return Result.Err(VfsError.Overflow);
+        }
+        return Result.Ok(file_size);
+    }
+    if (cap.rights & RIGHT_WRITE) != RIGHT_WRITE {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    if offset > file_size {
+        return Result.Err(VfsError.OffsetOutOfBounds);
+    }
+    if offset > MAX_FILE_SIZE || len > MAX_FILE_SIZE - offset {
+        return Result.Err(VfsError.Overflow);
+    }
+    return Result.Ok(offset);
+}

@@ -1,0 +1,5 @@
+name = "core_apps"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }
