@@ -188,8 +188,8 @@ impl<T: Flat, const DOM: u32> DmaBuf<T, DOM> {
         }
     }
 
-    pub fn region(&self) -> dma_ring.DmaRegion {
-        return self.region;
+    pub fn region(&self) -> &dma_ring.DmaRegion from self {
+        return &self.region;
     }
 
     pub fn slot_id(&self) -> u32 {

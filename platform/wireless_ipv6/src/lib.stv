@@ -731,7 +731,7 @@ pub fn verify_icmpv6_checksum(buf: &[u8]) -> bool {
         return false;
     }
     let mut sum: u32 = sum_be_u16_words(buf, IPV6_SRC_ADDR_OFF, 32usize);
-    sum = sum +% (hdr.payload_len as u32);
+    sum = sum +% (hdr.payload_len as% u32);
     sum = sum +% (hdr.next_header as u32);
     sum = sum +% sum_be_u16_words(buf, IPV6_FIXED_HDR_LEN, hdr.payload_len);
     while (sum >> 16u32) != 0u32 {

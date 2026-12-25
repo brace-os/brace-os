@@ -576,10 +576,10 @@ pub fn read_a11y_node(
         barriers.compiler_fence();
         return Result.Err(A11yError.ReadDeniedInvalidSurface);
     }
-    let view: A11yNodeView = evaluate_a11y_read(cap.tier, surface_class, is_password_field, raw_token);
-    if view.decision_code == A11Y_READ_REDACTED {
+    let node_view: A11yNodeView = evaluate_a11y_read(cap.tier, surface_class, is_password_field, raw_token);
+    if node_view.decision_code == A11Y_READ_REDACTED {
         reg.read_redacted = sat_inc_u64(reg.read_redacted);
-    } else if view.decision_code == A11Y_READ_ALLOW_FULL {
+    } else if node_view.decision_code == A11Y_READ_ALLOW_FULL {
         reg.read_full = sat_inc_u64(reg.read_full);
     } else {
         reg.read_denied = sat_inc_u64(reg.read_denied);
@@ -587,7 +587,7 @@ pub fn read_a11y_node(
         return Result.Err(A11yError.ReadDeniedUntrusted);
     }
     barriers.compiler_fence();
-    return Result.Ok(view);
+    return Result.Ok(node_view);
 }
 
 pub fn check_a11y_inject(reg: &mut A11yRegistry, req: A11yInjectRequest) -> Result<(), A11yError> {

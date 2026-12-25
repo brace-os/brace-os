@@ -199,8 +199,8 @@ pub fn push_commit(ring: &mut NativeUiRing, commit: NativeFrameCommit) -> Result
         }
     }
     let head = ring.head_prod.load_relaxed();
-    let tail = ring.tail_cons.load_acquire();
-    let used = head -% tail;
+    let tail_idx = ring.tail_cons.load_acquire();
+    let used = head -% tail_idx;
     if used >= (RING_CAPACITY as u64) {
         return Result.Err(UiProtoError.RingFull);
     }
@@ -212,13 +212,13 @@ pub fn push_commit(ring: &mut NativeUiRing, commit: NativeFrameCommit) -> Result
 
 pub fn pop_commit(ring: &mut NativeUiRing) -> Option<NativeFrameCommit> {
     let head = ring.head_prod.load_acquire();
-    let tail = ring.tail_cons.load_relaxed();
-    if head == tail {
+    let tail_idx = ring.tail_cons.load_relaxed();
+    if head == tail_idx {
         return Option.None;
     }
-    let slot = ((tail as% u32) & RING_MASK) as usize;
+    let slot = ((tail_idx as% u32) & RING_MASK) as usize;
     let item = ring.entries[slot];
-    dma_ring.spsc_cons_advance_cells(&ring.tail_cons, tail +% 1u64);
+    dma_ring.spsc_cons_advance_cells(&ring.tail_cons, tail_idx +% 1u64);
     return Option.Some(item);
 }
 
@@ -230,8 +230,8 @@ pub fn push_touch(ring: &mut TouchEventRing, ev: TouchEvent) -> Result<bool, UiP
         }
     }
     let head = ring.head_prod.load_relaxed();
-    let tail = ring.tail_cons.load_acquire();
-    let used = head -% tail;
+    let tail_idx = ring.tail_cons.load_acquire();
+    let used = head -% tail_idx;
     if used >= (RING_CAPACITY as u64) {
         return Result.Err(UiProtoError.RingFull);
     }
@@ -243,12 +243,12 @@ pub fn push_touch(ring: &mut TouchEventRing, ev: TouchEvent) -> Result<bool, UiP
 
 pub fn pop_touch(ring: &mut TouchEventRing) -> Option<TouchEvent> {
     let head = ring.head_prod.load_acquire();
-    let tail = ring.tail_cons.load_relaxed();
-    if head == tail {
+    let tail_idx = ring.tail_cons.load_relaxed();
+    if head == tail_idx {
         return Option.None;
     }
-    let slot = ((tail as% u32) & RING_MASK) as usize;
+    let slot = ((tail_idx as% u32) & RING_MASK) as usize;
     let item = ring.entries[slot];
-    dma_ring.spsc_cons_advance_cells(&ring.tail_cons, tail +% 1u64);
+    dma_ring.spsc_cons_advance_cells(&ring.tail_cons, tail_idx +% 1u64);
     return Option.Some(item);
 }

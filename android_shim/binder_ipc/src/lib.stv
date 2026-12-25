@@ -865,12 +865,12 @@ pub fn transact_parcel(
         scrubbed.cap_epochs[z] = 0u64;
         z = z + 1usize;
     }
-    let tail: usize = router.ring_tail;
-    router.parcel_ring[tail] = scrubbed;
+    let tail_idx: usize = router.ring_tail;
+    router.parcel_ring[tail_idx] = scrubbed;
     router.last_parcel = scrubbed;
     router.has_last_parcel = true;
     barriers.dmb_ishst();
-    router.ring_tail = (tail + 1usize) & PARCEL_RING_MASK;
+    router.ring_tail = (tail_idx + 1usize) & PARCEL_RING_MASK;
     router.ring_len = router.ring_len + 1usize;
     let seq: u64 = router.parcel_count +% 1u64;
     router.parcel_count = seq;

@@ -2000,7 +2000,8 @@ fn dsa_sponge_read_byte(s: &DsaSponge, byte_idx: usize) -> u8 {
 fn dsa_sponge_absorb(s: &mut DsaSponge, data: &[u8]) {
     let mut i: usize = 0usize;
     while i < data.len() {
-        dsa_sponge_xor_byte(s, s.pos, data[i]);
+        let pos: usize = s.pos;
+        dsa_sponge_xor_byte(s, pos, data[i]);
         s.pos = s.pos + 1usize;
         if s.pos == s.rate {
             dsa_keccak_f1600(&mut s.st);
@@ -2011,8 +2012,10 @@ fn dsa_sponge_absorb(s: &mut DsaSponge, data: &[u8]) {
 }
 
 fn dsa_sponge_finalize_shake(s: &mut DsaSponge) {
-    dsa_sponge_xor_byte(s, s.pos, 0x1Fu8);
-    dsa_sponge_xor_byte(s, s.rate - 1usize, 0x80u8);
+    let pos: usize = s.pos;
+    let last: usize = s.rate - 1usize;
+    dsa_sponge_xor_byte(s, pos, 0x1Fu8);
+    dsa_sponge_xor_byte(s, last, 0x80u8);
     dsa_keccak_f1600(&mut s.st);
     s.pos = 0usize;
 }
@@ -2144,7 +2147,7 @@ fn dsa_sample_in_ball(c_tilde: &[u8; 64], out: &mut [i64; 256]) {
             j = b[0usize] as usize;
         }
         out[idx] = out[j];
-        let sbit: i64 = (signs & 1u64) as i64;
+        let sbit: i64 = (signs & 1u64) as% i64;
         out[j] = if sbit == 0i64 then 1i64 else (ML_DSA_87_Q - 1i64);
         signs = signs >> 1u64;
         idx = idx + 1usize;

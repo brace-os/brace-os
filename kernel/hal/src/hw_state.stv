@@ -168,7 +168,7 @@ pub struct McsNode {
 }
 
 pub struct McsTail {
-    tail: usize,
+    tail_ptr: usize,
 }
 
 impl McsNode {
@@ -179,16 +179,16 @@ impl McsNode {
 
 impl McsTail {
     pub fn new() -> McsTail {
-        return McsTail.{ tail: 0usize };
+        return McsTail.{ tail_ptr: 0usize };
     }
 }
 
 pub fn mcs_lock_acquire_node(lock: &McsTail, node: &McsNode) {
-    mcs_lock_acquire(&lock.tail, &node.next, &node.locked);
+    mcs_lock_acquire(&lock.tail_ptr, &node.next, &node.locked);
 }
 
 pub fn mcs_lock_release_node(lock: &McsTail, node: &McsNode) {
-    mcs_lock_release(&lock.tail, &node.next, &node.locked);
+    mcs_lock_release(&lock.tail_ptr, &node.next, &node.locked);
 }
 
 pub fn mcs_lock_acquire(tail_field: &usize, my_next_field: &usize, my_locked_field: &u64) {

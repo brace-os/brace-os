@@ -23,6 +23,14 @@ jobs:
         run: python3 tools/ci/check_repo_hygiene.py
       - name: Stave v0.7 static linter
         run: python3 tools/lint_stave.py kernel drivers linuxd mobile ui ux fs net shell dex android_shim security uitest app_stack platform pocket capstone
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/brace-os/stave
+          key: stave-${{ runner.os }}-${{ hashFiles('stave-toolchain.toml') }}
+      - name: Pinned Stave compiler check across all 48 packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/stave/check_stave_compile.py --require-attestation
       - name: Weak-memory litmus suite
         run: python3 litmus/check_litmus.py
       - name: DEX to stave.ir 4 EBNF verifier

@@ -505,11 +505,11 @@ def verify_pocket_source_guards(pkg_texts):
         priv_funcs,
         "is_profile_locked_zeroized",
         (
-            ("active_check", "rec.active"),
+            ("active_check", "prof.active"),
             ("locked_state", "PROFILE_STATE_STOPPED_LOCKED"),
-            ("zero_key", "rec.fbe_root_key_word == 0u64"),
-            ("hidden_notif", "!rec.notifications_visible"),
-            ("frozen_apps", "rec.apps_frozen"),
+            ("zero_key", "prof.fbe_root_key_word == 0u64"),
+            ("hidden_notif", "!prof.notifications_visible"),
+            ("frozen_apps", "prof.apps_frozen"),
         ),
     )
     check_fn_tokens(

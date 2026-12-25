@@ -126,11 +126,11 @@ pub fn arrange_row_items(parent: RectPx, specs: &[FlexItemSpec], gap: u32) -> La
             rem_main = rem_main - gap;
         }
 
-        let spec = specs[i];
-        let desired_main = if spec.main_size > spec.min_main then spec.main_size else spec.min_main;
+        let item_spec = specs[i];
+        let desired_main = if item_spec.main_size > item_spec.min_main then item_spec.main_size else item_spec.min_main;
         let mut alloc_main: u32 = desired_main;
         if desired_main > rem_main {
-            if spec.min_main <= rem_main && rem_main > 0u32 {
+            if item_spec.min_main <= rem_main && rem_main > 0u32 {
                 alloc_main = rem_main;
                 overflowed = true;
             } else {
@@ -139,7 +139,7 @@ pub fn arrange_row_items(parent: RectPx, specs: &[FlexItemSpec], gap: u32) -> La
             }
         }
 
-        let alloc_cross = if spec.cross_size <= avail_cross then spec.cross_size else avail_cross;
+        let alloc_cross = if item_spec.cross_size <= avail_cross then item_spec.cross_size else avail_cross;
         rects[count] = RectPx.{
             x: cursor_x,
             y: parent.y,
@@ -191,11 +191,11 @@ pub fn arrange_col_items(parent: RectPx, specs: &[FlexItemSpec], gap: u32) -> La
             rem_main = rem_main - gap;
         }
 
-        let spec = specs[i];
-        let desired_main = if spec.main_size > spec.min_main then spec.main_size else spec.min_main;
+        let item_spec = specs[i];
+        let desired_main = if item_spec.main_size > item_spec.min_main then item_spec.main_size else item_spec.min_main;
         let mut alloc_main: u32 = desired_main;
         if desired_main > rem_main {
-            if spec.min_main <= rem_main && rem_main > 0u32 {
+            if item_spec.min_main <= rem_main && rem_main > 0u32 {
                 alloc_main = rem_main;
                 overflowed = true;
             } else {
@@ -204,7 +204,7 @@ pub fn arrange_col_items(parent: RectPx, specs: &[FlexItemSpec], gap: u32) -> La
             }
         }
 
-        let alloc_cross = if spec.cross_size <= avail_cross then spec.cross_size else avail_cross;
+        let alloc_cross = if item_spec.cross_size <= avail_cross then item_spec.cross_size else avail_cross;
         rects[count] = RectPx.{
             x: parent.x,
             y: cursor_y,

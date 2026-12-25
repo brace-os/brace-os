@@ -237,7 +237,7 @@ fn decode_report_inner(
         k = k + 1usize;
     }
 
-    let needed_events = (contact_count as u32) + 1u32;
+    let needed_events = (contact_count as% u32) + 1u32;
     if dec.events_this_tick >= dec.max_events_per_tick {
         dec.dropped_flood_events = dec.dropped_flood_events +% (needed_events as u64);
         return Result.Err(TouchError.IrqFloodDropped);

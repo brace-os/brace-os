@@ -53,6 +53,8 @@ pub struct ScmRightsResult {
     pub transfers: [CapFdTransfer; 16],
 }
 
+impl Copy for ScmRightsResult {}
+
 pub fn empty_cap_transfer() -> CapFdTransfer {
     return CapFdTransfer.{
         active: false,

@@ -182,14 +182,38 @@ pub fn init_context(pid: i32, domain_id: u32, aspace_id: u64) -> LinuxdContext {
         fd_kinds: [FdKind.Unused; 256],
         fd_obj_idx: [0u8; 256],
         fd_nonblock: [false; 256],
-        epolls: [empty_epoll(); 4],
+        epolls: [
+            empty_epoll(),
+            empty_epoll(),
+            empty_epoll(),
+            empty_epoll(),
+        ],
         epoll_active: [false; 4],
-        pipes: [epoll_pipe.pipe_init(0u64, 0u64); 4],
+        pipes: [
+            epoll_pipe.pipe_init(0u64, 0u64),
+            epoll_pipe.pipe_init(0u64, 0u64),
+            epoll_pipe.pipe_init(0u64, 0u64),
+            epoll_pipe.pipe_init(0u64, 0u64),
+        ],
         pipe_active: [false; 4],
         eventfds: [empty_eventfd(); 8],
-        socks: [socket_pty.empty_unix_sock(); 8],
+        socks: [
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+        ],
         sock_peer_idx: [0u8; 8],
-        ptys: [empty_pty(); 4],
+        ptys: [
+            empty_pty(),
+            empty_pty(),
+            empty_pty(),
+            empty_pty(),
+        ],
         socketpair_count: 0u32,
     };
 }
@@ -1250,7 +1274,7 @@ pub fn dispatch_syscall(ctx: &mut LinuxdContext, sc: SyscallArgs) -> isize {
                 ctx.last_clone_cleartid = res.child_cleartid_va;
                 ctx.suspend_vfork = res.suspend_parent_vfork;
                 if (flags & vma_fork.CLONE_VM) == 0u64 {
-                    let _child_vma = ctx.vma.fork_into(ctid as u64);
+                    let _child_vma = ctx.vma.fork_into(ctid as% u64);
                 }
                 return res.child_tid as% isize;
             }

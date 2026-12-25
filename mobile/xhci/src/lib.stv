@@ -177,7 +177,7 @@ impl<const DOM: u32> XhciBar<DOM> {
         if (off & 7usize) != 0usize {
             return Result.Err(XhciFault.Unaligned);
         }
-        if off > self.size || self.size - off < 8usize {
+        if off > self.size() || self.size() - off < 8usize {
             return Result.Err(XhciFault.OffsetOutOfRange);
         }
         let lo = self.read_u32(off)?;
@@ -189,7 +189,7 @@ impl<const DOM: u32> XhciBar<DOM> {
         if (off & 7usize) != 0usize {
             return Result.Err(XhciFault.Unaligned);
         }
-        if off > self.size || self.size - off < 8usize {
+        if off > self.size() || self.size() - off < 8usize {
             return Result.Err(XhciFault.OffsetOutOfRange);
         }
         let lo = val as% u32;

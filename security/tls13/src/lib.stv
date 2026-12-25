@@ -413,16 +413,16 @@ pub fn check_server_hello_random(selected_version: u16, server_random: &[u8]) ->
     if is_hello_retry_request(server_random) {
         return Result.Err(TlsError.HelloRetryRequest);
     }
-    let mut tail: u64 = 0u64;
+    let mut rand_tail: u64 = 0u64;
     match read_be_u64(server_random, 24usize) {
         Option.Some(v) => {
-            tail = v;
+            rand_tail = v;
         }
         Option.None => {
             return Result.Err(TlsError.InvalidRandomLength);
         }
     }
-    return check_anti_downgrade_sentinel(selected_version, tail);
+    return check_anti_downgrade_sentinel(selected_version, rand_tail);
 }
 
 fn all_handshake_flags_ok(conn: &Tls13Conn) -> bool {
@@ -1187,7 +1187,8 @@ fn kem_sponge_read_byte(s: &KemSponge, byte_idx: usize) -> u8 {
 fn kem_sponge_absorb(s: &mut KemSponge, data: &[u8]) {
     let mut i: usize = 0usize;
     while i < data.len() {
-        kem_sponge_xor_byte(s, s.pos, data[i]);
+        let pos: usize = s.pos;
+        kem_sponge_xor_byte(s, pos, data[i]);
         s.pos = s.pos + 1usize;
         if s.pos == s.rate {
             kem_keccak_f1600(&mut s.st);
@@ -1198,8 +1199,10 @@ fn kem_sponge_absorb(s: &mut KemSponge, data: &[u8]) {
 }
 
 fn kem_sponge_finalize(s: &mut KemSponge, domain: u8) {
-    kem_sponge_xor_byte(s, s.pos, domain);
-    kem_sponge_xor_byte(s, s.rate - 1usize, 0x80u8);
+    let pos: usize = s.pos;
+    let last: usize = s.rate - 1usize;
+    kem_sponge_xor_byte(s, pos, domain);
+    kem_sponge_xor_byte(s, last, 0x80u8);
     kem_keccak_f1600(&mut s.st);
     s.pos = 0usize;
 }
@@ -1392,7 +1395,7 @@ pub fn ml_kem_compress(x: i32, d: u32) -> i32 {
         return 0i32;
     }
     let xn: i32 = kem_mod_q(x);
-    let mask: i32 = (1i32 << (d as i32)) - 1i32;
+    let mask: i32 = (1i32 << (d as% i32)) - 1i32;
     let num: i64 = ((xn as i64) << (d as i64)) + 1664i64;
     let mut q_est: i64 = (num * 20159i64) >> 26i64;
     let rem: i64 = num - q_est * (ML_KEM_1024_Q as i64);
@@ -1404,7 +1407,7 @@ pub fn ml_kem_decompress(y: i32, d: u32) -> i32 {
     if d == 0u32 || d > 12u32 {
         return 0i32;
     }
-    let mask: i32 = (1i32 << (d as i32)) - 1i32;
+    let mask: i32 = (1i32 << (d as% i32)) - 1i32;
     let yn: i32 = y & mask;
     let num: i64 = (yn as i64) * (ML_KEM_1024_Q as i64) + (1i64 << ((d - 1u32) as i64));
     return (num >> (d as i64)) as% i32;
@@ -1417,7 +1420,7 @@ fn kem_byte_encode(f: &[i32; 256], d: u32, out: &mut [u8], off: usize) {
     let mask: u64 = (1u64 << (d as u64)) - 1u64;
     let mut i: usize = 0usize;
     while i < ML_KEM_1024_N {
-        bit_buf = bit_buf | (((f[i] as u64) & mask) << (bits as u64));
+        bit_buf = bit_buf | (((f[i] as% u64) & mask) << (bits as u64));
         bits = bits + d;
         while bits >= 8u32 {
             out[out_pos] = (bit_buf & 0xFFu64) as% u8;

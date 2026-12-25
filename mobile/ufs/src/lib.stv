@@ -833,7 +833,7 @@ impl<const DOM: u32> UfsHost<DOM> {
             return Result.Err(UfsFault.InvalidRange);
         }
         check_iova_width(self.supports_64bit, ucd_iova, UCD_NOP_CLEAN_BYTES as u64)?;
-        let mut ucd_reg = self.utrl_region;
+        let ucd_reg: dma_ring.DmaRegion;
         match dma_ring.claim_dma_region(slot, ucd_cpu_addr, UCD_NOP_CLEAN_BYTES, 1u64, ucd_iova, DOM) {
             Option.Some(r) => {
                 ucd_reg = r;
@@ -949,7 +949,7 @@ impl<const DOM: u32> UfsHost<DOM> {
             }
         }
 
-        let mut ucd_reg = self.utrl_region;
+        let ucd_reg: dma_ring.DmaRegion;
         match dma_ring.claim_dma_region(slot, ucd_cpu_addr, UCD_SCSI_CLEAN_BYTES, 1u64, ucd_iova, DOM) {
             Option.Some(r) => {
                 ucd_reg = r;
@@ -1046,16 +1046,9 @@ impl<const DOM: u32> UfsHost<DOM> {
         let ucd_iova = self.ucd_iovas[slot as usize];
         let resp_len = self.resp_bytes[slot as usize];
         let was_scsi = self.is_scsi[slot as usize];
-        let mut has_ucd: bool = false;
-        let mut ucd_reg = self.utrl_region;
+        let mut ucd_reg_opt: Option<dma_ring.DmaRegion> = Option.None;
         if ucd_addr != 0usize && resp_len > 0usize && check_addr_range(ucd_addr, UCD_RESP_OFF_BYTES) && check_addr_range(ucd_addr + UCD_RESP_OFF_BYTES, resp_len) {
-            match dma_ring.claim_dma_region(slot, ucd_addr, UCD_RESP_OFF_BYTES + resp_len, 1u64, ucd_iova, DOM) {
-                Option.Some(r) => {
-                    ucd_reg = r;
-                    has_ucd = true;
-                }
-                Option.None => {}
-            }
+            ucd_reg_opt = dma_ring.claim_dma_region(slot, ucd_addr, UCD_RESP_OFF_BYTES + resp_len, 1u64, ucd_iova, DOM);
         }
         if !self.coherent {
             match self.utrl_region.clean_inval_cache_range(utrd_off, UTRD_BYTES, barriers.DEFAULT_CACHE_LINE) {
@@ -1064,13 +1057,16 @@ impl<const DOM: u32> UfsHost<DOM> {
                     return Result.Err(map_dma_err(e));
                 }
             }
-            if has_ucd {
-                match ucd_reg.clean_inval_cache_range(UCD_RESP_OFF_BYTES, resp_len, barriers.DEFAULT_CACHE_LINE) {
-                    Result.Ok(()) => {}
-                    Result.Err(e) => {
-                        return Result.Err(map_dma_err(e));
+            match &ucd_reg_opt {
+                Option.Some(ucd_reg) => {
+                    match ucd_reg.clean_inval_cache_range(UCD_RESP_OFF_BYTES, resp_len, barriers.DEFAULT_CACHE_LINE) {
+                        Result.Ok(()) => {}
+                        Result.Err(e) => {
+                            return Result.Err(map_dma_err(e));
+                        }
                     }
                 }
+                Option.None => {}
             }
             if is_read && buf_len > 0usize {
                 if !hw_state.dma_clean_inval_range_checked(buf_cpu_addr, buf_len, barriers.DEFAULT_CACHE_LINE) {
@@ -1091,10 +1087,18 @@ impl<const DOM: u32> UfsHost<DOM> {
         if ocs != UTRD_OCS_SUCCESS {
             return Result.Err(UfsFault.InvalidOcs);
         }
-        if !has_ucd || resp_len < 8usize {
+        if resp_len < 8usize {
             return Result.Err(UfsFault.DeviceResponseError);
         }
-        let resp_sts = read_once_upiu_resp_status(&ucd_reg, UCD_RESP_OFF_BYTES)?;
+        let resp_sts: UpiuRespStatus;
+        match ucd_reg_opt {
+            Option.Some(ucd_reg) => {
+                resp_sts = read_once_upiu_resp_status(&ucd_reg, UCD_RESP_OFF_BYTES)?;
+            }
+            Option.None => {
+                return Result.Err(UfsFault.DeviceResponseError);
+            }
+        }
         if resp_sts.response != UPIU_RESP_TARGET_SUCCESS {
             return Result.Err(UfsFault.DeviceResponseError);
         }

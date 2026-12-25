@@ -151,6 +151,7 @@ pub const ERANGE: isize = 34;
 pub const ENAMETOOLONG: isize = 36;
 pub const ENOSYS: isize = 38;
 pub const ELOOP: isize = 40;
+pub const ENOTSOCK: isize = 88;
 pub const EMSGSIZE: isize = 90;
 pub const EOPNOTSUPP: isize = 95;
 pub const EAFNOSUPPORT: isize = 97;
