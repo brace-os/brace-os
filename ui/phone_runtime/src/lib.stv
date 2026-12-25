@@ -1,0 +1,1116 @@
+import gfx2d;
+import typography;
+import icons;
+import widgets;
+import system_chrome;
+import core_screens;
+import spring_gesture;
+import shell_nav;
+import secure_hud;
+import layout_theme;
+
+pub const PHONE_RUNTIME_ABI_VERSION: u32 = 1u32;
+
+const SPRING_TARGET_FULL_Q16: i64 = 1000i64 * 65536i64;
+const SPRING_SETTLE_EPS_Q16: i64 = 256i64;
+const TAP_SLOP_PX: u32 = 12u32;
+const BACK_PREVIEW_SCALE_PERMILLE: u32 = 880u32;
+const BACK_PREVIEW_DX_PX: i32 = 28i32;
+
+pub enum UiInputEvent {
+    TouchDown(i32, i32, u64),
+    TouchMove(i32, i32, u64),
+    TouchUp(i32, i32, u64),
+    KeyCommand(u8),
+    TickFrame(u32),
+}
+
+impl Copy for UiInputEvent {}
+
+pub struct FramePresentReport {
+    pub screen: core_screens.ActiveScreenId,
+    pub refresh_hz: u32,
+    pub frame_budget_ok: bool,
+    pub privacy_hud_visible: bool,
+    pub privacy_hud_z: u32,
+    pub capsule_rect: gfx2d.RectI32,
+    pub kill_switch_latched: bool,
+    pub back_scale_permille: u32,
+    pub frames_rendered: u64,
+}
+
+impl Copy for FramePresentReport {}
+
+pub struct PhoneUiRuntime {
+    pub surf: gfx2d.SurfaceSpec,
+    pub palette: widgets.UiPalette,
+    pub status: system_chrome.ChromeStatusModel,
+    pub view_model: core_screens.ScreenViewModel,
+    pub lock_state: secure_hud.LockScreenState,
+    pub radio: secure_hud.RadioControllerState,
+    pub shade_open: bool,
+    pub shade_spring: spring_gesture.SpringQ16,
+    pub capsule_spring: spring_gesture.SpringQ16,
+    pub back_scale_permille: u32,
+    pub back_swipe_dx_px: i32,
+    pub arbiter: spring_gesture.ArbiterState,
+    pub nav: shell_nav.NavStack,
+    pub anim_snappy: bool,
+    pub notif_count: u32,
+    pub frames_rendered: u64,
+    pub last_refresh_hz: u32,
+}
+
+impl Copy for PhoneUiRuntime {}
+
+fn clear_sensors() -> secure_hud.SensorPrivacyFlags {
+    return secure_hud.SensorPrivacyFlags.{
+        camera_active: false,
+        mic_active: false,
+        location_active: false,
+        raw_net_sandbox_active: false,
+    };
+}
+
+fn default_radio_state() -> secure_hud.RadioControllerState {
+    return secure_hud.RadioControllerState.{
+        wifi_desired: true,
+        bt_desired: false,
+        cell_desired: true,
+        airplane_enabled: false,
+        kill_switch_latched: false,
+        radio_powered: true,
+        dma_detached: false,
+    };
+}
+
+fn permille_to_q16(permille: u32) -> i64 {
+    let clamped = if permille > 1000u32 then 1000u32 else permille;
+    return (clamped as i64) * 65536i64;
+}
+
+fn q16_to_permille(pos_q16: i64) -> u32 {
+    if pos_q16 <= 0i64 {
+        return 0u32;
+    }
+    if pos_q16 >= SPRING_TARGET_FULL_Q16 {
+        return 1000u32;
+    }
+    return (pos_q16 / 65536i64) as% u32;
+}
+
+fn abs_i32_to_u32(v: i32) -> u32 {
+    let vi = v as i64;
+    let mag = if vi < 0i64 then 0i64 - vi else vi;
+    return mag as% u32;
+}
+
+fn refresh_hz_to_u32(hz: spring_gesture.RefreshHz) -> u32 {
+    let mut out = 120u32;
+    match hz {
+        spring_gesture.RefreshHz.Hz1 => {
+            out = 1u32;
+        }
+        spring_gesture.RefreshHz.Hz10 => {
+            out = 10u32;
+        }
+        spring_gesture.RefreshHz.Hz60 => {
+            out = 60u32;
+        }
+        spring_gesture.RefreshHz.Hz120 => {
+            out = 120u32;
+        }
+    }
+    return out;
+}
+
+fn screen_nav_id(s: core_screens.ActiveScreenId) -> u32 {
+    let mut id = 1u32;
+    match s {
+        core_screens.ActiveScreenId.LockScreen => {
+            id = 0u32;
+        }
+        core_screens.ActiveScreenId.HomeLauncher => {
+            id = 1u32;
+        }
+        core_screens.ActiveScreenId.SystemSettings => {
+            id = 2u32;
+        }
+        core_screens.ActiveScreenId.DialerEmergency => {
+            id = 3u32;
+        }
+        core_screens.ActiveScreenId.CameraViewfinder => {
+            id = 4u32;
+        }
+        core_screens.ActiveScreenId.ClefPdfViewer => {
+            id = 5u32;
+        }
+        core_screens.ActiveScreenId.LocalApkInstaller => {
+            id = 6u32;
+        }
+        core_screens.ActiveScreenId.SplitClefAndDialer => {
+            id = 7u32;
+        }
+    }
+    return id;
+}
+
+fn is_camera_screen(s: core_screens.ActiveScreenId) -> bool {
+    let mut res = false;
+    match s {
+        core_screens.ActiveScreenId.CameraViewfinder => {
+            res = true;
+        }
+        _ => {
+            res = false;
+        }
+    }
+    return res;
+}
+
+fn is_home_screen(s: core_screens.ActiveScreenId) -> bool {
+    let mut res = false;
+    match s {
+        core_screens.ActiveScreenId.HomeLauncher => {
+            res = true;
+        }
+        _ => {
+            res = false;
+        }
+    }
+    return res;
+}
+
+fn is_lock_screen_active(rt: &PhoneUiRuntime) -> bool {
+    let mut screen_locked = false;
+    match rt.view_model.screen {
+        core_screens.ActiveScreenId.LockScreen => {
+            screen_locked = true;
+        }
+        _ => {
+            screen_locked = false;
+        }
+    }
+    let mut state_locked = false;
+    match rt.lock_state {
+        secure_hud.LockScreenState.Unlocked => {
+            state_locked = false;
+        }
+        secure_hud.LockScreenState.Locked => {
+            state_locked = true;
+        }
+        secure_hud.LockScreenState.BiometricPending => {
+            state_locked = true;
+        }
+    }
+    return screen_locked || state_locked;
+}
+
+fn set_spring_state(s: &mut spring_gesture.SpringQ16, target_permille: u32, snap: bool) {
+    let target = permille_to_q16(target_permille);
+    let pos = if snap then target else s.pos;
+    *s = spring_gesture.spring_new(pos, 0i64, target, SPRING_SETTLE_EPS_Q16);
+}
+
+fn push_nav_dest(rt: &mut PhoneUiRuntime, dest: u32) {
+    match shell_nav.nav_push(rt.nav, dest) {
+        Result.Ok(next) => {
+            rt.nav = next;
+        }
+        Result.Err(_) => {}
+    }
+}
+
+fn latch_kill_switch(rt: &mut PhoneUiRuntime) {
+    rt.radio = secure_hud.apply_controller_kill_switch(rt.radio);
+    rt.status.kill_switch_latched = true;
+    rt.status.wifi_on = false;
+    rt.status.bt_on = false;
+    rt.status.cell_bars = 0u8;
+}
+
+fn set_radio_wifi_checked(rt: &mut PhoneUiRuntime, want: bool) {
+    rt.radio = secure_hud.set_wifi_desired(rt.radio, want);
+    if rt.radio.kill_switch_latched || rt.radio.airplane_enabled {
+        rt.status.wifi_on = false;
+        rt.status.bt_on = false;
+        rt.status.cell_bars = 0u8;
+        rt.status.kill_switch_latched = rt.radio.kill_switch_latched;
+        return;
+    }
+    rt.status.wifi_on = rt.radio.wifi_desired;
+}
+
+fn toggle_radio_bt(rt: &mut PhoneUiRuntime) {
+    if rt.radio.kill_switch_latched || rt.radio.airplane_enabled {
+        rt.status.wifi_on = false;
+        rt.status.bt_on = false;
+        rt.status.cell_bars = 0u8;
+        rt.status.kill_switch_latched = rt.radio.kill_switch_latched;
+        return;
+    }
+    let next_bt = !rt.radio.bt_desired;
+    rt.radio.bt_desired = next_bt;
+    let any_on = rt.radio.wifi_desired || next_bt || rt.radio.cell_desired;
+    rt.radio.radio_powered = any_on;
+    rt.radio.dma_detached = !any_on;
+    rt.status.bt_on = next_bt;
+}
+
+fn toggle_radio_cell(rt: &mut PhoneUiRuntime) {
+    if rt.radio.kill_switch_latched || rt.radio.airplane_enabled {
+        rt.status.wifi_on = false;
+        rt.status.bt_on = false;
+        rt.status.cell_bars = 0u8;
+        rt.status.kill_switch_latched = rt.radio.kill_switch_latched;
+        return;
+    }
+    let next_cell = !rt.radio.cell_desired;
+    rt.radio.cell_desired = next_cell;
+    let any_on = rt.radio.wifi_desired || rt.radio.bt_desired || next_cell;
+    rt.radio.radio_powered = any_on;
+    rt.radio.dma_detached = !any_on;
+    rt.status.cell_bars = if next_cell then 4u8 else 0u8;
+}
+
+fn toggle_airplane(rt: &mut PhoneUiRuntime) {
+    if rt.radio.kill_switch_latched {
+        rt.status.wifi_on = false;
+        rt.status.bt_on = false;
+        rt.status.cell_bars = 0u8;
+        rt.status.kill_switch_latched = true;
+        return;
+    }
+    let next_air = !rt.radio.airplane_enabled;
+    rt.radio.airplane_enabled = next_air;
+    if next_air {
+        rt.radio.radio_powered = false;
+        rt.radio.dma_detached = true;
+        rt.status.wifi_on = false;
+        rt.status.bt_on = false;
+        rt.status.cell_bars = 0u8;
+    } else {
+        let any_on = rt.radio.wifi_desired || rt.radio.bt_desired || rt.radio.cell_desired;
+        rt.radio.radio_powered = any_on;
+        rt.radio.dma_detached = !any_on;
+        rt.status.wifi_on = rt.radio.wifi_desired;
+        rt.status.bt_on = rt.radio.bt_desired;
+        rt.status.cell_bars = if rt.radio.cell_desired then 4u8 else 0u8;
+    }
+}
+
+fn rearm_kill_switch_ui(rt: &mut PhoneUiRuntime) {
+    rt.radio = secure_hud.rearm_controller_after_auth(rt.radio, secure_hud.CallerRole.SystemCompositor);
+    rt.status.kill_switch_latched = rt.radio.kill_switch_latched;
+}
+
+fn is_emergency_dialed(digits: &[u8; 12], len: usize) -> bool {
+    if len != 3usize {
+        return false;
+    }
+    let is_112 = digits[0] == 49u8 && digits[1] == 49u8 && digits[2] == 50u8;
+    let is_911 = digits[0] == 57u8 && digits[1] == 49u8 && digits[2] == 49u8;
+    let is_999 = digits[0] == 57u8 && digits[1] == 57u8 && digits[2] == 57u8;
+    return is_112 || is_911 || is_999;
+}
+
+fn set_emergency_112(rt: &mut PhoneUiRuntime) {
+    rt.view_model.dialed_digits = [49u8, 49u8, 50u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+    rt.view_model.dialed_len = 3usize;
+    rt.view_model.call_is_emergency = true;
+}
+
+fn append_dial_digit(rt: &mut PhoneUiRuntime, ch: u8) {
+    if rt.view_model.dialed_len >= 12usize {
+        rt.view_model.dialed_digits = [0u8; 12];
+        rt.view_model.dialed_len = 0usize;
+    }
+    let idx = rt.view_model.dialed_len;
+    rt.view_model.dialed_digits[idx] = ch;
+    rt.view_model.dialed_len = idx + 1usize;
+}
+
+fn step_pdf_page(rt: &mut PhoneUiRuntime, forward: bool) {
+    let total = if rt.view_model.pdf_total_pages == 0u32 then 1u32 else rt.view_model.pdf_total_pages;
+    if forward {
+        rt.view_model.pdf_page = if rt.view_model.pdf_page >= total then 1u32 else rt.view_model.pdf_page + 1u32;
+    } else {
+        rt.view_model.pdf_page = if rt.view_model.pdf_page <= 1u32 then total else rt.view_model.pdf_page - 1u32;
+    }
+}
+
+fn screen_from_nav_id(id: u32) -> core_screens.ActiveScreenId {
+    match id {
+        2u32 => { return core_screens.ActiveScreenId.SystemSettings; }
+        3u32 => { return core_screens.ActiveScreenId.DialerEmergency; }
+        4u32 => { return core_screens.ActiveScreenId.CameraViewfinder; }
+        5u32 => { return core_screens.ActiveScreenId.ClefPdfViewer; }
+        6u32 => { return core_screens.ActiveScreenId.LocalApkInstaller; }
+        7u32 => { return core_screens.ActiveScreenId.SplitClefAndDialer; }
+        _ => { return core_screens.ActiveScreenId.HomeLauncher; }
+    }
+}
+
+fn apply_screen_without_push(rt: &mut PhoneUiRuntime, next: core_screens.ActiveScreenId) {
+    let was_cam = is_camera_screen(rt.view_model.screen);
+    let will_cam = is_camera_screen(next);
+    rt.view_model.screen = next;
+    if was_cam && !will_cam {
+        rt.status.sensors.camera_active = false;
+        rt.status.sensors.mic_active = false;
+        rt.status.capsule_expanded = false;
+        rt.status.capsule_morph_permille = 0u32;
+        set_spring_state(&mut rt.capsule_spring, 0u32, false);
+    }
+    if will_cam {
+        rt.status.sensors.camera_active = true;
+        rt.status.sensors.mic_active = true;
+    }
+}
+
+fn navigate_back(rt: &mut PhoneUiRuntime) {
+    rt.back_scale_permille = 1000u32;
+    rt.back_swipe_dx_px = 0i32;
+    rt.nav = shell_nav.nav_pop(rt.nav);
+    let dest = screen_from_nav_id(shell_nav.nav_top(&rt.nav));
+    apply_screen_without_push(rt, dest);
+}
+
+fn set_active_screen(rt: &mut PhoneUiRuntime, next: core_screens.ActiveScreenId) {
+    let was_cam = is_camera_screen(rt.view_model.screen);
+    let will_cam = is_camera_screen(next);
+    rt.view_model.screen = next;
+    if was_cam && !will_cam {
+        rt.status.sensors.camera_active = false;
+        rt.status.sensors.mic_active = false;
+        rt.status.capsule_expanded = false;
+        rt.status.capsule_morph_permille = 0u32;
+        set_spring_state(&mut rt.capsule_spring, 0u32, false);
+    }
+    if will_cam {
+        rt.status.sensors.camera_active = true;
+        rt.status.sensors.mic_active = true;
+    }
+    if is_home_screen(next) {
+        rt.nav = shell_nav.nav_stack_init(1u32);
+    } else {
+        push_nav_dest(rt, screen_nav_id(next));
+    }
+}
+
+fn handle_home_grid_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
+    let sw = widgets.surf_dim_i32(rt.surf.width);
+    let gutter = widgets.dp_min(rt.surf, 16i32, 6i32);
+    let hero_top = widgets.dp_min(rt.surf, 64i32, 32i32);
+    let hero_bot = hero_top +| widgets.dp_min(rt.surf, 108i32, 64i32);
+    if y >= hero_top && y <= hero_bot {
+        set_active_screen(rt, core_screens.ActiveScreenId.SplitClefAndDialer);
+        return;
+    }
+    let tile_h = widgets.dp_min(rt.surf, 96i32, 56i32);
+    let row_gap = widgets.dp_min(rt.surf, 18i32, 8i32);
+    let g_y0 = widgets.dp_min(rt.surf, 198i32, 106i32);
+    let g_y1 = g_y0 +| tile_h +| row_gap;
+    let col = if x < (sw / 3i32) then 0u32 else if x < ((sw *| 2i32) / 3i32) then 1u32 else 2u32;
+    if y >= (g_y0 -| 8i32) && y < (g_y0 +| tile_h +| (row_gap / 2i32)) {
+        match col {
+            0u32 => { set_active_screen(rt, core_screens.ActiveScreenId.SystemSettings); }
+            1u32 => { set_active_screen(rt, core_screens.ActiveScreenId.DialerEmergency); }
+            _ => { set_active_screen(rt, core_screens.ActiveScreenId.CameraViewfinder); }
+        }
+        return;
+    }
+    if y >= (g_y1 -| (row_gap / 2i32)) && y <= (g_y1 +| tile_h +| 12i32) {
+        match col {
+            0u32 => { set_active_screen(rt, core_screens.ActiveScreenId.ClefPdfViewer); }
+            1u32 => { set_active_screen(rt, core_screens.ActiveScreenId.LocalApkInstaller); }
+            _ => { rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked; }
+        }
+        return;
+    }
+    let pv_top = widgets.dp_min(rt.surf, 480i32, 238i32);
+    let pv_bot = widgets.dp_min(rt.surf, 564i32, 292i32);
+    if y >= pv_top && y <= pv_bot {
+        rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked;
+        return;
+    }
+    let dock_top = widgets.dp_min(rt.surf, 682i32, 338i32);
+    let dock_h = widgets.dp_min(rt.surf, 80i32, 48i32);
+    if y >= (dock_top -| 8i32) && y <= (dock_top +| dock_h +| 8i32) {
+        let dock_w = sw -| (gutter *| 2i32);
+        if dock_w <= 0i32 {
+            return;
+        }
+        let rel_x = if x < gutter then 0i32 else x -| gutter;
+        let q = (rel_x *| 4i32) / dock_w;
+        if q <= 0i32 {
+            set_active_screen(rt, core_screens.ActiveScreenId.DialerEmergency);
+        } else if q == 1i32 {
+            set_active_screen(rt, core_screens.ActiveScreenId.CameraViewfinder);
+        } else if q == 2i32 {
+            set_active_screen(rt, core_screens.ActiveScreenId.ClefPdfViewer);
+        } else {
+            set_active_screen(rt, core_screens.ActiveScreenId.SystemSettings);
+        }
+    }
+}
+
+fn handle_shade_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
+    let sw = widgets.surf_dim_i32(rt.surf.width);
+    let gutter = widgets.dp_min(rt.surf, 16i32, 6i32);
+    let content_w = sw -| (gutter *| 2i32);
+    let ks_r = gfx2d.rect_i32(
+        gutter,
+        widgets.dp_min(rt.surf, 124i32, 62i32),
+        content_w,
+        widgets.dp_min(rt.surf, 74i32, 46i32),
+    );
+    if gfx2d.rect_contains_pt(ks_r, x, y) {
+        if rt.radio.kill_switch_latched {
+            rearm_kill_switch_ui(rt);
+        } else {
+            latch_kill_switch(rt);
+        }
+        return;
+    }
+    let gap = widgets.dp_min(rt.surf, 12i32, 4i32);
+    let th = widgets.dp_min(rt.surf, 72i32, 44i32);
+    let sys_h = widgets.dp_min(rt.surf, 68i32, 42i32);
+    let r1_y = ks_r.y +| ks_r.h +| widgets.dp_min(rt.surf, 14i32, 6i32);
+    let r2_y = r1_y +| th +| gap;
+    let r3_y = r2_y +| th +| gap;
+    let half_w = sw / 2i32;
+    if y >= r1_y && y < (r1_y +| th) {
+        if x < half_w {
+            let next_wifi = !rt.radio.wifi_desired;
+            set_radio_wifi_checked(rt, next_wifi);
+        } else {
+            toggle_radio_bt(rt);
+        }
+        return;
+    }
+    if y >= r2_y && y < (r2_y +| th) {
+        if x < half_w {
+            toggle_radio_cell(rt);
+        } else {
+            toggle_airplane(rt);
+        }
+        return;
+    }
+    if y >= r3_y && y < (r3_y +| sys_h) {
+        if x < half_w {
+            let next_cap = !rt.status.longevity_cap_80;
+            rt.status.longevity_cap_80 = next_cap;
+            rt.view_model.longevity_cap_80 = next_cap;
+        } else {
+            rt.anim_snappy = !rt.anim_snappy;
+        }
+        return;
+    }
+    if y >= (r3_y +| sys_h +| widgets.dp_min(rt.surf, 120i32, 70i32)) {
+        rt.shade_open = false;
+        set_spring_state(&mut rt.shade_spring, 0u32, false);
+    }
+}
+
+fn handle_settings_tap(rt: &mut PhoneUiRuntime, y: i32) {
+    let y0 = widgets.dp_min(rt.surf, 122i32, 68i32);
+    let row_h = widgets.dp_min(rt.surf, 62i32, 38i32);
+    let gap = widgets.dp_min(rt.surf, 10i32, 4i32);
+    let step = row_h +| gap;
+    if y < y0 || step <= 0i32 {
+        return;
+    }
+    let idx = (y -| y0) / step;
+    if idx == 3i32 {
+        rt.view_model.usb_data_enabled = !rt.view_model.usb_data_enabled;
+    } else if idx == 4i32 {
+        let next_cap = !rt.view_model.longevity_cap_80;
+        rt.view_model.longevity_cap_80 = next_cap;
+        rt.status.longevity_cap_80 = next_cap;
+    } else if idx == 5i32 {
+        rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked;
+    }
+}
+
+fn handle_camera_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
+    let sw = widgets.surf_dim_i32(rt.surf.width);
+    let nav_r = widgets.bottom_nav_bar_rect(rt.surf);
+    let third = if sw <= 0i32 then 1i32 else sw / 3i32;
+    let col = if x < third then 0i32 else if x < (third *| 2i32) then 1i32 else 2i32;
+    let z_top = widgets.dp_min(rt.surf, 582i32, 284i32);
+    let z_bot = widgets.dp_min(rt.surf, 632i32, 314i32);
+    if y >= z_top && y <= z_bot {
+        if col == 0i32 {
+            rt.view_model.camera_zoom_tenths = 5u32;
+        } else if col == 1i32 {
+            rt.view_model.camera_zoom_tenths = 10u32;
+        } else {
+            rt.view_model.camera_zoom_tenths = 30u32;
+        }
+        return;
+    }
+    let sh_top = widgets.dp_min(rt.surf, 638i32, 315i32);
+    if y >= sh_top && y < nav_r.y {
+        if col == 0i32 {
+            navigate_back(rt);
+        } else if col == 1i32 {
+            rt.view_model.camera_frame_seq = rt.view_model.camera_frame_seq +% 1u32;
+        } else {
+            rt.view_model.show_permission_sheet = true;
+            rt.view_model.perm_dwell_ms = 250u32;
+        }
+    }
+}
+
+fn dialer_key_char(row: i32, col: i32) -> u8 {
+    let idx = (row *| 3i32) +| col;
+    match idx {
+        0i32 => { return 49u8; }
+        1i32 => { return 50u8; }
+        2i32 => { return 51u8; }
+        3i32 => { return 52u8; }
+        4i32 => { return 53u8; }
+        5i32 => { return 54u8; }
+        6i32 => { return 55u8; }
+        7i32 => { return 56u8; }
+        8i32 => { return 57u8; }
+        9i32 => { return 42u8; }
+        10i32 => { return 48u8; }
+        _ => { return 35u8; }
+    }
+}
+
+fn handle_dialer_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
+    let sw = widgets.surf_dim_i32(rt.surf.width);
+    let sh = widgets.surf_dim_i32(rt.surf.height);
+    let disp_top = widgets.dp_min(rt.surf, 54i32, 24i32);
+    let disp_bot = widgets.dp_min(rt.surf, 156i32, 82i32);
+    if y >= disp_top && y <= disp_bot {
+        if rt.view_model.dialed_len > 0usize {
+            let next_len = rt.view_model.dialed_len - 1usize;
+            rt.view_model.dialed_digits[next_len] = 0u8;
+            rt.view_model.dialed_len = next_len;
+        }
+        return;
+    }
+    let call_top = sh -| widgets.dp_min(rt.surf, 126i32, 74i32);
+    let call_bot = sh -| widgets.dp_min(rt.surf, 56i32, 34i32);
+    if y >= call_top && y < call_bot {
+        let next_active = !rt.view_model.call_active;
+        rt.view_model.call_active = next_active;
+        rt.view_model.call_is_emergency = if next_active then is_emergency_dialed(&rt.view_model.dialed_digits, rt.view_model.dialed_len) else false;
+        return;
+    }
+    if y > disp_bot && y < call_top {
+        let kp_h = call_top -| disp_bot;
+        if kp_h <= 0i32 || sw <= 0i32 {
+            return;
+        }
+        let mut row = ((y -| disp_bot) *| 4i32) / kp_h;
+        if row < 0i32 { row = 0i32; }
+        if row > 3i32 { row = 3i32; }
+        let mut col = (x *| 3i32) / sw;
+        if col < 0i32 { col = 0i32; }
+        if col > 2i32 { col = 2i32; }
+        append_dial_digit(rt, dialer_key_char(row, col));
+    }
+}
+
+fn handle_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
+    let sw = widgets.surf_dim_i32(rt.surf.width);
+    let sh = widgets.surf_dim_i32(rt.surf.height);
+    if rt.view_model.show_permission_sheet {
+        rt.view_model.show_permission_sheet = false;
+        rt.view_model.perm_dwell_ms = 0u32;
+        return;
+    }
+    let cap_hit = widgets.expand_hit_rect_48dp(rt.surf, system_chrome.dynamic_capsule_rect(rt.surf, rt.status));
+    if gfx2d.rect_contains_pt(cap_hit, x, y) {
+        if secure_hud.any_privacy_active(rt.status.sensors) {
+            let next_exp = !rt.status.capsule_expanded;
+            rt.status.capsule_expanded = next_exp;
+            let target_p = if next_exp then 1000u32 else 0u32;
+            set_spring_state(&mut rt.capsule_spring, target_p, false);
+        } else {
+            let next_open = !rt.shade_open;
+            rt.shade_open = next_open;
+            let target_p = if next_open then 1000u32 else 0u32;
+            set_spring_state(&mut rt.shade_spring, target_p, false);
+        }
+        return;
+    }
+    if y < widgets.dp_min(rt.surf, 44i32, 26i32) && x >= ((sw *| 2i32) / 3i32) {
+        let next_open = !rt.shade_open;
+        rt.shade_open = next_open;
+        let target_p = if next_open then 1000u32 else 0u32;
+        set_spring_state(&mut rt.shade_spring, target_p, false);
+        return;
+    }
+    if rt.shade_open {
+        handle_shade_tap(rt, x, y);
+        return;
+    }
+    if is_lock_screen_active(rt) {
+        let em_y = widgets.dp_min(rt.surf, 694i32, 340i32);
+        let em_h = widgets.dp_min(rt.surf, 44i32, 30i32);
+        if x < (sw / 2i32) && y >= (em_y -| 12i32) && y <= (em_y +| em_h +| 12i32) {
+            rt.lock_state = secure_hud.LockScreenState.Unlocked;
+            set_emergency_112(rt);
+            set_active_screen(rt, core_screens.ActiveScreenId.DialerEmergency);
+            return;
+        }
+        if y >= (sh / 2i32) {
+            rt.lock_state = secure_hud.LockScreenState.Unlocked;
+            set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+        }
+        return;
+    }
+    let nav_r = widgets.bottom_nav_bar_rect(rt.surf);
+    let nav_top = nav_r.y -| widgets.dp_min(rt.surf, 8i32, 4i32);
+    if rt.back_scale_permille < 1000u32 {
+        rt.back_scale_permille = 1000u32;
+        rt.back_swipe_dx_px = 0i32;
+        if y >= nav_top {
+            if x < (sw / 3i32) {
+                navigate_back(rt);
+            } else if x < ((sw *| 2i32) / 3i32) {
+                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            } else {
+                set_active_screen(rt, core_screens.ActiveScreenId.SplitClefAndDialer);
+            }
+            return;
+        }
+        if x < widgets.dp_min(rt.surf, 48i32, 24i32) {
+            navigate_back(rt);
+        }
+        return;
+    }
+    if is_home_screen(rt.view_model.screen) {
+        handle_home_grid_tap(rt, x, y);
+        return;
+    }
+    if y >= nav_top {
+        if x < (sw / 3i32) {
+            navigate_back(rt);
+        } else if x < ((sw *| 2i32) / 3i32) {
+            set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+        } else {
+            match rt.view_model.screen {
+                core_screens.ActiveScreenId.SplitClefAndDialer => {
+                    navigate_back(rt);
+                }
+                _ => {
+                    set_active_screen(rt, core_screens.ActiveScreenId.SplitClefAndDialer);
+                }
+            }
+        }
+        return;
+    }
+    let back_btn_hit = x <= widgets.dp_min(rt.surf, 76i32, 46i32)
+        && y >= widgets.dp_min(rt.surf, 40i32, 20i32)
+        && y <= widgets.dp_min(rt.surf, 112i32, 64i32);
+    match rt.view_model.screen {
+        core_screens.ActiveScreenId.SystemSettings => {
+            if back_btn_hit {
+                navigate_back(rt);
+                return;
+            }
+            handle_settings_tap(rt, y);
+        }
+        core_screens.ActiveScreenId.CameraViewfinder => {
+            handle_camera_tap(rt, x, y);
+        }
+        core_screens.ActiveScreenId.DialerEmergency => {
+            handle_dialer_tap(rt, x, y);
+        }
+        core_screens.ActiveScreenId.ClefPdfViewer => {
+            step_pdf_page(rt, x >= (sw / 2i32));
+        }
+        core_screens.ActiveScreenId.LocalApkInstaller => {
+            if back_btn_hit {
+                navigate_back(rt);
+                return;
+            }
+            let cancel_top = widgets.dp_min(rt.surf, 608i32, 340i32);
+            let cancel_bot = widgets.dp_min(rt.surf, 660i32, 374i32);
+            let inst_top = widgets.dp_min(rt.surf, 550i32, 306i32);
+            let inst_bot = widgets.dp_min(rt.surf, 606i32, 339i32);
+            if y >= cancel_top && y <= cancel_bot {
+                navigate_back(rt);
+            } else if y >= inst_top && y <= inst_bot {
+                rt.view_model.installer_verified = !rt.view_model.installer_verified;
+            }
+        }
+        core_screens.ActiveScreenId.SplitClefAndDialer => {
+            if y < (sh / 2i32) {
+                step_pdf_page(rt, x >= (sw / 2i32));
+            } else {
+                let next_active = !rt.view_model.call_active;
+                rt.view_model.call_active = next_active;
+                rt.view_model.call_is_emergency = if next_active then is_emergency_dialed(&rt.view_model.dialed_digits, rt.view_model.dialed_len) else false;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_key_command(rt: &mut PhoneUiRuntime, k: u8) {
+    if k >= 48u8 && k <= 56u8 {
+        runtime_load_preset_scene(rt, (k - 48u8) as u32);
+        return;
+    }
+    match k {
+        113u8 => {
+            let next_open = !rt.shade_open;
+            rt.shade_open = next_open;
+            let target_p = if next_open then 1000u32 else 0u32;
+            set_spring_state(&mut rt.shade_spring, target_p, false);
+        }
+        107u8 => {
+            latch_kill_switch(rt);
+        }
+        112u8 => {
+            rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked;
+        }
+        98u8 => {
+            if rt.back_scale_permille < 1000u32 {
+                rt.back_scale_permille = 1000u32;
+                rt.back_swipe_dx_px = 0i32;
+            } else {
+                rt.back_scale_permille = BACK_PREVIEW_SCALE_PERMILLE;
+                rt.back_swipe_dx_px = BACK_PREVIEW_DX_PX;
+            }
+        }
+        114u8 => {
+            rearm_kill_switch_ui(rt);
+        }
+        104u8 => {
+            if rt.shade_open {
+                rt.shade_open = false;
+                set_spring_state(&mut rt.shade_spring, 0u32, false);
+            } else if rt.view_model.show_permission_sheet {
+                rt.view_model.show_permission_sheet = false;
+                rt.view_model.perm_dwell_ms = 0u32;
+            } else if rt.back_scale_permille < 1000u32 {
+                rt.back_scale_permille = 1000u32;
+                rt.back_swipe_dx_px = 0i32;
+                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            } else if !is_lock_screen_active(rt) {
+                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            }
+        }
+        32u8 => {
+            if is_lock_screen_active(rt) {
+                rt.lock_state = secure_hud.LockScreenState.Unlocked;
+                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            }
+        }
+        13u8 => {
+            if is_lock_screen_active(rt) {
+                rt.lock_state = secure_hud.LockScreenState.Unlocked;
+                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_edge_back_move(rt: &mut PhoneUiRuntime, dx_abs: u32) {
+    let half_w = (rt.surf.width as u64) / 2u64;
+    let denom = if half_w == 0u64 then 1u64 else half_w;
+    let raw_p = ((dx_abs as u64) * 1000u64) / denom;
+    let prog = if raw_p > 1000u64 then 1000u32 else raw_p as% u32;
+    rt.back_scale_permille = shell_nav.preview_scale_permille(prog);
+    let capped_dx = if dx_abs > 120u32 then 120i32 else dx_abs as% i32;
+    rt.back_swipe_dx_px = capped_dx;
+}
+
+fn handle_touch_move(rt: &mut PhoneUiRuntime, x: i32, y: i32, t_us: u64) {
+    let sample = spring_gesture.TouchSample.{ x: x as i64, y: y as i64, t_us: t_us };
+    let dec = spring_gesture.arbiter_on_touch_move(rt.arbiter, sample);
+    rt.arbiter = dec.next_state;
+    match dec.gesture {
+        spring_gesture.GestureClass.CommittedEdgeBackLeft => {
+            let dx = abs_i32_to_u32(x -% (rt.arbiter.down_x as% i32));
+            handle_edge_back_move(rt, dx);
+        }
+        spring_gesture.GestureClass.CommittedEdgeBackRight => {
+            let dx = abs_i32_to_u32(x -% (rt.arbiter.down_x as% i32));
+            handle_edge_back_move(rt, dx);
+        }
+        _ => {}
+    }
+}
+
+fn handle_touch_up(rt: &mut PhoneUiRuntime, x: i32, y: i32, t_us: u64) {
+    let down_x = rt.arbiter.down_x as% i32;
+    let down_y = rt.arbiter.down_y as% i32;
+    let was_active = rt.arbiter.pointer_active;
+    let sample = spring_gesture.TouchSample.{ x: x as i64, y: y as i64, t_us: t_us };
+    let dec = spring_gesture.arbiter_on_touch_up(rt.arbiter, sample);
+    rt.arbiter = dec.next_state;
+    if !was_active {
+        return;
+    }
+    let dx_abs = abs_i32_to_u32(x -% down_x);
+    let dy_abs = abs_i32_to_u32(y -% down_y);
+    match dec.gesture {
+        spring_gesture.GestureClass.CommittedEdgeBackLeft => {
+            rt.back_scale_permille = 1000u32;
+            rt.back_swipe_dx_px = 0i32;
+            if dx_abs >= (rt.surf.width / 6u32) {
+                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            }
+            return;
+        }
+        spring_gesture.GestureClass.CommittedEdgeBackRight => {
+            rt.back_scale_permille = 1000u32;
+            rt.back_swipe_dx_px = 0i32;
+            if dx_abs >= (rt.surf.width / 6u32) {
+                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            }
+            return;
+        }
+        spring_gesture.GestureClass.CommittedHomeMorph => {
+            set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            return;
+        }
+        _ => {}
+    }
+    let dy_signed = y -| down_y;
+    if down_y < widgets.dp_min(rt.surf, 48i32, 28i32) && dy_signed >= widgets.dp_min(rt.surf, 36i32, 20i32) {
+        rt.shade_open = true;
+        set_spring_state(&mut rt.shade_spring, 1000u32, false);
+        return;
+    }
+    if rt.shade_open && (down_y -| y) >= widgets.dp_min(rt.surf, 36i32, 20i32) {
+        rt.shade_open = false;
+        set_spring_state(&mut rt.shade_spring, 0u32, false);
+        return;
+    }
+    if is_lock_screen_active(rt) && (down_y -| y) >= widgets.dp_min(rt.surf, 40i32, 24i32) {
+        rt.lock_state = secure_hud.LockScreenState.Unlocked;
+        set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+        return;
+    }
+    if dx_abs < TAP_SLOP_PX && dy_abs < TAP_SLOP_PX {
+        handle_tap(rt, x, y);
+    }
+}
+
+fn handle_tick_frame(rt: &mut PhoneUiRuntime, dt_ms: u32) {
+    let scale = if rt.anim_snappy then spring_gesture.AnimSpeedScale.Snappy05x else spring_gesture.AnimSpeedScale.Standard10x;
+    let raw_steps = if dt_ms < 8u32 then 1u32 else dt_ms / 8u32;
+    let steps = if raw_steps > 8u32 then 8u32 else raw_steps;
+    let mut i: u32 = 0u32;
+    while i < steps {
+        rt.shade_spring = spring_gesture.step_spring_q16(rt.shade_spring, scale);
+        rt.capsule_spring = spring_gesture.step_spring_q16(rt.capsule_spring, scale);
+        i = i +% 1u32;
+    }
+    rt.status.capsule_morph_permille = q16_to_permille(rt.capsule_spring.pos);
+    if is_camera_screen(rt.view_model.screen) {
+        rt.view_model.camera_frame_seq = rt.view_model.camera_frame_seq +% 1u32;
+    }
+    if rt.view_model.show_permission_sheet {
+        rt.view_model.perm_dwell_ms = rt.view_model.perm_dwell_ms +| dt_ms;
+    }
+    let settled = spring_gesture.is_spring_settled(rt.shade_spring) && spring_gesture.is_spring_settled(rt.capsule_spring);
+    let cam_active = is_camera_screen(rt.view_model.screen);
+    let deep_idle = !rt.arbiter.pointer_active && settled && !cam_active && !rt.shade_open;
+    let hz = spring_gesture.select_refresh_hz(rt.arbiter.pointer_active, settled, cam_active, deep_idle);
+    rt.last_refresh_hz = refresh_hz_to_u32(hz);
+}
+
+pub fn phone_runtime_abi_version() -> u32 {
+    return PHONE_RUNTIME_ABI_VERSION;
+}
+
+pub fn runtime_has_active_animation(rt: &PhoneUiRuntime) -> bool {
+    return !spring_gesture.is_spring_settled(rt.shade_spring)
+        || !spring_gesture.is_spring_settled(rt.capsule_spring);
+}
+
+pub fn runtime_init(width: u32, height: u32, stride: u32, scale_q8: u32) -> PhoneUiRuntime {
+    let w_i = if width > 16384u32 then 16384i64 else width as i64;
+    let h_i = if height > 16384u32 then 16384i64 else height as i64;
+    return PhoneUiRuntime.{
+        surf: gfx2d.surface_full(width, height, stride, scale_q8),
+        palette: widgets.default_dark_glass_palette(),
+        status: system_chrome.default_chrome_status(),
+        view_model: core_screens.default_screen_view_model(),
+        lock_state: secure_hud.LockScreenState.Unlocked,
+        radio: default_radio_state(),
+        shade_open: false,
+        shade_spring: spring_gesture.spring_new(0i64, 0i64, 0i64, SPRING_SETTLE_EPS_Q16),
+        capsule_spring: spring_gesture.spring_new(0i64, 0i64, 0i64, SPRING_SETTLE_EPS_Q16),
+        back_scale_permille: 1000u32,
+        back_swipe_dx_px: 0i32,
+        arbiter: spring_gesture.arbiter_init(w_i, h_i),
+        nav: shell_nav.nav_stack_init(1u32),
+        anim_snappy: false,
+        notif_count: 2u32,
+        frames_rendered: 0u64,
+        last_refresh_hz: 120u32,
+    };
+}
+
+pub fn runtime_load_preset_scene(rt: &mut PhoneUiRuntime, preset_id: u32) {
+    let id = if preset_id > 8u32 then 1u32 else preset_id;
+    let w_i = if rt.surf.width > 16384u32 then 16384i64 else rt.surf.width as i64;
+    let h_i = if rt.surf.height > 16384u32 then 16384i64 else rt.surf.height as i64;
+    rt.back_scale_permille = 1000u32;
+    rt.back_swipe_dx_px = 0i32;
+    rt.shade_open = false;
+    set_spring_state(&mut rt.shade_spring, 0u32, true);
+    set_spring_state(&mut rt.capsule_spring, 0u32, true);
+    rt.status.sensors = clear_sensors();
+    rt.status.capsule_expanded = false;
+    rt.status.capsule_morph_permille = 0u32;
+    rt.status.alert_active = false;
+    rt.status.wifi_on = true;
+    rt.status.bt_on = false;
+    rt.status.cell_bars = 4u8;
+    rt.status.kill_switch_latched = false;
+    rt.status.longevity_cap_80 = true;
+    rt.radio = default_radio_state();
+    rt.lock_state = secure_hud.LockScreenState.Unlocked;
+    rt.view_model.private_space_unlocked = false;
+    rt.view_model.usb_data_enabled = false;
+    rt.view_model.longevity_cap_80 = true;
+    rt.view_model.call_active = false;
+    rt.view_model.show_permission_sheet = false;
+    rt.view_model.perm_dwell_ms = 0u32;
+    rt.notif_count = 2u32;
+    rt.arbiter = spring_gesture.arbiter_init(w_i, h_i);
+    rt.nav = shell_nav.nav_stack_init(1u32);
+    match id {
+        0u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.LockScreen;
+            rt.lock_state = secure_hud.LockScreenState.Locked;
+            rt.notif_count = 2u32;
+        }
+        1u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.HomeLauncher;
+        }
+        2u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.SystemSettings;
+            push_nav_dest(rt, 2u32);
+        }
+        3u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.CameraViewfinder;
+            rt.status.sensors.camera_active = true;
+            rt.status.sensors.mic_active = true;
+            rt.status.capsule_expanded = true;
+            rt.status.capsule_morph_permille = 1000u32;
+            set_spring_state(&mut rt.capsule_spring, 1000u32, true);
+            push_nav_dest(rt, 4u32);
+        }
+        4u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.HomeLauncher;
+            rt.shade_open = true;
+            set_spring_state(&mut rt.shade_spring, 1000u32, true);
+            latch_kill_switch(rt);
+        }
+        5u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.ClefPdfViewer;
+            rt.view_model.pdf_page = 3u32;
+            rt.view_model.pdf_total_pages = 12u32;
+            push_nav_dest(rt, 5u32);
+        }
+        6u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.LocalApkInstaller;
+            rt.view_model.installer_verified = true;
+            rt.view_model.installer_dwell_ms = 250u32;
+            push_nav_dest(rt, 6u32);
+        }
+        7u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.SplitClefAndDialer;
+            push_nav_dest(rt, 7u32);
+        }
+        8u32 => {
+            rt.view_model.screen = core_screens.ActiveScreenId.SystemSettings;
+            rt.back_scale_permille = BACK_PREVIEW_SCALE_PERMILLE;
+            rt.back_swipe_dx_px = BACK_PREVIEW_DX_PX;
+            push_nav_dest(rt, 2u32);
+        }
+        _ => {
+            rt.view_model.screen = core_screens.ActiveScreenId.HomeLauncher;
+        }
+    }
+}
+
+pub fn runtime_handle_event(rt: &mut PhoneUiRuntime, ev: UiInputEvent) {
+    match ev {
+        UiInputEvent.KeyCommand(k) => {
+            handle_key_command(rt, k);
+        }
+        UiInputEvent.TouchDown(x, y, t_us) => {
+            let sample = spring_gesture.TouchSample.{ x: x as i64, y: y as i64, t_us: t_us };
+            let dec = spring_gesture.arbiter_on_touch_down(rt.arbiter, sample);
+            rt.arbiter = dec.next_state;
+        }
+        UiInputEvent.TouchMove(x, y, t_us) => {
+            handle_touch_move(rt, x, y, t_us);
+        }
+        UiInputEvent.TouchUp(x, y, t_us) => {
+            handle_touch_up(rt, x, y, t_us);
+        }
+        UiInputEvent.TickFrame(dt_ms) => {
+            handle_tick_frame(rt, dt_ms);
+        }
+    }
+}
+
+pub fn runtime_render_frame(rt: &mut PhoneUiRuntime, fb: &mut [u32]) -> FramePresentReport {
+    if is_lock_screen_active(rt) {
+        system_chrome.render_lock_screen(
+            fb,
+            rt.surf,
+            rt.palette,
+            rt.status,
+            rt.lock_state,
+            rt.notif_count,
+            true,
+        );
+    } else {
+        core_screens.render_active_app_layer(
+            fb,
+            rt.surf,
+            rt.palette,
+            rt.view_model,
+            rt.back_scale_permille,
+        );
+    }
+    let spring_open = q16_to_permille(rt.shade_spring.pos);
+    let open_permille = if rt.shade_open && spring_open == 0u32 then 1000u32 else spring_open;
+    if rt.shade_open || open_permille > 0u32 {
+        system_chrome.render_quick_settings_shade_z500(
+            fb,
+            rt.surf,
+            rt.palette,
+            rt.radio,
+            rt.anim_snappy,
+            rt.status.longevity_cap_80,
+            open_permille,
+        );
+    }
+    let cap_r = system_chrome.render_status_bar_and_privacy_capsule_z1000(fb, rt.surf, rt.palette, rt.status);
+    let hud_vis = secure_hud.any_privacy_active(rt.status.sensors);
+    let budget_us = spring_gesture.refresh_budget_us(spring_gesture.RefreshHz.Hz120);
+    let needed_px = (rt.surf.stride as u64) *% (rt.surf.height as u64);
+    let frame_budget_ok = budget_us <= spring_gesture.BUDGET_120HZ_US && (fb.len() as u64) >= needed_px;
+    rt.frames_rendered = rt.frames_rendered +% 1u64;
+    return FramePresentReport.{
+        screen: rt.view_model.screen,
+        refresh_hz: rt.last_refresh_hz,
+        frame_budget_ok: frame_budget_ok,
+        privacy_hud_visible: hud_vis,
+        privacy_hud_z: secure_hud.Z_SYSTEM_HUD,
+        capsule_rect: cap_r,
+        kill_switch_latched: rt.radio.kill_switch_latched,
+        back_scale_permille: rt.back_scale_permille,
+        frames_rendered: rt.frames_rendered,
+    };
+}

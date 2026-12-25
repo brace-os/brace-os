@@ -9,8 +9,8 @@ run_elab do
   let env ← getEnv
   let allowed : List Name := [``propext, ``Quot.sound, ``Classical.choice]
   let targetMods : List Name :=
-    [`BraceUiTest.SimdPixelOracle, `BraceUiTest.UiTraceHarness, `BraceUiTest.FullStackIntegration]
-  let minTheoremFloor : Nat := 108
+    [`BraceUiTest.SimdPixelOracle, `BraceUiTest.UiTraceHarness, `BraceUiTest.FullStackIntegration, `BraceUiTest.PhoneRuntimeController]
+  let minTheoremFloor : Nat := 624
   let mut theoremCount : Nat := 0
   let mut opaqueViolations : List Name := []
   let mut axiomViolations : List Name := []

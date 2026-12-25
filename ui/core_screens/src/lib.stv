@@ -1,0 +1,855 @@
+import gfx2d;
+import typography;
+import icons;
+import widgets;
+import system_chrome;
+import shell_nav;
+
+pub const CORE_SCREENS_ABI_VERSION: u32 = 1u32;
+
+pub enum ActiveScreenId {
+    LockScreen,
+    HomeLauncher,
+    SystemSettings,
+    DialerEmergency,
+    CameraViewfinder,
+    ClefPdfViewer,
+    LocalApkInstaller,
+    SplitClefAndDialer,
+}
+
+impl Copy for ActiveScreenId {}
+
+pub struct ScreenViewModel {
+    pub screen: ActiveScreenId,
+    pub private_space_unlocked: bool,
+    pub usb_data_enabled: bool,
+    pub longevity_cap_80: bool,
+    pub dialed_digits: [u8; 12],
+    pub dialed_len: usize,
+    pub call_active: bool,
+    pub call_is_emergency: bool,
+    pub camera_zoom_tenths: u32,
+    pub camera_frame_seq: u32,
+    pub pdf_page: u32,
+    pub pdf_total_pages: u32,
+    pub installer_dwell_ms: u32,
+    pub installer_verified: bool,
+    pub show_permission_sheet: bool,
+    pub perm_dwell_ms: u32,
+}
+
+impl Copy for ScreenViewModel {}
+
+pub fn core_screens_abi_version() -> u32 {
+    return CORE_SCREENS_ABI_VERSION;
+}
+
+pub fn default_screen_view_model() -> ScreenViewModel {
+    return ScreenViewModel.{
+        screen: ActiveScreenId.HomeLauncher,
+        private_space_unlocked: false,
+        usb_data_enabled: false,
+        longevity_cap_80: true,
+        dialed_digits: [49u8, 49u8, 50u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        dialed_len: 3usize,
+        call_active: false,
+        call_is_emergency: false,
+        camera_zoom_tenths: 10u32,
+        camera_frame_seq: 0u32,
+        pdf_page: 1u32,
+        pdf_total_pages: 12u32,
+        installer_dwell_ms: 250u32,
+        installer_verified: true,
+        show_permission_sheet: false,
+        perm_dwell_ms: 0u32,
+    };
+}
+
+fn append_bytes(dst: &mut [u8; 24], pos: usize, src: &[u8], count: usize) -> usize {
+    let mut p = pos;
+    let mut i: usize = 0usize;
+    while i < count && p < 24usize && i < src.len() {
+        dst[p] = src[i];
+        p = p + 1usize;
+        i = i + 1usize;
+    }
+    return p;
+}
+
+fn format_page_badge(page: u32, total: u32, out: &mut [u8; 24]) -> usize {
+    let mut p: usize = 0usize;
+    let prefix: [u8; 5] = [80u8, 97u8, 103u8, 101u8, 32u8];
+    p = append_bytes(out, p, &prefix, 5usize);
+    let mut num_a: [u8; 16] = [0u8; 16];
+    let na = typography.format_u32_decimal(page, &mut num_a);
+    p = append_bytes(out, p, &num_a, na);
+    let sep: [u8; 3] = [32u8, 47u8, 32u8];
+    p = append_bytes(out, p, &sep, 3usize);
+    let mut num_b: [u8; 16] = [0u8; 16];
+    let nb = typography.format_u32_decimal(total, &mut num_b);
+    p = append_bytes(out, p, &num_b, nb);
+    return p;
+}
+
+fn draw_dial_key(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    r: gfx2d.RectI32,
+    digit: &str,
+    sub: &str,
+    compact: bool,
+) {
+    let rad = r.h / 2i32;
+    gfx2d.draw_glass_panel(fb, surf, r, rad, pal.glass_elevated, pal.glass_border, 40u8);
+    if compact {
+        let st = typography.style_for_role(surf, typography.FontRole.Headline, pal.ink_primary);
+        let _ = typography.draw_text_aligned(fb, surf, r, digit, st, typography.TextAlign.Center);
+    } else {
+        let st_d = typography.style_for_role(surf, typography.FontRole.TitleLarge, pal.ink_primary);
+        let st_s = typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.ink_secondary);
+        let top_r = gfx2d.rect_i32(r.x, r.y +| widgets.dp_min(surf, 6i32, 2i32), r.w, st_d.size_px +| widgets.dp_min(surf, 2i32, 1i32));
+        let bot_r = gfx2d.rect_i32(r.x, top_r.y +| st_d.size_px, r.w, widgets.dp_min(surf, 14i32, 8i32));
+        let _ = typography.draw_text_aligned(fb, surf, top_r, digit, st_d, typography.TextAlign.Center);
+        let _ = typography.draw_text_aligned(fb, surf, bot_r, sub, st_s, typography.TextAlign.Center);
+    }
+}
+
+fn draw_text_skeleton_line(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    col: gfx2d.Color,
+) {
+    if w <= 0i32 || h <= 0i32 {
+        return;
+    }
+    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(x, y, w, h), h / 2i32, col);
+}
+
+fn draw_diagram_node(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    r: gfx2d.RectI32,
+    fill: gfx2d.Color,
+    border: gfx2d.Color,
+    label: &str,
+) {
+    let rad = widgets.dp_min(surf, 8i32, 3i32);
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, fill);
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, widgets.dp_min(surf, 1i32, 1i32), border);
+    let st = typography.style_for_role(surf, typography.FontRole.MonoBadge, gfx2d.rgb(255u8, 255u8, 255u8));
+    let _ = typography.draw_text_aligned(fb, surf, r, label, st, typography.TextAlign.Center);
+}
+
+pub fn render_home_launcher_screen(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    vm: ScreenViewModel,
+) {
+    gfx2d.fill_wallpaper_aurora(fb, surf, pal.bg_top, pal.bg_mid, pal.bg_bot, pal.glow_primary, pal.glow_secondary);
+    let sw = widgets.surf_dim_i32(surf.width);
+    let gutter = widgets.dp_min(surf, 16i32, 6i32);
+    let cw = sw -| (gutter *| 2i32);
+
+    let hero_r = gfx2d.rect_i32(gutter, widgets.dp_min(surf, 64i32, 32i32), cw, widgets.dp_min(surf, 108i32, 64i32));
+    widgets.draw_frosted_card(fb, surf, pal, hero_r, 24i32, true);
+    let shd_d = widgets.dp_min(surf, 44i32, 24i32);
+    let shd_cx = hero_r.x +| widgets.dp_min(surf, 38i32, 18i32);
+    let shd_cy = hero_r.y +| widgets.dp_min(surf, 42i32, 20i32);
+    gfx2d.fill_circle_aa(fb, surf, shd_cx, shd_cy, widgets.dp_min(surf, 28i32, 14i32), gfx2d.with_alpha(pal.accent_blue, 48u8));
+    icons.draw_icon(fb, surf, icons.IconId.BraceShield, gfx2d.rect_i32(shd_cx -| (shd_d / 2i32), shd_cy -| (shd_d / 2i32), shd_d, shd_d), pal.accent_cyan, pal.privacy_green);
+    let htx = hero_r.x +| widgets.dp_min(surf, 72i32, 36i32);
+    let htw = (hero_r.x +| hero_r.w) -| htx -| widgets.dp_min(surf, 14i32, 6i32);
+    let st_ht = typography.style_for_role(surf, typography.FontRole.TitleLarge, pal.ink_primary);
+    let st_hs = typography.style_for_role(surf, typography.FontRole.Caption, pal.ink_secondary);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(htx, hero_r.y +| widgets.dp_min(surf, 18i32, 8i32), htw -| widgets.dp_min(surf, 82i32, 50i32), widgets.dp_min(surf, 28i32, 16i32)), "Brace OS", st_ht);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(htx, hero_r.y +| widgets.dp_min(surf, 48i32, 26i32), htw, widgets.dp_min(surf, 16i32, 10i32)), "Formal · CNSA 2.0 · Zero-Copy", st_hs);
+
+    let qp_w = widgets.dp_min(surf, 78i32, 48i32);
+    let qp_h = widgets.dp_min(surf, 26i32, 16i32);
+    let qp_r = gfx2d.rect_i32((hero_r.x +| hero_r.w) -| widgets.dp_min(surf, 14i32, 6i32) -| qp_w, hero_r.y +| widgets.dp_min(surf, 18i32, 8i32), qp_w, qp_h);
+    gfx2d.fill_rrect_aa(fb, surf, qp_r, qp_h / 2i32, gfx2d.rgba(14u8, 42u8, 52u8, 210u8));
+    gfx2d.stroke_rrect_aa(fb, surf, qp_r, qp_h / 2i32, widgets.dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(pal.accent_cyan, 148u8));
+    let st_qp = typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.accent_cyan);
+    let _ = typography.draw_text_aligned(fb, surf, qp_r, "QEMU virt", st_qp, typography.TextAlign.Center);
+
+    let st_bar_y = hero_r.y +| widgets.dp_min(surf, 80i32, 44i32);
+    gfx2d.fill_circle_aa(fb, surf, hero_r.x +| widgets.dp_min(surf, 20i32, 10i32), st_bar_y +| widgets.dp_min(surf, 6i32, 3i32), widgets.dp_min(surf, 3i32, 2i32), pal.privacy_green);
+    let st_mono = typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.ink_secondary);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(hero_r.x +| widgets.dp_min(surf, 30i32, 15i32), st_bar_y, cw -| widgets.dp_min(surf, 42i32, 18i32), widgets.dp_min(surf, 14i32, 10i32)), "SMMUv3 Active · 120Hz · Verified", st_mono);
+
+    let col_gap = widgets.dp_min(surf, 14i32, 5i32);
+    let tile_w = (cw -| (col_gap *| 2i32)) / 3i32;
+    let tile_h = widgets.dp_min(surf, 96i32, 56i32);
+    let row_gap = widgets.dp_min(surf, 18i32, 8i32);
+    let g_y0 = widgets.dp_min(surf, 198i32, 106i32);
+    let g_y1 = g_y0 +| tile_h +| row_gap;
+    let c0 = gutter;
+    let c1 = gutter +| tile_w +| col_gap;
+    let c2 = c1 +| tile_w +| col_gap;
+
+    let _ = widgets.draw_app_launcher_tile(fb, surf, pal, gfx2d.rect_i32(c0, g_y0, tile_w, tile_h), icons.IconId.SettingsGear, "Settings", gfx2d.rgb(96u8, 114u8, 140u8), gfx2d.rgb(36u8, 48u8, 68u8), 0u32);
+    let _ = widgets.draw_app_launcher_tile(fb, surf, pal, gfx2d.rect_i32(c1, g_y0, tile_w, tile_h), icons.IconId.PhoneHandset, "Dialer", gfx2d.rgb(52u8, 211u8, 153u8), gfx2d.rgb(5u8, 150u8, 105u8), 1u32);
+    let _ = widgets.draw_app_launcher_tile(fb, surf, pal, gfx2d.rect_i32(c2, g_y0, tile_w, tile_h), icons.IconId.Camera, "Camera", gfx2d.rgb(34u8, 211u8, 238u8), gfx2d.rgb(37u8, 99u8, 235u8), 0u32);
+    let _ = widgets.draw_app_launcher_tile(fb, surf, pal, gfx2d.rect_i32(c0, g_y1, tile_w, tile_h), icons.IconId.DocumentClef, "Clef PDF", gfx2d.rgb(251u8, 191u8, 36u8), gfx2d.rgb(234u8, 88u8, 12u8), 0u32);
+    let _ = widgets.draw_app_launcher_tile(fb, surf, pal, gfx2d.rect_i32(c1, g_y1, tile_w, tile_h), icons.IconId.PackageVerify, "APK Verify", gfx2d.rgb(139u8, 92u8, 246u8), gfx2d.rgb(67u8, 56u8, 202u8), 0u32);
+
+    if vm.private_space_unlocked {
+        let _ = widgets.draw_app_launcher_tile(fb, surf, pal, gfx2d.rect_i32(c2, g_y1, tile_w, tile_h), icons.IconId.LockOpen, "Private", gfx2d.rgb(232u8, 121u8, 249u8), gfx2d.rgb(147u8, 51u8, 234u8), 0u32);
+    } else {
+        let _ = widgets.draw_app_launcher_tile(fb, surf, pal, gfx2d.rect_i32(c2, g_y1, tile_w, tile_h), icons.IconId.LockClosed, "Locked", gfx2d.rgb(51u8, 65u8, 85u8), gfx2d.rgb(18u8, 26u8, 42u8), 0u32);
+    }
+
+    let pv_r = gfx2d.rect_i32(gutter, widgets.dp_min(surf, 488i32, 244i32), cw, widgets.dp_min(surf, 68i32, 42i32));
+    widgets.draw_frosted_card(fb, surf, pal, pv_r, 20i32, false);
+    let p_ic_d = widgets.dp_min(surf, 36i32, 20i32);
+    let p_ic_r = gfx2d.rect_i32(pv_r.x +| widgets.dp_min(surf, 12i32, 5i32), pv_r.y +| ((pv_r.h -| p_ic_d) / 2i32), p_ic_d, p_ic_d);
+    let p_col = if vm.private_space_unlocked then pal.privacy_green else pal.alert_amber;
+    gfx2d.fill_rrect_aa(fb, surf, p_ic_r, p_ic_d / 2i32, gfx2d.with_alpha(p_col, 44u8));
+    let pic = if vm.private_space_unlocked then icons.IconId.LockOpen else icons.IconId.LockClosed;
+    let pis = widgets.dp_min(surf, 18i32, 10i32);
+    icons.draw_icon(fb, surf, pic, gfx2d.rect_i32(p_ic_r.x +| ((p_ic_d -| pis) / 2i32), p_ic_r.y +| ((p_ic_d -| pis) / 2i32), pis, pis), p_col, pal.on_accent_ink);
+    let pb_w = widgets.dp_min(surf, 76i32, 48i32);
+    let pb_h = widgets.dp_min(surf, 34i32, 22i32);
+    let pb_r = gfx2d.rect_i32((pv_r.x +| pv_r.w) -| widgets.dp_min(surf, 12i32, 5i32) -| pb_w, pv_r.y +| ((pv_r.h -| pb_h) / 2i32), pb_w, pb_h);
+    let _ = widgets.draw_pill_button(fb, surf, pal, pb_r, if vm.private_space_unlocked then "Lock" else "Unlock", vm.private_space_unlocked, false);
+    let ptx = p_ic_r.x +| p_ic_d +| widgets.dp_min(surf, 10i32, 4i32);
+    let ptw = pb_r.x -| ptx -| widgets.dp_min(surf, 8i32, 4i32);
+    let st_pt = typography.style_for_role(surf, typography.FontRole.LabelBold, pal.ink_primary);
+    let st_ps = typography.style_for_role(surf, typography.FontRole.Caption, pal.ink_secondary);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(ptx, pv_r.y +| widgets.dp_min(surf, 14i32, 6i32), ptw, widgets.dp_min(surf, 18i32, 10i32)), "Private Space", st_pt);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(ptx, pv_r.y +| widgets.dp_min(surf, 36i32, 20i32), ptw, widgets.dp_min(surf, 16i32, 10i32)), if vm.private_space_unlocked then "Vault Unlocked" else "Vault Locked · CE Isolated", st_ps);
+
+    let dot_y = widgets.dp_min(surf, 656i32, 326i32);
+    let cx = sw / 2i32;
+    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(cx -| widgets.dp_min(surf, 16i32, 8i32), dot_y, widgets.dp_min(surf, 16i32, 8i32), widgets.dp_min(surf, 5i32, 3i32)), widgets.dp_min(surf, 3i32, 2i32), pal.ink_primary);
+    gfx2d.fill_circle_aa(fb, surf, cx +| widgets.dp_min(surf, 8i32, 4i32), dot_y +| widgets.dp_min(surf, 3i32, 2i32), widgets.dp_min(surf, 3i32, 2i32), gfx2d.rgba(255u8, 255u8, 255u8, 86u8));
+    gfx2d.fill_circle_aa(fb, surf, cx +| widgets.dp_min(surf, 18i32, 9i32), dot_y +| widgets.dp_min(surf, 3i32, 2i32), widgets.dp_min(surf, 3i32, 2i32), gfx2d.rgba(255u8, 255u8, 255u8, 86u8));
+
+    let dock_r = gfx2d.rect_i32(gutter, widgets.dp_min(surf, 682i32, 338i32), cw, widgets.dp_min(surf, 80i32, 48i32));
+    widgets.draw_frosted_card(fb, surf, pal, dock_r, 28i32, true);
+    let sq = widgets.dp_min(surf, 56i32, 32i32);
+    let d_gap = (dock_r.w -| (sq *| 4i32)) / 5i32;
+    let dy = dock_r.y +| ((dock_r.h -| sq) / 2i32);
+    icons.draw_squircle_app_icon(fb, surf, icons.IconId.PhoneHandset, gfx2d.rect_i32(dock_r.x +| d_gap, dy, sq, sq), gfx2d.rgb(52u8, 211u8, 153u8), gfx2d.rgb(5u8, 150u8, 105u8), pal.on_accent_ink, 0u32);
+    icons.draw_squircle_app_icon(fb, surf, icons.IconId.Camera, gfx2d.rect_i32(dock_r.x +| (d_gap *| 2i32) +| sq, dy, sq, sq), gfx2d.rgb(34u8, 211u8, 238u8), gfx2d.rgb(37u8, 99u8, 235u8), pal.on_accent_ink, 0u32);
+    icons.draw_squircle_app_icon(fb, surf, icons.IconId.DocumentClef, gfx2d.rect_i32(dock_r.x +| (d_gap *| 3i32) +| (sq *| 2i32), dy, sq, sq), gfx2d.rgb(251u8, 191u8, 36u8), gfx2d.rgb(234u8, 88u8, 12u8), pal.on_accent_ink, 0u32);
+    icons.draw_squircle_app_icon(fb, surf, icons.IconId.SettingsGear, gfx2d.rect_i32(dock_r.x +| (d_gap *| 4i32) +| (sq *| 3i32), dy, sq, sq), gfx2d.rgb(96u8, 114u8, 140u8), gfx2d.rgb(36u8, 48u8, 68u8), pal.on_accent_ink, 0u32);
+    widgets.draw_home_gesture_bar(fb, surf, pal, 0i32);
+}
+
+pub fn render_system_settings_screen(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    vm: ScreenViewModel,
+) {
+    gfx2d.fill_wallpaper_aurora(fb, surf, pal.bg_top, pal.bg_mid, pal.bg_bot, pal.glow_primary, pal.glow_secondary);
+    let _ = widgets.draw_top_nav_header(fb, surf, pal, widgets.dp_min(surf, 48i32, 24i32), "Settings", "Verified Security Policies", true);
+    let sw = widgets.surf_dim_i32(surf.width);
+    let gutter = widgets.dp_min(surf, 16i32, 6i32);
+    let cw = sw -| (gutter *| 2i32);
+    let row_h = widgets.dp_min(surf, 62i32, 38i32);
+    let gap = widgets.dp_min(surf, 8i32, 3i32);
+    let mut y = widgets.dp_min(surf, 120i32, 66i32);
+
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(gutter, y, cw, row_h), icons.IconId.BraceShield, "CNSA 2.0 PQC-Only", "ML-KEM-1024 · ML-DSA-87", true, true);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(gutter, y, cw, row_h), icons.IconId.PackageVerify, "WebView Zero-JIT", "W^X Hardware Enforced", true, true);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(gutter, y, cw, row_h), icons.IconId.Camera, "Privacy HUD Z=1000", "Unforgeable HUD Capsule", true, true);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(gutter, y, cw, row_h), icons.IconId.LockClosed, "USB-C Data Lock", "Charging Only When Locked", vm.usb_data_enabled, false);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(gutter, y, cw, row_h), icons.IconId.BatteryLongevity, "Battery 80% Cap", "Longevity Thermal Profile", vm.longevity_cap_80, false);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(gutter, y, cw, row_h), icons.IconId.LockOpen, "Private Space Vault", "Keystore CE Isolation", vm.private_space_unlocked, false);
+
+    let foot_r = gfx2d.rect_i32(gutter, y +| row_h +| widgets.dp_min(surf, 12i32, 5i32), cw, widgets.dp_min(surf, 42i32, 24i32));
+    widgets.draw_frosted_card(fb, surf, pal, foot_r, 16i32, false);
+    let st_f = typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.privacy_green);
+    let _ = typography.draw_text_aligned(fb, surf, foot_r, "All policies enforced by Brace Kernel", st_f, typography.TextAlign.Center);
+    let _ = widgets.draw_bottom_nav_bar(fb, surf, pal);
+}
+
+pub fn render_dialer_screen(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    area: gfx2d.RectI32,
+    vm: ScreenViewModel,
+) {
+    let csurf = gfx2d.surface_with_clip(surf, area);
+    gfx2d.fill_linear_gradient_v(fb, csurf, area, gfx2d.rgb(9u8, 16u8, 32u8), gfx2d.rgb(12u8, 22u8, 44u8), 0i32);
+    let compact = area.h < gfx2d.scale_dp(surf, 460i32);
+    let gutter = widgets.dp_min(surf, 16i32, 6i32);
+    let cw = area.w -| (gutter *| 2i32);
+    let top_pad = if compact then widgets.dp_min(surf, 10i32, 4i32) else widgets.dp_min(surf, 58i32, 26i32);
+    let disp_h = if compact then widgets.dp_min(surf, 62i32, 36i32) else widgets.dp_min(surf, 96i32, 54i32);
+    let disp_r = gfx2d.rect_i32(area.x +| gutter, area.y +| top_pad, cw, disp_h);
+    widgets.draw_frosted_card(fb, csurf, pal, disp_r, 20i32, true);
+
+    let d_len = if vm.dialed_len > 12usize then 12usize else vm.dialed_len;
+    let st_num = typography.style_for_role(surf, typography.FontRole.TitleLarge, pal.ink_primary);
+    let num_r = gfx2d.rect_i32(disp_r.x, disp_r.y +| widgets.dp_min(surf, 3i32, 2i32), disp_r.w, if compact then disp_h -| widgets.dp_min(surf, 26i32, 14i32) else disp_h -| widgets.dp_min(surf, 32i32, 14i32));
+    if d_len > 0usize {
+        widgets.draw_bytes_centered(fb, csurf, num_r, &vm.dialed_digits, d_len, st_num);
+    } else {
+        let _ = typography.draw_text_aligned(fb, csurf, num_r, "Enter Number", typography.style_for_role(surf, typography.FontRole.BodyMedium, pal.ink_secondary), typography.TextAlign.Center);
+    }
+
+    let badge_h = widgets.dp_min(surf, 18i32, 12i32);
+    let badge_w = widgets.dp_min(surf, 176i32, 110i32);
+    let badge_r = gfx2d.rect_i32(area.x +| ((area.w -| badge_w) / 2i32), (disp_r.y +| disp_h) -| badge_h -| widgets.dp_min(surf, 6i32, 2i32), badge_w, badge_h);
+    let em_col = if vm.call_active && !vm.call_is_emergency then pal.privacy_green else pal.danger_crimson;
+    gfx2d.fill_rrect_aa(fb, csurf, badge_r, badge_h / 2i32, gfx2d.with_alpha(em_col, 48u8));
+    let badge_txt = if vm.call_active && vm.call_is_emergency then "EMERGENCY ACTIVE" else if vm.call_active then "VOICE CONNECTED" else "Emergency 112 Bypass";
+    let _ = typography.draw_text_aligned(fb, csurf, badge_r, badge_txt, typography.style_for_role(surf, typography.FontRole.MonoBadge, em_col), typography.TextAlign.Center);
+
+    let call_h = if compact then widgets.dp_min(surf, 44i32, 28i32) else widgets.dp_min(surf, 56i32, 34i32);
+    let bot_pad = if compact then widgets.dp_min(surf, 10i32, 4i32) else widgets.dp_min(surf, 60i32, 36i32);
+    let kp_top = disp_r.y +| disp_h +| widgets.dp_min(surf, 12i32, 5i32);
+    let kp_bot = (area.y +| area.h) -| bot_pad -| call_h -| widgets.dp_min(surf, 12i32, 5i32);
+    let kp_h = if kp_bot > kp_top then kp_bot -| kp_top else 80i32;
+    let gap_y = widgets.dp_min(surf, 8i32, 3i32);
+    let gap_x = widgets.dp_min(surf, 12i32, 4i32);
+    let mut key_h = (kp_h -| (gap_y *| 3i32)) / 4i32;
+    let max_kh = widgets.dp_min(surf, 68i32, 36i32);
+    if key_h > max_kh {
+        key_h = max_kh;
+    }
+    if key_h < 22i32 {
+        key_h = 22i32;
+    }
+    let key_w = (cw -| (gap_x *| 2i32)) / 3i32;
+    let kx0 = area.x +| gutter;
+    let kx1 = kx0 +| key_w +| gap_x;
+    let kx2 = kx1 +| key_w +| gap_x;
+    let ky0 = kp_top;
+    let ky1 = ky0 +| key_h +| gap_y;
+    let ky2 = ky1 +| key_h +| gap_y;
+    let ky3 = ky2 +| key_h +| gap_y;
+
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx0, ky0, key_w, key_h), "1", "", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx1, ky0, key_w, key_h), "2", "ABC", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx2, ky0, key_w, key_h), "3", "DEF", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx0, ky1, key_w, key_h), "4", "GHI", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx1, ky1, key_w, key_h), "5", "JKL", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx2, ky1, key_w, key_h), "6", "MNO", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx0, ky2, key_w, key_h), "7", "PQRS", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx1, ky2, key_w, key_h), "8", "TUV", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx2, ky2, key_w, key_h), "9", "WXYZ", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx0, ky3, key_w, key_h), "*", "", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx1, ky3, key_w, key_h), "0", "+", compact);
+    draw_dial_key(fb, csurf, pal, gfx2d.rect_i32(kx2, ky3, key_w, key_h), "#", "", compact);
+
+    let call_w = widgets.dp_min(surf, 188i32, 112i32);
+    let call_y = (area.y +| area.h) -| bot_pad -| call_h;
+    let call_r = gfx2d.rect_i32(area.x +| ((area.w -| call_w) / 2i32), call_y, call_w, call_h);
+    if vm.call_active {
+        let _ = widgets.draw_pill_button(fb, csurf, pal, call_r, "END CALL", false, true);
+    } else {
+        gfx2d.draw_drop_shadow(fb, csurf, call_r, call_h / 2i32, widgets.dp_min(surf, 4i32, 1i32), widgets.dp_min(surf, 8i32, 3i32), gfx2d.with_alpha(pal.privacy_green, 92u8));
+        gfx2d.fill_linear_gradient_v(fb, csurf, call_r, gfx2d.rgb(34u8, 197u8, 94u8), gfx2d.rgb(16u8, 148u8, 72u8), call_h / 2i32);
+        gfx2d.stroke_rrect_aa(fb, csurf, call_r, call_h / 2i32, widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgba(255u8, 255u8, 255u8, 128u8));
+        let _ = typography.draw_text_aligned(fb, csurf, call_r, "CALL", typography.style_for_role(surf, typography.FontRole.LabelBold, pal.on_accent_ink), typography.TextAlign.Center);
+    }
+    if !compact {
+        let _ = widgets.draw_bottom_nav_bar(fb, csurf, pal);
+    }
+}
+
+fn draw_mountain_ridge(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    vf: gfx2d.RectI32,
+    base_y: i32,
+    peak_x: i32,
+    peak_y: i32,
+    half_w: i32,
+    fill_col: gfx2d.Color,
+    rim_col: gfx2d.Color,
+) {
+    let total_h = base_y -| peak_y;
+    if total_h <= 0i32 || half_w <= 0i32 {
+        return;
+    }
+    let y_start = if peak_y < vf.y then vf.y else peak_y;
+    let y_end = if base_y > vf.y +| vf.h then vf.y +| vf.h else base_y;
+    let mut py = y_start;
+    while py < y_end {
+        let dy = (py -| peak_y) as i64;
+        let cur_hw = (((half_w as i64) * dy) / (total_h as i64)) as% i32;
+        let lx = (peak_x -| cur_hw);
+        let rx = (peak_x +| cur_hw);
+        let span_w = rx -| lx +| 1i32;
+        if span_w > 0i32 {
+            let span_r = gfx2d.rect_i32(lx, py, span_w, 1i32);
+            gfx2d.fill_rrect_aa(fb, surf, span_r, 0i32, fill_col);
+        }
+        py = py +| 1i32;
+    }
+    let th = widgets.dp_min(surf, 2i32, 1i32) *| 16i32;
+    let x_l = if peak_x -| half_w < vf.x then vf.x else peak_x -| half_w;
+    let x_r = if peak_x +| half_w > vf.x +| vf.w then vf.x +| vf.w else peak_x +| half_w;
+    gfx2d.draw_line_capsule_aa(fb, surf, x_l, base_y, peak_x, peak_y, th, rim_col);
+    gfx2d.draw_line_capsule_aa(fb, surf, peak_x, peak_y, x_r, base_y, th, gfx2d.with_alpha(rim_col, 90u8));
+}
+
+pub fn render_camera_viewfinder_screen(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    vm: ScreenViewModel,
+) {
+    gfx2d.clear_surface(fb, surf, gfx2d.rgb(4u8, 6u8, 10u8));
+    let sw = widgets.surf_dim_i32(surf.width);
+    let top_y = widgets.dp_min(surf, 54i32, 26i32);
+    let pill_h = widgets.dp_min(surf, 24i32, 16i32);
+    let lp_r = gfx2d.rect_i32(widgets.dp_min(surf, 16i32, 6i32), top_y, widgets.dp_min(surf, 104i32, 68i32), pill_h);
+    gfx2d.fill_rrect_aa(fb, surf, lp_r, pill_h / 2i32, gfx2d.rgba(20u8, 28u8, 42u8, 210u8));
+    gfx2d.stroke_rrect_aa(fb, surf, lp_r, pill_h / 2i32, widgets.dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(pal.privacy_green, 150u8));
+    let _ = typography.draw_text_aligned(fb, surf, lp_r, "RAW · Z=100", typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.privacy_green), typography.TextAlign.Center);
+
+    let rp_w = widgets.dp_min(surf, 128i32, 82i32);
+    let rp_r = gfx2d.rect_i32(sw -| widgets.dp_min(surf, 16i32, 6i32) -| rp_w, top_y, rp_w, pill_h);
+    gfx2d.fill_rrect_aa(fb, surf, rp_r, pill_h / 2i32, gfx2d.rgba(20u8, 28u8, 42u8, 210u8));
+    let _ = typography.draw_text_aligned(fb, surf, rp_r, "HDR 12-bit · PQC", typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.accent_cyan), typography.TextAlign.Center);
+
+    let vf_r = gfx2d.rect_i32(widgets.dp_min(surf, 12i32, 4i32), widgets.dp_min(surf, 88i32, 48i32), sw -| widgets.dp_min(surf, 24i32, 8i32), widgets.dp_min(surf, 490i32, 234i32));
+    let vf_rad = widgets.dp_min(surf, 28i32, 10i32);
+    let vfs = gfx2d.surface_with_clip(surf, vf_r);
+    let horizon_y = vf_r.y +| ((vf_r.h *| 58i32) / 100i32);
+
+    gfx2d.fill_linear_gradient_v(fb, vfs, gfx2d.rect_i32(vf_r.x, vf_r.y, vf_r.w, (vf_r.h *| 35i32) / 100i32), gfx2d.rgb(12u8, 20u8, 54u8), gfx2d.rgb(58u8, 42u8, 102u8), vf_rad);
+    gfx2d.fill_linear_gradient_v(fb, vfs, gfx2d.rect_i32(vf_r.x, vf_r.y +| ((vf_r.h *| 32i32) / 100i32), vf_r.w, (vf_r.h *| 27i32) / 100i32), gfx2d.rgb(62u8, 44u8, 102u8), gfx2d.rgb(228u8, 128u8, 86u8), 0i32);
+
+    let sr_s = widgets.dp_min(surf, 2i32, 1i32);
+    let sr_m = widgets.dp_min(surf, 1i32, 1i32);
+    gfx2d.fill_circle_aa(fb, vfs, vf_r.x +| ((vf_r.w *| 16i32) / 100i32), vf_r.y +| ((vf_r.h *| 12i32) / 100i32), sr_s, gfx2d.rgba(255u8, 250u8, 232u8, 196u8));
+    gfx2d.fill_circle_aa(fb, vfs, vf_r.x +| ((vf_r.w *| 38i32) / 100i32), vf_r.y +| ((vf_r.h *| 9i32) / 100i32), sr_m, gfx2d.rgba(220u8, 236u8, 255u8, 168u8));
+    gfx2d.fill_circle_aa(fb, vfs, vf_r.x +| ((vf_r.w *| 52i32) / 100i32), vf_r.y +| ((vf_r.h *| 18i32) / 100i32), sr_m, gfx2d.rgba(255u8, 240u8, 220u8, 148u8));
+    gfx2d.fill_circle_aa(fb, vfs, vf_r.x +| ((vf_r.w *| 74i32) / 100i32), vf_r.y +| ((vf_r.h *| 11i32) / 100i32), sr_s, gfx2d.rgba(255u8, 255u8, 255u8, 184u8));
+    gfx2d.fill_circle_aa(fb, vfs, vf_r.x +| ((vf_r.w *| 86i32) / 100i32), vf_r.y +| ((vf_r.h *| 22i32) / 100i32), sr_m, gfx2d.rgba(210u8, 232u8, 255u8, 152u8));
+    gfx2d.fill_circle_aa(fb, vfs, vf_r.x +| ((vf_r.w *| 24i32) / 100i32), vf_r.y +| ((vf_r.h *| 24i32) / 100i32), sr_m, gfx2d.rgba(255u8, 228u8, 210u8, 140u8));
+
+    let sun_shift = ((vm.camera_frame_seq % 5u32) as% i32) *| widgets.dp_min(surf, 4i32, 1i32);
+    let sun_cx = vf_r.x +| ((vf_r.w *| 64i32) / 100i32) -| sun_shift;
+    let sun_cy = horizon_y -| widgets.dp_min(surf, 66i32, 30i32);
+    gfx2d.fill_circle_aa(fb, vfs, sun_cx, sun_cy, widgets.dp_min(surf, 62i32, 26i32), gfx2d.rgba(255u8, 178u8, 102u8, 58u8));
+    gfx2d.fill_circle_aa(fb, vfs, sun_cx, sun_cy, widgets.dp_min(surf, 36i32, 16i32), gfx2d.rgba(255u8, 214u8, 152u8, 132u8));
+    gfx2d.fill_circle_aa(fb, vfs, sun_cx, sun_cy, widgets.dp_min(surf, 24i32, 10i32), gfx2d.rgb(255u8, 240u8, 210u8));
+
+    draw_mountain_ridge(fb, vfs, vf_r, horizon_y, vf_r.x +| ((vf_r.w *| 28i32) / 100i32), horizon_y -| widgets.dp_min(surf, 118i32, 52i32), widgets.dp_min(surf, 168i32, 76i32), gfx2d.rgb(34u8, 36u8, 68u8), gfx2d.rgba(255u8, 186u8, 146u8, 132u8));
+    draw_mountain_ridge(fb, vfs, vf_r, horizon_y, vf_r.x +| ((vf_r.w *| 78i32) / 100i32), horizon_y -| widgets.dp_min(surf, 98i32, 44i32), widgets.dp_min(surf, 156i32, 72i32), gfx2d.rgb(26u8, 30u8, 58u8), gfx2d.rgba(255u8, 198u8, 152u8, 112u8));
+    draw_mountain_ridge(fb, vfs, vf_r, horizon_y, vf_r.x +| ((vf_r.w *| 48i32) / 100i32), horizon_y -| widgets.dp_min(surf, 76i32, 34i32), widgets.dp_min(surf, 128i32, 60i32), gfx2d.rgb(18u8, 22u8, 44u8), gfx2d.rgba(218u8, 164u8, 196u8, 96u8));
+
+    let lake_h = (vf_r.y +| vf_r.h) -| horizon_y;
+    gfx2d.fill_linear_gradient_v(fb, vfs, gfx2d.rect_i32(vf_r.x, horizon_y, vf_r.w, lake_h), gfx2d.rgb(104u8, 68u8, 86u8), gfx2d.rgb(8u8, 18u8, 38u8), vf_rad);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(vf_r.x, horizon_y, vf_r.w, vf_rad), 0i32, gfx2d.rgb(104u8, 68u8, 86u8));
+    let mut ri: i32 = 0i32;
+    while ri < 7i32 {
+        let ry = horizon_y +| widgets.dp_min(surf, 10i32 +| (ri *| 22i32), 5i32 +| (ri *| 10i32));
+        let rw = widgets.dp_min(surf, 92i32 -| (ri *| 8i32), 40i32 -| (ri *| 3i32));
+        if rw > 8i32 && ry < vf_r.y +| vf_r.h {
+            gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(sun_cx -| (rw / 2i32), ry, rw, widgets.dp_min(surf, 3i32, 2i32)), widgets.dp_min(surf, 2i32, 1i32), gfx2d.rgba(255u8, 214u8, 160u8, (130i32 -| (ri *| 14i32)) as% u8));
+        }
+        ri = ri +| 1i32;
+    }
+
+    let g_col = gfx2d.rgba(255u8, 255u8, 255u8, 44u8);
+    let g_th = widgets.dp_min(surf, 1i32, 1i32);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(vf_r.x +| (vf_r.w / 3i32), vf_r.y, g_th, vf_r.h), 0i32, g_col);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(vf_r.x +| ((vf_r.w *| 2i32) / 3i32), vf_r.y, g_th, vf_r.h), 0i32, g_col);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(vf_r.x, vf_r.y +| (vf_r.h / 3i32), vf_r.w, g_th), 0i32, g_col);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(vf_r.x, vf_r.y +| ((vf_r.h *| 2i32) / 3i32), vf_r.w, g_th), 0i32, g_col);
+
+    let ret_s = widgets.dp_min(surf, 76i32, 38i32);
+    let arm = widgets.dp_min(surf, 16i32, 8i32);
+    let rt = widgets.dp_min(surf, 2i32, 1i32);
+    let rx0 = vf_r.x +| ((vf_r.w -| ret_s) / 2i32);
+    let ry0 = vf_r.y +| ((vf_r.h -| ret_s) / 2i32);
+    let rx1 = rx0 +| ret_s;
+    let ry1 = ry0 +| ret_s;
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(rx0, ry0, arm, rt), 0i32, pal.accent_cyan);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(rx0, ry0, rt, arm), 0i32, pal.accent_cyan);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(rx1 -| arm, ry0, arm, rt), 0i32, pal.accent_cyan);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(rx1 -| rt, ry0, rt, arm), 0i32, pal.accent_cyan);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(rx0, ry1 -| rt, arm, rt), 0i32, pal.accent_cyan);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(rx0, ry1 -| arm, rt, arm), 0i32, pal.accent_cyan);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(rx1 -| arm, ry1 -| rt, arm, rt), 0i32, pal.accent_cyan);
+    gfx2d.fill_rrect_aa(fb, vfs, gfx2d.rect_i32(rx1 -| rt, ry1 -| arm, rt, arm), 0i32, pal.accent_cyan);
+
+    gfx2d.stroke_rrect_aa(fb, surf, vf_r, vf_rad, widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgba(255u8, 255u8, 255u8, 42u8));
+
+    let z_y = widgets.dp_min(surf, 592i32, 290i32);
+    let zw = widgets.dp_min(surf, 48i32, 32i32);
+    let zh = widgets.dp_min(surf, 30i32, 20i32);
+    let zgap = widgets.dp_min(surf, 10i32, 4i32);
+    let zx0 = (sw -| ((zw *| 3i32) +| (zgap *| 2i32))) / 2i32;
+    let _ = widgets.draw_pill_button(fb, surf, pal, gfx2d.rect_i32(zx0, z_y, zw, zh), "0.5x", vm.camera_zoom_tenths == 5u32, false);
+    let _ = widgets.draw_pill_button(fb, surf, pal, gfx2d.rect_i32(zx0 +| zw +| zgap, z_y, zw, zh), "1x", vm.camera_zoom_tenths == 10u32, false);
+    let _ = widgets.draw_pill_button(fb, surf, pal, gfx2d.rect_i32(zx0 +| ((zw +| zgap) *| 2i32), z_y, zw, zh), "3x", vm.camera_zoom_tenths == 30u32, false);
+
+    let sh_cy = widgets.dp_min(surf, 678i32, 330i32);
+    let sh_cx = sw / 2i32;
+    let out_r = widgets.dp_min(surf, 38i32, 22i32);
+    let in_r = widgets.dp_min(surf, 30i32, 17i32);
+    gfx2d.stroke_ring_aa(fb, surf, sh_cx, sh_cy, out_r, widgets.dp_min(surf, 4i32, 2i32), pal.on_accent_ink);
+    gfx2d.fill_circle_aa(fb, surf, sh_cx, sh_cy, in_r, pal.on_accent_ink);
+    gfx2d.stroke_ring_aa(fb, surf, sh_cx, sh_cy, in_r -| widgets.dp_min(surf, 2i32, 1i32), widgets.dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(pal.accent_cyan, 96u8));
+
+    let thumb_s = widgets.dp_min(surf, 50i32, 28i32);
+    let thumb_r = gfx2d.rect_i32(widgets.dp_min(surf, 28i32, 12i32), sh_cy -| (thumb_s / 2i32), thumb_s, thumb_s);
+    gfx2d.fill_linear_gradient_v(fb, surf, thumb_r, gfx2d.rgb(62u8, 44u8, 102u8), gfx2d.rgb(228u8, 128u8, 86u8), widgets.dp_min(surf, 12i32, 4i32));
+    gfx2d.stroke_rrect_aa(fb, surf, thumb_r, widgets.dp_min(surf, 12i32, 4i32), widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgba(255u8, 255u8, 255u8, 128u8));
+
+    let mode_s = widgets.dp_min(surf, 48i32, 28i32);
+    let mode_r = gfx2d.rect_i32(sw -| widgets.dp_min(surf, 28i32, 12i32) -| mode_s, sh_cy -| (mode_s / 2i32), mode_s, mode_s);
+    gfx2d.draw_glass_panel(fb, surf, mode_r, mode_s / 2i32, pal.glass_elevated, pal.glass_border, 40u8);
+    let _ = typography.draw_text_aligned(fb, surf, mode_r, "RAW", typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.ink_primary), typography.TextAlign.Center);
+    let _ = widgets.draw_bottom_nav_bar(fb, surf, pal);
+}
+
+pub fn render_clef_viewer_screen(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    area: gfx2d.RectI32,
+    vm: ScreenViewModel,
+) {
+    let _ = pal;
+    let csurf = gfx2d.surface_with_clip(surf, area);
+    gfx2d.fill_linear_gradient_v(fb, csurf, area, gfx2d.rgb(16u8, 24u8, 42u8), gfx2d.rgb(10u8, 16u8, 28u8), 0i32);
+    let compact = area.h < gfx2d.scale_dp(surf, 460i32);
+    let gutter = widgets.dp_min(surf, 14i32, 6i32);
+    let top_y = area.y +| (if compact then widgets.dp_min(surf, 8i32, 4i32) else widgets.dp_min(surf, 54i32, 24i32));
+    let badge_h = widgets.dp_min(surf, 26i32, 16i32);
+    let cap_w = widgets.dp_min(surf, 198i32, 124i32);
+    let cap_r = gfx2d.rect_i32(area.x +| gutter, top_y, cap_w, badge_h);
+    gfx2d.fill_rrect_aa(fb, csurf, cap_r, badge_h / 2i32, gfx2d.rgba(12u8, 44u8, 48u8, 224u8));
+    gfx2d.stroke_rrect_aa(fb, csurf, cap_r, badge_h / 2i32, widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgb(34u8, 211u8, 238u8));
+    let _ = typography.draw_text_aligned(fb, csurf, cap_r, "ZERO-NET CAP · READ-ONLY", typography.style_for_role(surf, typography.FontRole.MonoBadge, gfx2d.rgb(34u8, 211u8, 238u8)), typography.TextAlign.Center);
+
+    let pg_w = widgets.dp_min(surf, 102i32, 66i32);
+    let pg_r = gfx2d.rect_i32((area.x +| area.w) -| gutter -| pg_w, top_y, pg_w, badge_h);
+    gfx2d.fill_rrect_aa(fb, csurf, pg_r, badge_h / 2i32, gfx2d.rgba(255u8, 255u8, 255u8, 28u8));
+    let mut pg_buf: [u8; 24] = [0u8; 24];
+    let pg_len = format_page_badge(vm.pdf_page, vm.pdf_total_pages, &mut pg_buf);
+    widgets.draw_bytes_centered(fb, csurf, pg_r, &pg_buf, pg_len, typography.style_for_role(surf, typography.FontRole.MonoBadge, gfx2d.rgb(244u8, 247u8, 255u8)));
+
+    let doc_y = top_y +| badge_h +| widgets.dp_min(surf, 12i32, 5i32);
+    let bot_pad = if compact then widgets.dp_min(surf, 10i32, 4i32) else widgets.dp_min(surf, 62i32, 38i32);
+    let doc_h = (area.y +| area.h) -| bot_pad -| doc_y;
+    let doc_r = gfx2d.rect_i32(area.x +| gutter, doc_y, area.w -| (gutter *| 2i32), if doc_h > 40i32 then doc_h else 40i32);
+    let doc_rad = widgets.dp_min(surf, 14i32, 5i32);
+    gfx2d.draw_drop_shadow(fb, csurf, doc_r, doc_rad, widgets.dp_min(surf, 6i32, 2i32), widgets.dp_min(surf, 10i32, 3i32), gfx2d.rgba(0u8, 0u8, 0u8, 120u8));
+    gfx2d.fill_rrect_aa(fb, csurf, doc_r, doc_rad, gfx2d.rgb(248u8, 246u8, 240u8));
+
+    let pad = widgets.dp_min(surf, 18i32, 8i32);
+    let ix = doc_r.x +| pad;
+    let iw = doc_r.w -| (pad *| 2i32);
+    let mut cy = doc_r.y +| widgets.dp_min(surf, 18i32, 8i32);
+    let st_title = typography.style_for_role(surf, typography.FontRole.Headline, gfx2d.rgb(18u8, 26u8, 42u8));
+    let _ = typography.draw_text_truncated(fb, csurf, gfx2d.rect_i32(ix, cy, iw, widgets.dp_min(surf, 24i32, 14i32)), "Formal Microkernel Isolation", st_title);
+    cy = cy +| widgets.dp_min(surf, 26i32, 14i32);
+    draw_text_skeleton_line(fb, csurf, ix, cy, iw, widgets.dp_min(surf, 2i32, 1i32), gfx2d.rgb(37u8, 99u8, 235u8));
+    cy = cy +| widgets.dp_min(surf, 12i32, 5i32);
+
+    let line_h = widgets.dp_min(surf, 6i32, 3i32);
+    let line_gap = widgets.dp_min(surf, 10i32, 5i32);
+    let ink_muted = gfx2d.rgb(148u8, 158u8, 174u8);
+    draw_text_skeleton_line(fb, csurf, ix, cy, iw, line_h, ink_muted);
+    cy = cy +| line_gap;
+    draw_text_skeleton_line(fb, csurf, ix, cy, (iw *| 92i32) / 100i32, line_h, ink_muted);
+    cy = cy +| line_gap;
+    draw_text_skeleton_line(fb, csurf, ix, cy, (iw *| 78i32) / 100i32, line_h, ink_muted);
+    cy = cy +| widgets.dp_min(surf, 16i32, 7i32);
+
+    let diag_h = if compact then widgets.dp_min(surf, 64i32, 36i32) else widgets.dp_min(surf, 104i32, 54i32);
+    let diag_r = gfx2d.rect_i32(ix, cy, iw, diag_h);
+    gfx2d.fill_rrect_aa(fb, csurf, diag_r, widgets.dp_min(surf, 10i32, 4i32), gfx2d.rgb(232u8, 240u8, 252u8));
+    gfx2d.stroke_rrect_aa(fb, csurf, diag_r, widgets.dp_min(surf, 10i32, 4i32), widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgb(147u8, 184u8, 242u8));
+    let n_w = (iw -| widgets.dp_min(surf, 56i32, 24i32)) / 3i32;
+    let n_h = if compact then widgets.dp_min(surf, 34i32, 20i32) else widgets.dp_min(surf, 44i32, 24i32);
+    let n_y = diag_r.y +| ((diag_h -| n_h) / 2i32);
+    let n_gap = widgets.dp_min(surf, 16i32, 6i32);
+    let n0_x = diag_r.x +| widgets.dp_min(surf, 12i32, 4i32);
+    let n1_x = n0_x +| n_w +| n_gap;
+    let n2_x = n1_x +| n_w +| n_gap;
+    draw_diagram_node(fb, csurf, gfx2d.rect_i32(n0_x, n_y, n_w, n_h), gfx2d.rgb(37u8, 99u8, 235u8), gfx2d.rgb(29u8, 78u8, 216u8), "APP");
+    draw_diagram_node(fb, csurf, gfx2d.rect_i32(n1_x, n_y, n_w, n_h), gfx2d.rgb(16u8, 163u8, 104u8), gfx2d.rgb(5u8, 122u8, 85u8), "SMMUv3");
+    draw_diagram_node(fb, csurf, gfx2d.rect_i32(n2_x, n_y, n_w, n_h), gfx2d.rgb(67u8, 56u8, 202u8), gfx2d.rgb(49u8, 46u8, 129u8), "KERNEL");
+    let mid_y = n_y +| (n_h / 2i32);
+    let th_q4 = widgets.dp_min(surf, 2i32, 1i32) *| 16i32;
+    gfx2d.draw_line_capsule_aa(fb, csurf, n0_x +| n_w, mid_y, n1_x, mid_y, th_q4, gfx2d.rgb(30u8, 64u8, 175u8));
+    gfx2d.draw_line_capsule_aa(fb, csurf, n1_x +| n_w, mid_y, n2_x, mid_y, th_q4, gfx2d.rgb(5u8, 122u8, 85u8));
+    cy = cy +| diag_h +| widgets.dp_min(surf, 16i32, 7i32);
+
+    let foot_y = (doc_r.y +| doc_r.h) -| widgets.dp_min(surf, 26i32, 14i32);
+    let mut li: i32 = 0i32;
+    while cy +| line_h < foot_y -| widgets.dp_min(surf, 8i32, 3i32) && li < 16i32 {
+        let frac = if li % 4i32 == 3i32 then 68i32 else if li % 2i32 == 0i32 then 98i32 else 90i32;
+        draw_text_skeleton_line(fb, csurf, ix, cy, (iw *| frac) / 100i32, line_h, gfx2d.rgb(168u8, 176u8, 190u8));
+        cy = cy +| line_gap +| (if li % 4i32 == 3i32 then widgets.dp_min(surf, 8i32, 3i32) else 0i32);
+        li = li +| 1i32;
+    }
+
+    draw_text_skeleton_line(fb, csurf, ix, foot_y, iw, widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgb(206u8, 212u8, 224u8));
+    let _ = typography.draw_text_aligned(fb, csurf, gfx2d.rect_i32(ix, foot_y +| widgets.dp_min(surf, 4i32, 2i32), iw, widgets.dp_min(surf, 16i32, 10i32)), "Brace OS Technical Report · CNSA 2.0", typography.style_for_role(surf, typography.FontRole.MonoBadge, gfx2d.rgb(100u8, 112u8, 132u8)), typography.TextAlign.Center);
+    if !compact {
+        let _ = widgets.draw_bottom_nav_bar(fb, csurf, pal);
+    }
+}
+
+fn draw_perm_row(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    x: i32,
+    y: i32,
+    w: i32,
+    label: &str,
+    dot_col: gfx2d.Color,
+) {
+    let dot_r = widgets.dp_min(surf, 4i32, 2i32);
+    gfx2d.fill_circle_aa(fb, surf, x +| dot_r, y +| widgets.dp_min(surf, 9i32, 5i32), dot_r, dot_col);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(x +| widgets.dp_min(surf, 16i32, 8i32), y, w -| widgets.dp_min(surf, 16i32, 8i32), widgets.dp_min(surf, 18i32, 12i32)), label, typography.style_for_role(surf, typography.FontRole.BodyMedium, pal.ink_primary));
+}
+
+pub fn render_apk_installer_screen(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    vm: ScreenViewModel,
+) {
+    gfx2d.fill_wallpaper_aurora(fb, surf, pal.bg_top, pal.bg_mid, pal.bg_bot, pal.glow_primary, pal.glow_secondary);
+    let _ = widgets.draw_top_nav_header(fb, surf, pal, widgets.dp_min(surf, 48i32, 24i32), "Local Installer", "Offline Sideload Only", true);
+    let sw = widgets.surf_dim_i32(surf.width);
+    let gutter = widgets.dp_min(surf, 16i32, 6i32);
+    let cw = sw -| (gutter *| 2i32);
+
+    let pkg_r = gfx2d.rect_i32(gutter, widgets.dp_min(surf, 122i32, 66i32), cw, widgets.dp_min(surf, 104i32, 62i32));
+    gfx2d.draw_glass_panel(fb, surf, pkg_r, widgets.dp_min(surf, 22i32, 8i32), pal.glass_elevated, gfx2d.with_alpha(if vm.installer_verified then pal.privacy_green else pal.danger_crimson, 178u8), 88u8);
+    let sq = widgets.dp_min(surf, 56i32, 32i32);
+    icons.draw_squircle_app_icon(fb, surf, icons.IconId.PackageVerify, gfx2d.rect_i32(pkg_r.x +| widgets.dp_min(surf, 14i32, 6i32), pkg_r.y +| ((pkg_r.h -| sq) / 2i32), sq, sq), gfx2d.rgb(139u8, 92u8, 246u8), gfx2d.rgb(67u8, 56u8, 202u8), pal.on_accent_ink, 0u32);
+    let ptx = pkg_r.x +| widgets.dp_min(surf, 84i32, 44i32);
+    let ptw = (pkg_r.x +| pkg_r.w) -| ptx -| widgets.dp_min(surf, 12i32, 4i32);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(ptx, pkg_r.y +| widgets.dp_min(surf, 18i32, 8i32), ptw, widgets.dp_min(surf, 22i32, 12i32)), "Sample App v2.4", typography.style_for_role(surf, typography.FontRole.Headline, pal.ink_primary));
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(ptx, pkg_r.y +| widgets.dp_min(surf, 44i32, 24i32), ptw, widgets.dp_min(surf, 16i32, 10i32)), "No Remote Marketplace", typography.style_for_role(surf, typography.FontRole.Caption, pal.ink_secondary));
+    let off_r = gfx2d.rect_i32(ptx, pkg_r.y +| widgets.dp_min(surf, 66i32, 38i32), widgets.dp_min(surf, 132i32, 82i32), widgets.dp_min(surf, 22i32, 14i32));
+    gfx2d.fill_rrect_aa(fb, surf, off_r, off_r.h / 2i32, gfx2d.with_alpha(pal.privacy_green, 42u8));
+    let _ = typography.draw_text_aligned(fb, surf, off_r, "OFFLINE PACKAGE", typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.privacy_green), typography.TextAlign.Center);
+
+    let proof_r = gfx2d.rect_i32(gutter, widgets.dp_min(surf, 240i32, 136i32), cw, widgets.dp_min(surf, 126i32, 72i32));
+    widgets.draw_frosted_card(fb, surf, pal, proof_r, 20i32, false);
+    let px = proof_r.x +| widgets.dp_min(surf, 16i32, 6i32);
+    let pw = cw -| widgets.dp_min(surf, 32i32, 12i32);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(px, proof_r.y +| widgets.dp_min(surf, 14i32, 6i32), pw, widgets.dp_min(surf, 20i32, 12i32)), "Cryptographic Proof", typography.style_for_role(surf, typography.FontRole.LabelBold, pal.ink_primary));
+    let v_col = if vm.installer_verified then pal.privacy_green else pal.danger_crimson;
+    let v_lbl = if vm.installer_verified then "ML-DSA-87 Verified" else "Signature Verification Failed";
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(px, proof_r.y +| widgets.dp_min(surf, 40i32, 22i32), pw, widgets.dp_min(surf, 20i32, 12i32)), v_lbl, typography.style_for_role(surf, typography.FontRole.BodyMedium, v_col));
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(px, proof_r.y +| widgets.dp_min(surf, 68i32, 38i32), pw, widgets.dp_min(surf, 18i32, 12i32)), "Scheme ID: 0x42525051", typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.accent_cyan));
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(px, proof_r.y +| widgets.dp_min(surf, 92i32, 52i32), pw, widgets.dp_min(surf, 18i32, 12i32)), "Signer: 9A4F..E821 · Clean Data", typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.ink_secondary));
+
+    let pm_r = gfx2d.rect_i32(gutter, widgets.dp_min(surf, 382i32, 216i32), cw, widgets.dp_min(surf, 134i32, 76i32));
+    widgets.draw_frosted_card(fb, surf, pal, pm_r, 20i32, false);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(px, pm_r.y +| widgets.dp_min(surf, 14i32, 6i32), pw, widgets.dp_min(surf, 20i32, 12i32)), "Sandboxed Permissions", typography.style_for_role(surf, typography.FontRole.LabelBold, pal.ink_primary));
+    draw_perm_row(fb, surf, pal, px, pm_r.y +| widgets.dp_min(surf, 42i32, 22i32), pw, "Network: Disabled", pal.privacy_green);
+    draw_perm_row(fb, surf, pal, px, pm_r.y +| widgets.dp_min(surf, 70i32, 38i32), pw, "Camera: One-Time Only", pal.alert_amber);
+    draw_perm_row(fb, surf, pal, px, pm_r.y +| widgets.dp_min(surf, 98i32, 54i32), pw, "A11y Sideload: Blocked", pal.danger_crimson);
+
+    let dwell_ok = vm.installer_dwell_ms >= 250u32 && vm.installer_verified;
+    let bar_y = widgets.dp_min(surf, 534i32, 298i32);
+    let bar_h = widgets.dp_min(surf, 8i32, 4i32);
+    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(gutter, bar_y, cw, bar_h), bar_h / 2i32, gfx2d.rgba(255u8, 255u8, 255u8, 36u8));
+    let clamped_d = if vm.installer_dwell_ms > 250u32 then 250u32 else vm.installer_dwell_ms;
+    let fill_w = (((cw as i64) * (clamped_d as i64)) / 250i64) as% i32;
+    if fill_w > 0i32 {
+        gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(gutter, bar_y, fill_w, bar_h), bar_h / 2i32, if dwell_ok then pal.privacy_green else pal.accent_cyan);
+    }
+
+    let inst_r = gfx2d.rect_i32(gutter, widgets.dp_min(surf, 556i32, 310i32), cw, widgets.dp_min(surf, 46i32, 28i32));
+    if dwell_ok {
+        gfx2d.fill_linear_gradient_v(fb, surf, inst_r, pal.privacy_green, gfx2d.rgb(21u8, 128u8, 61u8), inst_r.h / 2i32);
+        gfx2d.stroke_rrect_aa(fb, surf, inst_r, inst_r.h / 2i32, widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgba(255u8, 255u8, 255u8, 128u8));
+        let _ = typography.draw_text_aligned(fb, surf, inst_r, "Dwell Confirmed (250ms)", typography.style_for_role(surf, typography.FontRole.LabelBold, pal.on_accent_ink), typography.TextAlign.Center);
+    } else {
+        let _ = widgets.draw_pill_button(fb, surf, pal, inst_r, "Hold 250ms to Install", false, !vm.installer_verified);
+    }
+    let _ = widgets.draw_pill_button(fb, surf, pal, gfx2d.rect_i32(gutter, widgets.dp_min(surf, 612i32, 344i32), cw, widgets.dp_min(surf, 42i32, 26i32)), "Cancel", false, false);
+    let _ = widgets.draw_bottom_nav_bar(fb, surf, pal);
+}
+
+fn dispatch_screen(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    vm: ScreenViewModel,
+) {
+    let sw = widgets.surf_dim_i32(surf.width);
+    let sh = widgets.surf_dim_i32(surf.height);
+    match vm.screen {
+        ActiveScreenId.LockScreen => {
+            gfx2d.fill_wallpaper_aurora(fb, surf, pal.bg_top, pal.bg_mid, pal.bg_bot, pal.glow_primary, pal.glow_secondary);
+        }
+        ActiveScreenId.HomeLauncher => {
+            render_home_launcher_screen(fb, surf, pal, vm);
+        }
+        ActiveScreenId.SystemSettings => {
+            render_system_settings_screen(fb, surf, pal, vm);
+        }
+        ActiveScreenId.DialerEmergency => {
+            render_dialer_screen(fb, surf, pal, gfx2d.rect_i32(0i32, 0i32, sw, sh), vm);
+        }
+        ActiveScreenId.CameraViewfinder => {
+            render_camera_viewfinder_screen(fb, surf, pal, vm);
+        }
+        ActiveScreenId.ClefPdfViewer => {
+            render_clef_viewer_screen(fb, surf, pal, gfx2d.rect_i32(0i32, 0i32, sw, sh), vm);
+        }
+        ActiveScreenId.LocalApkInstaller => {
+            render_apk_installer_screen(fb, surf, pal, vm);
+        }
+        ActiveScreenId.SplitClefAndDialer => {
+            let top_safe = widgets.dp_min(surf, 48i32, 24i32);
+            let bot_safe = widgets.dp_min(surf, 56i32, 34i32);
+            let usable_i = sh -| top_safe -| bot_safe;
+            let usable_u = if usable_i > 0i32 then usable_i as% u32 else 0u32;
+            let div_u = widgets.dp_min(surf, 10i32, 6i32) as% u32;
+            let min_u = widgets.dp_min(surf, 180i32, 80i32) as% u32;
+            match shell_nav.compute_split_panes(usable_u, div_u, min_u, shell_nav.SplitRatio.Half) {
+                Option.Some(raw_p) => {
+                    let off_u = top_safe as% u32;
+                    let panes = shell_nav.SplitPanes.{
+                        primary_top: raw_p.primary_top +| off_u,
+                        primary_bottom: raw_p.primary_bottom +| off_u,
+                        divider_top: raw_p.divider_top +| off_u,
+                        divider_bottom: raw_p.divider_bottom +| off_u,
+                        secondary_top: raw_p.secondary_top +| off_u,
+                        secondary_bottom: raw_p.secondary_bottom +| off_u,
+                    };
+                    let top_r = gfx2d.rect_i32(0i32, panes.primary_top as% i32, sw, (panes.primary_bottom -| panes.primary_top) as% i32);
+                    let bot_r = gfx2d.rect_i32(0i32, panes.secondary_top as% i32, sw, (panes.secondary_bottom -| panes.secondary_top) as% i32);
+                    render_clef_viewer_screen(fb, surf, pal, top_r, vm);
+                    render_dialer_screen(fb, surf, pal, bot_r, vm);
+                    system_chrome.render_split_divider_z300(fb, surf, pal, panes);
+                    let _ = widgets.draw_bottom_nav_bar(fb, surf, pal);
+                }
+                Option.None => {
+                    render_clef_viewer_screen(fb, surf, pal, gfx2d.rect_i32(0i32, 0i32, sw, sh), vm);
+                }
+            }
+        }
+    }
+}
+
+fn draw_settings_preview_in_rect(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    card_r: gfx2d.RectI32,
+    rad: i32,
+    vm: ScreenViewModel,
+) {
+    gfx2d.fill_linear_gradient_v(fb, surf, card_r, pal.bg_top, pal.bg_bot, rad);
+    let pad = widgets.dp_min(surf, 14i32, 6i32);
+    let cw = card_r.w -| (pad *| 2i32);
+    let btn_d = widgets.dp_min(surf, 32i32, 20i32);
+    let hdr_y = card_r.y +| widgets.dp_min(surf, 18i32, 10i32);
+    let btn_r = gfx2d.rect_i32(card_r.x +| pad, hdr_y, btn_d, btn_d);
+    gfx2d.draw_glass_panel(fb, surf, btn_r, btn_d / 2i32, pal.glass_elevated, pal.glass_border, 40u8);
+    let ic_s = widgets.dp_min(surf, 16i32, 10i32);
+    icons.draw_icon(fb, surf, icons.IconId.ChevronLeft, gfx2d.rect_i32(btn_r.x +| ((btn_d -| ic_s) / 2i32), btn_r.y +| ((btn_d -| ic_s) / 2i32), ic_s, ic_s), pal.ink_primary, pal.accent_cyan);
+    let tx = btn_r.x +| btn_d +| widgets.dp_min(surf, 10i32, 5i32);
+    let tw = (card_r.x +| card_r.w) -| pad -| tx;
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(tx, hdr_y -| widgets.dp_min(surf, 2i32, 1i32), tw, widgets.dp_min(surf, 24i32, 14i32)), "Settings", typography.style_for_role(surf, typography.FontRole.Headline, pal.ink_primary));
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(tx, hdr_y +| widgets.dp_min(surf, 20i32, 12i32), tw, widgets.dp_min(surf, 14i32, 10i32)), "Verified Security Policies", typography.style_for_role(surf, typography.FontRole.Caption, pal.ink_secondary));
+
+    let row_h = widgets.dp_min(surf, 56i32, 34i32);
+    let gap = widgets.dp_min(surf, 10i32, 4i32);
+    let mut y = hdr_y +| widgets.dp_min(surf, 48i32, 26i32);
+    let rx = card_r.x +| pad;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(rx, y, cw, row_h), icons.IconId.BraceShield, "CNSA 2.0 PQC-Only", "ML-KEM-1024 · ML-DSA-87", true, true);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(rx, y, cw, row_h), icons.IconId.PackageVerify, "WebView Zero-JIT", "W^X Hardware Enforced", true, true);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(rx, y, cw, row_h), icons.IconId.Camera, "Privacy HUD Z=1000", "Unforgeable HUD Capsule", true, true);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(rx, y, cw, row_h), icons.IconId.LockClosed, "USB-C Data Lock", "Charging Only When Locked", vm.usb_data_enabled, false);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(rx, y, cw, row_h), icons.IconId.BatteryLongevity, "Battery 80% Cap", "Longevity Thermal Profile", vm.longevity_cap_80, false);
+    y = y +| row_h +| gap;
+    let _ = widgets.draw_toggle_row(fb, surf, pal, gfx2d.rect_i32(rx, y, cw, row_h), icons.IconId.LockOpen, "Private Space Vault", "Keystore CE Isolation", vm.private_space_unlocked, false);
+
+    let foot_y = y +| row_h +| widgets.dp_min(surf, 16i32, 8i32);
+    if foot_y +| widgets.dp_min(surf, 40i32, 24i32) < card_r.y +| card_r.h {
+        let foot_r = gfx2d.rect_i32(rx, foot_y, cw, widgets.dp_min(surf, 44i32, 26i32));
+        widgets.draw_frosted_card(fb, surf, pal, foot_r, 16i32, false);
+        let _ = typography.draw_text_aligned(fb, surf, foot_r, "All policies enforced by Brace Kernel", typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.privacy_green), typography.TextAlign.Center);
+    }
+}
+
+pub fn render_active_app_layer(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: widgets.UiPalette,
+    vm: ScreenViewModel,
+    back_scale_permille: u32,
+) {
+    if back_scale_permille < 1000u32 {
+        render_home_launcher_screen(fb, surf, pal, vm);
+        let sw = widgets.surf_dim_i32(surf.width);
+        let sh = widgets.surf_dim_i32(surf.height);
+        gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, 0i32, sw, sh), 0i32, gfx2d.rgba(4u8, 8u8, 18u8, 118u8));
+        let sc = if back_scale_permille < 850u32 then 850u32 else back_scale_permille;
+        let card_x = widgets.dp_min(surf, 44i32, 22i32);
+        let card_y = widgets.dp_min(surf, 56i32, 28i32);
+        let card_w = sw -| widgets.dp_min(surf, 56i32, 28i32);
+        let card_h = sh -| widgets.dp_min(surf, 92i32, 46i32);
+        let card_r = gfx2d.rect_i32(card_x, card_y, if card_w > 40i32 then card_w else 40i32, if card_h > 40i32 then card_h else 40i32);
+        let rad = widgets.dp_min(surf, 26i32, 10i32);
+
+        let ind_w = widgets.dp_min(surf, 28i32, 16i32);
+        let ind_h = widgets.dp_min(surf, 56i32, 32i32);
+        let ind_r = gfx2d.rect_i32(widgets.dp_min(surf, 8i32, 3i32), (sh -| ind_h) / 2i32, ind_w, ind_h);
+        gfx2d.draw_glass_panel(fb, surf, ind_r, ind_w / 2i32, gfx2d.rgba(24u8, 38u8, 66u8, 224u8), pal.accent_cyan, 68u8);
+        let ic_s = widgets.dp_min(surf, 16i32, 10i32);
+        icons.draw_icon(fb, surf, icons.IconId.ChevronLeft, gfx2d.rect_i32(ind_r.x +| ((ind_w -| ic_s) / 2i32), ind_r.y +| ((ind_h -| ic_s) / 2i32), ic_s, ic_s), pal.ink_primary, pal.accent_cyan);
+
+        let _ = sc;
+        gfx2d.draw_drop_shadow(fb, surf, card_r, rad, widgets.dp_min(surf, 10i32, 4i32), widgets.dp_min(surf, 18i32, 6i32), gfx2d.rgba(0u8, 0u8, 0u8, 172u8));
+        let csurf = gfx2d.surface_with_clip(surf, card_r);
+        match vm.screen {
+            ActiveScreenId.SystemSettings => {
+                draw_settings_preview_in_rect(fb, csurf, pal, card_r, rad, vm);
+            }
+            _ => {
+                dispatch_screen(fb, csurf, pal, vm);
+            }
+        }
+        gfx2d.stroke_rrect_aa(fb, surf, card_r, rad, widgets.dp_min(surf, 2i32, 1i32), gfx2d.rgba(255u8, 255u8, 255u8, 118u8));
+        let _ = widgets.draw_bottom_nav_bar(fb, surf, pal);
+    } else {
+        dispatch_screen(fb, surf, pal, vm);
+    }
+
+    if vm.show_permission_sheet {
+        widgets.draw_permission_dwell_sheet(
+            fb,
+            surf,
+            pal,
+            "Camera",
+            "Camera Sensor",
+            icons.IconId.Camera,
+            vm.perm_dwell_ms,
+            true,
+        );
+    }
+}

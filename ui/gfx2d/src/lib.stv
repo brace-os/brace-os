@@ -1,0 +1,1015 @@
+pub const GFX2D_ABI_VERSION: u32 = 1u32;
+
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Copy for Color {}
+
+pub struct RectI32 {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Copy for RectI32 {}
+
+pub struct SurfaceSpec {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub clip: RectI32,
+    pub scale_q8: u32,
+}
+
+impl Copy for SurfaceSpec {}
+
+pub fn gfx2d_abi_version() -> u32 {
+    return GFX2D_ABI_VERSION;
+}
+
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    return Color.{ r: r, g: g, b: b, a: a };
+}
+
+pub fn rgb(r: u8, g: u8, b: u8) -> Color {
+    return Color.{ r: r, g: g, b: b, a: 255u8 };
+}
+
+pub fn with_alpha(c: Color, a: u8) -> Color {
+    return Color.{ r: c.r, g: c.g, b: c.b, a: a };
+}
+
+pub fn pack_xrgb(c: Color) -> u32 {
+    return ((c.r as u32) << 16u32) | ((c.g as u32) << 8u32) | (c.b as u32);
+}
+
+pub fn unpack_xrgb(px: u32) -> Color {
+    return Color.{
+        r: ((px >> 16u32) & 0xFFu32) as% u8,
+        g: ((px >> 8u32) & 0xFFu32) as% u8,
+        b: (px & 0xFFu32) as% u8,
+        a: 255u8,
+    };
+}
+
+pub fn lerp_color(a: Color, b: Color, t_permille: u32) -> Color {
+    let t = if t_permille > 1000u32 then 1000u32 else t_permille;
+    let inv = 1000u32 - t;
+    let r = (((a.r as u32) * inv) + ((b.r as u32) * t) + 500u32) / 1000u32;
+    let g = (((a.g as u32) * inv) + ((b.g as u32) * t) + 500u32) / 1000u32;
+    let bl = (((a.b as u32) * inv) + ((b.b as u32) * t) + 500u32) / 1000u32;
+    let al = (((a.a as u32) * inv) + ((b.a as u32) * t) + 500u32) / 1000u32;
+    return Color.{
+        r: r as% u8,
+        g: g as% u8,
+        b: bl as% u8,
+        a: al as% u8,
+    };
+}
+
+pub fn blend_over_xrgb(src: Color, dst_xrgb: u32) -> u32 {
+    let a = src.a as u32;
+    if a == 255u32 {
+        return pack_xrgb(src);
+    }
+    if a == 0u32 {
+        return dst_xrgb & 0x00FF_FFFFu32;
+    }
+    let inv = 255u32 - a;
+    let dr = (dst_xrgb >> 16u32) & 0xFFu32;
+    let dg = (dst_xrgb >> 8u32) & 0xFFu32;
+    let db = dst_xrgb & 0xFFu32;
+    let r = (((src.r as u32) * a) + (dr * inv) + 127u32) / 255u32;
+    let g = (((src.g as u32) * a) + (dg * inv) + 127u32) / 255u32;
+    let b = (((src.b as u32) * a) + (db * inv) + 127u32) / 255u32;
+    return (r << 16u32) | (g << 8u32) | b;
+}
+
+pub fn rect_i32(x: i32, y: i32, w: i32, h: i32) -> RectI32 {
+    return RectI32.{ x: x, y: y, w: w, h: h };
+}
+
+pub fn surface_full(width: u32, height: u32, stride: u32, scale_q8: u32) -> SurfaceSpec {
+    let w_i = if width > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else width as% i32;
+    let h_i = if height > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else height as% i32;
+    let s = if stride < width then width else stride;
+    let sc = if scale_q8 == 0u32 then 256u32 else scale_q8;
+    return SurfaceSpec.{
+        width: width,
+        height: height,
+        stride: s,
+        clip: RectI32.{ x: 0i32, y: 0i32, w: w_i, h: h_i },
+        scale_q8: sc,
+    };
+}
+
+pub fn surface_with_clip(surf: SurfaceSpec, clip: RectI32) -> SurfaceSpec {
+    return SurfaceSpec.{
+        width: surf.width,
+        height: surf.height,
+        stride: surf.stride,
+        clip: intersect_rect(surf.clip, clip),
+        scale_q8: surf.scale_q8,
+    };
+}
+
+pub fn intersect_rect(a: RectI32, b: RectI32) -> RectI32 {
+    if a.w <= 0i32 || a.h <= 0i32 || b.w <= 0i32 || b.h <= 0i32 {
+        return RectI32.{ x: 0i32, y: 0i32, w: 0i32, h: 0i32 };
+    }
+    let ax1 = (a.x as i64) + (a.w as i64);
+    let ay1 = (a.y as i64) + (a.h as i64);
+    let bx1 = (b.x as i64) + (b.w as i64);
+    let by1 = (b.y as i64) + (b.h as i64);
+    let x0 = if (a.x as i64) > (b.x as i64) then a.x as i64 else b.x as i64;
+    let y0 = if (a.y as i64) > (b.y as i64) then a.y as i64 else b.y as i64;
+    let x1 = if ax1 < bx1 then ax1 else bx1;
+    let y1 = if ay1 < by1 then ay1 else by1;
+    if x1 <= x0 || y1 <= y0 {
+        return RectI32.{ x: 0i32, y: 0i32, w: 0i32, h: 0i32 };
+    }
+    let w = x1 - x0;
+    let h = y1 - y0;
+    return RectI32.{ x: x0 as% i32, y: y0 as% i32, w: w as% i32, h: h as% i32 };
+}
+
+pub fn rect_contains_pt(r: RectI32, px: i32, py: i32) -> bool {
+    if r.w <= 0i32 || r.h <= 0i32 {
+        return false;
+    }
+    let x = px as i64;
+    let y = py as i64;
+    let rx = r.x as i64;
+    let ry = r.y as i64;
+    return x >= rx && x < rx + (r.w as i64) && y >= ry && y < ry + (r.h as i64);
+}
+
+pub fn scale_dp(surf: SurfaceSpec, dp: i32) -> i32 {
+    let sc = if surf.scale_q8 == 0u32 then 256i64 else surf.scale_q8 as i64;
+    let prod = (dp as i64) * sc;
+    let rounded = if prod >= 0i64 then (prod + 128i64) / 256i64 else (prod - 128i64) / 256i64;
+    return rounded as% i32;
+}
+
+fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    return min_i64(max_i64(v, lo), hi);
+}
+
+fn abs_i64(v: i64) -> i64 {
+    let c = clamp_i64(v, -0x3FFF_FFFF_FFFF_FFFFi64, 0x3FFF_FFFF_FFFF_FFFFi64);
+    return if c < 0i64 then 0i64 - c else c;
+}
+
+fn min_i64(a: i64, b: i64) -> i64 {
+    return if a < b then a else b;
+}
+
+fn max_i64(a: i64, b: i64) -> i64 {
+    return if a > b then a else b;
+}
+
+fn active_clip(surf: SurfaceSpec) -> RectI32 {
+    let w_i = if surf.width > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else surf.width as% i32;
+    let h_i = if surf.height > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else surf.height as% i32;
+    let bounds = RectI32.{ x: 0i32, y: 0i32, w: w_i, h: h_i };
+    return intersect_rect(surf.clip, bounds);
+}
+
+fn scale_alpha(a: u8, cov: u8) -> u8 {
+    if cov == 255u8 {
+        return a;
+    }
+    if cov == 0u8 || a == 0u8 {
+        return 0u8;
+    }
+    return (((a as u32) * (cov as u32) + 127u32) / 255u32) as% u8;
+}
+
+fn write_px(fb: &mut [u32], surf: SurfaceSpec, x: i32, y: i32, c: Color) {
+    if c.a == 0u8 || x < 0i32 || y < 0i32 {
+        return;
+    }
+    let idx = (y as% usize) * (surf.stride as usize) + (x as% usize);
+    if idx < fb.len() {
+        if c.a == 255u8 {
+            fb[idx] = pack_xrgb(c);
+        } else {
+            fb[idx] = blend_over_xrgb(c, fb[idx]);
+        }
+    }
+}
+
+fn write_px_packed(fb: &mut [u32], surf: SurfaceSpec, x: i32, y: i32, c: Color, packed: u32) {
+    let idx = (y as% usize) * (surf.stride as usize) + (x as% usize);
+    if idx < fb.len() {
+        if c.a == 255u8 {
+            fb[idx] = packed;
+        } else {
+            fb[idx] = blend_over_xrgb(c, fb[idx]);
+        }
+    }
+}
+
+fn rrect_radius_clamped(r: RectI32, radius: i32) -> i32 {
+    if radius <= 0i32 || r.w <= 0i32 || r.h <= 0i32 {
+        return 0i32;
+    }
+    let half = (if r.w < r.h then r.w else r.h) / 2i32;
+    return if radius > half then half else radius;
+}
+
+fn expand_rect_i32(r: RectI32, pad: i32) -> RectI32 {
+    let p = clamp_i64(pad as i64, 0i64, 1024i64);
+    let x0 = clamp_i64((r.x as i64) - p, -0x4000_0000i64, 0x4000_0000i64);
+    let y0 = clamp_i64((r.y as i64) - p, -0x4000_0000i64, 0x4000_0000i64);
+    let w = clamp_i64((r.w as i64) + p + p, 0i64, 0x4000_0000i64);
+    let h = clamp_i64((r.h as i64) + p + p, 0i64, 0x4000_0000i64);
+    return RectI32.{ x: x0 as% i32, y: y0 as% i32, w: w as% i32, h: h as% i32 };
+}
+
+fn glow_alpha_at(dx: i64, ny2: i64, inv_rx_q10: i64, base_a: u32) -> u32 {
+    if ny2 >= 65536i64 || base_a == 0u32 {
+        return 0u32;
+    }
+    let nx_raw = (clamp_i64(dx, -100000i64, 100000i64) * inv_rx_q10) / 1024i64;
+    if nx_raw <= -256i64 || nx_raw >= 256i64 {
+        return 0u32;
+    }
+    let d2 = (nx_raw * nx_raw) + ny2;
+    if d2 >= 65536i64 {
+        return 0u32;
+    }
+    let w = (65536i64 - d2) / 256i64;
+    let w2 = (w * w) / 256i64;
+    return ((w2 as% u32) * base_a) / 256u32;
+}
+
+pub fn isqrt_u64(n: u64) -> u64 {
+    let mut rem = n;
+    let mut res = 0u64;
+    let mut bit = 1u64 << 62u64;
+    while bit > rem {
+        bit = bit >> 2u64;
+    }
+    while bit != 0u64 {
+        let sum = res + bit;
+        if rem >= sum {
+            rem = rem - sum;
+            res = (res >> 1u64) + bit;
+        } else {
+            res = res >> 1u64;
+        }
+        bit = bit >> 2u64;
+    }
+    return res;
+}
+
+pub fn sdf_rrect_q8(
+    px_q8: i64,
+    py_q8: i64,
+    cx_q8: i64,
+    cy_q8: i64,
+    hw_q8: i64,
+    hh_q8: i64,
+    r_q8: i64,
+) -> i64 {
+    let hw = clamp_i64(hw_q8, 0i64, 1_000_000_000i64);
+    let hh = clamp_i64(hh_q8, 0i64, 1_000_000_000i64);
+    let rr = clamp_i64(r_q8, 0i64, min_i64(hw, hh));
+    let px = clamp_i64(px_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let py = clamp_i64(py_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let cx = clamp_i64(cx_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let cy = clamp_i64(cy_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let dx = clamp_i64(abs_i64(px - cx), 0i64, 1_500_000_000i64);
+    let dy = clamp_i64(abs_i64(py - cy), 0i64, 1_500_000_000i64);
+    let qx = dx - (hw - rr);
+    let qy = dy - (hh - rr);
+    let ox = if qx > 0i64 then qx else 0i64;
+    let oy = if qy > 0i64 then qy else 0i64;
+    let ox_u = ox as% u64;
+    let oy_u = oy as% u64;
+    let outside = isqrt_u64((ox_u * ox_u) + (oy_u * oy_u)) as% i64;
+    let inside = min_i64(max_i64(qx, qy), 0i64);
+    return outside + inside - rr;
+}
+
+pub fn sdf_segment_q8(
+    px_q8: i64,
+    py_q8: i64,
+    ax_q8: i64,
+    ay_q8: i64,
+    bx_q8: i64,
+    by_q8: i64,
+) -> i64 {
+    let ax = clamp_i64(ax_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let ay = clamp_i64(ay_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let bx = clamp_i64(bx_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let by = clamp_i64(by_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let px = clamp_i64(px_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let py = clamp_i64(py_q8, -1_000_000_000i64, 1_000_000_000i64);
+    let mut pax = px - ax;
+    let mut pay = py - ay;
+    let mut bax = bx - ax;
+    let mut bay = by - ay;
+    let mut shift = 0u64;
+    while max_i64(max_i64(abs_i64(pax), abs_i64(pay)), max_i64(abs_i64(bax), abs_i64(bay))) > 4_000_000i64 {
+        pax = pax / 2i64;
+        pay = pay / 2i64;
+        bax = bax / 2i64;
+        bay = bay / 2i64;
+        shift = shift + 1u64;
+    }
+    let denom = (bax * bax) + (bay * bay);
+    let mut dx = pax;
+    let mut dy = pay;
+    if denom > 0i64 {
+        let num = (pax * bax) + (pay * bay);
+        if num >= denom {
+            dx = pax - bax;
+            dy = pay - bay;
+        } else if num > 0i64 {
+            let t_q16 = (num * 65536i64) / denom;
+            let hxn = bax * t_q16;
+            let hyn = bay * t_q16;
+            let hx = if hxn >= 0i64 then (hxn + 32768i64) / 65536i64 else (hxn - 32768i64) / 65536i64;
+            let hy = if hyn >= 0i64 then (hyn + 32768i64) / 65536i64 else (hyn - 32768i64) / 65536i64;
+            dx = pax - hx;
+            dy = pay - hy;
+        }
+    }
+    let dx_u = abs_i64(dx) as% u64;
+    let dy_u = abs_i64(dy) as% u64;
+    let dist_u = isqrt_u64((dx_u * dx_u) + (dy_u * dy_u));
+    let shifted = if shift >= 30u64 then 0x3FFF_FFFF_FFFF_FFFFu64 else (dist_u << shift);
+    return clamp_i64(shifted as% i64, 0i64, 0x3FFF_FFFF_FFFF_FFFFi64);
+}
+
+pub fn coverage_from_sdf_q8(dist_q8: i64) -> u8 {
+    if dist_q8 <= -128i64 {
+        return 255u8;
+    }
+    if dist_q8 >= 128i64 {
+        return 0u8;
+    }
+    let cov = ((128i64 - dist_q8) * 255i64 + 128i64) / 256i64;
+    return clamp_i64(cov, 0i64, 255i64) as% u8;
+}
+
+pub fn clear_surface(fb: &mut [u32], surf: SurfaceSpec, c: Color) {
+    let clip = active_clip(surf);
+    if clip.w <= 0i32 || clip.h <= 0i32 || c.a == 0u8 {
+        return;
+    }
+    let packed = pack_xrgb(c);
+    let x1 = clip.x + clip.w;
+    let y1 = clip.y + clip.h;
+    let mut y = clip.y;
+    while y < y1 {
+        let mut x = clip.x;
+        while x < x1 {
+            write_px_packed(fb, surf, x, y, c, packed);
+            x = x + 1i32;
+        }
+        y = y + 1i32;
+    }
+}
+
+pub fn fill_wallpaper_aurora(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    top: Color,
+    mid: Color,
+    bot: Color,
+    glow_a: Color,
+    glow_b: Color,
+) {
+    let clip = active_clip(surf);
+    if clip.w <= 0i32 || clip.h <= 0i32 {
+        return;
+    }
+    let w = if surf.width == 0u32 then 1i64 else surf.width as i64;
+    let h = if surf.height == 0u32 then 1i64 else surf.height as i64;
+    let min_dim = min_i64(w, h);
+    let cx_a = (w * 24i64) / 100i64;
+    let cy_a = (h * 24i64) / 100i64;
+    let rx_a = max_i64(1i64, (min_dim * 92i64) / 100i64);
+    let ry_a = max_i64(1i64, (h * 46i64) / 100i64);
+    let inv_rx_a = 262144i64 / rx_a;
+    let inv_ry_a = 262144i64 / ry_a;
+
+    let cx_b = (w * 80i64) / 100i64;
+    let cy_b = (h * 64i64) / 100i64;
+    let rx_b = max_i64(1i64, (min_dim * 96i64) / 100i64);
+    let ry_b = max_i64(1i64, (h * 50i64) / 100i64);
+    let inv_rx_b = 262144i64 / rx_b;
+    let inv_ry_b = 262144i64 / ry_b;
+
+    let ga_base = glow_a.a as u32;
+    let gb_base = glow_b.a as u32;
+    let x1 = clip.x + clip.w;
+    let y1 = clip.y + clip.h;
+    let denom_h = max_i64(1i64, h - 1i64);
+
+    let mut y = clip.y;
+    while y < y1 {
+        let t_all = ((y as i64) * 1000i64) / denom_h;
+        let row_c = if t_all <= 500i64 then lerp_color(top, mid, (t_all * 2i64) as% u32) else lerp_color(mid, bot, ((t_all - 500i64) * 2i64) as% u32);
+        let row_px = pack_xrgb(row_c);
+        let ny_a = (clamp_i64((y as i64) - cy_a, -100000i64, 100000i64) * inv_ry_a) / 1024i64;
+        let ny_a2 = if ny_a <= -256i64 || ny_a >= 256i64 then 65536i64 else ny_a * ny_a;
+        let ny_b = (clamp_i64((y as i64) - cy_b, -100000i64, 100000i64) * inv_ry_b) / 1024i64;
+        let ny_b2 = if ny_b <= -256i64 || ny_b >= 256i64 then 65536i64 else ny_b * ny_b;
+        let mut x = clip.x;
+        while x < x1 {
+            let mut px = row_px;
+            let xi = x as i64;
+            let aa = glow_alpha_at(xi - cx_a, ny_a2, inv_rx_a, ga_base);
+            if aa > 0u32 {
+                px = blend_over_xrgb(with_alpha(glow_a, aa as% u8), px);
+            }
+            let ab = glow_alpha_at(xi - cx_b, ny_b2, inv_rx_b, gb_base);
+            if ab > 0u32 {
+                px = blend_over_xrgb(with_alpha(glow_b, ab as% u8), px);
+            }
+            let idx = (y as% usize) * (surf.stride as usize) + (x as% usize);
+            if idx < fb.len() {
+                fb[idx] = px;
+            }
+            x = x + 1i32;
+        }
+        y = y + 1i32;
+    }
+}
+
+fn fill_rrect_impl(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    r: RectI32,
+    radius: i32,
+    top: Color,
+    bot: Color,
+    is_grad: bool,
+) {
+    if r.w <= 0i32 || r.h <= 0i32 {
+        return;
+    }
+    if !is_grad && top.a == 0u8 {
+        return;
+    }
+    if is_grad && top.a == 0u8 && bot.a == 0u8 {
+        return;
+    }
+    let clip = intersect_rect(active_clip(surf), expand_rect_i32(r, 1i32));
+    if clip.w <= 0i32 || clip.h <= 0i32 {
+        return;
+    }
+    let rr = rrect_radius_clamped(r, radius);
+    let cx_q8 = ((r.x as i64) * 256i64) + ((r.w as i64) * 128i64);
+    let cy_q8 = ((r.y as i64) * 256i64) + ((r.h as i64) * 128i64);
+    let hw_q8 = (r.w as i64) * 128i64;
+    let hh_q8 = (r.h as i64) * 128i64;
+    let r_q8 = (rr as i64) * 256i64;
+    let rx0 = r.x;
+    let rx1 = (r.x as i64) + (r.w as i64);
+    let ry_top = (r.y as i64) + (rr as i64);
+    let ry_bot = (r.y as i64) + (r.h as i64) - (rr as i64);
+    let mid_x0 = (r.x as i64) + (rr as i64);
+    let mid_x1 = rx1 - (rr as i64);
+    let cx0 = clip.x;
+    let cx1 = clip.x + clip.w;
+    let cy0 = clip.y;
+    let cy1 = clip.y + clip.h;
+    let h_denom = max_i64(1i64, (r.h as i64) - 1i64);
+    let solid_packed = pack_xrgb(top);
+
+    let mut y = cy0;
+    while y < cy1 {
+        let yi = y as i64;
+        let row_c = if is_grad then lerp_color(top, bot, clamp_i64(((yi - (r.y as i64)) * 1000i64) / h_denom, 0i64, 1000i64) as% u32) else top;
+        if row_c.a > 0u8 {
+            let row_packed = if is_grad then pack_xrgb(row_c) else solid_packed;
+            if yi >= ry_top && yi < ry_bot {
+                let sx0 = clamp_i64(max_i64(cx0 as i64, rx0 as i64), 0i64, cx1 as i64) as% i32;
+                let sx1 = clamp_i64(min_i64(cx1 as i64, rx1), 0i64, cx1 as i64) as% i32;
+                let mut x = sx0;
+                while x < sx1 {
+                    write_px_packed(fb, surf, x, y, row_c, row_packed);
+                    x = x + 1i32;
+                }
+            } else {
+                let py_q8 = (yi * 256i64) + 128i64;
+                let lx1 = clamp_i64(min_i64(cx1 as i64, mid_x0), 0i64, cx1 as i64) as% i32;
+                let rx_start = clamp_i64(max_i64(cx0 as i64, mid_x1), 0i64, cx1 as i64) as% i32;
+                let mut x = cx0;
+                while x < lx1 {
+                    let px_q8 = ((x as i64) * 256i64) + 128i64;
+                    let cov = coverage_from_sdf_q8(sdf_rrect_q8(px_q8, py_q8, cx_q8, cy_q8, hw_q8, hh_q8, r_q8));
+                    let a = scale_alpha(row_c.a, cov);
+                    if a > 0u8 {
+                        write_px(fb, surf, x, y, with_alpha(row_c, a));
+                    }
+                    x = x + 1i32;
+                }
+                let mx0 = clamp_i64(max_i64(cx0 as i64, mid_x0), 0i64, cx1 as i64) as% i32;
+                let mx1 = clamp_i64(min_i64(cx1 as i64, mid_x1), 0i64, cx1 as i64) as% i32;
+                if yi >= (r.y as i64) && yi < ((r.y as i64) + (r.h as i64)) {
+                    let mut mx = mx0;
+                    while mx < mx1 {
+                        write_px_packed(fb, surf, mx, y, row_c, row_packed);
+                        mx = mx + 1i32;
+                    }
+                }
+                let mut rx = rx_start;
+                while rx < cx1 {
+                    let px_q8 = ((rx as i64) * 256i64) + 128i64;
+                    let cov = coverage_from_sdf_q8(sdf_rrect_q8(px_q8, py_q8, cx_q8, cy_q8, hw_q8, hh_q8, r_q8));
+                    let a = scale_alpha(row_c.a, cov);
+                    if a > 0u8 {
+                        write_px(fb, surf, rx, y, with_alpha(row_c, a));
+                    }
+                    rx = rx + 1i32;
+                }
+            }
+        }
+        y = y + 1i32;
+    }
+}
+
+pub fn fill_linear_gradient_v(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    r: RectI32,
+    top: Color,
+    bot: Color,
+    radius: i32,
+) {
+    fill_rrect_impl(fb, surf, r, radius, top, bot, true);
+}
+
+pub fn fill_rrect_aa(fb: &mut [u32], surf: SurfaceSpec, r: RectI32, radius: i32, fill: Color) {
+    fill_rrect_impl(fb, surf, r, radius, fill, fill, false);
+}
+
+pub fn stroke_rrect_aa(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    r: RectI32,
+    radius: i32,
+    thickness: i32,
+    stroke: Color,
+) {
+    if r.w <= 0i32 || r.h <= 0i32 || thickness <= 0i32 || stroke.a == 0u8 {
+        return;
+    }
+    let clip = intersect_rect(active_clip(surf), expand_rect_i32(r, 1i32));
+    if clip.w <= 0i32 || clip.h <= 0i32 {
+        return;
+    }
+    let rr = rrect_radius_clamped(r, radius);
+    let max_t = (if r.w < r.h then r.w else r.h) / 2i32;
+    let th = if thickness > max_t then max_t else thickness;
+    if th <= 0i32 {
+        fill_rrect_aa(fb, surf, r, radius, stroke);
+        return;
+    }
+    let cx_q8 = ((r.x as i64) * 256i64) + ((r.w as i64) * 128i64);
+    let cy_q8 = ((r.y as i64) * 256i64) + ((r.h as i64) * 128i64);
+    let hw_q8 = (r.w as i64) * 128i64;
+    let hh_q8 = (r.h as i64) * 128i64;
+    let r_q8 = (rr as i64) * 256i64;
+    let th_q8 = (th as i64) * 256i64;
+    let hw_in = max_i64(0i64, hw_q8 - th_q8);
+    let hh_in = max_i64(0i64, hh_q8 - th_q8);
+    let r_in = max_i64(0i64, r_q8 - th_q8);
+    let band = (if rr > th then rr else th) as i64;
+    let inner_y0 = (r.y as i64) + band;
+    let inner_y1 = (r.y as i64) + (r.h as i64) - band;
+    let inner_x0 = (r.x as i64) + band;
+    let inner_x1 = (r.x as i64) + (r.w as i64) - band;
+    let ry_i = r.y as i64;
+    let ry_end = (r.y as i64) + (r.h as i64);
+    let rx_i = r.x as i64;
+    let rx_end = (r.x as i64) + (r.w as i64);
+    let cx0 = clip.x;
+    let cx1 = clip.x + clip.w;
+    let cy0 = clip.y;
+    let cy1 = clip.y + clip.h;
+    let packed = pack_xrgb(stroke);
+
+    let mut y = cy0;
+    while y < cy1 {
+        let yi = y as i64;
+        if yi >= inner_y0 && yi < inner_y1 {
+            let ls0 = clamp_i64(max_i64(cx0 as i64, rx_i), 0i64, cx1 as i64) as% i32;
+            let ls1 = clamp_i64(min_i64(cx1 as i64, rx_i + (th as i64)), 0i64, cx1 as i64) as% i32;
+            let rs0 = clamp_i64(max_i64(cx0 as i64, rx_end - (th as i64)), 0i64, cx1 as i64) as% i32;
+            let rs1 = clamp_i64(min_i64(cx1 as i64, rx_end), 0i64, cx1 as i64) as% i32;
+            let mut lx = ls0;
+            while lx < ls1 {
+                write_px_packed(fb, surf, lx, y, stroke, packed);
+                lx = lx + 1i32;
+            }
+            let mut rx = rs0;
+            while rx < rs1 {
+                write_px_packed(fb, surf, rx, y, stroke, packed);
+                rx = rx + 1i32;
+            }
+        } else {
+            let py_q8 = (yi * 256i64) + 128i64;
+            let in_top_band = yi >= ry_i && yi < ry_i + (th as i64);
+            let in_bot_band = yi >= ry_end - (th as i64) && yi < ry_end;
+            let mut x = cx0;
+            while x < cx1 {
+                let xi = x as i64;
+                if xi >= inner_x0 && xi < inner_x1 {
+                    if in_top_band || in_bot_band {
+                        write_px_packed(fb, surf, x, y, stroke, packed);
+                    }
+                    x = x + 1i32;
+                } else {
+                    let px_q8 = (xi * 256i64) + 128i64;
+                    let d_out = sdf_rrect_q8(px_q8, py_q8, cx_q8, cy_q8, hw_q8, hh_q8, r_q8);
+                    let d_in = 0i64 - sdf_rrect_q8(px_q8, py_q8, cx_q8, cy_q8, hw_in, hh_in, r_in);
+                    let cov = coverage_from_sdf_q8(max_i64(d_out, d_in));
+                    let a = scale_alpha(stroke.a, cov);
+                    if a > 0u8 {
+                        write_px(fb, surf, x, y, with_alpha(stroke, a));
+                    }
+                    x = x + 1i32;
+                }
+            }
+        }
+        y = y + 1i32;
+    }
+}
+
+pub fn draw_drop_shadow(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    r: RectI32,
+    radius: i32,
+    offset_y: i32,
+    spread: i32,
+    shadow: Color,
+) {
+    if r.w <= 0i32 || r.h <= 0i32 || shadow.a == 0u8 || spread <= 0i32 {
+        return;
+    }
+    let sp = clamp_i64(spread as i64, 1i64, 96i64) as% i32;
+    let oy = clamp_i64(offset_y as i64, -256i64, 256i64) as% i32;
+    let shifted = RectI32.{
+        x: r.x,
+        y: clamp_i64((r.y as i64) + (oy as i64), -0x4000_0000i64, 0x4000_0000i64) as% i32,
+        w: r.w,
+        h: r.h,
+    };
+    let clip = intersect_rect(active_clip(surf), expand_rect_i32(shifted, sp));
+    if clip.w <= 0i32 || clip.h <= 0i32 {
+        return;
+    }
+    let rr = rrect_radius_clamped(shifted, radius);
+    let cx_q8 = ((shifted.x as i64) * 256i64) + ((shifted.w as i64) * 128i64);
+    let cy_q8 = ((shifted.y as i64) * 256i64) + ((shifted.h as i64) * 128i64);
+    let hw_q8 = (shifted.w as i64) * 128i64;
+    let hh_q8 = (shifted.h as i64) * 128i64;
+    let r_q8 = (rr as i64) * 256i64;
+    let sp_q8 = (sp as i64) * 256i64;
+    let ry_top = (shifted.y as i64) + (rr as i64);
+    let ry_bot = (shifted.y as i64) + (shifted.h as i64) - (rr as i64);
+    let sx0 = shifted.x as i64;
+    let sx1 = (shifted.x as i64) + (shifted.w as i64);
+    let cx0 = clip.x;
+    let cx1 = clip.x + clip.w;
+    let cy0 = clip.y;
+    let cy1 = clip.y + clip.h;
+    let mut y = cy0;
+    while y < cy1 {
+        let yi = y as i64;
+        let py_q8 = (yi * 256i64) + 128i64;
+        let straight_y = yi >= ry_top && yi < ry_bot;
+        let mut x = cx0;
+        while x < cx1 {
+            let xi = x as i64;
+            let px_q8 = (xi * 256i64) + 128i64;
+            let mut d = 0i64;
+            if straight_y && xi >= sx0 && xi < sx1 {
+                d = 0i64;
+            } else if straight_y && xi < sx0 {
+                d = (sx0 * 256i64) - px_q8;
+            } else if straight_y && xi >= sx1 {
+                d = px_q8 - (sx1 * 256i64);
+            } else {
+                d = sdf_rrect_q8(px_q8, py_q8, cx_q8, cy_q8, hw_q8, hh_q8, r_q8);
+            }
+            if d < sp_q8 {
+                let rem = if d <= 0i64 then sp_q8 else sp_q8 - d;
+                let t = (rem * 255i64) / sp_q8;
+                let cov = ((t * t) + 127i64) / 255i64;
+                let a = scale_alpha(shadow.a, cov as% u8);
+                if a > 0u8 {
+                    write_px(fb, surf, x, y, with_alpha(shadow, a));
+                }
+            }
+            x = x + 1i32;
+        }
+        y = y + 1i32;
+    }
+}
+
+fn blur_axis_pass(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    clip: RectI32,
+    r: RectI32,
+    rr: i32,
+    blur_r: i32,
+    horiz: bool,
+) {
+    let br = clamp_i64(blur_r as i64, 1i64, 12i64) as% i32;
+    let diam = ((br * 2i32) + 1i32) as% u32;
+    let half = diam / 2u32;
+    let cx_q8 = ((r.x as i64) * 256i64) + ((r.w as i64) * 128i64);
+    let cy_q8 = ((r.y as i64) * 256i64) + ((r.h as i64) * 128i64);
+    let hw_q8 = (r.w as i64) * 128i64;
+    let hh_q8 = (r.h as i64) * 128i64;
+    let r_q8 = (rr as i64) * 256i64;
+    let outer_count = if horiz then clip.h else clip.w;
+    let inner_count = if horiz then clip.w else clip.h;
+    if outer_count <= 0i32 || inner_count <= 0i32 {
+        return;
+    }
+    let inner_last = inner_count - 1i32;
+    let mid_x0 = (r.x as i64) + (rr as i64);
+    let mid_x1 = (r.x as i64) + (r.w as i64) - (rr as i64);
+    let mid_y0 = (r.y as i64) + (rr as i64);
+    let mid_y1 = (r.y as i64) + (r.h as i64) - (rr as i64);
+    let mut ring: [u32; 32] = [0u32; 32];
+    let stride = surf.stride as usize;
+    let fb_len = fb.len();
+
+    let mut o = 0i32;
+    while o < outer_count {
+        let base_x = if horiz then clip.x else clip.x + o;
+        let base_y = if horiz then clip.y + o else clip.y;
+        let i0 = (base_y as% usize) * stride + (base_x as% usize);
+        let p0 = if i0 < fb_len then fb[i0] else 0u32;
+        let last_x = if horiz then clip.x + inner_last else clip.x + o;
+        let last_y = if horiz then clip.y + o else clip.y + inner_last;
+        let il = (last_y as% usize) * stride + (last_x as% usize);
+        let p_last = if il < fb_len then fb[il] else 0u32;
+
+        let mut sr = ((p0 >> 16u32) & 0xFFu32) * (br as% u32);
+        let mut sg = ((p0 >> 8u32) & 0xFFu32) * (br as% u32);
+        let mut sb = (p0 & 0xFFu32) * (br as% u32);
+
+        let mut k = 0i32;
+        while k <= br {
+            let kk = if k > inner_last then inner_last else k;
+            let kx = if horiz then clip.x + kk else clip.x + o;
+            let ky = if horiz then clip.y + o else clip.y + kk;
+            let ik = (ky as% usize) * stride + (kx as% usize);
+            let px = if ik < fb_len then fb[ik] else 0u32;
+            ring[(k as% usize) & 31usize] = px;
+            sr = sr + ((px >> 16u32) & 0xFFu32);
+            sg = sg + ((px >> 8u32) & 0xFFu32);
+            sb = sb + (px & 0xFFu32);
+            k = k + 1i32;
+        }
+
+        let mut i = 0i32;
+        while i < inner_count {
+            let wx = if horiz then clip.x + i else clip.x + o;
+            let wy = if horiz then clip.y + o else clip.y + i;
+            let mut inside = true;
+            if !((wx as i64) >= mid_x0 && (wx as i64) < mid_x1 || (wy as i64) >= mid_y0 && (wy as i64) < mid_y1) {
+                inside = sdf_rrect_q8(((wx as i64) * 256i64) + 128i64, ((wy as i64) * 256i64) + 128i64, cx_q8, cy_q8, hw_q8, hh_q8, r_q8) <= 0i64;
+            }
+            if inside {
+                let idx = (wy as% usize) * stride + (wx as% usize);
+                if idx < fb_len {
+                    let ar = (sr + half) / diam;
+                    let ag = (sg + half) / diam;
+                    let ab = (sb + half) / diam;
+                    fb[idx] = (ar << 16u32) | (ag << 8u32) | ab;
+                }
+            }
+            let li = i - br;
+            let out_px = if li <= 0i32 then p0 else ring[(li as% usize) & 31usize];
+            let ri = i + br + 1i32;
+            let mut in_px = p_last;
+            if ri < inner_count {
+                let rx = if horiz then clip.x + ri else clip.x + o;
+                let ry = if horiz then clip.y + o else clip.y + ri;
+                let ir = (ry as% usize) * stride + (rx as% usize);
+                let px = if ir < fb_len then fb[ir] else 0u32;
+                ring[(ri as% usize) & 31usize] = px;
+                in_px = px;
+            }
+            sr = sr + ((in_px >> 16u32) & 0xFFu32) - ((out_px >> 16u32) & 0xFFu32);
+            sg = sg + ((in_px >> 8u32) & 0xFFu32) - ((out_px >> 8u32) & 0xFFu32);
+            sb = sb + (in_px & 0xFFu32) - (out_px & 0xFFu32);
+            i = i + 1i32;
+        }
+        o = o + 1i32;
+    }
+}
+
+pub fn blur_frosted_region(fb: &mut [u32], surf: SurfaceSpec, r: RectI32, radius: i32, tint: Color) {
+    if r.w <= 0i32 || r.h <= 0i32 {
+        return;
+    }
+    let clip = intersect_rect(active_clip(surf), r);
+    if clip.w <= 0i32 || clip.h <= 0i32 {
+        return;
+    }
+    let rr = rrect_radius_clamped(r, radius);
+    let br = clamp_i64(scale_dp(surf, 3i32) as i64, 2i64, 10i64) as% i32;
+    blur_axis_pass(fb, surf, clip, r, rr, br, true);
+    blur_axis_pass(fb, surf, clip, r, rr, br, false);
+    if tint.a > 0u8 {
+        fill_rrect_aa(fb, surf, r, rr, tint);
+    }
+}
+
+pub fn draw_glass_panel(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    r: RectI32,
+    radius: i32,
+    tint: Color,
+    border: Color,
+    shadow_alpha: u8,
+) {
+    if r.w <= 0i32 || r.h <= 0i32 {
+        return;
+    }
+    let rr = rrect_radius_clamped(r, radius);
+    if shadow_alpha > 0u8 {
+        let oy = clamp_i64(scale_dp(surf, 5i32) as i64, 2i64, 24i64) as% i32;
+        let sp = clamp_i64(scale_dp(surf, 12i32) as i64, 4i64, 40i64) as% i32;
+        draw_drop_shadow(fb, surf, r, rr, oy, sp, rgba(2u8, 6u8, 18u8, shadow_alpha));
+    }
+    blur_frosted_region(fb, surf, r, rr, tint);
+    fill_linear_gradient_v(fb, surf, r, rgba(255u8, 255u8, 255u8, 30u8), rgba(255u8, 255u8, 255u8, 0u8), rr);
+    let rim_t = if surf.scale_q8 >= 640u32 then 2i32 else 1i32;
+    if border.a > 0u8 {
+        stroke_rrect_aa(fb, surf, r, rr, rim_t, border);
+    }
+}
+
+fn circle_quad_match(dx: i64, dy: i64, mask: u8) -> bool {
+    if (mask & 0x0Fu8) == 0x0Fu8 {
+        return true;
+    }
+    let tr = (mask & 0x01u8) != 0u8 && dx >= 0i64 && dy <= 0i64;
+    let br = (mask & 0x02u8) != 0u8 && dx >= 0i64 && dy >= 0i64;
+    let bl = (mask & 0x04u8) != 0u8 && dx <= 0i64 && dy >= 0i64;
+    let tl = (mask & 0x08u8) != 0u8 && dx <= 0i64 && dy <= 0i64;
+    return tr || br || bl || tl;
+}
+
+fn draw_circle_ring_impl(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    thickness: i32,
+    quadrant_mask: u8,
+    color: Color,
+    is_fill: bool,
+) {
+    if color.a == 0u8 || radius < 0i32 || (!is_fill && (thickness <= 0i32 || (quadrant_mask & 0x0Fu8) == 0u8)) {
+        return;
+    }
+    let ht_q8 = if is_fill then 0i64 else ((thickness as i64) * 128i64);
+    let pad = radius + (if is_fill then 1i32 else ((thickness + 1i32) / 2i32) + 1i32);
+    let box_r = RectI32.{
+        x: clamp_i64((cx as i64) - (pad as i64), -0x4000_0000i64, 0x4000_0000i64) as% i32,
+        y: clamp_i64((cy as i64) - (pad as i64), -0x4000_0000i64, 0x4000_0000i64) as% i32,
+        w: clamp_i64(((pad as i64) * 2i64) + 1i64, 0i64, 0x4000_0000i64) as% i32,
+        h: clamp_i64(((pad as i64) * 2i64) + 1i64, 0i64, 0x4000_0000i64) as% i32,
+    };
+    let clip = intersect_rect(active_clip(surf), box_r);
+    if clip.w <= 0i32 || clip.h <= 0i32 {
+        return;
+    }
+    let r_q8 = (radius as i64) * 256i64;
+    let cx_q8 = ((cx as i64) * 256i64) + 128i64;
+    let cy_q8 = ((cy as i64) * 256i64) + 128i64;
+    let cx0 = clip.x;
+    let cx1 = clip.x + clip.w;
+    let cy0 = clip.y;
+    let cy1 = clip.y + clip.h;
+    let mut y = cy0;
+    while y < cy1 {
+        let dy = ((y as i64) * 256i64) + 128i64 - cy_q8;
+        let dy_u = abs_i64(clamp_i64(dy, -1_500_000_000i64, 1_500_000_000i64)) as% u64;
+        let dy2 = dy_u * dy_u;
+        let mut x = cx0;
+        while x < cx1 {
+            let dx = ((x as i64) * 256i64) + 128i64 - cx_q8;
+            if is_fill || circle_quad_match(dx, dy, quadrant_mask) {
+                let dx_u = abs_i64(clamp_i64(dx, -1_500_000_000i64, 1_500_000_000i64)) as% u64;
+                let dist = isqrt_u64((dx_u * dx_u) + dy2) as% i64;
+                let sdf = if is_fill then dist - r_q8 else abs_i64(dist - r_q8) - ht_q8;
+                let cov = coverage_from_sdf_q8(sdf);
+                let a = scale_alpha(color.a, cov);
+                if a > 0u8 {
+                    write_px(fb, surf, x, y, with_alpha(color, a));
+                }
+            }
+            x = x + 1i32;
+        }
+        y = y + 1i32;
+    }
+}
+
+pub fn fill_circle_aa(fb: &mut [u32], surf: SurfaceSpec, cx: i32, cy: i32, radius: i32, fill: Color) {
+    draw_circle_ring_impl(fb, surf, cx, cy, radius, 1i32, 0x0Fu8, fill, true);
+}
+
+pub fn stroke_ring_aa(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    thickness: i32,
+    stroke: Color,
+) {
+    draw_circle_ring_impl(fb, surf, cx, cy, radius, thickness, 0x0Fu8, stroke, false);
+}
+
+pub fn draw_line_capsule_aa(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    thickness_q4: i32,
+    stroke: Color,
+) {
+    if stroke.a == 0u8 || thickness_q4 <= 0i32 {
+        return;
+    }
+    let ht_q8 = clamp_i64(thickness_q4 as i64, 1i64, 8192i64) * 8i64;
+    let pad = ((ht_q8 + 255i64) / 256i64) + 2i64;
+    let min_x = min_i64(x0 as i64, x1 as i64) - pad;
+    let min_y = min_i64(y0 as i64, y1 as i64) - pad;
+    let max_x = max_i64(x0 as i64, x1 as i64) + pad + 1i64;
+    let max_y = max_i64(y0 as i64, y1 as i64) + pad + 1i64;
+    let box_r = RectI32.{
+        x: clamp_i64(min_x, -0x4000_0000i64, 0x4000_0000i64) as% i32,
+        y: clamp_i64(min_y, -0x4000_0000i64, 0x4000_0000i64) as% i32,
+        w: clamp_i64(max_x - min_x, 0i64, 0x4000_0000i64) as% i32,
+        h: clamp_i64(max_y - min_y, 0i64, 0x4000_0000i64) as% i32,
+    };
+    let clip = intersect_rect(active_clip(surf), box_r);
+    if clip.w <= 0i32 || clip.h <= 0i32 {
+        return;
+    }
+    let ax_q8 = ((x0 as i64) * 256i64) + 128i64;
+    let ay_q8 = ((y0 as i64) * 256i64) + 128i64;
+    let bx_q8 = ((x1 as i64) * 256i64) + 128i64;
+    let by_q8 = ((y1 as i64) * 256i64) + 128i64;
+    let cx0 = clip.x;
+    let cx1 = clip.x + clip.w;
+    let cy0 = clip.y;
+    let cy1 = clip.y + clip.h;
+    let mut y = cy0;
+    while y < cy1 {
+        let py_q8 = ((y as i64) * 256i64) + 128i64;
+        let mut x = cx0;
+        while x < cx1 {
+            let px_q8 = ((x as i64) * 256i64) + 128i64;
+            let dist = sdf_segment_q8(px_q8, py_q8, ax_q8, ay_q8, bx_q8, by_q8) - ht_q8;
+            let cov = coverage_from_sdf_q8(dist);
+            let a = scale_alpha(stroke.a, cov);
+            if a > 0u8 {
+                write_px(fb, surf, x, y, with_alpha(stroke, a));
+            }
+            x = x + 1i32;
+        }
+        y = y + 1i32;
+    }
+}
+
+pub fn stroke_arc_aa(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    thickness: i32,
+    quadrant_mask: u8,
+    stroke: Color,
+) {
+    draw_circle_ring_impl(fb, surf, cx, cy, radius, thickness, quadrant_mask, stroke, false);
+}

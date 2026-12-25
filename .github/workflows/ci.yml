@@ -27,10 +27,12 @@ jobs:
         with:
           path: ~/.cache/brace-os/stave
           key: stave-${{ runner.os }}-${{ hashFiles('stave-toolchain.toml') }}
-      - name: Pinned Stave compiler check across all 48 packages
+      - name: Pinned Stave compiler check across all 55 packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/stave/check_stave_compile.py --require-attestation
+      - name: Pure-Stave UI gallery compile and pixel invariant check
+        run: python3 tools/ui/run_ui_gallery_and_qemu.py --gallery --scale 1 --out-dir /tmp/brace-ci-ui-gallery
       - name: Weak-memory litmus suite
         run: python3 litmus/check_litmus.py
       - name: DEX to stave.ir 4 EBNF verifier

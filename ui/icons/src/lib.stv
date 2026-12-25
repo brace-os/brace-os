@@ -1,0 +1,429 @@
+import gfx2d;
+import typography;
+
+pub const ICONS_ABI_VERSION: u32 = 1u32;
+
+pub enum IconId {
+    BraceShield,
+    Camera,
+    Microphone,
+    LocationPin,
+    Wifi,
+    Bluetooth,
+    CellularBars,
+    BatteryLongevity,
+    Airplane,
+    RadioKillSwitch,
+    LockClosed,
+    LockOpen,
+    SettingsGear,
+    PhoneHandset,
+    DocumentClef,
+    PackageVerify,
+    ChevronLeft,
+    SplitView,
+}
+
+impl Copy for IconId {}
+
+struct IconCtx {
+    x0: i32,
+    y0: i32,
+    side: i32,
+    thick_q4: i32,
+    thick_px: i32,
+}
+
+impl Copy for IconCtx {}
+
+pub fn icons_abi_version() -> u32 {
+    return ICONS_ABI_VERSION;
+}
+
+fn make_ctx(box_r: gfx2d.RectI32) -> IconCtx {
+    let min_dim = if box_r.w < box_r.h then box_r.w else box_r.h;
+    let side = if min_dim <= 0i32 then 0i32 else min_dim;
+    let x0 = box_r.x + (box_r.w - side) / 2i32;
+    let y0 = box_r.y + (box_r.h - side) / 2i32;
+    let t_px = if side / 12i32 < 2i32 then 2i32 else side / 12i32;
+    let t_q4 = t_px * 16i32;
+    return IconCtx.{
+        x0: x0,
+        y0: y0,
+        side: side,
+        thick_q4: if t_q4 < 20i32 then 20i32 else t_q4,
+        thick_px: t_px,
+    };
+}
+
+fn ix(ctx: IconCtx, u: i32) -> i32 {
+    return ctx.x0 + (((ctx.side * u) + 50i32) / 100i32);
+}
+
+fn iy(ctx: IconCtx, v: i32) -> i32 {
+    return ctx.y0 + (((ctx.side * v) + 50i32) / 100i32);
+}
+
+fn isz(ctx: IconCtx, d: i32) -> i32 {
+    let v = ((ctx.side * d) + 50i32) / 100i32;
+    return if v < 1i32 then 1i32 else v;
+}
+
+fn seg_w(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    ctx: IconCtx,
+    u0: i32,
+    v0: i32,
+    u1: i32,
+    v1: i32,
+    w_q4: i32,
+    c: gfx2d.Color,
+) {
+    gfx2d.draw_line_capsule_aa(fb, surf, ix(ctx, u0), iy(ctx, v0), ix(ctx, u1), iy(ctx, v1), w_q4, c);
+}
+
+fn seg(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    ctx: IconCtx,
+    u0: i32,
+    v0: i32,
+    u1: i32,
+    v1: i32,
+    c: gfx2d.Color,
+) {
+    seg_w(fb, surf, ctx, u0, v0, u1, v1, ctx.thick_q4, c);
+}
+
+fn icon_rect(ctx: IconCtx, u: i32, v: i32, w: i32, h: i32) -> gfx2d.RectI32 {
+    return gfx2d.rect_i32(ix(ctx, u), iy(ctx, v), isz(ctx, w), isz(ctx, h));
+}
+
+fn draw_brace_pair(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, side_sign: i32, c: gfx2d.Color) {
+    let x_tip = if side_sign < 0i32 then 32i32 else 68i32;
+    let x_in = if side_sign < 0i32 then 24i32 else 76i32;
+    let x_mid = if side_sign < 0i32 then 21i32 else 79i32;
+    let x_out = if side_sign < 0i32 then 12i32 else 88i32;
+    seg(fb, surf, ctx, x_tip, 19i32, x_in, 19i32, c);
+    seg(fb, surf, ctx, x_in, 19i32, x_mid, 26i32, c);
+    seg(fb, surf, ctx, x_mid, 26i32, x_mid, 42i32, c);
+    seg(fb, surf, ctx, x_mid, 42i32, x_out, 50i32, c);
+    seg(fb, surf, ctx, x_out, 50i32, x_mid, 58i32, c);
+    seg(fb, surf, ctx, x_mid, 58i32, x_mid, 74i32, c);
+    seg(fb, surf, ctx, x_mid, 74i32, x_in, 81i32, c);
+    seg(fb, surf, ctx, x_in, 81i32, x_tip, 81i32, c);
+}
+
+fn draw_brace_shield(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    draw_brace_pair(fb, surf, ctx, -1i32, primary);
+    draw_brace_pair(fb, surf, ctx, 1i32, primary);
+    let thin = if (ctx.thick_q4 * 3i32) / 4i32 < 16i32 then 16i32 else (ctx.thick_q4 * 3i32) / 4i32;
+    seg_w(fb, surf, ctx, 50i32, 30i32, 65i32, 36i32, thin, accent);
+    seg_w(fb, surf, ctx, 65i32, 36i32, 65i32, 50i32, thin, accent);
+    seg_w(fb, surf, ctx, 65i32, 50i32, 59i32, 61i32, thin, accent);
+    seg_w(fb, surf, ctx, 59i32, 61i32, 50i32, 69i32, thin, accent);
+    seg_w(fb, surf, ctx, 50i32, 69i32, 41i32, 61i32, thin, accent);
+    seg_w(fb, surf, ctx, 41i32, 61i32, 35i32, 50i32, thin, accent);
+    seg_w(fb, surf, ctx, 35i32, 50i32, 35i32, 36i32, thin, accent);
+    seg_w(fb, surf, ctx, 35i32, 36i32, 50i32, 30i32, thin, accent);
+    let ridge_w = if thin / 2i32 < 12i32 then 12i32 else thin / 2i32;
+    seg_w(fb, surf, ctx, 50i32, 34i32, 50i32, 65i32, ridge_w, gfx2d.with_alpha(accent, (accent.a as u32 * 140u32 / 255u32) as% u8));
+}
+
+fn draw_camera(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let body = icon_rect(ctx, 13i32, 30i32, 74i32, 48i32);
+    gfx2d.stroke_rrect_aa(fb, surf, body, isz(ctx, 12i32), ctx.thick_px, primary);
+    seg(fb, surf, ctx, 34i32, 30i32, 40i32, 20i32, primary);
+    seg(fb, surf, ctx, 40i32, 20i32, 60i32, 20i32, primary);
+    seg(fb, surf, ctx, 60i32, 20i32, 66i32, 30i32, primary);
+    gfx2d.stroke_ring_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 54i32), isz(ctx, 15i32), ctx.thick_px, accent);
+    gfx2d.fill_circle_aa(fb, surf, ix(ctx, 73i32), iy(ctx, 41i32), isz(ctx, 3i32), accent);
+}
+
+fn draw_microphone(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let head = icon_rect(ctx, 37i32, 14i32, 26i32, 40i32);
+    gfx2d.stroke_rrect_aa(fb, surf, head, isz(ctx, 13i32), ctx.thick_px, primary);
+    seg(fb, surf, ctx, 25i32, 44i32, 25i32, 52i32, accent);
+    seg(fb, surf, ctx, 25i32, 52i32, 33i32, 64i32, accent);
+    seg(fb, surf, ctx, 33i32, 64i32, 50i32, 69i32, accent);
+    seg(fb, surf, ctx, 50i32, 69i32, 67i32, 64i32, accent);
+    seg(fb, surf, ctx, 67i32, 64i32, 75i32, 52i32, accent);
+    seg(fb, surf, ctx, 75i32, 52i32, 75i32, 44i32, accent);
+    seg(fb, surf, ctx, 50i32, 69i32, 50i32, 85i32, primary);
+    seg(fb, surf, ctx, 34i32, 85i32, 66i32, 85i32, primary);
+}
+
+fn draw_location_pin(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    seg(fb, surf, ctx, 50i32, 86i32, 31i32, 58i32, primary);
+    seg(fb, surf, ctx, 31i32, 58i32, 25i32, 42i32, primary);
+    seg(fb, surf, ctx, 25i32, 42i32, 29i32, 26i32, primary);
+    seg(fb, surf, ctx, 29i32, 26i32, 41i32, 16i32, primary);
+    seg(fb, surf, ctx, 41i32, 16i32, 59i32, 16i32, primary);
+    seg(fb, surf, ctx, 59i32, 16i32, 71i32, 26i32, primary);
+    seg(fb, surf, ctx, 71i32, 26i32, 75i32, 42i32, primary);
+    seg(fb, surf, ctx, 75i32, 42i32, 69i32, 58i32, primary);
+    seg(fb, surf, ctx, 69i32, 58i32, 50i32, 86i32, primary);
+    gfx2d.stroke_ring_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 39i32), isz(ctx, 10i32), ctx.thick_px, accent);
+}
+
+fn draw_wifi_arc(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, r: i32, c: gfx2d.Color) {
+    let cx = 50i32;
+    let cy = 78i32;
+    let dx0 = (r * 73i32) / 100i32;
+    let dy0 = (r * 68i32) / 100i32;
+    let dx1 = (r * 41i32) / 100i32;
+    let dy1 = (r * 91i32) / 100i32;
+    let dy2 = r;
+    seg(fb, surf, ctx, cx - dx0, cy - dy0, cx - dx1, cy - dy1, c);
+    seg(fb, surf, ctx, cx - dx1, cy - dy1, cx, cy - dy2, c);
+    seg(fb, surf, ctx, cx, cy - dy2, cx + dx1, cy - dy1, c);
+    seg(fb, surf, ctx, cx + dx1, cy - dy1, cx + dx0, cy - dy0, c);
+}
+
+fn draw_wifi(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    draw_wifi_arc(fb, surf, ctx, 58i32, primary);
+    draw_wifi_arc(fb, surf, ctx, 40i32, primary);
+    draw_wifi_arc(fb, surf, ctx, 22i32, primary);
+    gfx2d.fill_circle_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 76i32), isz(ctx, 6i32), accent);
+}
+
+fn draw_bluetooth(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    seg(fb, surf, ctx, 50i32, 13i32, 50i32, 87i32, primary);
+    seg(fb, surf, ctx, 50i32, 13i32, 72i32, 32i32, accent);
+    seg(fb, surf, ctx, 72i32, 32i32, 28i32, 68i32, accent);
+    seg(fb, surf, ctx, 50i32, 87i32, 72i32, 68i32, primary);
+    seg(fb, surf, ctx, 72i32, 68i32, 28i32, 32i32, primary);
+}
+
+fn draw_cellular(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let rad = isz(ctx, 4i32);
+    let bw = 12i32;
+    gfx2d.fill_rrect_aa(fb, surf, icon_rect(ctx, 14i32, 64i32, bw, 20i32), rad, primary);
+    gfx2d.fill_rrect_aa(fb, surf, icon_rect(ctx, 34i32, 48i32, bw, 36i32), rad, primary);
+    gfx2d.fill_rrect_aa(fb, surf, icon_rect(ctx, 54i32, 32i32, bw, 52i32), rad, primary);
+    gfx2d.fill_rrect_aa(fb, surf, icon_rect(ctx, 74i32, 16i32, bw, 68i32), rad, accent);
+}
+
+fn draw_battery(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let shell = icon_rect(ctx, 10i32, 28i32, 69i32, 44i32);
+    gfx2d.stroke_rrect_aa(fb, surf, shell, isz(ctx, 9i32), ctx.thick_px, primary);
+    let tip = icon_rect(ctx, 82i32, 40i32, 8i32, 20i32);
+    gfx2d.fill_rrect_aa(fb, surf, tip, isz(ctx, 3i32), primary);
+    let fill_bar = icon_rect(ctx, 21i32, 39i32, 40i32, 22i32);
+    gfx2d.fill_rrect_aa(fb, surf, fill_bar, isz(ctx, 4i32), accent);
+}
+
+fn draw_airplane(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let fuse_w = (ctx.thick_q4 * 5i32) / 4i32;
+    seg_w(fb, surf, ctx, 50i32, 14i32, 50i32, 84i32, fuse_w, primary);
+    seg(fb, surf, ctx, 50i32, 38i32, 14i32, 60i32, accent);
+    seg(fb, surf, ctx, 50i32, 38i32, 86i32, 60i32, accent);
+    seg(fb, surf, ctx, 50i32, 73i32, 34i32, 84i32, primary);
+    seg(fb, surf, ctx, 50i32, 73i32, 66i32, 84i32, primary);
+}
+
+fn draw_radio_kill(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    gfx2d.stroke_ring_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 50i32), isz(ctx, 35i32), ctx.thick_px, accent);
+    seg(fb, surf, ctx, 50i32, 35i32, 50i32, 68i32, primary);
+    gfx2d.fill_circle_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 34i32), isz(ctx, 5i32), primary);
+    seg(fb, surf, ctx, 24i32, 24i32, 76i32, 76i32, accent);
+}
+
+fn draw_lock(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, is_open: bool, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let body = icon_rect(ctx, 21i32, 46i32, 58i32, 40i32);
+    gfx2d.stroke_rrect_aa(fb, surf, body, isz(ctx, 10i32), ctx.thick_px, primary);
+    let top_y = if is_open then 14i32 else 22i32;
+    let shackle_c = if is_open then accent else primary;
+    seg(fb, surf, ctx, 33i32, 46i32, 33i32, top_y + 11i32, shackle_c);
+    seg(fb, surf, ctx, 33i32, top_y + 11i32, 41i32, top_y, shackle_c);
+    seg(fb, surf, ctx, 41i32, top_y, 59i32, top_y, shackle_c);
+    seg(fb, surf, ctx, 59i32, top_y, 67i32, top_y + 11i32, shackle_c);
+    if !is_open {
+        seg(fb, surf, ctx, 67i32, top_y + 11i32, 67i32, 46i32, shackle_c);
+    } else {
+        seg(fb, surf, ctx, 67i32, top_y + 11i32, 67i32, top_y + 17i32, shackle_c);
+    }
+    gfx2d.fill_circle_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 63i32), isz(ctx, 5i32), accent);
+    seg(fb, surf, ctx, 50i32, 66i32, 50i32, 75i32, accent);
+}
+
+fn draw_settings_gear(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let tooth_w = (ctx.thick_q4 * 6i32) / 5i32;
+    seg_w(fb, surf, ctx, 50i32, 12i32, 50i32, 24i32, tooth_w, primary);
+    seg_w(fb, surf, ctx, 50i32, 76i32, 50i32, 88i32, tooth_w, primary);
+    seg_w(fb, surf, ctx, 12i32, 50i32, 24i32, 50i32, tooth_w, primary);
+    seg_w(fb, surf, ctx, 76i32, 50i32, 88i32, 50i32, tooth_w, primary);
+    seg_w(fb, surf, ctx, 23i32, 23i32, 32i32, 32i32, tooth_w, primary);
+    seg_w(fb, surf, ctx, 68i32, 68i32, 77i32, 77i32, tooth_w, primary);
+    seg_w(fb, surf, ctx, 77i32, 23i32, 68i32, 32i32, tooth_w, primary);
+    seg_w(fb, surf, ctx, 32i32, 68i32, 23i32, 77i32, tooth_w, primary);
+    gfx2d.stroke_ring_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 50i32), isz(ctx, 25i32), ctx.thick_px, primary);
+    gfx2d.stroke_ring_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 50i32), isz(ctx, 11i32), ctx.thick_px, accent);
+}
+
+fn draw_phone(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let w = (ctx.thick_q4 * 6i32) / 5i32;
+    seg_w(fb, surf, ctx, 26i32, 18i32, 39i32, 24i32, w, accent);
+    seg_w(fb, surf, ctx, 39i32, 24i32, 34i32, 41i32, w, primary);
+    seg_w(fb, surf, ctx, 34i32, 41i32, 45i32, 55i32, w, primary);
+    seg_w(fb, surf, ctx, 45i32, 55i32, 59i32, 66i32, w, primary);
+    seg_w(fb, surf, ctx, 59i32, 66i32, 76i32, 61i32, w, primary);
+    seg_w(fb, surf, ctx, 76i32, 61i32, 82i32, 74i32, w, accent);
+    seg_w(fb, surf, ctx, 26i32, 18i32, 19i32, 31i32, w, primary);
+    seg_w(fb, surf, ctx, 19i32, 31i32, 28i32, 53i32, w, primary);
+    seg_w(fb, surf, ctx, 28i32, 53i32, 47i32, 72i32, w, primary);
+    seg_w(fb, surf, ctx, 47i32, 72i32, 69i32, 81i32, w, primary);
+    seg_w(fb, surf, ctx, 69i32, 81i32, 82i32, 74i32, w, primary);
+}
+
+fn draw_document(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    seg(fb, surf, ctx, 22i32, 13i32, 59i32, 13i32, primary);
+    seg(fb, surf, ctx, 59i32, 13i32, 78i32, 32i32, primary);
+    seg(fb, surf, ctx, 78i32, 32i32, 78i32, 87i32, primary);
+    seg(fb, surf, ctx, 78i32, 87i32, 22i32, 87i32, primary);
+    seg(fb, surf, ctx, 22i32, 87i32, 22i32, 13i32, primary);
+    seg(fb, surf, ctx, 59i32, 13i32, 59i32, 32i32, primary);
+    seg(fb, surf, ctx, 59i32, 32i32, 78i32, 32i32, primary);
+    seg(fb, surf, ctx, 35i32, 47i32, 65i32, 47i32, accent);
+    seg(fb, surf, ctx, 35i32, 59i32, 65i32, 59i32, accent);
+    seg(fb, surf, ctx, 35i32, 71i32, 53i32, 71i32, accent);
+}
+
+fn draw_package_verify(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    seg(fb, surf, ctx, 50i32, 12i32, 83i32, 30i32, primary);
+    seg(fb, surf, ctx, 83i32, 30i32, 83i32, 70i32, primary);
+    seg(fb, surf, ctx, 83i32, 70i32, 50i32, 88i32, primary);
+    seg(fb, surf, ctx, 50i32, 88i32, 17i32, 70i32, primary);
+    seg(fb, surf, ctx, 17i32, 70i32, 17i32, 30i32, primary);
+    seg(fb, surf, ctx, 17i32, 30i32, 50i32, 12i32, primary);
+    let check_w = (ctx.thick_q4 * 5i32) / 4i32;
+    seg_w(fb, surf, ctx, 34i32, 52i32, 46i32, 64i32, check_w, accent);
+    seg_w(fb, surf, ctx, 46i32, 64i32, 68i32, 37i32, check_w, accent);
+}
+
+fn draw_chevron_left(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color) {
+    let w = (ctx.thick_q4 * 5i32) / 4i32;
+    seg_w(fb, surf, ctx, 63i32, 18i32, 31i32, 50i32, w, primary);
+    seg_w(fb, surf, ctx, 31i32, 50i32, 63i32, 82i32, w, primary);
+}
+
+fn draw_split_view(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let frame = icon_rect(ctx, 13i32, 16i32, 74i32, 68i32);
+    gfx2d.stroke_rrect_aa(fb, surf, frame, isz(ctx, 12i32), ctx.thick_px, primary);
+    seg(fb, surf, ctx, 18i32, 50i32, 82i32, 50i32, primary);
+    let handle = icon_rect(ctx, 37i32, 46i32, 26i32, 8i32);
+    gfx2d.fill_rrect_aa(fb, surf, handle, isz(ctx, 4i32), accent);
+}
+
+pub fn draw_icon(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    id: IconId,
+    box_r: gfx2d.RectI32,
+    primary: gfx2d.Color,
+    accent: gfx2d.Color,
+) {
+    let ctx = make_ctx(box_r);
+    if ctx.side <= 2i32 {
+        return;
+    }
+    match id {
+        IconId.BraceShield => { draw_brace_shield(fb, surf, ctx, primary, accent); }
+        IconId.Camera => { draw_camera(fb, surf, ctx, primary, accent); }
+        IconId.Microphone => { draw_microphone(fb, surf, ctx, primary, accent); }
+        IconId.LocationPin => { draw_location_pin(fb, surf, ctx, primary, accent); }
+        IconId.Wifi => { draw_wifi(fb, surf, ctx, primary, accent); }
+        IconId.Bluetooth => { draw_bluetooth(fb, surf, ctx, primary, accent); }
+        IconId.CellularBars => { draw_cellular(fb, surf, ctx, primary, accent); }
+        IconId.BatteryLongevity => { draw_battery(fb, surf, ctx, primary, accent); }
+        IconId.Airplane => { draw_airplane(fb, surf, ctx, primary, accent); }
+        IconId.RadioKillSwitch => { draw_radio_kill(fb, surf, ctx, primary, accent); }
+        IconId.LockClosed => { draw_lock(fb, surf, ctx, false, primary, accent); }
+        IconId.LockOpen => { draw_lock(fb, surf, ctx, true, primary, accent); }
+        IconId.SettingsGear => { draw_settings_gear(fb, surf, ctx, primary, accent); }
+        IconId.PhoneHandset => { draw_phone(fb, surf, ctx, primary, accent); }
+        IconId.DocumentClef => { draw_document(fb, surf, ctx, primary, accent); }
+        IconId.PackageVerify => { draw_package_verify(fb, surf, ctx, primary, accent); }
+        IconId.ChevronLeft => { draw_chevron_left(fb, surf, ctx, primary); }
+        IconId.SplitView => { draw_split_view(fb, surf, ctx, primary, accent); }
+    }
+}
+
+pub fn draw_squircle_app_icon(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    id: IconId,
+    box_r: gfx2d.RectI32,
+    bg_top: gfx2d.Color,
+    bg_bot: gfx2d.Color,
+    fg: gfx2d.Color,
+    badge_count: u32,
+) {
+    let min_dim = if box_r.w < box_r.h then box_r.w else box_r.h;
+    if min_dim <= 4i32 {
+        return;
+    }
+    let sx = box_r.x + (box_r.w - min_dim) / 2i32;
+    let sy = box_r.y + (box_r.h - min_dim) / 2i32;
+    let sq = gfx2d.rect_i32(sx, sy, min_dim, min_dim);
+    let rad = if (min_dim * 24i32) / 100i32 < 4i32 then 4i32 else (min_dim * 24i32) / 100i32;
+    let sh_oy = if min_dim / 14i32 < 2i32 then 2i32 else min_dim / 14i32;
+    let sh_sp = if min_dim / 10i32 < 4i32 then 4i32 else min_dim / 10i32;
+    gfx2d.draw_drop_shadow(fb, surf, sq, rad, sh_oy, sh_sp, gfx2d.rgba(2u8, 6u8, 18u8, 128u8));
+    gfx2d.fill_linear_gradient_v(fb, surf, sq, bg_top, bg_bot, rad);
+    gfx2d.fill_linear_gradient_v(fb, surf, sq, gfx2d.rgba(255u8, 255u8, 255u8, 42u8), gfx2d.rgba(255u8, 255u8, 255u8, 0u8), rad);
+    let pad = (min_dim * 19i32) / 100i32;
+    let inner = gfx2d.rect_i32(sx + pad, sy + pad, min_dim - (pad * 2i32), min_dim - (pad * 2i32));
+    let accent = gfx2d.lerp_color(fg, gfx2d.rgb(255u8, 255u8, 255u8), 220u32);
+    draw_icon(fb, surf, id, inner, fg, accent);
+    let rim_t = if surf.scale_q8 >= 640u32 then 2i32 else 1i32;
+    gfx2d.stroke_rrect_aa(fb, surf, sq, rad, rim_t, gfx2d.rgba(255u8, 255u8, 255u8, 86u8));
+
+    if badge_count > 0u32 {
+        let mut buf: [u8; 16] = [0u8; 16];
+        let mut blen = 0usize;
+        if badge_count > 99u32 {
+            buf[0] = 57u8;
+            buf[1] = 57u8;
+            buf[2] = 43u8;
+            blen = 3usize;
+        } else {
+            blen = typography.format_u32_decimal(badge_count, &mut buf);
+        }
+        let bh = if (min_dim * 34i32) / 100i32 < 14i32 then 14i32 else (min_dim * 34i32) / 100i32;
+        let t_sz = if (bh * 68i32) / 100i32 < 9i32 then 9i32 else (bh * 68i32) / 100i32;
+        let t_style = typography.TextStyle.{
+            role: typography.FontRole.LabelBold,
+            size_px: t_sz,
+            weight_q4: 24i32,
+            tracking_px: 0i32,
+            color: gfx2d.rgb(255u8, 255u8, 255u8),
+            monospace: false,
+        };
+        let mut tw = 0i32;
+        let mut ti = 0usize;
+        while ti < blen {
+            tw = tw + typography.glyph_advance_px(buf[ti], t_style);
+            ti = ti + 1usize;
+        }
+        let min_bw = bh;
+        let raw_bw = tw + ((bh * 55i32) / 100i32);
+        let bw = if raw_bw < min_bw then min_bw else raw_bw;
+        let bx = sx + min_dim - (bw * 3i32) / 4i32;
+        let by = sy - bh / 4i32;
+        let pill = gfx2d.rect_i32(bx, by, bw, bh);
+        let pr = bh / 2i32;
+        gfx2d.fill_rrect_aa(fb, surf, pill, pr, gfx2d.rgb(239u8, 68u8, 68u8));
+        gfx2d.stroke_rrect_aa(fb, surf, pill, pr, 1i32, gfx2d.rgba(255u8, 255u8, 255u8, 170u8));
+        let tx = bx + (bw - tw) / 2i32;
+        let ty = by + (bh / 2i32) - ((t_sz * 13i32) / 30i32);
+        let mut pen = tx;
+        let mut di = 0usize;
+        while di < blen {
+            let adv = typography.draw_glyph_sdf(fb, surf, pen, ty, buf[di], t_style);
+            pen = pen + adv;
+            di = di + 1usize;
+        }
+    }
+}

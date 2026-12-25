@@ -1,0 +1,14 @@
+name = "phone_runtime"
+kind = "lib"
+
+[dependencies]
+gfx2d = { path = "../gfx2d" }
+typography = { path = "../typography" }
+icons = { path = "../icons" }
+widgets = { path = "../widgets" }
+system_chrome = { path = "../system_chrome" }
+core_screens = { path = "../core_screens" }
+spring_gesture = { path = "../../ux/spring_gesture" }
+shell_nav = { path = "../../ux/shell_nav" }
+secure_hud = { path = "../../ux/secure_hud" }
+layout_theme = { path = "../../ux/layout_theme" }
