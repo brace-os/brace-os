@@ -1,0 +1,525 @@
+import gfx2d;
+import glyphs;
+import std.mem;
+
+pub const TYPOGRAPHY_ABI_VERSION: u32 = 1u32;
+
+pub enum FontRole {
+    DisplayClock,
+    TitleLarge,
+    Headline,
+    BodyMedium,
+    LabelBold,
+    Caption,
+    MonoBadge,
+}
+
+impl Copy for FontRole {}
+
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+impl Copy for TextAlign {}
+
+pub struct TextStyle {
+    pub role: FontRole,
+    pub size_px: i32,
+    pub weight_q4: i32,
+    pub tracking_px: i32,
+    pub color: gfx2d.Color,
+    pub monospace: bool,
+}
+
+impl Copy for TextStyle {}
+
+pub fn typography_abi_version() -> u32 {
+    return TYPOGRAPHY_ABI_VERSION;
+}
+
+pub fn style_for_role(surf: gfx2d.SurfaceSpec, role: FontRole, color: gfx2d.Color) -> TextStyle {
+    let mut base_dp = 14i32;
+    let mut weight = 20i32;
+    let mut track = 1i32;
+    let mut mono = false;
+    match role {
+        FontRole.DisplayClock => {
+            base_dp = 64i32;
+            weight = 24i32;
+            track = 2i32;
+        }
+        FontRole.TitleLarge => {
+            base_dp = 24i32;
+            weight = 24i32;
+            track = 1i32;
+        }
+        FontRole.Headline => {
+            base_dp = 18i32;
+            weight = 22i32;
+            track = 1i32;
+        }
+        FontRole.BodyMedium => {
+            base_dp = 14i32;
+            weight = 16i32;
+            track = 0i32;
+        }
+        FontRole.LabelBold => {
+            base_dp = 13i32;
+            weight = 22i32;
+            track = 1i32;
+        }
+        FontRole.Caption => {
+            base_dp = 11i32;
+            weight = 16i32;
+            track = 1i32;
+        }
+        FontRole.MonoBadge => {
+            base_dp = 11i32;
+            weight = 20i32;
+            track = 1i32;
+            mono = true;
+        }
+    }
+    let sz = gfx2d.scale_dp(surf, base_dp);
+    return TextStyle.{
+        role: role,
+        size_px: if sz < 8i32 then 8i32 else sz,
+        weight_q4: weight,
+        tracking_px: gfx2d.scale_dp(surf, track),
+        color: color,
+        monospace: mono,
+    };
+}
+
+fn clamp_i32_from_i64(v: i64, lo: i64, hi: i64) -> i32 {
+    let clamped = if v < lo then lo else if v > hi then hi else v;
+    return clamped as% i32;
+}
+
+fn glyph_meta_for(ch: u8) -> u32 {
+    if ch < 32u8 || ch > 126u8 {
+        return 0u32;
+    }
+    let idx = (ch - 32u8) as usize;
+    if idx < glyphs.GLYPH_META_LEN {
+        return glyphs.GLYPH_META[idx];
+    }
+    return 0u32;
+}
+
+fn prop_advance_px(meta: u32, sz: i64) -> i32 {
+    let adv_u = ((meta >> 18u32) & 63u32) as i64;
+    let units = if adv_u == 0i64 then 20i64 else adv_u;
+    let px = ((units * sz) + 30i64) / 60i64;
+    return if px < 2i64 then 2i32 else px as% i32;
+}
+
+fn mono_advance_px(sz: i64) -> i32 {
+    let px = ((16i64 * sz) + 15i64) / 30i64;
+    return if px < 4i64 then 4i32 else px as% i32;
+}
+
+fn apply_coverage(c: gfx2d.Color, cov: u8) -> gfx2d.Color {
+    if cov == 255u8 {
+        return c;
+    }
+    if cov == 0u8 || c.a == 0u8 {
+        return gfx2d.with_alpha(c, 0u8);
+    }
+    let a = (((c.a as u32) * (cov as u32) + 127u32) / 255u32) as% u8;
+    return gfx2d.with_alpha(c, a);
+}
+
+fn active_clip(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let w_i = if surf.width > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else surf.width as% i32;
+    let h_i = if surf.height > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else surf.height as% i32;
+    return gfx2d.intersect_rect(surf.clip, gfx2d.rect_i32(0i32, 0i32, w_i, h_i));
+}
+
+fn stroke_half_q8(sz: i64, weight_q4: i32) -> i64 {
+    let w_raw = weight_q4 as i64;
+    let w = if w_raw < 8i64 then 8i64 else if w_raw > 48i64 then 48i64 else w_raw;
+    let thick_q4 = (sz * w * 17i64) / 256i64;
+    let clamped_q4 = if thick_q4 < 18i64 then 18i64 else if thick_q4 > 1024i64 then 1024i64 else thick_q4;
+    return clamped_q4 * 8i64;
+}
+
+fn clamp_size_px(size_px: i32) -> i64 {
+    let raw = size_px as i64;
+    return if raw < 4i64 then 4i64 else if raw > 1024i64 then 1024i64 else raw;
+}
+
+pub fn glyph_advance_px(ch: u8, style: TextStyle) -> i32 {
+    let sz = clamp_size_px(style.size_px);
+    if style.monospace {
+        return mono_advance_px(sz);
+    }
+    return prop_advance_px(glyph_meta_for(ch), sz);
+}
+
+fn dot_symbol_advance_px(style: TextStyle) -> i32 {
+    let sz = clamp_size_px(style.size_px);
+    if style.monospace {
+        return mono_advance_px(sz);
+    }
+    let px = (sz * 5i64 + 6i64) / 12i64;
+    return if px < 4i64 then 4i32 else px as% i32;
+}
+
+fn utf8_dot_len(text: &[u8], idx: usize) -> usize {
+    let n = text.len();
+    if idx + 1usize < n && text[idx] == 0xC2u8 && text[idx + 1usize] == 0xB7u8 {
+        return 2usize;
+    }
+    if idx + 2usize < n && text[idx] == 0xE2u8 && text[idx + 1usize] == 0x80u8 && text[idx + 2usize] == 0xA2u8 {
+        return 3usize;
+    }
+    return 0usize;
+}
+
+fn draw_dot_symbol(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    x: i32,
+    y: i32,
+    adv: i32,
+    style: TextStyle,
+    is_bullet: bool,
+) {
+    if style.color.a == 0u8 {
+        return;
+    }
+    let sz = clamp_size_px(style.size_px);
+    let cy_off = ((sz * 13i64) / 30i64) as% i32;
+    let rad_div = if is_bullet then 7i64 else 9i64;
+    let rad_i = (sz + rad_div - 1i64) / rad_div;
+    let rad = if rad_i < 1i64 then 1i32 else rad_i as% i32;
+    gfx2d.fill_circle_aa(fb, surf, x +| (adv / 2i32), y +| cy_off, rad, style.color);
+}
+
+pub fn measure_text_bytes_px(text: &[u8], style: TextStyle) -> i32 {
+    let n = text.len();
+    if n == 0usize {
+        return 0i32;
+    }
+    let mut total: i64 = 0i64;
+    let track = style.tracking_px as i64;
+    let mut i = 0usize;
+    while i < n {
+        let dot_len = utf8_dot_len(text, i);
+        let step = if dot_len > 0usize then dot_len else 1usize;
+        let adv = if dot_len > 0usize then dot_symbol_advance_px(style) else glyph_advance_px(text[i], style);
+        total = total + (adv as i64);
+        if i + step < n {
+            total = total + track;
+        }
+        i = i + step;
+    }
+    return clamp_i32_from_i64(total, 0i64, 0x3FFF_FFFFi64);
+}
+
+pub fn measure_text_str_px(text: &str, style: TextStyle) -> i32 {
+    return measure_text_bytes_px(mem.str_bytes(text), style);
+}
+
+pub fn draw_glyph_sdf(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    x: i32,
+    y: i32,
+    ch: u8,
+    style: TextStyle,
+) -> i32 {
+    let sz = clamp_size_px(style.size_px);
+    let meta = glyph_meta_for(ch);
+    let prop_adv = prop_advance_px(meta, sz);
+    let adv = if style.monospace then mono_advance_px(sz) else prop_adv;
+    if style.color.a == 0u8 || ch <= 32u8 || ch > 126u8 {
+        return adv;
+    }
+    let seg_off = (meta & 4095u32) as usize;
+    let seg_len = ((meta >> 12u32) & 63u32) as usize;
+    if seg_len == 0usize || seg_len > 24usize {
+        return adv;
+    }
+    let x_shift = if style.monospace then ((adv - prop_adv) / 2i32) else 0i32;
+    let ox_q8 = ((x as i64) + (x_shift as i64)) * 256i64 + 128i64;
+    let oy_q8 = (y as i64) * 256i64 + 128i64;
+    let ht_q8 = stroke_half_q8(sz, style.weight_q4);
+    let pad_q8 = ht_q8 + 256i64;
+
+    let mut ax: [i64; 24] = [0i64; 24];
+    let mut ay: [i64; 24] = [0i64; 24];
+    let mut bx: [i64; 24] = [0i64; 24];
+    let mut by: [i64; 24] = [0i64; 24];
+    let mut smin_x: [i64; 24] = [0i64; 24];
+    let mut smax_x: [i64; 24] = [0i64; 24];
+    let mut smin_y: [i64; 24] = [0i64; 24];
+    let mut smax_y: [i64; 24] = [0i64; 24];
+
+    let mut bmin_x = 0x3FFF_FFFF_FFFF_FFFFi64;
+    let mut bmin_y = 0x3FFF_FFFF_FFFF_FFFFi64;
+    let mut bmax_x = -0x3FFF_FFFF_FFFF_FFFFi64;
+    let mut bmax_y = -0x3FFF_FFFF_FFFF_FFFFi64;
+
+    let mut count = 0usize;
+    let mut si = 0usize;
+    while si < seg_len {
+        let gidx = seg_off + si;
+        if gidx < glyphs.GLYPH_SEG_COUNT {
+            let p = glyphs.GLYPH_SEGS[gidx];
+            let gx0 = ((p >> 18u32) & 63u32) as i64;
+            let gy0 = ((p >> 12u32) & 63u32) as i64;
+            let gx1 = ((p >> 6u32) & 63u32) as i64;
+            let gy1 = (p & 63u32) as i64;
+            let x0_q8 = ox_q8 + ((gx0 * sz * 256i64) + 30i64) / 60i64;
+            let y0_q8 = oy_q8 + ((gy0 * sz * 256i64) + 30i64) / 60i64;
+            let x1_q8 = ox_q8 + ((gx1 * sz * 256i64) + 30i64) / 60i64;
+            let y1_q8 = oy_q8 + ((gy1 * sz * 256i64) + 30i64) / 60i64;
+            let mn_x = if x0_q8 < x1_q8 then x0_q8 else x1_q8;
+            let mx_x = if x0_q8 > x1_q8 then x0_q8 else x1_q8;
+            let mn_y = if y0_q8 < y1_q8 then y0_q8 else y1_q8;
+            let mx_y = if y0_q8 > y1_q8 then y0_q8 else y1_q8;
+            ax[count] = x0_q8;
+            ay[count] = y0_q8;
+            bx[count] = x1_q8;
+            by[count] = y1_q8;
+            smin_x[count] = mn_x;
+            smax_x[count] = mx_x;
+            smin_y[count] = mn_y;
+            smax_y[count] = mx_y;
+            if mn_x < bmin_x { bmin_x = mn_x; }
+            if mx_x > bmax_x { bmax_x = mx_x; }
+            if mn_y < bmin_y { bmin_y = mn_y; }
+            if mx_y > bmax_y { bmax_y = mx_y; }
+            count = count + 1usize;
+        }
+        si = si + 1usize;
+    }
+    if count == 0usize {
+        return adv;
+    }
+    let rx0 = (bmin_x - pad_q8) / 256i64 - 1i64;
+    let ry0 = (bmin_y - pad_q8) / 256i64 - 1i64;
+    let rx1 = (bmax_x + pad_q8) / 256i64 + 2i64;
+    let ry1 = (bmax_y + pad_q8) / 256i64 + 2i64;
+    let box_r = gfx2d.rect_i32(
+        clamp_i32_from_i64(rx0, -0x4000_0000i64, 0x4000_0000i64),
+        clamp_i32_from_i64(ry0, -0x4000_0000i64, 0x4000_0000i64),
+        clamp_i32_from_i64(rx1 - rx0, 0i64, 0x4000_0000i64),
+        clamp_i32_from_i64(ry1 - ry0, 0i64, 0x4000_0000i64),
+    );
+    let clip = gfx2d.intersect_rect(active_clip(surf), box_r);
+    if clip.w <= 0i32 || clip.h <= 0i32 {
+        return adv;
+    }
+    let cx0 = clip.x;
+    let cx1 = clip.x + clip.w;
+    let cy0 = clip.y;
+    let cy1 = clip.y + clip.h;
+    let init_best = ht_q8 + 256i64;
+    let opaque_q8 = ht_q8 - 128i64;
+    let stride = surf.stride as usize;
+    let fb_len = fb.len();
+    let solid_packed = gfx2d.pack_xrgb(style.color);
+
+    let mut py = cy0;
+    while py < cy1 {
+        let py_q8 = ((py as i64) * 256i64) + 128i64;
+        let row_off = (py as% usize) * stride;
+        let mut px = cx0;
+        while px < cx1 {
+            let px_q8 = ((px as i64) * 256i64) + 128i64;
+            let mut best = init_best;
+            let mut k = 0usize;
+            while k < count {
+                if px_q8 >= smin_x[k] - best && px_q8 <= smax_x[k] + best && py_q8 >= smin_y[k] - best && py_q8 <= smax_y[k] + best {
+                    let d = gfx2d.sdf_segment_q8(px_q8, py_q8, ax[k], ay[k], bx[k], by[k]);
+                    if d < best {
+                        best = d;
+                        if best <= opaque_q8 {
+                            k = count;
+                        }
+                    }
+                }
+                k = k + 1usize;
+            }
+            if best < init_best {
+                let cov = gfx2d.coverage_from_sdf_q8(best - ht_q8);
+                let out_c = apply_coverage(style.color, cov);
+                if out_c.a > 0u8 {
+                    let idx = row_off + (px as% usize);
+                    if idx < fb_len {
+                        if out_c.a == 255u8 {
+                            fb[idx] = solid_packed;
+                        } else {
+                            fb[idx] = gfx2d.blend_over_xrgb(out_c, fb[idx]);
+                        }
+                    }
+                }
+            }
+            px = px + 1i32;
+        }
+        py = py + 1i32;
+    }
+    return adv;
+}
+
+pub fn draw_text_bytes(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    x: i32,
+    y: i32,
+    text: &[u8],
+    style: TextStyle,
+) -> i32 {
+    let n = text.len();
+    if n == 0usize {
+        return 0i32;
+    }
+    let mut pen: i64 = x as i64;
+    let track = style.tracking_px as i64;
+    let mut i = 0usize;
+    while i < n {
+        let px_i = clamp_i32_from_i64(pen, -0x4000_0000i64, 0x4000_0000i64);
+        let dot_len = utf8_dot_len(text, i);
+        let step = if dot_len > 0usize then dot_len else 1usize;
+        let mut adv: i64 = 0i64;
+        if dot_len > 0usize {
+            let da = dot_symbol_advance_px(style);
+            draw_dot_symbol(fb, surf, px_i, y, da, style, dot_len == 3usize);
+            adv = da as i64;
+        } else {
+            adv = draw_glyph_sdf(fb, surf, px_i, y, text[i], style) as i64;
+        }
+        pen = pen + adv;
+        if i + step < n {
+            pen = pen + track;
+        }
+        i = i + step;
+    }
+    return clamp_i32_from_i64(pen - (x as i64), 0i64, 0x3FFF_FFFFi64);
+}
+
+pub fn draw_text_str(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    x: i32,
+    y: i32,
+    text: &str,
+    style: TextStyle,
+) -> i32 {
+    return draw_text_bytes(fb, surf, x, y, mem.str_bytes(text), style);
+}
+
+fn vertical_center_y(box_r: gfx2d.RectI32, style: TextStyle) -> i32 {
+    let sz = clamp_size_px(style.size_px);
+    let cap_mid = (sz * 13i64) / 30i64;
+    let y = (box_r.y as i64) + ((box_r.h as i64) / 2i64) - cap_mid;
+    return clamp_i32_from_i64(y, -0x4000_0000i64, 0x4000_0000i64);
+}
+
+pub fn draw_text_aligned(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    box_r: gfx2d.RectI32,
+    text: &str,
+    style: TextStyle,
+    text_align: TextAlign,
+) -> i32 {
+    if box_r.w <= 0i32 || box_r.h <= 0i32 {
+        return 0i32;
+    }
+    let clipped = gfx2d.surface_with_clip(surf, box_r);
+    let bytes = mem.str_bytes(text);
+    let tw = measure_text_bytes_px(bytes, style) as i64;
+    let bw = box_r.w as i64;
+    let dx = match text_align {
+        TextAlign.Left => 0i64,
+        TextAlign.Center => (bw - tw) / 2i64,
+        TextAlign.Right => bw - tw,
+    };
+    let tx = clamp_i32_from_i64((box_r.x as i64) + dx, -0x4000_0000i64, 0x4000_0000i64);
+    let ty = vertical_center_y(box_r, style);
+    return draw_text_bytes(fb, clipped, tx, ty, bytes, style);
+}
+
+pub fn draw_text_truncated(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    box_r: gfx2d.RectI32,
+    text: &str,
+    style: TextStyle,
+) -> i32 {
+    if box_r.w <= 0i32 || box_r.h <= 0i32 {
+        return 0i32;
+    }
+    let clipped = gfx2d.surface_with_clip(surf, box_r);
+    let bytes = mem.str_bytes(text);
+    let ty = vertical_center_y(box_r, style);
+    let full_w = measure_text_bytes_px(bytes, style);
+    if full_w <= box_r.w {
+        return draw_text_bytes(fb, clipped, box_r.x, ty, bytes, style);
+    }
+    let dot_adv = glyph_advance_px(46u8, style) as i64;
+    let track = style.tracking_px as i64;
+    let ell_3 = (dot_adv * 3i64) + (track * 2i64);
+    let ell_2 = (dot_adv * 2i64) + track;
+    let ell_count = if ell_3 <= (box_r.w as i64) then 3usize else if ell_2 <= (box_r.w as i64) then 2usize else 0usize;
+    let ell_w = if ell_count == 3usize then ell_3 else if ell_count == 2usize then ell_2 else 0i64;
+    let max_prefix = (box_r.w as i64) - ell_w;
+    let mut pen: i64 = 0i64;
+    let mut i = 0usize;
+    let n = bytes.len();
+    while i < n {
+        let dot_len = utf8_dot_len(bytes, i);
+        let step = if dot_len > 0usize then dot_len else 1usize;
+        let adv = (if dot_len > 0usize then dot_symbol_advance_px(style) else glyph_advance_px(bytes[i], style)) as i64;
+        let sep = if i > 0usize then track else 0i64;
+        let need_ell = if ell_count > 0usize then track else 0i64;
+        if pen + sep + adv + need_ell > max_prefix {
+            break;
+        }
+        let px_i = clamp_i32_from_i64((box_r.x as i64) + pen + sep, -0x4000_0000i64, 0x4000_0000i64);
+        if dot_len > 0usize {
+            draw_dot_symbol(fb, clipped, px_i, ty, adv as% i32, style, dot_len == 3usize);
+        } else {
+            let _ = draw_glyph_sdf(fb, clipped, px_i, ty, bytes[i], style);
+        }
+        pen = pen + sep + adv;
+        i = i + step;
+    }
+    let mut e = 0usize;
+    while e < ell_count {
+        let sep = if i > 0usize || e > 0usize then track else 0i64;
+        let px_i = clamp_i32_from_i64((box_r.x as i64) + pen + sep, -0x4000_0000i64, 0x4000_0000i64);
+        let _ = draw_glyph_sdf(fb, clipped, px_i, ty, 46u8, style);
+        pen = pen + sep + dot_adv;
+        e = e + 1usize;
+    }
+    return clamp_i32_from_i64(pen, 0i64, 0x3FFF_FFFFi64);
+}
+
+pub fn format_u32_decimal(val: u32, out: &mut [u8; 16]) -> usize {
+    if val == 0u32 {
+        out[0] = 48u8;
+        return 1usize;
+    }
+    let mut tmp: [u8; 16] = [0u8; 16];
+    let mut n = val;
+    let mut len = 0usize;
+    while n > 0u32 && len < 16usize {
+        let digit = (n % 10u32) as% u8;
+        tmp[len] = 48u8 + digit;
+        n = n / 10u32;
+        len = len + 1usize;
+    }
+    let mut i = 0usize;
+    while i < len {
+        out[i] = tmp[len - 1usize - i];
+        i = i + 1usize;
+    }
+    return len;
+}

@@ -314,6 +314,32 @@ private def runSelfTests : Nat × Nat × List String :=
   let c := checkItem "cnsa2_reject_v2" (isValidSchemeId 0x7109871A#32 == false) c
   let c := checkItem "cnsa2_reject_v3" (isValidSchemeId 0xF05368C0#32 == false) c
   let c := checkItem "cnsa2_reject_ed25519" (isValidSchemeId 0x42524544#32 == false) c
+  let unlHome : BraceUiTest.PhoneRuntimeController.RuntimeState :=
+    { BraceUiTest.PhoneRuntimeController.initRuntimeState with
+      lockState := .unlocked
+      activeScreen := .homeLauncher }
+  let subscreens : List BraceUiTest.PhoneRuntimeController.ActiveScreen :=
+    [.systemSettings, .dialerEmergency, .cameraViewfinder, .clefPdfViewer, .localApkInstaller, .splitClefAndDialer]
+  let allVis := subscreens.all (fun sc =>
+    BraceUiTest.PhoneRuntimeController.bottomBackButtonVisible
+      (BraceUiTest.PhoneRuntimeController.switchScreen unlHome sc))
+  let allBack := subscreens.all (fun sc =>
+    (BraceUiTest.PhoneRuntimeController.pressBottomNav
+      (BraceUiTest.PhoneRuntimeController.switchScreen unlHome sc) .back .homeLauncher).activeScreen == .homeLauncher)
+  let allHome := subscreens.all (fun sc =>
+    (BraceUiTest.PhoneRuntimeController.pressBottomNav
+      (BraceUiTest.PhoneRuntimeController.switchScreen unlHome sc) .home .systemSettings).activeScreen == .homeLauncher)
+  let lockedNoNav :=
+    BraceUiTest.PhoneRuntimeController.pressBottomNav BraceUiTest.PhoneRuntimeController.initRuntimeState .home .homeLauncher ==
+      BraceUiTest.PhoneRuntimeController.initRuntimeState
+  let ksSafe := BraceUiTest.PhoneRuntimeController.latchKillSwitch (BraceUiTest.PhoneRuntimeController.switchScreen unlHome .cameraViewfinder)
+  let ksAfter := BraceUiTest.PhoneRuntimeController.pressBottomNav ksSafe .back .homeLauncher
+  let c := checkItem "bnav_visible_all_6_subscreens" allVis c
+  let c := checkItem "bnav_back_returns_home_all_6" allBack c
+  let c := checkItem "bnav_home_returns_home_all_6" allHome c
+  let c := checkItem "bnav_blocked_when_locked" lockedNoNav c
+  let c := checkItem "bnav_preserves_kill_switch_and_clears_cam"
+    (ksAfter.killSwitchLatched && !ksAfter.radioPowered && ksAfter.dmaDetached && !ksAfter.cameraActive && !ksAfter.hudVisible) c
   c
 
 private def buildVectorsJson : String :=

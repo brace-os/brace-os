@@ -1,0 +1,10 @@
+name = "system_chrome"
+kind = "lib"
+
+[dependencies]
+gfx2d = { path = "../gfx2d" }
+typography = { path = "../typography" }
+icons = { path = "../icons" }
+widgets = { path = "../widgets" }
+secure_hud = { path = "../../ux/secure_hud" }
+shell_nav = { path = "../../ux/shell_nav" }

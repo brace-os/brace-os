@@ -9,7 +9,7 @@ namespace BraceUxAxioms
 def allowedAxioms : List Name :=
   [``propext, ``Quot.sound, ``Classical.choice]
 
-def minTheoremFloor : Nat := 90
+def minTheoremFloor : Nat := 601
 
 def isBraceUxModule (modName : Name) : Bool :=
   modName == `BraceUx || (`BraceUx).isPrefixOf modName

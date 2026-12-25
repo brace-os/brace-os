@@ -1254,7 +1254,35 @@ def run_conformance_suite():
     ok_iso_ep, err_iso_ep, _, _ = run_domain_crash_isolation_trace(app_a_max, app_b)
     expect(not ok_iso_ep and err_iso_ep == "EpochOverflow", "fs_crash_epoch_overflow_rejected")
 
+    all_subscreens = ("settings", "dialer", "camera", "clef_pdf", "apk_installer", "split_screen")
+    expect(not bottom_nav_visible("lock") and not bottom_nav_visible("home"), "bnav_hidden_on_lock_and_home")
+    for sc in all_subscreens:
+        expect(bottom_nav_visible(sc), f"bnav_visible_{sc}")
+        expect(press_bottom_nav(True, sc, "back", "home") == "home", f"bnav_back_home_{sc}")
+        expect(press_bottom_nav(True, sc, "home", "settings") == "home", f"bnav_home_{sc}")
+        expect(press_bottom_nav(False, sc, "home", "home") == sc, f"bnav_locked_blocked_{sc}")
+    expect(press_bottom_nav(True, "settings", "split", "home") == "split_screen", "bnav_split_toggle_open")
+    expect(press_bottom_nav(True, "split_screen", "split", "home") == "home", "bnav_split_toggle_close")
+
     return failures
+
+
+def bottom_nav_visible(screen):
+    return screen in ("settings", "dialer", "camera", "clef_pdf", "apk_installer", "split_screen")
+
+
+def press_bottom_nav(unlocked, screen, btn, prev_screen="home"):
+    if not unlocked or screen == "lock":
+        return screen
+    if btn == "back":
+        if bottom_nav_visible(screen):
+            return "home" if prev_screen == "lock" else prev_screen
+        return screen
+    if btn == "home":
+        return "home"
+    if btn == "split":
+        return "home" if screen == "split_screen" else "split_screen"
+    return screen
 
 
 def run_mutation_suite():
@@ -1282,6 +1310,8 @@ def run_mutation_suite():
     orig_cow = run_powerloss_cow_and_blind_rst_trace
     orig_crash = run_domain_crash_isolation_trace
     orig_wipe = emergency_wipe_domain
+    orig_bnav_vis = bottom_nav_visible
+    orig_bnav_press = press_bottom_nav
 
     def run_with_patch(patch_map):
         g = globals()
@@ -1618,6 +1648,9 @@ def run_mutation_suite():
         ("M72_crash_wraps_heap_epoch", {"run_domain_crash_isolation_trace": mut_crash_wrap_epoch}),
         ("M73_wipe_skips_data_dir_gen", {"emergency_wipe_domain": mut_wipe_no_data_gen}),
         ("M74_apk_classical_scheme_accepted", {"is_valid_scheme_id": lambda sid: True if sid in (0x7109871A, 0xF05368C0, 0x42524544) else orig_scheme_check(sid)}),
+        ("M75_bnav_missing_clef_pdf", {"bottom_nav_visible": lambda sc: False if sc == "clef_pdf" else orig_bnav_vis(sc)}),
+        ("M76_bnav_back_no_escape", {"press_bottom_nav": lambda u, sc, btn, p="home": sc if (btn == "back" and sc == "camera") else orig_bnav_press(u, sc, btn, p)}),
+        ("M77_bnav_locked_bypass", {"press_bottom_nav": lambda u, sc, btn, p="home": "home" if (not u and btn == "home") else orig_bnav_press(u, sc, btn, p)}),
     ]
 
     survived = []

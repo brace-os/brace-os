@@ -1,0 +1,10 @@
+name = "core_screens"
+kind = "lib"
+
+[dependencies]
+gfx2d = { path = "../gfx2d" }
+typography = { path = "../typography" }
+icons = { path = "../icons" }
+widgets = { path = "../widgets" }
+system_chrome = { path = "../system_chrome" }
+shell_nav = { path = "../../ux/shell_nav" }

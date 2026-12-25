@@ -1,37 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 184" width="760" height="184" role="img" aria-label="Brace OS — Should be the safest OS in the world. Not proven yet.">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="rgb(15,23,42)"/>
-      <stop offset="100%" stop-color="rgb(23,37,64)"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="rgb(56,189,248)"/>
-      <stop offset="50%" stop-color="rgb(52,211,153)"/>
-      <stop offset="100%" stop-color="rgb(251,191,36)"/>
-    </linearGradient>
-  </defs>
-  <rect x="2" y="2" width="756" height="180" rx="18" fill="url(#bg)" stroke="rgb(51,65,85)" stroke-width="2"/>
-  <rect x="2" y="2" width="756" height="4" rx="2" fill="url(#accent)"/>
-  <g transform="translate(46,42)">
-    <rect x="0" y="0" width="100" height="100" rx="22" fill="rgb(15,23,42)" stroke="rgb(71,85,105)" stroke-width="1.5"/>
-    <rect x="5" y="5" width="90" height="90" rx="17" fill="rgb(30,41,59)" stroke="rgb(51,65,85)" stroke-width="1"/>
-    <path d="M 32 22 L 28 22 Q 23 22 23 28 L 23 43 Q 23 50 15 50 Q 23 50 23 57 L 23 72 Q 23 78 28 78 L 32 78" fill="none" stroke="rgb(56,189,248)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 68 22 L 72 22 Q 77 22 77 28 L 77 43 Q 77 50 85 50 Q 77 50 77 57 L 77 72 Q 77 78 72 78 L 68 78" fill="none" stroke="rgb(52,211,153)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 50 34 L 62 38.5 L 62 49 C 62 57.5 56 62.5 50 66 C 44 62.5 38 57.5 38 49 L 38 38.5 Z" fill="rgb(251,191,36)" fill-opacity="0.14" stroke="rgb(251,191,36)" stroke-width="3.2" stroke-linejoin="round"/>
-    <path d="M 50 36 L 50 64" fill="none" stroke="rgb(251,191,36)" stroke-opacity="0.35" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 176" width="760" height="176" role="img" aria-label="Brace OS — Should be the safest OS in the world. Not proven yet.">
+  <rect x="1" y="1" width="758" height="174" rx="8" fill="rgb(236, 239, 244)" stroke="rgb(180, 190, 206)" stroke-width="1.5"/>
+  <path d="M 1.75 128 H 758.25 V 167 A 7.25 7.25 0 0 1 751 174.25 H 9 A 7.25 7.25 0 0 1 1.75 167 Z" fill="rgb(229, 233, 240)"/>
+  <line x1="1.75" y1="128" x2="758.25" y2="128" stroke="rgb(216, 222, 233)" stroke-width="1"/>
+  <line x1="190" y1="128" x2="190" y2="174.25" stroke="rgb(216, 222, 233)" stroke-width="1"/>
+  <line x1="380" y1="128" x2="380" y2="174.25" stroke="rgb(216, 222, 233)" stroke-width="1"/>
+  <line x1="570" y1="128" x2="570" y2="174.25" stroke="rgb(216, 222, 233)" stroke-width="1"/>
+  <g transform="translate(32, 24)">
+    <rect x="0" y="0" width="80" height="80" rx="16" fill="rgb(46, 52, 64)" stroke="rgb(76, 86, 106)" stroke-width="1.5"/>
+    <path d="M 29 18 H 24 A 4.5 4.5 0 0 0 19.5 22.5 V 35 L 14 40 L 19.5 45 V 57.5 A 4.5 4.5 0 0 0 24 62 H 29" fill="none" stroke="rgb(236, 239, 244)" stroke-width="5.2" stroke-linecap="butt" stroke-linejoin="round"/>
+    <path d="M 51 18 H 56 A 4.5 4.5 0 0 1 60.5 22.5 V 35 L 66 40 L 60.5 45 V 57.5 A 4.5 4.5 0 0 1 56 62 H 51" fill="none" stroke="rgb(236, 239, 244)" stroke-width="5.2" stroke-linecap="butt" stroke-linejoin="round"/>
+    <rect x="33.5" y="33.5" width="13" height="13" rx="2" fill="rgb(129, 161, 193)"/>
   </g>
-  <text x="174" y="76" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="44" font-weight="800" fill="rgb(248,250,252)" letter-spacing="-0.5">Brace OS</text>
-  <text x="174" y="109" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="rgb(203,213,225)">Should be the safest OS in the world. Not proven yet.</text>
-  <g transform="translate(174,128)">
-    <rect x="0" y="0" width="78" height="24" rx="12" fill="rgb(30,58,138)" stroke="rgb(59,130,246)" stroke-width="1"/>
-    <text x="39" y="16" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="rgb(219,234,254)">AArch64</text>
-    <rect x="88" y="0" width="88" height="24" rx="12" fill="rgb(6,78,59)" stroke="rgb(16,185,129)" stroke-width="1"/>
-    <text x="132" y="16" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="rgb(209,250,229)">100% Stave</text>
-    <rect x="186" y="0" width="96" height="24" rx="12" fill="rgb(49,46,129)" stroke="rgb(99,102,241)" stroke-width="1"/>
-    <text x="234" y="16" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="rgb(224,231,255)">Lean 4.37.1</text>
-    <rect x="292" y="0" width="102" height="24" rx="12" fill="rgb(88,28,135)" stroke="rgb(168,85,247)" stroke-width="1"/>
-    <text x="343" y="16" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="rgb(243,232,255)">CNSA 2.0 PQC</text>
-    <rect x="404" y="0" width="128" height="24" rx="12" fill="rgb(120,53,15)" stroke="rgb(245,158,11)" stroke-width="1"/>
-    <text x="468" y="16" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="rgb(254,243,199)">PRE-ALPHA / WIP</text>
-  </g>
+  <text x="136" y="58" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="38" font-weight="700" letter-spacing="-0.6" fill="rgb(46, 52, 64)">Brace OS</text>
+  <rect x="322" y="35" width="124" height="23" rx="4" fill="rgb(76, 86, 106)"/>
+  <text x="384" y="50.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="0.4" fill="rgb(236, 239, 244)">PRE-ALPHA / WIP</text>
+  <text x="136" y="90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="500" fill="rgb(76, 86, 106)">Should be the safest OS in the world. Not proven yet.</text>
+  <text x="24" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="rgb(94, 129, 172)">ARCHITECTURE</text>
+  <text x="24" y="163" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="rgb(46, 52, 64)">AArch64 Bare-Metal</text>
+  <text x="210" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="rgb(94, 129, 172)">IMPLEMENTATION</text>
+  <text x="210" y="163" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="rgb(46, 52, 64)">100% Stave · No FP</text>
+  <text x="400" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="rgb(94, 129, 172)">VERIFICATION</text>
+  <text x="400" y="163" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="rgb(46, 52, 64)">Lean 4.37.1 Models</text>
+  <text x="590" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.6" fill="rgb(94, 129, 172)">CRYPTOGRAPHY</text>
+  <text x="590" y="163" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="rgb(46, 52, 64)">CNSA 2.0 PQC-Only</text>
 </svg>
