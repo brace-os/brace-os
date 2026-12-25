@@ -8,7 +8,7 @@ autoImplicit = false
 name = "stavecore"
 git = "https://github.com/stave-lang/stave"
 subDir = "formal"
-rev = "3214a89725fa954bedffd8254c83a04dc68eb510"
+rev = "48ffc11200febf196b5e763ec667adcaf996aedf"
 
 [[lean_lib]]
 name = "BraceKernel"
