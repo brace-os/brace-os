@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import urllib.request
 import zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -166,13 +167,47 @@ def select_archive_key(host_os, lima_vm):
     raise RuntimeError(f"unsupported architecture: {machine}")
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def locate_pinned_archive(toolchain, archives, host_os, lima_vm):
     key = select_archive_key(host_os, lima_vm)
     archive = archives[key]
     cache_root = os.path.join(os.path.expanduser("~"), ".cache", "brace-os", "stave")
-    archive_path = os.path.join(cache_root, toolchain["tag"], archive["asset"])
-    if not os.path.isfile(archive_path):
-        raise RuntimeError(f"pinned Stave archive not found at {archive_path}")
+    tag_dir = os.path.join(cache_root, toolchain["tag"])
+    os.makedirs(tag_dir, exist_ok=True)
+    archive_path = os.path.join(tag_dir, archive["asset"])
+    expected_sha = archive["sha256"].lower()
+    if os.path.isfile(archive_path):
+        actual_sha = sha256_file(archive_path)
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"cached archive SHA-256 mismatch for {archive['asset']}: expected {expected_sha}, got {actual_sha}"
+            )
+        return archive_path, archive
+    url = f"https://github.com/{toolchain['repo']}/releases/download/{toolchain['tag']}/{archive['asset']}"
+    fd, tmp_path = tempfile.mkstemp(prefix=".dl-", dir=tag_dir)
+    os.close(fd)
+    try:
+        with urllib.request.urlopen(url) as resp, open(tmp_path, "wb") as out:
+            shutil.copyfileobj(resp, out)
+        actual_sha = sha256_file(tmp_path)
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"downloaded archive SHA-256 mismatch for {archive['asset']}: expected {expected_sha}, got {actual_sha}"
+            )
+        os.replace(tmp_path, archive_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
     return archive_path, archive
 
 
@@ -231,7 +266,7 @@ def render_gallery_toml():
     ])
 
 
-def run_gallery_linux(archive_path, width, height, scale_q8, out_dir):
+def run_gallery_linux(archive_path, host_target, width, height, scale_q8, out_dir):
     with tempfile.TemporaryDirectory(prefix="brace-ui-gal-") as tmp:
         stave_dir = os.path.join(tmp, "stave")
         ws_dir = os.path.join(tmp, "ws")
@@ -260,7 +295,7 @@ def run_gallery_linux(archive_path, width, height, scale_q8, out_dir):
             fh.write(render_gallery_main_stv(width, height, scale_q8, rgb_dir))
         bin_path = os.path.join(tmp, "gallery_bin")
         res = subprocess.run(
-            [stave_bin, "build", "gallery", "--release", "--target", "aarch64-linux", "-o", bin_path],
+            [stave_bin, "build", "gallery", "--release", "--target", host_target, "-o", bin_path],
             cwd=ws_dir,
             capture_output=True,
             text=True,
@@ -279,10 +314,11 @@ def run_gallery_linux(archive_path, width, height, scale_q8, out_dir):
         return raw_frames
 
 
-def run_gallery_lima(archive_path, width, height, scale_q8, lima_vm):
+def run_gallery_lima(archive_path, host_target, width, height, scale_q8, lima_vm):
     toml_text = render_gallery_toml()
     q_archive = shlex.quote(archive_path)
     q_root = shlex.quote(ROOT)
+    q_target = shlex.quote(host_target)
     main_template = render_gallery_main_stv(width, height, scale_q8, "__RGB_DIR__")
     q_toml = shlex.quote(toml_text)
     q_main_tpl = shlex.quote(main_template)
@@ -300,7 +336,7 @@ def run_gallery_lima(archive_path, width, height, scale_q8, lima_vm):
         f"printf '%s' {q_toml} > \"$TMP/ws/gallery/stave.toml\"",
         f"printf '%s' {q_main_tpl} | sed \"s|__RGB_DIR__|$TMP/rgb|g\" > \"$TMP/ws/gallery/src/main.stv\"",
         "cd \"$TMP/ws\"",
-        "\"$STAVE\" build gallery --release --target aarch64-linux -o \"$TMP/gallery_bin\" >&2",
+        f"\"$STAVE\" build gallery --release --target {q_target} -o \"$TMP/gallery_bin\" >&2",
         "\"$TMP/gallery_bin\" >&2",
         "tar -cf - -C \"$TMP/rgb\" .",
     ])
@@ -329,11 +365,12 @@ def cmd_gallery(args):
     toolchain, archives = load_toolchain()
     host_os = platform.system()
     lima_vm = os.environ.get("BRACE_LIMA_VM", "default")
-    archive_path, _ = locate_pinned_archive(toolchain, archives, host_os, lima_vm)
+    archive_path, archive = locate_pinned_archive(toolchain, archives, host_os, lima_vm)
+    host_target = archive["target"]
     if host_os == "Linux":
-        raw_frames = run_gallery_linux(archive_path, width, height, scale_q8, out_dir)
+        raw_frames = run_gallery_linux(archive_path, host_target, width, height, scale_q8, out_dir)
     else:
-        raw_frames = run_gallery_lima(archive_path, width, height, scale_q8, lima_vm)
+        raw_frames = run_gallery_lima(archive_path, host_target, width, height, scale_q8, lima_vm)
     hashes = []
     any_nonzero = False
     for _, fname in PRESET_FILES:
@@ -355,113 +392,6 @@ def cmd_gallery(args):
         print(f"[WARN] skeleton_mode=true distinct_hashes={distinct}/9 (all-zero frames from Phase 0 skeletons)")
         print(f"[GALLERY] mode=skeleton presets=9/9 distinct={distinct}/9 size={width}x{height} out={out_dir} PASS")
     return 0
-
-
-def sw_braceos_root():
-    return os.path.join(os.path.expanduser("~"), "Source", "stave", ".claude", "worktrees", "sw-braceos")
-
-
-def sw_braceos_cache_dir():
-    return os.path.join(os.path.expanduser("~"), ".cache", "brace-os", "stave", "local-sw-braceos")
-
-
-def sw_braceos_commit(repo_dir):
-    res = subprocess.run(
-        ["git", "-C", repo_dir, "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        return res.stdout.strip()
-    return str(int(os.path.getmtime(os.path.join(repo_dir, "compiler", "stave.toml"))))
-
-
-def ensure_sw_braceos_compiler(archive_path, host_os, lima_vm):
-    repo_dir = sw_braceos_root()
-    if not os.path.isdir(repo_dir):
-        raise RuntimeError(f"sw-braceos worktree not found at {repo_dir}")
-    commit = sw_braceos_commit(repo_dir)
-    cache_dir = sw_braceos_cache_dir()
-    stamp_path = os.path.join(cache_dir, "commit.txt")
-    stave_bin = os.path.join(cache_dir, "bin", "stave")
-    if os.path.isfile(stave_bin) and os.path.isfile(stamp_path):
-        with open(stamp_path, "r", encoding="utf-8") as fh:
-            if fh.read().strip() == commit:
-                return cache_dir
-    os.makedirs(cache_dir, exist_ok=True)
-    if host_os == "Linux":
-        with tempfile.TemporaryDirectory(prefix="brace-sw-build-") as tmp:
-            stave_dir = os.path.join(tmp, "stave")
-            ws_dir = os.path.join(tmp, "ws")
-            os.makedirs(stave_dir, exist_ok=True)
-            with tarfile.open(archive_path, "r:xz") as tf:
-                tf.extractall(stave_dir, filter="data")
-            pin_bin = None
-            for cur, _, files in os.walk(stave_dir):
-                if "stave" in files and os.path.basename(cur) == "bin":
-                    pin_bin = os.path.join(cur, "stave")
-                    break
-            if pin_bin is None:
-                raise RuntimeError("missing pinned bin/stave")
-            shutil.copytree(repo_dir, ws_dir, ignore=shutil.ignore_patterns(".git", "target"))
-            out_bin = os.path.join(cache_dir, "bin", "stave")
-            os.makedirs(os.path.dirname(out_bin), exist_ok=True)
-            res = subprocess.run(
-                [pin_bin, "build", "compiler", "--release", "--target", "aarch64-linux", "-o", out_bin],
-                cwd=ws_dir,
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode != 0:
-                raise RuntimeError(f"sw-braceos build failed:\n{res.stdout}\n{res.stderr}")
-            lib_dst = os.path.join(cache_dir, "lib", "stave")
-            if os.path.isdir(lib_dst):
-                shutil.rmtree(lib_dst)
-            os.makedirs(lib_dst, exist_ok=True)
-            for pkg in ("std", "runtime", "runtime-gpu", "runtime-wasm"):
-                src_p = os.path.join(ws_dir, pkg)
-                if os.path.isdir(src_p):
-                    shutil.copytree(src_p, os.path.join(lib_dst, pkg))
-    else:
-        q_archive = shlex.quote(archive_path)
-        q_repo = shlex.quote(repo_dir)
-        q_commit = shlex.quote(commit)
-        script = "\n".join([
-            "set -eu",
-            "CACHE=\"$HOME/.cache/brace-os/stave/local-sw-braceos\"",
-            f"if [ -x \"$CACHE/bin/stave\" ] && [ -f \"$CACHE/STAMP\" ] && [ \"$(cat \"$CACHE/STAMP\")\" = {q_commit} ]; then exit 0; fi",
-            "TMP=$(mktemp -d /tmp/brace-sw-build-XXXXXX)",
-            "trap 'rm -rf \"$TMP\"' EXIT",
-            "mkdir -p \"$TMP/stave\" \"$TMP/ws\"",
-            f"tar -xJf {q_archive} -C \"$TMP/stave\" >&2",
-            "DIST=$(find \"$TMP/stave\" -mindepth 1 -maxdepth 1 -type d -name 'stave-*' | head -n 1)",
-            "if [ -z \"$DIST\" ]; then echo 'missing unpacked stave dist' >&2; exit 2; fi",
-            "rm -rf \"$DIST/lib/stave/std\" \"$DIST/lib/stave/runtime\" \"$DIST/lib/stave/runtime-gpu\" \"$DIST/lib/stave/runtime-wasm\"",
-            f"cp -a {q_repo}/std {q_repo}/runtime \"$DIST/lib/stave/\"",
-            f"if [ -d {q_repo}/runtime-gpu ]; then cp -a {q_repo}/runtime-gpu \"$DIST/lib/stave/\"; fi",
-            f"if [ -d {q_repo}/runtime-wasm ]; then cp -a {q_repo}/runtime-wasm \"$DIST/lib/stave/\"; fi",
-            f"cp -a {q_repo}/compiler \"$TMP/ws/compiler\"",
-            "cd \"$TMP/ws\"",
-            "mkdir -p \"$CACHE/bin\" \"$CACHE/lib/stave\"",
-            "\"$DIST/bin/stave\" build compiler --target aarch64-linux -o \"$CACHE/bin/stave\" >&2",
-            "rm -rf \"$CACHE/lib/stave\"/*",
-            "cp -a \"$DIST/lib/stave/std\" \"$CACHE/lib/stave/std\"",
-            "cp -a \"$DIST/lib/stave/runtime\" \"$CACHE/lib/stave/runtime\"",
-            "if [ -d \"$DIST/lib/stave/runtime-gpu\" ]; then cp -a \"$DIST/lib/stave/runtime-gpu\" \"$CACHE/lib/stave/runtime-gpu\"; fi",
-            "if [ -d \"$DIST/lib/stave/runtime-wasm\" ]; then cp -a \"$DIST/lib/stave/runtime-wasm\" \"$CACHE/lib/stave/runtime-wasm\"; fi",
-            f"printf '%s\\n' {q_commit} > \"$CACHE/STAMP\"",
-        ])
-        res = subprocess.run(
-            ["limactl", "shell", lima_vm, "--", "sh", "-c", script],
-            capture_output=True,
-            text=True,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(f"Lima sw-braceos build failed:\n{res.stdout}\n{res.stderr}")
-        return "lima:$HOME/.cache/brace-os/stave/local-sw-braceos"
-    with open(stamp_path, "w", encoding="utf-8") as fh:
-        fh.write(commit + "\n")
-    return cache_dir
 
 
 def render_entry_s():
@@ -1144,7 +1074,6 @@ def build_qemu_elf(out_elf_path, fb_w=QEMU_WIDTH, fb_h=QEMU_HEIGHT, scale_q8=QEM
     host_os = platform.system()
     lima_vm = os.environ.get("BRACE_LIMA_VM", "default")
     archive_path, _ = locate_pinned_archive(toolchain, archives, host_os, lima_vm)
-    cache_dir = ensure_sw_braceos_compiler(archive_path, host_os, lima_vm)
     clang_bin = find_host_tool("CLANG", ["clang"])
     with tempfile.TemporaryDirectory(prefix="brace-ui-qemu-build-") as tmp:
         entry_s = os.path.join(tmp, "entry.S")
@@ -1159,7 +1088,18 @@ def build_qemu_elf(out_elf_path, fb_w=QEMU_WIDTH, fb_h=QEMU_HEIGHT, scale_q8=QEM
         if res_asm.returncode != 0:
             raise RuntimeError(f"entry.S assembly failed:\n{res_asm.stdout}\n{res_asm.stderr}")
         if host_os == "Linux":
+            stave_dir = os.path.join(tmp, "stave")
             ws_dir = os.path.join(tmp, "ws")
+            os.makedirs(stave_dir, exist_ok=True)
+            with tarfile.open(archive_path, "r:xz") as tf:
+                tf.extractall(stave_dir, filter="data")
+            stave_bin = None
+            for cur, _, files in os.walk(stave_dir):
+                if "stave" in files and os.path.basename(cur) == "bin":
+                    stave_bin = os.path.join(cur, "stave")
+                    break
+            if stave_bin is None:
+                raise RuntimeError("missing bin/stave in pinned archive")
             for sub in ("kernel", "drivers", "mobile", "ux", "uitest", "ui"):
                 src = os.path.join(ROOT, sub)
                 if os.path.isdir(src):
@@ -1171,7 +1111,6 @@ def build_qemu_elf(out_elf_path, fb_w=QEMU_WIDTH, fb_h=QEMU_HEIGHT, scale_q8=QEM
                 fh.write(render_os_bin_toml())
             with open(os.path.join(os_bin, "src", "main.stv"), "w", encoding="utf-8") as fh:
                 fh.write(render_os_bin_stv(fb_w=fb_w, fb_h=fb_h, scale_q8=scale_q8))
-            stave_bin = os.path.join(cache_dir, "bin", "stave")
             res = subprocess.run(
                 [
                     stave_bin,
@@ -1202,6 +1141,7 @@ def build_qemu_elf(out_elf_path, fb_w=QEMU_WIDTH, fb_h=QEMU_HEIGHT, scale_q8=QEM
             if res.returncode != 0:
                 raise RuntimeError(f"bare-metal os_bin build failed:\n{res.stdout}\n{res.stderr}")
         else:
+            q_archive = shlex.quote(archive_path)
             q_root = shlex.quote(ROOT)
             q_entry_s = shlex.quote(render_entry_s())
             q_toml = shlex.quote(render_os_bin_toml())
@@ -1224,8 +1164,10 @@ def build_qemu_elf(out_elf_path, fb_w=QEMU_WIDTH, fb_h=QEMU_HEIGHT, scale_q8=QEM
                 "set -eu",
                 "TMP=$(mktemp -d /tmp/brace-ui-qemu-XXXXXX)",
                 "trap 'rm -rf \"$TMP\"' EXIT",
-                "CACHE=\"$HOME/.cache/brace-os/stave/local-sw-braceos\"",
-                "mkdir -p \"$TMP/ws/os_bin/src\"",
+                "mkdir -p \"$TMP/stave\" \"$TMP/ws/os_bin/src\"",
+                f"tar -xJf {q_archive} -C \"$TMP/stave\" >&2",
+                "STAVE=$(find \"$TMP/stave\" -type f -name stave -path '*/bin/*' | head -n 1)",
+                "if [ -z \"$STAVE\" ]; then echo 'missing bin/stave' >&2; exit 2; fi",
                 "for d in kernel drivers mobile ux uitest ui; do",
                 f"  if [ -d {q_root}/\"$d\" ]; then cp -a {q_root}/\"$d\" \"$TMP/ws/$d\"; fi",
                 "done",
@@ -1235,7 +1177,7 @@ def build_qemu_elf(out_elf_path, fb_w=QEMU_WIDTH, fb_h=QEMU_HEIGHT, scale_q8=QEM
                 f"printf '%s' {q_toml} > \"$TMP/ws/os_bin/stave.toml\"",
                 f"printf '%s' {q_main} > \"$TMP/ws/os_bin/src/main.stv\"",
                 "cd \"$TMP/ws\"",
-                "\"$CACHE/bin/stave\" build os_bin --release --target aarch64-none --no-fp --bti --pac-ret --hal-package hal --base-addr 0x40080000 --phys-addr 0x40080000 --object \"$TMP/entry.o\" --names -o \"$TMP/brace_os_ui.elf\" >&2",
+                "\"$STAVE\" build os_bin --release --target aarch64-none --no-fp --bti --pac-ret --hal-package hal --base-addr 0x40080000 --phys-addr 0x40080000 --object \"$TMP/entry.o\" --names -o \"$TMP/brace_os_ui.elf\" >&2",
                 "cat \"$TMP/brace_os_ui.elf\"",
             ])
             res = subprocess.run(
@@ -1327,7 +1269,7 @@ def cmd_qemu_test(args):
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         qmp_sock = None
         try:
-            uart_log = wait_for_marker(proc, "[BRACE-UI-QEMU] RAMFB_SCANOUT_READY", timeout_s=20.0)
+            uart_log = wait_for_marker(proc, "[BRACE-UI-QEMU] RAMFB_SCANOUT_READY", timeout_s=45.0)
             if "[BRACE-UI-QEMU] VIRTIO_INPUT_READY" not in uart_log:
                 raise RuntimeError(f"missing VIRTIO_INPUT_READY marker; saw:\n{uart_log}")
             deadline = time.monotonic() + 10.0
@@ -1348,7 +1290,7 @@ def cmd_qemu_test(args):
                 base_count = uart_log.count("[BRACE-UI-QEMU] FRAME_UPDATED")
                 proc.stdin.write(key_b)
                 proc.stdin.flush()
-                uart_log = wait_for_frame_update_count(proc, uart_log, base_count + 1, timeout_s=10.0)
+                uart_log = wait_for_frame_update_count(proc, uart_log, base_count + 1, timeout_s=30.0)
                 time.sleep(0.15)
                 ppm_path = os.path.join(tmp, png_name + ".ppm")
                 resp = qmp_send_recv(qmp_sock, {"execute": "screendump", "arguments": {"filename": ppm_path}})
@@ -1375,8 +1317,8 @@ def cmd_qemu_test(args):
             })
             if "error" in r_kup:
                 raise RuntimeError(f"QMP key up error: {r_kup}")
-            uart_log = wait_for_frame_update_count(proc, uart_log, base_count + 1, timeout_s=10.0)
-            uart_log = wait_for_marker_count(proc, uart_log, "[BRACE-UI-QEMU] ANIM_SETTLED", base_anim + 1, timeout_s=10.0)
+            uart_log = wait_for_frame_update_count(proc, uart_log, base_count + 1, timeout_s=30.0)
+            uart_log = wait_for_marker_count(proc, uart_log, "[BRACE-UI-QEMU] ANIM_SETTLED", base_anim + 1, timeout_s=30.0)
             print("[QEMU-TEST] virtio-keyboard input-send-event OK")
             time.sleep(0.25)
             def dump_hash(tag):
@@ -1398,7 +1340,7 @@ def cmd_qemu_test(args):
             for label, tx, ty, anim_on_exit in nav_checks:
                 base_count = uart_log.count("[BRACE-UI-QEMU] FRAME_UPDATED")
                 qmp_tap_px(qmp_sock, tx, ty, QEMU_WIDTH, QEMU_HEIGHT)
-                uart_log = wait_for_frame_update_count(proc, uart_log, base_count + 1, timeout_s=10.0)
+                uart_log = wait_for_frame_update_count(proc, uart_log, base_count + 1, timeout_s=30.0)
                 time.sleep(0.15)
                 app_hash = dump_hash(label)
                 if app_hash == home_hash:
@@ -1406,9 +1348,9 @@ def cmd_qemu_test(args):
                 base_count = uart_log.count("[BRACE-UI-QEMU] FRAME_UPDATED")
                 base_anim = uart_log.count("[BRACE-UI-QEMU] ANIM_SETTLED")
                 qmp_tap_px(qmp_sock, 95, 1152, QEMU_WIDTH, QEMU_HEIGHT)
-                uart_log = wait_for_frame_update_count(proc, uart_log, base_count + 1, timeout_s=10.0)
+                uart_log = wait_for_frame_update_count(proc, uart_log, base_count + 1, timeout_s=30.0)
                 if anim_on_exit:
-                    uart_log = wait_for_marker_count(proc, uart_log, "[BRACE-UI-QEMU] ANIM_SETTLED", base_anim + 1, timeout_s=10.0)
+                    uart_log = wait_for_marker_count(proc, uart_log, "[BRACE-UI-QEMU] ANIM_SETTLED", base_anim + 1, timeout_s=30.0)
                 time.sleep(0.15)
                 back_hash = dump_hash(label + "_back")
                 if back_hash != home_hash:

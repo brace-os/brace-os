@@ -1,18 +1,18 @@
 [toolchain]
 repo = "stave-lang/stave"
-tag = "v0.1.0-alpha.2"
-version = "0.1.0-alpha.2"
-commit = "5f996de910d8c4e8589a9fd874c09d3a67233ca1"
+tag = "v0.1.0-alpha.3"
+version = "0.1.0-alpha.3"
+commit = "75e9c795aee097238eadea6697e26d87a3deb811"
 signer_workflow = "stave-lang/stave/.github/workflows/release.yml"
 check_target = "aarch64-linux"
 expected_packages = 55
 
 [archives.x86_64_linux]
-asset = "stave-0.1.0-alpha.2-x86_64-linux.tar.xz"
+asset = "stave-0.1.0-alpha.3-x86_64-linux.tar.xz"
 target = "x86_64-linux"
-sha256 = "06e594db9697427dac2b5a193214979ff5fae18a068d18fdd9bb0e483ba26002"
+sha256 = "2906339c709c966b6c20592bd45fd7256f7b4ae5da255fc435ceb03eeb235e34"
 
 [archives.aarch64_linux]
-asset = "stave-0.1.0-alpha.2-aarch64-linux.tar.xz"
+asset = "stave-0.1.0-alpha.3-aarch64-linux.tar.xz"
 target = "aarch64-linux"
-sha256 = "a7334f31441a72280c94f9f09f68ea4c1562e97d2f09c998691cb751ec3f379f"
+sha256 = "a600c0e3c966ee40fd5aed379eb41f7fb0d6088d06182afcdb4d4b31866f8389"
