@@ -116,6 +116,10 @@ pub struct ShellWorkspace {
     frames_presented: u64,
     prev_privacy: bool,
     damage_all: bool,
+    private_space_locked: bool,
+    private_domain_id: u32,
+    focused_domain_id: u32,
+    focused_surface_id: u32,
 }
 
 pub enum ShellScanoutMode {
@@ -307,6 +311,40 @@ fn backing_obj_owned_by_other_domain(ws: &ShellWorkspace, obj_id: u64, domain_id
     return false;
 }
 
+pub fn shell_init_stride_in_place(
+    ws: &mut ShellWorkspace,
+    screen_w: u32,
+    screen_h: u32,
+    screen_stride: u32,
+) {
+    ws.screen_w = screen_w;
+    ws.screen_h = screen_h;
+    ws.screen_stride = screen_stride;
+    ws.direct_scanout_obj = 0u64;
+    ws.frames_presented = 0u64;
+    ws.prev_privacy = false;
+    ws.damage_all = false;
+    ws.private_space_locked = false;
+    ws.private_domain_id = 0u32;
+    ws.focused_domain_id = 0u32;
+    ws.focused_surface_id = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_DOMAINS {
+        ws.domains[i] = empty_domain_slot();
+        i = i + 1usize;
+    }
+    let mut j: usize = 0usize;
+    while j < MAX_SHELL_SURFACES {
+        ws.surfaces[j] = empty_shell_surface();
+        j = j + 1usize;
+    }
+}
+
+pub fn shell_init_in_place(ws: &mut ShellWorkspace, screen_w: u32, screen_h: u32) {
+    let stride = if screen_w <= (0xFFFF_FFFFu32 / MIN_BYTES_PER_PIXEL) then screen_w * MIN_BYTES_PER_PIXEL else 0u32;
+    shell_init_stride_in_place(ws, screen_w, screen_h, stride);
+}
+
 pub fn shell_init(screen_w: u32, screen_h: u32, screen_stride: u32) -> ShellWorkspace {
     return ShellWorkspace.{
         screen_w: screen_w,
@@ -318,6 +356,10 @@ pub fn shell_init(screen_w: u32, screen_h: u32, screen_stride: u32) -> ShellWork
         frames_presented: 0u64,
         prev_privacy: false,
         damage_all: false,
+        private_space_locked: false,
+        private_domain_id: 0u32,
+        focused_domain_id: 0u32,
+        focused_surface_id: 0u32,
     };
 }
 
@@ -588,6 +630,10 @@ pub fn teardown_domain_isolated(ws: &mut ShellWorkspace, domain_id: u32) -> Resu
     }
     if !had_domain && removed == 0u32 {
         return Result.Ok(0u32);
+    }
+    if ws.focused_domain_id == domain_id {
+        ws.focused_domain_id = 0u32;
+        ws.focused_surface_id = 0u32;
     }
     if cleared_direct_obj || (ws.direct_scanout_obj != 0u64 && !backing_obj_in_use(ws, ws.direct_scanout_obj)) {
         ws.direct_scanout_obj = 0u64;
@@ -1193,4 +1239,89 @@ pub fn shell_clear_direct_scanout_if_matches(ws: &mut ShellWorkspace, obj_id: u6
     if ws.direct_scanout_obj != 0u64 && ws.direct_scanout_obj == obj_id {
         ws.direct_scanout_obj = 0u64;
     }
+}
+
+pub fn shell_set_private_space_lock(
+    ws: &mut ShellWorkspace,
+    locked: bool,
+    private_domain_id: u32,
+) {
+    ws.private_space_locked = locked;
+    ws.private_domain_id = private_domain_id;
+    if locked && ws.focused_domain_id == private_domain_id && private_domain_id != 0u32 {
+        ws.focused_domain_id = 0u32;
+        ws.focused_surface_id = 0u32;
+    }
+}
+
+pub fn shell_is_domain_locked(ws: &ShellWorkspace, domain_id: u32) -> bool {
+    return ws.private_space_locked && domain_id != 0u32 && ws.private_domain_id == domain_id;
+}
+
+pub fn shell_set_focus(
+    ws: &mut ShellWorkspace,
+    domain_id: u32,
+    surface_id: u32,
+) -> Result<(), ShellError> {
+    if shell_is_domain_locked(ws, domain_id) {
+        return Result.Err(ShellError.UnauthorizedCapability);
+    }
+    if domain_id != 0u32 && !is_domain_active(ws, domain_id) {
+        return Result.Err(ShellError.DomainNotFound);
+    }
+    if surface_id != 0u32 {
+        let Option.Some(idx) = find_surface_slot(ws, surface_id) else {
+            return Result.Err(ShellError.SurfaceNotFound);
+        };
+        if ws.surfaces[idx].domain_id != domain_id {
+            return Result.Err(ShellError.SurfaceDomainMismatch);
+        }
+    }
+    ws.focused_domain_id = domain_id;
+    ws.focused_surface_id = surface_id;
+    return Result.Ok(());
+}
+
+pub fn shell_focused_domain(ws: &ShellWorkspace) -> u32 {
+    return ws.focused_domain_id;
+}
+
+pub fn shell_focused_surface(ws: &ShellWorkspace) -> u32 {
+    return ws.focused_surface_id;
+}
+
+pub fn shell_update_surface_placement_z(
+    ws: &mut ShellWorkspace,
+    domain_id: u32,
+    surface_id: u32,
+    x: u32,
+    y: u32,
+    requested_z: u32,
+) -> Result<(), ShellError> {
+    if domain_id != 0u32 && (requested_z >= Z_SYSTEM_HUD || requested_z >= Z_SPLIT_DIVIDER) {
+        return Result.Err(ShellError.UnauthorizedZLevel);
+    }
+    if domain_id == 0u32 && requested_z > Z_HARDWARE_OVERLAY {
+        return Result.Err(ShellError.UnauthorizedZLevel);
+    }
+    if !is_domain_active(ws, domain_id) {
+        return Result.Err(ShellError.DomainNotFound);
+    }
+    let Option.Some(idx) = find_surface_slot(ws, surface_id) else {
+        return Result.Err(ShellError.SurfaceNotFound);
+    };
+    if ws.surfaces[idx].domain_id != domain_id {
+        return Result.Err(ShellError.SurfaceDomainMismatch);
+    }
+    if x > ws.screen_w || y > ws.screen_h {
+        return Result.Err(ShellError.InvalidGeometry);
+    }
+    if ws.surfaces[idx].width > ws.screen_w - x || ws.surfaces[idx].height > ws.screen_h - y {
+        return Result.Err(ShellError.InvalidGeometry);
+    }
+    ws.surfaces[idx].x = x;
+    ws.surfaces[idx].y = y;
+    ws.surfaces[idx].z_order = requested_z;
+    ws.surfaces[idx].dirty = true;
+    return Result.Ok(());
 }

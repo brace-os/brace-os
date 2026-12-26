@@ -1,0 +1,119 @@
+import nr;
+import tls13;
+
+pub const CSPRNG_KEY_BYTES: usize = 48;
+pub const CSPRNG_RESEED_LIMIT: u64 = 65536u64;
+
+pub struct CsprngState {
+    pub key: [u8; 48],
+    pub v: [u8; 48],
+    pub reseed_counter: u64,
+    pub seeded: bool,
+}
+
+impl Copy for CsprngState {}
+
+pub fn csprng_empty() -> CsprngState {
+    return CsprngState.{
+        key: [0u8; 48],
+        v: [0u8; 48],
+        reseed_counter: 0u64,
+        seeded: false,
+    };
+}
+
+fn csprng_update(rng: &mut CsprngState, provided: &[u8]) {
+    let mut msg0: [u8; 177] = [0u8; 177];
+    for i in 0usize..48usize {
+        msg0[i] = rng.v[i];
+    }
+    msg0[48usize] = 0u8;
+    let take = if provided.len() < 128usize then provided.len() else 128usize;
+    for i in 0usize..take {
+        msg0[49usize + i] = provided[i];
+    }
+    rng.key = tls13.hmac_sha384(&rng.key, &msg0[0usize..(49usize + take)]);
+    rng.v = tls13.hmac_sha384(&rng.key, &rng.v);
+    if provided.len() > 0usize {
+        let mut msg1: [u8; 177] = [0u8; 177];
+        for i in 0usize..48usize {
+            msg1[i] = rng.v[i];
+        }
+        msg1[48usize] = 1u8;
+        for i in 0usize..take {
+            msg1[49usize + i] = provided[i];
+        }
+        rng.key = tls13.hmac_sha384(&rng.key, &msg1[0usize..(49usize + take)]);
+        rng.v = tls13.hmac_sha384(&rng.key, &rng.v);
+    }
+}
+
+pub fn csprng_init_in_place(rng: &mut CsprngState, seed: &[u8]) {
+    for i in 0usize..48usize {
+        rng.key[i] = 0u8;
+        rng.v[i] = 1u8;
+    }
+    let pers: [u8; 16] = [
+        0x42u8, 0x52u8, 0x41u8, 0x43u8, 0x45u8, 0x2Du8, 0x43u8, 0x53u8,
+        0x50u8, 0x52u8, 0x4Eu8, 0x47u8, 0x33u8, 0x38u8, 0x34u8, 0x01u8,
+    ];
+    csprng_update(rng, &pers);
+    if seed.len() > 0usize {
+        csprng_update(rng, seed);
+    }
+    rng.reseed_counter = 1u64;
+    rng.seeded = true;
+}
+
+pub fn csprng_reseed(rng: &mut CsprngState, entropy: &[u8]) {
+    if !rng.seeded {
+        csprng_init_in_place(rng, entropy);
+        return;
+    }
+    csprng_update(rng, entropy);
+    rng.reseed_counter = 1u64;
+}
+
+pub fn csprng_fill_bytes(rng: &mut CsprngState, out: &mut [u8]) -> Result<usize, isize> {
+    if !rng.seeded {
+        let empty: [u8; 0] = [];
+        csprng_init_in_place(rng, &empty);
+    }
+    if rng.reseed_counter >= CSPRNG_RESEED_LIMIT {
+        let mix = tls13.sha384_digest(&rng.v);
+        csprng_update(rng, &mix);
+        rng.reseed_counter = 1u64;
+    }
+    let mut written: usize = 0usize;
+    while written < out.len() {
+        rng.v = tls13.hmac_sha384(&rng.key, &rng.v);
+        let rem = out.len() - written;
+        let chunk = if rem < CSPRNG_KEY_BYTES then rem else CSPRNG_KEY_BYTES;
+        for i in 0usize..chunk {
+            out[written + i] = rng.v[i];
+        }
+        written = written + chunk;
+    }
+    let empty: [u8; 0] = [];
+    csprng_update(rng, &empty);
+    rng.reseed_counter = rng.reseed_counter +% 1u64;
+    return Result.Ok(written);
+}
+
+pub fn csprng_next_u64(rng: &mut CsprngState) -> u64 {
+    let mut b: [u8; 8] = [0u8; 8];
+    let _ = csprng_fill_bytes(rng, &mut b);
+    let mut acc: u64 = 0u64;
+    for i in 0usize..8usize {
+        acc = acc | ((b[i] as u64) <<% ((i as% u64) * 8u64));
+    }
+    return acc;
+}
+
+pub fn csprng_check_getrandom_flags(flags: u32) -> isize {
+    let valid = nr.GRND_NONBLOCK | nr.GRND_RANDOM | nr.GRND_INSECURE;
+    if (flags & (~valid)) != 0u32 {
+        return -nr.EINVAL;
+    }
+    return 0isize;
+}

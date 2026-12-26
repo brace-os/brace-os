@@ -14,9 +14,75 @@ pub const XDG_WM_BASE_PONG: u16 = 3u16;
 pub const XDG_SURFACE_ACK_CONFIGURE: u16 = 4u16;
 pub const ZWP_LINUX_DMABUF_CREATE_PARAMS: u16 = 2u16;
 
+pub const WL_OUTPUT_RELEASE: u16 = 0u16;
+pub const WL_SUBCOMPOSITOR_DESTROY: u16 = 0u16;
+pub const WL_SUBCOMPOSITOR_GET_SUBSURFACE: u16 = 1u16;
+pub const WL_SUBSURFACE_DESTROY: u16 = 0u16;
+pub const WL_SUBSURFACE_SET_POSITION: u16 = 1u16;
+pub const WL_SUBSURFACE_PLACE_ABOVE: u16 = 2u16;
+pub const WL_SUBSURFACE_PLACE_BELOW: u16 = 3u16;
+pub const WL_SUBSURFACE_SET_SYNC: u16 = 4u16;
+pub const WL_SUBSURFACE_SET_DESYNC: u16 = 5u16;
+pub const WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE: u16 = 0u16;
+pub const WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE: u16 = 1u16;
+pub const WL_DATA_SOURCE_OFFER: u16 = 0u16;
+pub const WL_DATA_SOURCE_DESTROY: u16 = 1u16;
+pub const WL_DATA_DEVICE_START_DRAG: u16 = 0u16;
+pub const WL_DATA_DEVICE_SET_SELECTION: u16 = 1u16;
+pub const WL_DATA_DEVICE_RELEASE: u16 = 2u16;
+pub const WL_DATA_OFFER_ACCEPT: u16 = 0u16;
+pub const WL_DATA_OFFER_RECEIVE: u16 = 1u16;
+pub const WL_DATA_OFFER_DESTROY: u16 = 2u16;
+pub const XDG_WM_BASE_DESTROY: u16 = 0u16;
+pub const XDG_WM_BASE_CREATE_POSITIONER: u16 = 1u16;
+pub const XDG_SURFACE_SET_WINDOW_GEOMETRY: u16 = 3u16;
+pub const XDG_TOPLEVEL_SET_PARENT: u16 = 1u16;
+pub const XDG_TOPLEVEL_SET_TITLE: u16 = 2u16;
+pub const XDG_TOPLEVEL_SET_APP_ID: u16 = 3u16;
+pub const XDG_TOPLEVEL_SET_MAX_SIZE: u16 = 7u16;
+pub const XDG_TOPLEVEL_SET_MIN_SIZE: u16 = 8u16;
+pub const WL_POINTER_SET_CURSOR: u16 = 0u16;
+pub const WL_POINTER_RELEASE: u16 = 1u16;
+pub const WL_KEYBOARD_RELEASE: u16 = 0u16;
+
 pub const WL_REGISTRY_EVENT_GLOBAL: u16 = 0u16;
 pub const WL_CALLBACK_EVENT_DONE: u16 = 0u16;
+pub const XDG_WM_BASE_EVENT_PING: u16 = 0u16;
 pub const XDG_SURFACE_EVENT_CONFIGURE: u16 = 0u16;
+pub const XDG_TOPLEVEL_EVENT_CONFIGURE: u16 = 0u16;
+pub const XDG_TOPLEVEL_EVENT_CLOSE: u16 = 1u16;
+
+pub const WL_OUTPUT_EVENT_GEOMETRY: u16 = 0u16;
+pub const WL_OUTPUT_EVENT_MODE: u16 = 1u16;
+pub const WL_OUTPUT_EVENT_DONE: u16 = 2u16;
+pub const WL_OUTPUT_EVENT_SCALE: u16 = 3u16;
+pub const WL_OUTPUT_MODE_CURRENT: u32 = 1u32;
+pub const WL_OUTPUT_MODE_PREFERRED: u32 = 2u32;
+
+pub const WL_SEAT_EVENT_CAPABILITIES: u16 = 0u16;
+pub const WL_SEAT_EVENT_NAME: u16 = 1u16;
+pub const WL_SEAT_CAP_POINTER: u32 = 1u32;
+pub const WL_SEAT_CAP_KEYBOARD: u32 = 2u32;
+pub const WL_SEAT_CAP_TOUCH: u32 = 4u32;
+
+pub const WL_POINTER_EVENT_ENTER: u16 = 0u16;
+pub const WL_POINTER_EVENT_LEAVE: u16 = 1u16;
+pub const WL_POINTER_EVENT_MOTION: u16 = 2u16;
+pub const WL_POINTER_EVENT_BUTTON: u16 = 3u16;
+pub const WL_POINTER_EVENT_AXIS: u16 = 4u16;
+pub const WL_POINTER_EVENT_FRAME: u16 = 5u16;
+pub const WL_POINTER_BTN_RELEASED: u32 = 0u32;
+pub const WL_POINTER_BTN_PRESSED: u32 = 1u32;
+pub const WL_POINTER_AXIS_VERTICAL_SCROLL: u32 = 0u32;
+pub const WL_POINTER_AXIS_HORIZONTAL_SCROLL: u32 = 1u32;
+
+pub const WL_KEYBOARD_EVENT_KEYMAP: u16 = 0u16;
+pub const WL_KEYBOARD_EVENT_ENTER: u16 = 1u16;
+pub const WL_KEYBOARD_EVENT_LEAVE: u16 = 2u16;
+pub const WL_KEYBOARD_EVENT_KEY: u16 = 3u16;
+pub const WL_KEYBOARD_EVENT_MODIFIERS: u16 = 4u16;
+pub const WL_KEYBOARD_EVENT_REPEAT_INFO: u16 = 5u16;
+pub const WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1: u32 = 1u32;
 
 pub const WL_TOUCH_EVENT_DOWN: u16 = 0u16;
 pub const WL_TOUCH_EVENT_UP: u16 = 1u16;
@@ -26,7 +92,26 @@ pub const WL_TOUCH_EVENT_CANCEL: u16 = 4u16;
 
 pub const WL_HEADER_BYTES: usize = 8usize;
 pub const WL_CALLBACK_DONE_BYTES: u16 = 12u16;
+pub const XDG_WM_BASE_PING_BYTES: u16 = 12u16;
 pub const XDG_SURFACE_CONFIGURE_BYTES: u16 = 12u16;
+pub const XDG_TOPLEVEL_CONFIGURE_BYTES: u16 = 20u16;
+pub const XDG_TOPLEVEL_CLOSE_BYTES: u16 = 8u16;
+pub const WL_OUTPUT_MODE_BYTES: u16 = 24u16;
+pub const WL_OUTPUT_DONE_BYTES: u16 = 8u16;
+pub const WL_OUTPUT_SCALE_BYTES: u16 = 12u16;
+pub const WL_SEAT_CAPABILITIES_BYTES: u16 = 12u16;
+pub const WL_POINTER_ENTER_BYTES: u16 = 24u16;
+pub const WL_POINTER_LEAVE_BYTES: u16 = 16u16;
+pub const WL_POINTER_MOTION_BYTES: u16 = 20u16;
+pub const WL_POINTER_BUTTON_BYTES: u16 = 24u16;
+pub const WL_POINTER_AXIS_BYTES: u16 = 20u16;
+pub const WL_POINTER_FRAME_BYTES: u16 = 8u16;
+pub const WL_KEYBOARD_KEYMAP_BYTES: u16 = 16u16;
+pub const WL_KEYBOARD_ENTER_BYTES: u16 = 20u16;
+pub const WL_KEYBOARD_LEAVE_BYTES: u16 = 16u16;
+pub const WL_KEYBOARD_KEY_BYTES: u16 = 24u16;
+pub const WL_KEYBOARD_MODIFIERS_BYTES: u16 = 28u16;
+pub const WL_KEYBOARD_REPEAT_INFO_BYTES: u16 = 16u16;
 pub const WL_TOUCH_DOWN_BYTES: u16 = 32u16;
 pub const WL_TOUCH_UP_BYTES: u16 = 20u16;
 pub const WL_TOUCH_MOTION_BYTES: u16 = 24u16;
@@ -513,4 +598,528 @@ pub fn validate_dmabuf_plane(
     stride: u32,
 ) -> Result<(), WlWireError> {
     return validate_buffer_plane_bpp(plane_bytes, offset, width, height, stride, 4u32);
+}
+
+pub struct WlStringSpan {
+    pub str_len: usize,
+    pub next_off: usize,
+}
+
+impl Copy for WlStringSpan {}
+
+pub fn read_wl_string_bounded(
+    buf: &[u8],
+    off: usize,
+    end: usize,
+    dst: &mut [u8; 64],
+) -> Result<WlStringSpan, WlWireError> {
+    if off > end || end > buf.len() || end - off < 4usize {
+        return Result.Err(WlWireError.TruncatedPayload);
+    }
+    let raw_len = read_u32_le(buf, off)? as usize;
+    if raw_len == 0usize || raw_len > 256usize {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    let rem = raw_len & 3usize;
+    let pad = if rem == 0usize then 0usize else 4usize - rem;
+    let padded_len = raw_len + pad;
+    let str_off = off + 4usize;
+    if str_off > end || padded_len > end - str_off {
+        return Result.Err(WlWireError.TruncatedPayload);
+    }
+    let copy_len = raw_len - 1usize;
+    if copy_len > 64usize {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    if buf[str_off + copy_len] != 0u8 {
+        return Result.Err(WlWireError.InvalidPoolBounds);
+    }
+    let mut i: usize = 0usize;
+    while i < 64usize {
+        if i < copy_len {
+            if buf[str_off + i] == 0u8 {
+                return Result.Err(WlWireError.InvalidPoolBounds);
+            }
+            dst[i] = buf[str_off + i];
+        } else {
+            dst[i] = 0u8;
+        }
+        i = i + 1usize;
+    }
+    return Result.Ok(WlStringSpan.{
+        str_len: copy_len,
+        next_off: str_off + padded_len,
+    });
+}
+
+fn wl_string_padded_bytes(raw_len: usize) -> usize {
+    let str_len = raw_len + 1usize;
+    let rem = str_len & 3usize;
+    let pad = if rem == 0usize then 0usize else 4usize - rem;
+    return 4usize + str_len + pad;
+}
+
+fn write_wl_string(out: &mut [u8], off: usize, s: &[u8]) -> Result<usize, WlWireError> {
+    let raw_len = s.len();
+    if raw_len > WL_MAX_MSG_BYTES - 32usize {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let mut k: usize = 0usize;
+    while k < raw_len {
+        if s[k] == 0u8 {
+            return Result.Err(WlWireError.InvalidPoolBounds);
+        }
+        k = k + 1usize;
+    }
+    let str_len = raw_len + 1usize;
+    let rem = str_len & 3usize;
+    let pad = if rem == 0usize then 0usize else 4usize - rem;
+    let needed = 4usize + str_len + pad;
+    if off > out.len() || needed > out.len() - off {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    write_u32_le(out, off, str_len as% u32)?;
+    let mut i: usize = 0usize;
+    while i < raw_len {
+        out[off + 4usize + i] = s[i];
+        i = i + 1usize;
+    }
+    out[off + 4usize + raw_len] = 0u8;
+    let mut p: usize = 0usize;
+    while p < pad {
+        out[off + 4usize + str_len + p] = 0u8;
+        p = p + 1usize;
+    }
+    return Result.Ok(off + needed);
+}
+
+pub fn encode_wl_output_geometry(
+    out: &mut [u8],
+    output_obj: u32,
+    x: i32,
+    y: i32,
+    phys_w_mm: i32,
+    phys_h_mm: i32,
+    subpixel: i32,
+    make: &[u8],
+    model: &[u8],
+    transform: i32,
+) -> Result<usize, WlWireError> {
+    let make_bytes = wl_string_padded_bytes(make.len());
+    let model_bytes = wl_string_padded_bytes(model.len());
+    let total_bytes = WL_HEADER_BYTES + 20usize + make_bytes + model_bytes + 4usize;
+    if total_bytes > WL_MAX_MSG_BYTES || out.len() < total_bytes {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: output_obj,
+        size_bytes: total_bytes as% u16,
+        opcode: WL_OUTPUT_EVENT_GEOMETRY,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, x as% u32)?;
+    write_u32_le(out, 12usize, y as% u32)?;
+    write_u32_le(out, 16usize, phys_w_mm as% u32)?;
+    write_u32_le(out, 20usize, phys_h_mm as% u32)?;
+    write_u32_le(out, 24usize, subpixel as% u32)?;
+    let off1 = write_wl_string(out, 28usize, make)?;
+    let off2 = write_wl_string(out, off1, model)?;
+    write_u32_le(out, off2, transform as% u32)?;
+    return Result.Ok(total_bytes);
+}
+
+pub fn encode_wl_output_mode(
+    out: &mut [u8],
+    output_obj: u32,
+    flags: u32,
+    width_px: i32,
+    height_px: i32,
+    refresh_mhz: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_OUTPUT_MODE_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: output_obj,
+        size_bytes: WL_OUTPUT_MODE_BYTES,
+        opcode: WL_OUTPUT_EVENT_MODE,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, flags)?;
+    write_u32_le(out, 12usize, width_px as% u32)?;
+    write_u32_le(out, 16usize, height_px as% u32)?;
+    write_u32_le(out, 20usize, refresh_mhz as% u32)?;
+    return Result.Ok(WL_OUTPUT_MODE_BYTES as usize);
+}
+
+pub fn encode_wl_output_scale(
+    out: &mut [u8],
+    output_obj: u32,
+    factor: i32,
+) -> Result<usize, WlWireError> {
+    return encode_wl_one_u32_event(
+        out,
+        output_obj,
+        WL_OUTPUT_SCALE_BYTES,
+        WL_OUTPUT_EVENT_SCALE,
+        factor as% u32,
+    );
+}
+
+pub fn encode_wl_output_done(
+    out: &mut [u8],
+    output_obj: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_OUTPUT_DONE_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: output_obj,
+        size_bytes: WL_OUTPUT_DONE_BYTES,
+        opcode: WL_OUTPUT_EVENT_DONE,
+    };
+    encode_wl_header(out, hdr)?;
+    return Result.Ok(WL_OUTPUT_DONE_BYTES as usize);
+}
+
+pub fn encode_xdg_wm_base_ping(
+    out: &mut [u8],
+    xdg_wm_base_obj: u32,
+    serial: u32,
+) -> Result<usize, WlWireError> {
+    return encode_wl_one_u32_event(
+        out,
+        xdg_wm_base_obj,
+        XDG_WM_BASE_PING_BYTES,
+        XDG_WM_BASE_EVENT_PING,
+        serial,
+    );
+}
+
+pub fn encode_xdg_toplevel_configure(
+    out: &mut [u8],
+    toplevel_obj: u32,
+    width_px: i32,
+    height_px: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (XDG_TOPLEVEL_CONFIGURE_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: toplevel_obj,
+        size_bytes: XDG_TOPLEVEL_CONFIGURE_BYTES,
+        opcode: XDG_TOPLEVEL_EVENT_CONFIGURE,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, width_px as% u32)?;
+    write_u32_le(out, 12usize, height_px as% u32)?;
+    write_u32_le(out, 16usize, 0u32)?;
+    return Result.Ok(XDG_TOPLEVEL_CONFIGURE_BYTES as usize);
+}
+
+pub fn encode_xdg_toplevel_close(
+    out: &mut [u8],
+    toplevel_obj: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (XDG_TOPLEVEL_CLOSE_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: toplevel_obj,
+        size_bytes: XDG_TOPLEVEL_CLOSE_BYTES,
+        opcode: XDG_TOPLEVEL_EVENT_CLOSE,
+    };
+    encode_wl_header(out, hdr)?;
+    return Result.Ok(XDG_TOPLEVEL_CLOSE_BYTES as usize);
+}
+
+pub fn encode_wl_seat_capabilities(
+    out: &mut [u8],
+    seat_obj: u32,
+    caps: u32,
+) -> Result<usize, WlWireError> {
+    return encode_wl_one_u32_event(
+        out,
+        seat_obj,
+        WL_SEAT_CAPABILITIES_BYTES,
+        WL_SEAT_EVENT_CAPABILITIES,
+        caps,
+    );
+}
+
+pub fn encode_wl_pointer_enter(
+    out: &mut [u8],
+    pointer_obj: u32,
+    serial: u32,
+    surface_id: u32,
+    sx_24_8: i32,
+    sy_24_8: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_POINTER_ENTER_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: pointer_obj,
+        size_bytes: WL_POINTER_ENTER_BYTES,
+        opcode: WL_POINTER_EVENT_ENTER,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, serial)?;
+    write_u32_le(out, 12usize, surface_id)?;
+    write_u32_le(out, 16usize, sx_24_8 as% u32)?;
+    write_u32_le(out, 20usize, sy_24_8 as% u32)?;
+    return Result.Ok(WL_POINTER_ENTER_BYTES as usize);
+}
+
+pub fn encode_wl_pointer_leave(
+    out: &mut [u8],
+    pointer_obj: u32,
+    serial: u32,
+    surface_id: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_POINTER_LEAVE_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: pointer_obj,
+        size_bytes: WL_POINTER_LEAVE_BYTES,
+        opcode: WL_POINTER_EVENT_LEAVE,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, serial)?;
+    write_u32_le(out, 12usize, surface_id)?;
+    return Result.Ok(WL_POINTER_LEAVE_BYTES as usize);
+}
+
+pub fn encode_wl_pointer_motion(
+    out: &mut [u8],
+    pointer_obj: u32,
+    time_ms: u32,
+    sx_24_8: i32,
+    sy_24_8: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_POINTER_MOTION_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: pointer_obj,
+        size_bytes: WL_POINTER_MOTION_BYTES,
+        opcode: WL_POINTER_EVENT_MOTION,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, time_ms)?;
+    write_u32_le(out, 12usize, sx_24_8 as% u32)?;
+    write_u32_le(out, 16usize, sy_24_8 as% u32)?;
+    return Result.Ok(WL_POINTER_MOTION_BYTES as usize);
+}
+
+fn encode_wl_four_u32_event(
+    out: &mut [u8],
+    object_id: u32,
+    size_bytes: u16,
+    opcode: u16,
+    arg0: u32,
+    arg1: u32,
+    arg2: u32,
+    arg3: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (size_bytes as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: object_id,
+        size_bytes: size_bytes,
+        opcode: opcode,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, arg0)?;
+    write_u32_le(out, 12usize, arg1)?;
+    write_u32_le(out, 16usize, arg2)?;
+    write_u32_le(out, 20usize, arg3)?;
+    return Result.Ok(size_bytes as usize);
+}
+
+pub fn encode_wl_pointer_button(
+    out: &mut [u8],
+    pointer_obj: u32,
+    serial: u32,
+    time_ms: u32,
+    button: u32,
+    state: u32,
+) -> Result<usize, WlWireError> {
+    return encode_wl_four_u32_event(
+        out,
+        pointer_obj,
+        WL_POINTER_BUTTON_BYTES,
+        WL_POINTER_EVENT_BUTTON,
+        serial,
+        time_ms,
+        button,
+        state,
+    );
+}
+
+pub fn encode_wl_pointer_axis(
+    out: &mut [u8],
+    pointer_obj: u32,
+    time_ms: u32,
+    axis: u32,
+    value_24_8: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_POINTER_AXIS_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: pointer_obj,
+        size_bytes: WL_POINTER_AXIS_BYTES,
+        opcode: WL_POINTER_EVENT_AXIS,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, time_ms)?;
+    write_u32_le(out, 12usize, axis)?;
+    write_u32_le(out, 16usize, value_24_8 as% u32)?;
+    return Result.Ok(WL_POINTER_AXIS_BYTES as usize);
+}
+
+pub fn encode_wl_pointer_frame(
+    out: &mut [u8],
+    pointer_obj: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_POINTER_FRAME_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: pointer_obj,
+        size_bytes: WL_POINTER_FRAME_BYTES,
+        opcode: WL_POINTER_EVENT_FRAME,
+    };
+    encode_wl_header(out, hdr)?;
+    return Result.Ok(WL_POINTER_FRAME_BYTES as usize);
+}
+
+pub fn encode_wl_keyboard_keymap(
+    out: &mut [u8],
+    keyboard_obj: u32,
+    format: u32,
+    size_bytes: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_KEYBOARD_KEYMAP_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: keyboard_obj,
+        size_bytes: WL_KEYBOARD_KEYMAP_BYTES,
+        opcode: WL_KEYBOARD_EVENT_KEYMAP,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, format)?;
+    write_u32_le(out, 12usize, size_bytes)?;
+    return Result.Ok(WL_KEYBOARD_KEYMAP_BYTES as usize);
+}
+
+pub fn encode_wl_keyboard_enter(
+    out: &mut [u8],
+    keyboard_obj: u32,
+    serial: u32,
+    surface_id: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_KEYBOARD_ENTER_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: keyboard_obj,
+        size_bytes: WL_KEYBOARD_ENTER_BYTES,
+        opcode: WL_KEYBOARD_EVENT_ENTER,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, serial)?;
+    write_u32_le(out, 12usize, surface_id)?;
+    write_u32_le(out, 16usize, 0u32)?;
+    return Result.Ok(WL_KEYBOARD_ENTER_BYTES as usize);
+}
+
+pub fn encode_wl_keyboard_leave(
+    out: &mut [u8],
+    keyboard_obj: u32,
+    serial: u32,
+    surface_id: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_KEYBOARD_LEAVE_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: keyboard_obj,
+        size_bytes: WL_KEYBOARD_LEAVE_BYTES,
+        opcode: WL_KEYBOARD_EVENT_LEAVE,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, serial)?;
+    write_u32_le(out, 12usize, surface_id)?;
+    return Result.Ok(WL_KEYBOARD_LEAVE_BYTES as usize);
+}
+
+pub fn encode_wl_keyboard_key(
+    out: &mut [u8],
+    keyboard_obj: u32,
+    serial: u32,
+    time_ms: u32,
+    key_code: u32,
+    state: u32,
+) -> Result<usize, WlWireError> {
+    return encode_wl_four_u32_event(
+        out,
+        keyboard_obj,
+        WL_KEYBOARD_KEY_BYTES,
+        WL_KEYBOARD_EVENT_KEY,
+        serial,
+        time_ms,
+        key_code,
+        state,
+    );
+}
+
+pub fn encode_wl_keyboard_modifiers(
+    out: &mut [u8],
+    keyboard_obj: u32,
+    serial: u32,
+    mods_depressed: u32,
+    mods_latched: u32,
+    mods_locked: u32,
+    group: u32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_KEYBOARD_MODIFIERS_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: keyboard_obj,
+        size_bytes: WL_KEYBOARD_MODIFIERS_BYTES,
+        opcode: WL_KEYBOARD_EVENT_MODIFIERS,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, serial)?;
+    write_u32_le(out, 12usize, mods_depressed)?;
+    write_u32_le(out, 16usize, mods_latched)?;
+    write_u32_le(out, 20usize, mods_locked)?;
+    write_u32_le(out, 24usize, group)?;
+    return Result.Ok(WL_KEYBOARD_MODIFIERS_BYTES as usize);
+}
+
+pub fn encode_wl_keyboard_repeat_info(
+    out: &mut [u8],
+    keyboard_obj: u32,
+    rate_cps: i32,
+    delay_ms: i32,
+) -> Result<usize, WlWireError> {
+    if out.len() < (WL_KEYBOARD_REPEAT_INFO_BYTES as usize) {
+        return Result.Err(WlWireError.BufferTooSmall);
+    }
+    let hdr = WlHeader.{
+        object_id: keyboard_obj,
+        size_bytes: WL_KEYBOARD_REPEAT_INFO_BYTES,
+        opcode: WL_KEYBOARD_EVENT_REPEAT_INFO,
+    };
+    encode_wl_header(out, hdr)?;
+    write_u32_le(out, 8usize, rate_cps as% u32)?;
+    write_u32_le(out, 12usize, delay_ms as% u32)?;
+    return Result.Ok(WL_KEYBOARD_REPEAT_INFO_BYTES as usize);
 }

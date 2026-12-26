@@ -1,5 +1,8 @@
 pub const NR_DUP3: usize = 24;
 pub const NR_FCNTL: usize = 25;
+pub const NR_INOTIFY_INIT1: usize = 26;
+pub const NR_INOTIFY_ADD_WATCH: usize = 27;
+pub const NR_INOTIFY_RM_WATCH: usize = 28;
 pub const NR_FLOCK: usize = 32;
 pub const NR_MKDIRAT: usize = 34;
 pub const NR_UNLINKAT: usize = 35;
@@ -46,9 +49,20 @@ pub const NR_MPROTECT: usize = 226;
 pub const NR_MADVISE: usize = 233;
 pub const NR_WAIT4: usize = 260;
 pub const NR_RENAMEAT2: usize = 276;
+pub const NR_SECCOMP: usize = 277;
 pub const NR_GETRANDOM: usize = 278;
 pub const NR_MEMFD_CREATE: usize = 279;
+pub const NR_USERFAULTFD: usize = 282;
+pub const NR_MEMBARRIER: usize = 283;
+pub const NR_COPY_FILE_RANGE: usize = 285;
+pub const NR_IO_URING_SETUP: usize = 425;
+pub const NR_IO_URING_ENTER: usize = 426;
+pub const NR_IO_URING_REGISTER: usize = 427;
 pub const NR_CLONE3: usize = 435;
+pub const NR_CLOSE_RANGE: usize = 436;
+pub const NR_LANDLOCK_CREATE_RULESET: usize = 444;
+pub const NR_LANDLOCK_ADD_RULE: usize = 445;
+pub const NR_LANDLOCK_RESTRICT_SELF: usize = 446;
 
 pub const TIER0_SYSCALL_COUNT: usize = 50;
 
@@ -134,6 +148,7 @@ pub const ENOENT: isize = 2;
 pub const ESRCH: isize = 3;
 pub const EINTR: isize = 4;
 pub const EIO: isize = 5;
+pub const ENOEXEC: isize = 8;
 pub const EBADF: isize = 9;
 pub const ECHILD: isize = 10;
 pub const EAGAIN: isize = 11;
@@ -146,6 +161,7 @@ pub const EISDIR: isize = 21;
 pub const EINVAL: isize = 22;
 pub const EMFILE: isize = 24;
 pub const ENOTTY: isize = 25;
+pub const ENOSPC: isize = 28;
 pub const ESPIPE: isize = 29;
 pub const EROFS: isize = 30;
 pub const EPIPE: isize = 32;
@@ -160,7 +176,47 @@ pub const EAFNOSUPPORT: isize = 97;
 pub const EADDRINUSE: isize = 98;
 pub const EISCONN: isize = 106;
 pub const ENOTCONN: isize = 107;
+pub const ETOOMANYREFS: isize = 109;
 pub const ECONNREFUSED: isize = 111;
+pub const EINPROGRESS: isize = 115;
+
+pub const PR_GET_DUMPABLE: u32 = 3u32;
+pub const PR_SET_DUMPABLE: u32 = 4u32;
+pub const PR_SET_NAME: u32 = 15u32;
+pub const PR_GET_NAME: u32 = 16u32;
+pub const PR_CAPBSET_READ: u32 = 23u32;
+pub const PR_SET_NO_NEW_PRIVS: u32 = 38u32;
+pub const PR_GET_NO_NEW_PRIVS: u32 = 39u32;
+
+pub const MEMBARRIER_CMD_QUERY: u32 = 0u32;
+pub const MEMBARRIER_CMD_GLOBAL: u32 = 1u32;
+pub const MEMBARRIER_CMD_PRIVATE_EXPEDITED: u32 = 8u32;
+pub const MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED: u32 = 16u32;
+
+pub const CLOSE_RANGE_UNSHARE: u32 = 2u32;
+pub const CLOSE_RANGE_CLOEXEC: u32 = 4u32;
+
+pub const SECCOMP_SET_MODE_STRICT: u32 = 0u32;
+pub const SECCOMP_SET_MODE_FILTER: u32 = 1u32;
+pub const SECCOMP_GET_ACTION_AVAIL: u32 = 2u32;
+pub const SECCOMP_RET_KILL_THREAD: u32 = 0x0000_0000u32;
+pub const SECCOMP_RET_TRAP: u32 = 0x0003_0000u32;
+pub const SECCOMP_RET_ERRNO: u32 = 0x0005_0000u32;
+pub const SECCOMP_RET_ALLOW: u32 = 0x7FFF_0000u32;
+pub const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000u32;
+
+pub const GRND_NONBLOCK: u32 = 1u32;
+pub const GRND_RANDOM: u32 = 2u32;
+pub const GRND_INSECURE: u32 = 4u32;
+
+pub const F_OK: u32 = 0u32;
+pub const X_OK: u32 = 1u32;
+pub const W_OK: u32 = 2u32;
+pub const R_OK: u32 = 4u32;
+pub const AT_EACCESS: u32 = 512u32;
+
+pub const STATX_SIZE: usize = 256;
+pub const STATX_BASIC_STATS: u32 = 0x0000_07FFu32;
 
 pub const AF_INET: u32 = 2u32;
 pub const IPPROTO_TCP: u32 = 6u32;
@@ -403,7 +459,21 @@ pub fn is_tier1_nr(nr: usize) -> bool {
         || nr == NR_STATX
         || nr == NR_RSEQ
         || nr == NR_FACCESSAT2
-        || nr == NR_EPOLL_PWAIT2 {
+        || nr == NR_EPOLL_PWAIT2
+        || nr == NR_INOTIFY_INIT1
+        || nr == NR_INOTIFY_ADD_WATCH
+        || nr == NR_INOTIFY_RM_WATCH
+        || nr == NR_SECCOMP
+        || nr == NR_USERFAULTFD
+        || nr == NR_MEMBARRIER
+        || nr == NR_COPY_FILE_RANGE
+        || nr == NR_IO_URING_SETUP
+        || nr == NR_IO_URING_ENTER
+        || nr == NR_IO_URING_REGISTER
+        || nr == NR_CLOSE_RANGE
+        || nr == NR_LANDLOCK_CREATE_RULESET
+        || nr == NR_LANDLOCK_ADD_RULE
+        || nr == NR_LANDLOCK_RESTRICT_SELF {
         return true;
     }
     return false;

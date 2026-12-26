@@ -7,6 +7,9 @@ import procfs;
 import epoll_pipe;
 import socket_pty;
 import signal;
+import csprng;
+import procfs_sys;
+import slirp_net;
 
 pub const LINUXD_ABI_VERSION: u32 = 2u32;
 pub const LINUXD_TIER1_SYSCALL_COUNT: usize = 124;

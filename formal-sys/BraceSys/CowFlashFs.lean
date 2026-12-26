@@ -1427,11 +1427,18 @@ def brfsVersion : BitVec 32 := 1#32
 def brfsBlockBytes : Nat := 4096
 def brfsSectorBytes : Nat := 512
 def brfsSectorsPerBlock : Nat := 8
-def brfsDataStartBlock : Nat := 6
+def brfsDataStartBlock : Nat := 130
 def brfsInodeABlk0 : Nat := 2
-def brfsInodeBBlk0 : Nat := 4
-def brfsMaxInodes : Nat := 64
-def brfsMaxExtents : Nat := 4
+def brfsInodeBBlk0 : Nat := 66
+def brfsInodeTableBlocks : Nat := 64
+def brfsInodeBytes : Nat := 256
+def brfsInodesPerBlock : Nat := 16
+def brfsMaxInodes : Nat := 1024
+def brfsMaxExtents : Nat := 12
+def brfsDirBlocks : Nat := 4
+def brfsDirBytes : Nat := 16384
+def brfsMaxDirEntries : Nat := 128
+def brfsDirMagic : BitVec 32 := 0x42524449#32
 def brfsMaxBlocksU64 : Nat := (2 ^ 64 - 1) / brfsBlockBytes
 
 theorem brfsBlockBytes_eq_sectors :
@@ -1600,7 +1607,7 @@ def diskSbBoundsOk (d : DiskSuperblockBlock) : Bool :=
   d.totalBlocks.toNat ≥ brfsDataStartBlock &&
   d.totalBlocks.toNat ≤ brfsMaxBlocksU64 &&
   (d.inodeTableStart.toNat == brfsInodeABlk0 || d.inodeTableStart.toNat == brfsInodeBBlk0) &&
-  d.inodeTableBlocks.toNat == 2 &&
+  d.inodeTableBlocks.toNat == brfsInodeTableBlocks &&
   d.dataStartBlock.toNat == brfsDataStartBlock &&
   d.nextFreeBlock.toNat ≥ brfsDataStartBlock &&
   d.nextFreeBlock.toNat ≤ d.totalBlocks.toNat &&
@@ -1781,7 +1788,7 @@ def validInodeMeta (ino : BrfsInodeMeta) (totalBlocks dataStart nextFree : BitVe
     ino.inodeId ≤ brfsMaxInodes &&
     ino.extents.length ≤ brfsMaxExtents &&
     validExtentList ino.extents totalBlocks dataStart nextFree &&
-    (if ino.isDir then match ino.extents with | [e] => e.blockCount.toNat == 1 | _ => false
+    (if ino.isDir then match ino.extents with | [e] => e.blockCount.toNat == brfsDirBlocks | _ => false
      else ino.sizeBytes ≤ extentListBlocks ino.extents * brfsBlockBytes)
 
 def lookupExtentBlock : List BrfsExtent → Nat → Option (BitVec 64)
@@ -1911,8 +1918,8 @@ theorem rwData_rejects_exec :
     dirCapRightsRwData.canExec = false := rfl
 
 theorem witness_brfs_sector_mapping_2blocks :
-    extentToSectorRangeU64 { startBlock := 6#64, blockCount := 2#64 } 96#64 =
-      some { startSector := 48#64, sectorCount := 16#64 } := rfl
+    extentToSectorRangeU64 { startBlock := 130#64, blockCount := 2#64 } 256#64 =
+      some { startSector := 1040#64, sectorCount := 16#64 } := rfl
 
 def brfsU64Max : Nat := 0xFFFFFFFFFFFFFFFF
 
@@ -2096,10 +2103,10 @@ def recoverSuperblockChecked64 (sbA sbB : Superblock) : Option Superblock :=
     else if sbA.commitSeq.toNat > sbB.commitSeq.toNat then some sbA
     else some sbB
 
-theorem validInodeMeta_dir_requires_single_block_extent
+theorem validInodeMeta_dir_requires_4block_extent
     (ino : BrfsInodeMeta) (totalBlocks dataStart nextFree : BitVec 64) (e : BrfsExtent)
     (hv : ino.valid = true) (hdir : ino.isDir = true)
-    (hext : ino.extents = [e]) (hbc : e.blockCount.toNat ≠ 1) :
+    (hext : ino.extents = [e]) (hbc : e.blockCount.toNat ≠ brfsDirBlocks) :
     validInodeMeta ino totalBlocks dataStart nextFree = false := by
   unfold validInodeMeta
   simp [hv, hdir, hext, hbc]
@@ -2118,12 +2125,396 @@ theorem capVfsWriteBoundsOk64_rejects_past_eof_or_max
 theorem witness_brfs_trackb_exploits_rejected :
     brfsNextDirGen64 (BitVec.ofNat 64 brfsU64Max) = none ∧
     brfsFlushMetadata64 { activeSlot := 0, commitSeq := BitVec.ofNat 64 brfsU64Max
-                          totalBlocks := BitVec.ofNat 64 16, nextFreeBlock := BitVec.ofNat 64 6, inodes := [] } = none ∧
+                          totalBlocks := BitVec.ofNat 64 256, nextFreeBlock := BitVec.ofNat 64 130, inodes := [] } = none ∧
     allExtentsPairwiseDisjoint64
-      [{ startBlock := BitVec.ofNat 64 6, blockCount := BitVec.ofNat 64 3 },
-       { startBlock := BitVec.ofNat 64 8, blockCount := BitVec.ofNat 64 2 }] = false ∧
+      [{ startBlock := BitVec.ofNat 64 130, blockCount := BitVec.ofNat 64 3 },
+       { startBlock := BitVec.ofNat 64 132, blockCount := BitVec.ofNat 64 2 }] = false ∧
     capVfsReadBoundsOk64 (BitVec.ofNat 64 100) (BitVec.ofNat 64 101) (BitVec.ofNat 64 1) = false ∧
     capVfsWriteBoundsOk64 (BitVec.ofNat 64 100) (BitVec.ofNat 64 101) (BitVec.ofNat 64 1) = false := by
   decide
+
+theorem brfs_scaled_layout_exact :
+    brfsInodesPerBlock * brfsInodeBytes = brfsBlockBytes ∧
+    brfsInodeTableBlocks * brfsInodesPerBlock = brfsMaxInodes ∧
+    brfsInodeABlk0 + brfsInodeTableBlocks = brfsInodeBBlk0 ∧
+    brfsInodeBBlk0 + brfsInodeTableBlocks = brfsDataStartBlock ∧
+    brfsDirBlocks * brfsBlockBytes = brfsDirBytes ∧
+    brfsMaxExtents = 12 ∧
+    brfsMaxDirEntries = 128 := by
+  decide
+
+structure BrfsInodeTableSlotState where
+  slotStart : Nat
+  blockCount : Nat
+  expectedCrc : BitVec 32
+  computedCrc : BitVec 32
+  barrierWord : BitVec 32
+  deriving DecidableEq, Repr
+
+def verifyInodeTable64 (st : BrfsInodeTableSlotState) : Bool :=
+  (st.slotStart == brfsInodeABlk0 || st.slotStart == brfsInodeBBlk0) &&
+  st.blockCount == brfsInodeTableBlocks &&
+  st.barrierWord == 1#32 &&
+  st.computedCrc == st.expectedCrc
+
+def recoverInodeTable64Slot (slotA slotB : DiskSuperblockBlock)
+    (tblA tblB : BrfsInodeTableSlotState) : Option (Nat × DiskSuperblockBlock) :=
+  let okA := diskSbValid slotA &&
+    slotA.inodeTableStart.toNat == brfsInodeABlk0 &&
+    tblA.slotStart == brfsInodeABlk0 &&
+    verifyInodeTable64 tblA &&
+    slotA.inodeTableCrc == tblA.expectedCrc
+  let okB := diskSbValid slotB &&
+    slotB.inodeTableStart.toNat == brfsInodeBBlk0 &&
+    tblB.slotStart == brfsInodeBBlk0 &&
+    verifyInodeTable64 tblB &&
+    slotB.inodeTableCrc == tblB.expectedCrc
+  match okA, okB with
+  | false, false => none
+  | true, false => some (0, slotA)
+  | false, true => some (1, slotB)
+  | true, true =>
+    if slotA.commitSeq.toNat > slotB.commitSeq.toNat then some (0, slotA)
+    else if slotB.commitSeq.toNat > slotA.commitSeq.toNat then some (1, slotB)
+    else if slotA == slotB then some (0, slotA)
+    else none
+
+theorem selectDiskSuperblock_64block_ab_disjoint_tables
+    (slotA slotB : DiskSuperblockBlock)
+    (tblA tblB : BrfsInodeTableSlotState)
+    (hAOk : diskSbValid slotA = true)
+    (hAStart : slotA.inodeTableStart.toNat = brfsInodeABlk0)
+    (hTblA : tblA.slotStart = brfsInodeABlk0 ∧ verifyInodeTable64 tblA = true ∧ slotA.inodeTableCrc = tblA.expectedCrc)
+    (hBadB : tblB.computedCrc ≠ tblB.expectedCrc) :
+    brfsInodeABlk0 + brfsInodeTableBlocks ≤ brfsInodeBBlk0 ∧
+    brfsInodeBBlk0 + brfsInodeTableBlocks ≤ brfsDataStartBlock ∧
+    recoverInodeTable64Slot slotA slotB tblA tblB = some (0, slotA) := by
+  have h1 : brfsInodeABlk0 + brfsInodeTableBlocks ≤ brfsInodeBBlk0 := by decide
+  have h2 : brfsInodeBBlk0 + brfsInodeTableBlocks ≤ brfsDataStartBlock := by decide
+  have hVerifyB : verifyInodeTable64 tblB = false := by
+    unfold verifyInodeTable64
+    have hneq : (tblB.computedCrc == tblB.expectedCrc) = false := beq_false_of_ne hBadB
+    simp [hneq]
+  unfold recoverInodeTable64Slot
+  refine ⟨h1, h2, ?_⟩
+  simp [hAOk, hAStart, hTblA.1, hTblA.2.1, hTblA.2.2, hVerifyB]
+
+theorem recoverInodeTable64Slot_falls_back_on_barrier_abort
+    (slotA slotB : DiskSuperblockBlock)
+    (tblA tblB : BrfsInodeTableSlotState)
+    (hBOk : diskSbValid slotB = true)
+    (hBStart : slotB.inodeTableStart.toNat = brfsInodeBBlk0)
+    (hTblB : tblB.slotStart = brfsInodeBBlk0 ∧ verifyInodeTable64 tblB = true ∧ slotB.inodeTableCrc = tblB.expectedCrc)
+    (hUncommittedA : slotA.barrierWord ≠ 1#32) :
+    recoverInodeTable64Slot slotA slotB tblA tblB = some (1, slotB) := by
+  unfold recoverInodeTable64Slot
+  rw [diskSbValid_rejects_uncommitted_barrier slotA hUncommittedA]
+  simp [hBOk, hBStart, hTblB.1, hTblB.2.1, hTblB.2.2]
+
+inductive FlashInodeTableWriteOp where
+  | clearCommitFlag
+  | flushBarrier
+  | writeInodeTable64 (slotStart : Nat) (crc : BitVec 32)
+  | writeSuperblock (commitSeq : BitVec 64)
+  | setCommitFlag
+  deriving DecidableEq, Repr
+
+def traceInodeTableBarrierOrdered (trace : List FlashInodeTableWriteOp) : Bool :=
+  match trace with
+  | .clearCommitFlag :: .flushBarrier :: .writeInodeTable64 _ _ :: .flushBarrier ::
+      .writeSuperblock _ :: .flushBarrier :: .setCommitFlag :: [] => true
+  | _ => false
+
+def commitInodeTable64Trace (slotStart : Nat) (crc : BitVec 32) (commitSeq : BitVec 64) :
+    List FlashInodeTableWriteOp :=
+  [ .clearCommitFlag
+  , .flushBarrier
+  , .writeInodeTable64 slotStart crc
+  , .flushBarrier
+  , .writeSuperblock commitSeq
+  , .flushBarrier
+  , .setCommitFlag ]
+
+theorem commitInodeTable64Trace_barrier_ordered
+    (slotStart : Nat) (crc : BitVec 32) (commitSeq : BitVec 64) :
+    traceInodeTableBarrierOrdered (commitInodeTable64Trace slotStart crc commitSeq) = true := rfl
+
+def blockToByteOffsetU64 (blockIdx totalBlocks : BitVec 64) : Option (BitVec 64) :=
+  if totalBlocks.toNat ≤ brfsMaxBlocksU64 && blockIdx.toNat < totalBlocks.toNat then
+    some (BitVec.ofNat 64 (blockIdx.toNat * brfsBlockBytes))
+  else
+    none
+
+theorem blockToByteOffsetU64_no_overflow (blockIdx totalBlocks byteOff : BitVec 64)
+    (h : blockToByteOffsetU64 blockIdx totalBlocks = some byteOff) :
+    blockIdx.toNat * brfsBlockBytes < 2 ^ 64 ∧
+    byteOff.toNat = blockIdx.toNat * brfsBlockBytes := by
+  unfold blockToByteOffsetU64 at h
+  by_cases hcond : totalBlocks.toNat ≤ brfsMaxBlocksU64 && blockIdx.toNat < totalBlocks.toNat
+  · simp only [hcond, ↓reduceIte, Option.some.injEq] at h
+    have ⟨hmax, hlt⟩ : totalBlocks.toNat ≤ brfsMaxBlocksU64 ∧ blockIdx.toNat < totalBlocks.toNat := by
+      simpa [Bool.and_eq_true, decide_eq_true_eq] using hcond
+    have hmulTot : totalBlocks.toNat * brfsBlockBytes ≤ 2 ^ 64 - 1 :=
+      Nat.le_trans (Nat.mul_le_mul_right brfsBlockBytes hmax) (Nat.div_mul_le_self (2 ^ 64 - 1) brfsBlockBytes)
+    have hltByte : blockIdx.toNat * brfsBlockBytes < 2 ^ 64 := by
+      have h1 : blockIdx.toNat * brfsBlockBytes ≤ totalBlocks.toNat * brfsBlockBytes :=
+        Nat.mul_le_mul_right _ (Nat.le_of_lt hlt)
+      omega
+    have hoff : byteOff.toNat = blockIdx.toNat * brfsBlockBytes := by
+      rw [← h, BitVec.toNat_ofNat]
+      exact Nat.mod_eq_of_lt hltByte
+    exact ⟨hltByte, hoff⟩
+  · simp [hcond] at h
+
+theorem witness_brfs_multi_gib_4gib_no_truncation :
+    let blk4GiB : BitVec 64 := BitVec.ofNat 64 1048576
+    let vol8GiB : BitVec 64 := BitVec.ofNat 64 2097152
+    blockToByteOffsetU64 blk4GiB vol8GiB = some (BitVec.ofNat 64 0x100000000) ∧
+    blockToSectorU64 blk4GiB vol8GiB = some (BitVec.ofNat 64 8388608) := by
+  decide
+
+structure BrfsDirBlockMeta where
+  magic : BitVec 32
+  dirInodeId : Nat
+  entryCount : Nat
+  generation : Nat
+  byteLen : Nat
+  crcOk : Bool
+  deriving DecidableEq, Repr
+
+def validDirBlockMeta (d : BrfsDirBlockMeta) : Bool :=
+  d.magic == brfsDirMagic &&
+  d.byteLen == brfsDirBytes &&
+  d.dirInodeId ≥ 1 &&
+  d.entryCount ≤ brfsMaxDirEntries &&
+  d.crcOk
+
+theorem validDirBlockMeta_bounds (d : BrfsDirBlockMeta) (h : validDirBlockMeta d = true) :
+    d.magic = brfsDirMagic ∧
+    d.byteLen = brfsDirBlocks * brfsBlockBytes ∧
+    d.entryCount ≤ brfsMaxDirEntries ∧
+    d.crcOk = true := by
+  unfold validDirBlockMeta at h
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨hm, hlen⟩, _⟩, hcnt⟩, hcrc⟩
+  have hbytes : brfsDirBytes = brfsDirBlocks * brfsBlockBytes := by decide
+  exact ⟨hm, hlen.trans hbytes, hcnt, hcrc⟩
+
+theorem validInodeMeta_rejects_13_extents (ino : BrfsInodeMeta)
+    (totalBlocks dataStart nextFree : BitVec 64)
+    (hv : ino.valid = true) (hlen : ino.extents.length = 13) :
+    validInodeMeta ino totalBlocks dataStart nextFree = false := by
+  unfold validInodeMeta brfsMaxExtents
+  have hle : ¬ (ino.extents.length ≤ 12) := by omega
+  simp [hv, hle]
+
+def selectDiskSuperblockWithStandby (slotA slotB : DiskSuperblockBlock) :
+    Option (Nat × DiskSuperblockBlock × Option (Nat × DiskSuperblockBlock)) :=
+  match selectDiskSuperblockBound slotA slotB with
+  | none => none
+  | some (pSlot, pSb) =>
+    let sSlot := if pSlot == 0 then 1 else 0
+    let sSb := if pSlot == 0 then slotB else slotA
+    let expStart := if sSlot == 0 then brfsInodeABlk0 else brfsInodeBBlk0
+    if diskSbValid sSb && sSb.inodeTableStart.toNat == expStart then
+      some (pSlot, pSb, some (sSlot, sSb))
+    else
+      some (pSlot, pSb, none)
+
+def verifySlotInodeTable64 (sb : DiskSuperblockBlock) (tbl : BrfsInodeTableSlotState) (expStart : Nat) : Bool :=
+  diskSbValid sb &&
+  sb.inodeTableStart.toNat == expStart &&
+  tbl.slotStart == expStart &&
+  verifyInodeTable64 tbl &&
+  sb.inodeTableCrc == tbl.expectedCrc
+
+def mountWithStandbyFallback (slotA slotB : DiskSuperblockBlock)
+    (tblA tblB : BrfsInodeTableSlotState) : Option (Nat × DiskSuperblockBlock) :=
+  match selectDiskSuperblockWithStandby slotA slotB with
+  | none => none
+  | some (pSlot, pSb, standbyOpt) =>
+    let pTbl := if pSlot == 0 then tblA else tblB
+    let pExp := if pSlot == 0 then brfsInodeABlk0 else brfsInodeBBlk0
+    if verifySlotInodeTable64 pSb pTbl pExp then
+      some (pSlot, pSb)
+    else
+      match standbyOpt with
+      | none => none
+      | some (sSlot, sSb) =>
+        let sTbl := if sSlot == 0 then tblA else tblB
+        let sExp := if sSlot == 0 then brfsInodeABlk0 else brfsInodeBBlk0
+        if verifySlotInodeTable64 sSb sTbl sExp then
+          some (sSlot, sSb)
+        else
+          none
+
+theorem mountWithStandbyFallback_falls_back_to_B_when_newer_A_table_corrupt
+    (slotA slotB : DiskSuperblockBlock) (tblA tblB : BrfsInodeTableSlotState)
+    (hAOk : diskSbValid slotA = true)
+    (hAStart : slotA.inodeTableStart.toNat = brfsInodeABlk0)
+    (hBOk : diskSbValid slotB = true)
+    (hBStart : slotB.inodeTableStart.toNat = brfsInodeBBlk0)
+    (hNewerA : slotA.commitSeq.toNat > slotB.commitSeq.toNat)
+    (hBadTblA : tblA.computedCrc ≠ tblA.expectedCrc)
+    (hGoodTblB : verifySlotInodeTable64 slotB tblB brfsInodeBBlk0 = true) :
+    mountWithStandbyFallback slotA slotB tblA tblB = some (1, slotB) := by
+  have hSel : selectDiskSuperblockBound slotA slotB = some (0, slotA) := by
+    unfold selectDiskSuperblockBound
+    simp [hAOk, hAStart, hBOk, hBStart, hNewerA]
+  have hBadA : verifySlotInodeTable64 slotA tblA brfsInodeABlk0 = false := by
+    unfold verifySlotInodeTable64 verifyInodeTable64
+    have hneq : (tblA.computedCrc == tblA.expectedCrc) = false := beq_false_of_ne hBadTblA
+    simp [hneq]
+  unfold mountWithStandbyFallback selectDiskSuperblockWithStandby
+  simp [hSel, hBOk, hBStart, hBadA, hGoodTblB]
+
+theorem mountWithStandbyFallback_falls_back_to_A_when_newer_B_table_corrupt
+    (slotA slotB : DiskSuperblockBlock) (tblA tblB : BrfsInodeTableSlotState)
+    (hAOk : diskSbValid slotA = true)
+    (hAStart : slotA.inodeTableStart.toNat = brfsInodeABlk0)
+    (hBOk : diskSbValid slotB = true)
+    (hBStart : slotB.inodeTableStart.toNat = brfsInodeBBlk0)
+    (hNewerB : slotB.commitSeq.toNat > slotA.commitSeq.toNat)
+    (hBadTblB : tblB.computedCrc ≠ tblB.expectedCrc)
+    (hGoodTblA : verifySlotInodeTable64 slotA tblA brfsInodeABlk0 = true) :
+    mountWithStandbyFallback slotA slotB tblA tblB = some (0, slotA) := by
+  have hNotA : ¬ (slotA.commitSeq.toNat > slotB.commitSeq.toNat) := Nat.not_lt_of_gt hNewerB
+  have hSel : selectDiskSuperblockBound slotA slotB = some (1, slotB) := by
+    unfold selectDiskSuperblockBound
+    simp [hAOk, hAStart, hBOk, hBStart, hNotA, hNewerB]
+  have hBadB : verifySlotInodeTable64 slotB tblB brfsInodeBBlk0 = false := by
+    unfold verifySlotInodeTable64 verifyInodeTable64
+    have hneq : (tblB.computedCrc == tblB.expectedCrc) = false := beq_false_of_ne hBadTblB
+    simp [hneq]
+  unfold mountWithStandbyFallback selectDiskSuperblockWithStandby
+  simp [hSel, hAOk, hAStart, hBadB, hGoodTblA]
+
+theorem selectDiskSuperblockBound_cases (sA sB : DiskSuperblockBlock) (sl : Nat) (ch : DiskSuperblockBlock)
+    (hsel : selectDiskSuperblockBound sA sB = some (sl, ch)) :
+    (sl = 0 ∧ ch = sA) ∨ (sl = 1 ∧ ch = sB) := by
+  unfold selectDiskSuperblockBound at hsel
+  by_cases h1 : (diskSbValid sA && sA.inodeTableStart.toNat == brfsInodeABlk0) = true <;>
+    by_cases h2 : (diskSbValid sB && sB.inodeTableStart.toNat == brfsInodeBBlk0) = true
+  · simp only [h1, h2] at hsel
+    by_cases ha : sA.commitSeq.toNat > sB.commitSeq.toNat
+    · simp only [ha, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hsel
+      exact Or.inl ⟨hsel.1.symm, hsel.2.symm⟩
+    · by_cases hb : sB.commitSeq.toNat > sA.commitSeq.toNat
+      · simp only [ha, hb, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hsel
+        exact Or.inr ⟨hsel.1.symm, hsel.2.symm⟩
+      · by_cases heq : (sA == sB) = true
+        · simp only [ha, hb, heq, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hsel
+          exact Or.inl ⟨hsel.1.symm, hsel.2.symm⟩
+        · simp only [ha, hb, heq, ↓reduceIte, reduceCtorEq] at hsel
+  · simp only [h1, h2, Option.some.injEq, Prod.mk.injEq] at hsel
+    exact Or.inl ⟨hsel.1.symm, hsel.2.symm⟩
+  · simp only [h1, h2, Option.some.injEq, Prod.mk.injEq] at hsel
+    exact Or.inr ⟨hsel.1.symm, hsel.2.symm⟩
+  · simp only [h1, h2] at hsel
+    cases hsel
+
+theorem mountWithStandbyFallback_rejects_when_both_tables_corrupt
+    (slotA slotB : DiskSuperblockBlock) (tblA tblB : BrfsInodeTableSlotState)
+    (hBadA : tblA.computedCrc ≠ tblA.expectedCrc)
+    (hBadB : tblB.computedCrc ≠ tblB.expectedCrc) :
+    mountWithStandbyFallback slotA slotB tblA tblB = none := by
+  have hVerA : verifySlotInodeTable64 slotA tblA brfsInodeABlk0 = false := by
+    unfold verifySlotInodeTable64 verifyInodeTable64
+    simp [beq_false_of_ne hBadA]
+  have hVerB : verifySlotInodeTable64 slotB tblB brfsInodeBBlk0 = false := by
+    unfold verifySlotInodeTable64 verifyInodeTable64
+    simp [beq_false_of_ne hBadB]
+  unfold mountWithStandbyFallback selectDiskSuperblockWithStandby
+  cases hSel : selectDiskSuperblockBound slotA slotB with
+  | none => rfl
+  | some p =>
+    rcases p with ⟨pSlot, pSb⟩
+    rcases selectDiskSuperblockBound_cases slotA slotB pSlot pSb hSel with ⟨hp, hsb⟩ | ⟨hp, hsb⟩
+    · subst hp; rw [hsb]
+      by_cases hb : (diskSbValid slotB && slotB.inodeTableStart.toNat == brfsInodeBBlk0) = true
+      · simp [hb, hVerA, hVerB]
+      · simp [hb, hVerA]
+    · subst hp; rw [hsb]
+      by_cases ha : (diskSbValid slotA && slotA.inodeTableStart.toNat == brfsInodeABlk0) = true
+      · simp [ha, hVerA, hVerB]
+      · simp [ha, hVerB]
+
+theorem mountWithStandbyFallback_always_valid_and_crc_verified
+    (slotA slotB chosen : DiskSuperblockBlock) (tblA tblB : BrfsInodeTableSlotState) (slot : Nat)
+    (h : mountWithStandbyFallback slotA slotB tblA tblB = some (slot, chosen)) :
+    diskSbValid chosen = true ∧
+    (slot = 0 ∧ verifySlotInodeTable64 chosen tblA brfsInodeABlk0 = true ∨
+     slot = 1 ∧ verifySlotInodeTable64 chosen tblB brfsInodeBBlk0 = true) := by
+  unfold mountWithStandbyFallback selectDiskSuperblockWithStandby at h
+  cases hSel : selectDiskSuperblockBound slotA slotB with
+  | none => simp [hSel] at h
+  | some p =>
+    rcases p with ⟨pSlot, pSb⟩
+    simp only [hSel] at h
+    rcases selectDiskSuperblockBound_cases slotA slotB pSlot pSb hSel with ⟨hp, hsb⟩ | ⟨hp, hsb⟩
+    · subst hp; rw [hsb] at h
+      simp only [beq_self_eq_true, beq_iff_eq, Nat.one_ne_zero, ↓reduceIte] at h
+      by_cases hsb2 : (diskSbValid slotB && slotB.inodeTableStart.toNat == brfsInodeBBlk0) = true
+      · simp only [hsb2, Nat.one_ne_zero, ↓reduceIte] at h
+        by_cases hvp : verifySlotInodeTable64 slotA tblA brfsInodeABlk0 = true
+        · simp only [hvp, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨hs, hc⟩; subst hs; subst hc
+          have hd : diskSbValid slotA = true := by
+            unfold verifySlotInodeTable64 at hvp
+            simp only [Bool.and_eq_true] at hvp
+            exact hvp.1.1.1.1
+          exact ⟨hd, Or.inl ⟨rfl, hvp⟩⟩
+        · simp only [hvp, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases hvs : verifySlotInodeTable64 slotB tblB brfsInodeBBlk0 = true
+          · simp only [hvs, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+            rcases h with ⟨hs, hc⟩; subst hs; subst hc
+            have hd : diskSbValid slotB = true := by
+              unfold verifySlotInodeTable64 at hvs
+              simp only [Bool.and_eq_true] at hvs
+              exact hvs.1.1.1.1
+            exact ⟨hd, Or.inr ⟨rfl, hvs⟩⟩
+          · simp only [hvs, Bool.false_eq_true, ↓reduceIte] at h; cases h
+      · simp only [hsb2, Bool.false_eq_true, ↓reduceIte] at h
+        by_cases hvp : verifySlotInodeTable64 slotA tblA brfsInodeABlk0 = true
+        · simp only [hvp, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨hs, hc⟩; subst hs; subst hc
+          have hd : diskSbValid slotA = true := by
+            unfold verifySlotInodeTable64 at hvp
+            simp only [Bool.and_eq_true] at hvp
+            exact hvp.1.1.1.1
+          exact ⟨hd, Or.inl ⟨rfl, hvp⟩⟩
+        · simp only [hvp, Bool.false_eq_true, ↓reduceIte] at h; cases h
+    · subst hp; rw [hsb] at h
+      simp only [beq_self_eq_true, beq_iff_eq, Nat.one_ne_zero, ↓reduceIte] at h
+      by_cases hsa : (diskSbValid slotA && slotA.inodeTableStart.toNat == brfsInodeABlk0) = true
+      · simp only [hsa, Nat.one_ne_zero, ↓reduceIte] at h
+        by_cases hvp : verifySlotInodeTable64 slotB tblB brfsInodeBBlk0 = true
+        · simp only [hvp, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨hs, hc⟩; subst hs; subst hc
+          have hd : diskSbValid slotB = true := by
+            unfold verifySlotInodeTable64 at hvp
+            simp only [Bool.and_eq_true] at hvp
+            exact hvp.1.1.1.1
+          exact ⟨hd, Or.inr ⟨rfl, hvp⟩⟩
+        · simp only [hvp, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases hvs : verifySlotInodeTable64 slotA tblA brfsInodeABlk0 = true
+          · simp only [hvs, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+            rcases h with ⟨hs, hc⟩; subst hs; subst hc
+            have hd : diskSbValid slotA = true := by
+              unfold verifySlotInodeTable64 at hvs
+              simp only [Bool.and_eq_true] at hvs
+              exact hvs.1.1.1.1
+            exact ⟨hd, Or.inl ⟨rfl, hvs⟩⟩
+          · simp only [hvs, Bool.false_eq_true, ↓reduceIte] at h; cases h
+      · simp only [hsa, Bool.false_eq_true, Nat.one_ne_zero, ↓reduceIte] at h
+        by_cases hvp : verifySlotInodeTable64 slotB tblB brfsInodeBBlk0 = true
+        · simp only [hvp, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨hs, hc⟩; subst hs; subst hc
+          have hd : diskSbValid slotB = true := by
+            unfold verifySlotInodeTable64 at hvp
+            simp only [Bool.and_eq_true] at hvp
+            exact hvp.1.1.1.1
+          exact ⟨hd, Or.inr ⟨rfl, hvp⟩⟩
+        · simp only [hvp, Bool.false_eq_true, ↓reduceIte] at h; cases h
 
 end BraceSys

@@ -1,7 +1,7 @@
 import nr;
 
-pub const MAX_MEMFDS: usize = 64;
-pub const MAX_FDS: usize = 256;
+pub const MAX_MEMFDS: usize = 128;
+pub const MAX_FDS: usize = 512;
 
 pub enum SpecialNode {
     Unrecognized,
@@ -16,6 +16,8 @@ pub enum SpecialNode {
     ProcSelfStatus,
     ProcSelfCmdline,
     Memfd(usize),
+    DevUrandom,
+    DevRandom,
 }
 
 impl Copy for SpecialNode {}
@@ -54,15 +56,27 @@ pub struct FdSlot {
 impl Copy for FdSlot {}
 
 pub struct ProcfsState {
-    pub memfds: [MemfdEntry; 64],
-    pub fds: [FdSlot; 256],
+    pub memfds: [MemfdEntry; 128],
+    pub fds: [FdSlot; 512],
     pub next_obj_id: u64,
+}
+
+pub fn init_procfs_in_place(proc: &mut ProcfsState) {
+    let m0 = MemfdEntry.{ active: false, sealed: false, allow_sealing: false, seals: 0u32, exec_allowed: false, size: 0u64, backing_obj_id: 0u64 };
+    let f0 = FdSlot.{ active: false, cloexec: false, is_dev_null: false, acc_mode: nr.O_RDWR, memfd_idx: -1i32 };
+    for i in 0usize..MAX_MEMFDS {
+        proc.memfds[i] = m0;
+    }
+    for i in 0usize..MAX_FDS {
+        proc.fds[i] = f0;
+    }
+    proc.next_obj_id = 1u64;
 }
 
 pub fn init_procfs() -> ProcfsState {
     let m0 = MemfdEntry.{ active: false, sealed: false, allow_sealing: false, seals: 0u32, exec_allowed: false, size: 0u64, backing_obj_id: 0u64 };
     let f0 = FdSlot.{ active: false, cloexec: false, is_dev_null: false, acc_mode: nr.O_RDWR, memfd_idx: -1i32 };
-    return ProcfsState.{ memfds: [m0; 64], fds: [f0; 256], next_obj_id: 1u64 };
+    return ProcfsState.{ memfds: [m0; 128], fds: [f0; 512], next_obj_id: 1u64 };
 }
 
 fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
@@ -114,6 +128,14 @@ pub fn classify_path(path: &[u8]) -> SpecialNode {
     let dev_null: [u8; 9] = [47u8, 100u8, 101u8, 118u8, 47u8, 110u8, 117u8, 108u8, 108u8];
     if eq_bytes(path, &dev_null) {
         return SpecialNode.DevNull;
+    }
+    let dev_urandom: [u8; 12] = [47u8, 100u8, 101u8, 118u8, 47u8, 117u8, 114u8, 97u8, 110u8, 100u8, 111u8, 109u8];
+    if eq_bytes(path, &dev_urandom) {
+        return SpecialNode.DevUrandom;
+    }
+    let dev_random: [u8; 11] = [47u8, 100u8, 101u8, 118u8, 47u8, 114u8, 97u8, 110u8, 100u8, 111u8, 109u8];
+    if eq_bytes(path, &dev_random) {
+        return SpecialNode.DevRandom;
     }
     let dev_ptmx: [u8; 9] = [47u8, 100u8, 101u8, 118u8, 47u8, 112u8, 116u8, 109u8, 120u8];
     if eq_bytes(path, &dev_ptmx) {

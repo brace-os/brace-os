@@ -24,6 +24,16 @@ pub const TFD_NONBLOCK: u32 = 2048u32;
 pub const TFD_CLOEXEC: u32 = 524288u32;
 pub const TFD_TIMER_ABSTIME: u32 = 1u32;
 
+pub const IN_ACCESS: u32 = 1u32;
+pub const IN_MODIFY: u32 = 2u32;
+pub const IN_CREATE: u32 = 256u32;
+pub const IN_DELETE: u32 = 512u32;
+pub const IN_ALL_EVENTS: u32 = 0x0000_0FFFu32;
+pub const IN_NONBLOCK: u32 = 2048u32;
+pub const IN_CLOEXEC: u32 = 524288u32;
+pub const MAX_INOTIFY_WATCHES: usize = 16;
+pub const MAX_INOTIFY_EVENTS: usize = 16;
+
 pub enum EpollError {
     InvalidOp,
     InvalidOfd,
@@ -253,6 +263,34 @@ pub struct PipeRing {
     pub prev_write_mask: u32,
     pub ofd_read_id: u64,
     pub ofd_write_id: u64,
+}
+
+impl Copy for PipeRing {}
+
+pub fn pipe_init_in_place(p: &mut PipeRing, ofd_read_id: u64, ofd_write_id: u64) {
+    for i in 0usize..PIPE_BUF {
+        p.buf[i] = 0u8;
+    }
+    p.read_pos = 0usize;
+    p.write_pos = 0usize;
+    p.len = 0usize;
+    p.readers = 1u32;
+    p.writers = 1u32;
+    p.read_ready_gen = 1u64;
+    p.write_ready_gen = 1u64;
+    p.prev_read_mask = 0u32;
+    p.prev_write_mask = EPOLLOUT;
+    p.ofd_read_id = ofd_read_id;
+    p.ofd_write_id = ofd_write_id;
+}
+
+pub fn epoll_init_in_place(ep: &mut EpollInstance, id: u64, cloexec: bool) {
+    ep.id = id;
+    ep.cloexec = cloexec;
+    let empty = empty_interest();
+    for i in 0usize..MAX_EPOLL_ENTRIES {
+        ep.entries[i] = empty;
+    }
 }
 
 pub fn pipe_init(ofd_read_id: u64, ofd_write_id: u64) -> PipeRing {
@@ -597,4 +635,219 @@ impl TimerFd {
         self.expirations = 0u64;
         return Result.Ok(count);
     }
+}
+
+pub struct InotifyWatch {
+    pub active: bool,
+    pub wd: i32,
+    pub inode_id: u64,
+    pub mask: u32,
+}
+
+impl Copy for InotifyWatch {}
+
+pub struct InotifyEvent {
+    pub wd: i32,
+    pub mask: u32,
+    pub cookie: u32,
+    pub name_len: u32,
+    pub name_bytes: [u8; 64],
+}
+
+impl Copy for InotifyEvent {}
+
+pub struct InotifyInstance {
+    pub active: bool,
+    pub nonblock: bool,
+    pub cloexec: bool,
+    pub ofd_id: u64,
+    pub next_wd: i32,
+    pub watches: [InotifyWatch; 16],
+    pub events: [InotifyEvent; 16],
+    pub ev_count: usize,
+    pub ready_gen: u64,
+}
+
+impl Copy for InotifyInstance {}
+
+pub fn empty_inotify_watch() -> InotifyWatch {
+    return InotifyWatch.{
+        active: false,
+        wd: 0i32,
+        inode_id: 0u64,
+        mask: 0u32,
+    };
+}
+
+pub fn empty_inotify_event() -> InotifyEvent {
+    return InotifyEvent.{
+        wd: 0i32,
+        mask: 0u32,
+        cookie: 0u32,
+        name_len: 0u32,
+        name_bytes: [0u8; 64],
+    };
+}
+
+pub fn empty_inotify_instance() -> InotifyInstance {
+    return InotifyInstance.{
+        active: false,
+        nonblock: false,
+        cloexec: false,
+        ofd_id: 0u64,
+        next_wd: 1i32,
+        watches: [empty_inotify_watch(); 16],
+        events: [empty_inotify_event(); 16],
+        ev_count: 0usize,
+        ready_gen: 0u64,
+    };
+}
+
+pub fn inotify_init1(ofd_id: u64, flags: u32) -> Result<InotifyInstance, EpollError> {
+    let valid = IN_NONBLOCK | IN_CLOEXEC;
+    if (flags & (~valid)) != 0u32 {
+        return Result.Err(EpollError.InvalidArg);
+    }
+    let mut inst = empty_inotify_instance();
+    inst.active = true;
+    inst.nonblock = (flags & IN_NONBLOCK) != 0u32;
+    inst.cloexec = (flags & IN_CLOEXEC) != 0u32;
+    inst.ofd_id = ofd_id;
+    inst.ready_gen = 1u64;
+    return Result.Ok(inst);
+}
+
+pub fn inotify_add_watch(inst: &mut InotifyInstance, inode_id: u64, mask: u32) -> Result<i32, isize> {
+    if !inst.active {
+        return Result.Err(-nr.EBADF);
+    }
+    if mask == 0u32 || (mask & IN_ALL_EVENTS) == 0u32 {
+        return Result.Err(-nr.EINVAL);
+    }
+    for i in 0usize..MAX_INOTIFY_WATCHES {
+        if inst.watches[i].active && inst.watches[i].inode_id == inode_id {
+            inst.watches[i].mask = mask;
+            return Result.Ok(inst.watches[i].wd);
+        }
+    }
+    for i in 0usize..MAX_INOTIFY_WATCHES {
+        if !inst.watches[i].active {
+            let wd = inst.next_wd;
+            inst.next_wd = if wd == 0x7FFF_FFFFi32 then 1i32 else (wd + 1i32);
+            inst.watches[i] = InotifyWatch.{
+                active: true,
+                wd: wd,
+                inode_id: inode_id,
+                mask: mask,
+            };
+            return Result.Ok(wd);
+        }
+    }
+    return Result.Err(-nr.ENOMEM);
+}
+
+pub fn inotify_rm_watch(inst: &mut InotifyInstance, wd: i32) -> isize {
+    if !inst.active {
+        return -nr.EBADF;
+    }
+    if wd <= 0i32 {
+        return -nr.EINVAL;
+    }
+    for i in 0usize..MAX_INOTIFY_WATCHES {
+        if inst.watches[i].active && inst.watches[i].wd == wd {
+            inst.watches[i] = empty_inotify_watch();
+            return 0isize;
+        }
+    }
+    return -nr.EINVAL;
+}
+
+pub fn inotify_push_event(inst: &mut InotifyInstance, inode_id: u64, mask: u32, cookie: u32, name: &[u8]) -> bool {
+    if !inst.active || inst.ev_count >= MAX_INOTIFY_EVENTS {
+        return false;
+    }
+    let mut matched_wd: i32 = 0i32;
+    for i in 0usize..MAX_INOTIFY_WATCHES {
+        if inst.watches[i].active && inst.watches[i].inode_id == inode_id && (inst.watches[i].mask & mask) != 0u32 {
+            matched_wd = inst.watches[i].wd;
+            break;
+        }
+    }
+    if matched_wd == 0i32 {
+        return false;
+    }
+    let mut nbuf: [u8; 64] = [0u8; 64];
+    let nlen = if name.len() < 63usize then name.len() else 63usize;
+    for i in 0usize..nlen {
+        nbuf[i] = name[i];
+    }
+    let was_empty = inst.ev_count == 0usize;
+    inst.events[inst.ev_count] = InotifyEvent.{
+        wd: matched_wd,
+        mask: mask,
+        cookie: cookie,
+        name_len: nlen as% u32,
+        name_bytes: nbuf,
+    };
+    inst.ev_count = inst.ev_count + 1usize;
+    if was_empty {
+        inst.ready_gen = next_nonzero_gen(inst.ready_gen);
+    }
+    return true;
+}
+
+pub fn inotify_ready_mask(inst: &InotifyInstance) -> u32 {
+    if inst.active && inst.ev_count > 0usize {
+        return EPOLLIN;
+    }
+    return 0u32;
+}
+
+pub fn inotify_read_events(inst: &mut InotifyInstance, out_buf: &mut [u8]) -> isize {
+    if !inst.active {
+        return -nr.EBADF;
+    }
+    if inst.ev_count == 0usize {
+        return -nr.EAGAIN;
+    }
+    let mut pos: usize = 0usize;
+    let mut consumed: usize = 0usize;
+    while consumed < inst.ev_count {
+        let ev = inst.events[consumed];
+        let raw_name = ev.name_len as usize;
+        let padded_name = if raw_name == 0usize then 0usize else ((raw_name + 1usize + 15usize) & (~15usize));
+        let rec_len = 16usize + padded_name;
+        if pos + rec_len > out_buf.len() {
+            break;
+        }
+        for k in 0usize..rec_len {
+            out_buf[pos + k] = 0u8;
+        }
+        let wdu = ev.wd as% u32;
+        let nlu = padded_name as% u32;
+        for b in 0usize..4usize {
+            let sh = (b as% u32) * 8u32;
+            out_buf[pos + b] = ((wdu >>% sh) & 0xFFu32) as% u8;
+            out_buf[pos + 4usize + b] = ((ev.mask >>% sh) & 0xFFu32) as% u8;
+            out_buf[pos + 8usize + b] = ((ev.cookie >>% sh) & 0xFFu32) as% u8;
+            out_buf[pos + 12usize + b] = ((nlu >>% sh) & 0xFFu32) as% u8;
+        }
+        for c in 0usize..raw_name {
+            out_buf[pos + 16usize + c] = ev.name_bytes[c];
+        }
+        pos = pos + rec_len;
+        consumed = consumed + 1usize;
+    }
+    if pos == 0usize {
+        return -nr.EINVAL;
+    }
+    let rem = inst.ev_count - consumed;
+    for i in 0usize..rem {
+        inst.events[i] = inst.events[consumed + i];
+    }
+    for i in rem..MAX_INOTIFY_EVENTS {
+        inst.events[i] = empty_inotify_event();
+    }
+    inst.ev_count = rem;
+    return pos as% isize;
 }

@@ -10,14 +10,21 @@ BRFS_MAGIC = 0x42524653
 BRFS_VERSION = 1
 BRFS_DIR_MAGIC = 0x42524449
 BRFS_BLOCK_BYTES = 4096
-BRFS_MAX_INODES = 64
-BRFS_MAX_DIR_ENTRIES = 32
+BRFS_MAX_INODES = 1024
+BRFS_MAX_DIR_ENTRIES = 128
 BRFS_MAX_NAME_LEN = 64
-BRFS_MAX_EXTENTS = 4
-BRFS_INODE_BYTES = 128
+BRFS_MAX_EXTENTS = 12
+BRFS_INODE_BYTES = 256
+BRFS_INODES_PER_BLOCK = 16
+BRFS_INODE_TABLE_BLOCKS = 64
+BRFS_INODE_A_BLK0 = 2
+BRFS_INODE_B_BLK0 = 66
+BRFS_DIR_BLOCKS = 4
+BRFS_DIR_BYTES = 16384
+BRFS_DIR_BLK_CRC_OFF = 16380
 BRFS_DIR_HDR_BYTES = 64
 BRFS_DIR_ENTRY_BYTES = 96
-BRFS_DATA_START_BLOCK = 6
+BRFS_DATA_START_BLOCK = 130
 BRFS_ROOT_INODE = 1
 
 INODE_KIND_FILE = 1
@@ -261,7 +268,7 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
         if ino is None:
             continue
         if ino["kind"] == INODE_KIND_DIR:
-            blk = bytearray(BRFS_BLOCK_BYTES)
+            blk = bytearray(BRFS_DIR_BYTES)
             children = sorted(dir_children[ino["inode_id"]], key=lambda item: item[0].encode("utf-8"))
             for slot_idx, (name_str, child_id) in enumerate(children):
                 name_bytes = name_str.encode("utf-8")
@@ -273,11 +280,14 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
             entries_end = BRFS_DIR_HDR_BYTES + BRFS_MAX_DIR_ENTRIES * BRFS_DIR_ENTRY_BYTES
             entries_crc = crc32c(blk[BRFS_DIR_HDR_BYTES:entries_end])
             struct.pack_into("<IIQI", blk, 0, BRFS_DIR_MAGIC, len(children), ino["inode_id"], entries_crc)
-            blk_crc = crc32c(blk[0:SB_BLOCK_CRC_OFF])
-            struct.pack_into("<I", blk, SB_BLOCK_CRC_OFF, blk_crc)
-            data_blocks[cursor] = bytes(blk)
-            ino["extents"] = [(cursor, 1)]
-            cursor += 1
+            struct.pack_into("<Q", blk, 24, ino["dir_gen"])
+            blk_crc = crc32c(blk[0:BRFS_DIR_BLK_CRC_OFF])
+            struct.pack_into("<I", blk, BRFS_DIR_BLK_CRC_OFF, blk_crc)
+            start_dir_blk = cursor
+            for p_blk in range(BRFS_DIR_BLOCKS):
+                data_blocks[cursor] = bytes(blk[p_blk * BRFS_BLOCK_BYTES:(p_blk + 1) * BRFS_BLOCK_BYTES])
+                cursor += 1
+            ino["extents"] = [(start_dir_blk, BRFS_DIR_BLOCKS)]
         elif ino["kind"] == INODE_KIND_FILE:
             payload = ino["data"]
             if len(payload) > 0:
@@ -300,11 +310,11 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
             raise ValueError("specify either --size-mb or --blocks, not conflicting values")
         total_blocks = req_blocks
     if total_blocks is None:
-        total_blocks = max(64, next_free_block + 32)
+        total_blocks = max(256, next_free_block + 32)
     if total_blocks < next_free_block:
         raise ValueError(f"image needs at least {next_free_block} blocks, got {total_blocks}")
 
-    ino_table = bytearray(2 * BRFS_BLOCK_BYTES)
+    ino_table = bytearray(BRFS_INODE_TABLE_BLOCKS * BRFS_BLOCK_BYTES)
     for idx in range(BRFS_MAX_INODES):
         ino = inodes[idx]
         if ino is None:
@@ -314,7 +324,7 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
         if len(exts) > BRFS_MAX_EXTENTS:
             raise ValueError("inode extent overflow")
         struct.pack_into(
-            "<BBHHHQQQQI",
+            "<BBHBBHQQQQII",
             ino_table,
             base,
             1,
@@ -322,14 +332,16 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
             ino["flags"],
             len(exts),
             0,
+            0,
             ino["inode_id"],
             ino["size_bytes"],
             ino["dir_gen"],
             ino["parent_inode"],
             ino["mode"],
+            0,
         )
         for e_idx, (sb_blk, b_cnt) in enumerate(exts):
-            struct.pack_into("<QQ", ino_table, base + 64 + e_idx * 16, sb_blk, b_cnt)
+            struct.pack_into("<QQ", ino_table, base + 48 + e_idx * 16, sb_blk, b_cnt)
 
     ino_crc = crc32c(ino_table)
 
@@ -347,8 +359,8 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
         sb_csum,
         1,
         total_blocks,
-        2,
-        2,
+        BRFS_INODE_A_BLK0,
+        BRFS_INODE_TABLE_BLOCKS,
         BRFS_DATA_START_BLOCK,
         next_free_block,
         ino_crc,
@@ -362,7 +374,9 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
 
     image = bytearray(total_blocks * BRFS_BLOCK_BYTES)
     image[0:BRFS_BLOCK_BYTES] = sb_blk
-    image[2 * BRFS_BLOCK_BYTES:4 * BRFS_BLOCK_BYTES] = ino_table
+    ino_start_off = BRFS_INODE_A_BLK0 * BRFS_BLOCK_BYTES
+    ino_end_off = (BRFS_INODE_A_BLK0 + BRFS_INODE_TABLE_BLOCKS) * BRFS_BLOCK_BYTES
+    image[ino_start_off:ino_end_off] = ino_table
     for blk_idx, blk_bytes in data_blocks.items():
         off = blk_idx * BRFS_BLOCK_BYTES
         image[off:off + BRFS_BLOCK_BYTES] = blk_bytes

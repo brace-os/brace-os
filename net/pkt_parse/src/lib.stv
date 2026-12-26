@@ -128,12 +128,12 @@ pub struct TcpSegment {
 impl Copy for TcpSegment {}
 
 pub fn read_be_u16(buf: &[u8], off: usize) -> Option<u16> {
-    if off > buf.len() || buf.len() - off < 2usize {
+    if buf.len() < 2usize || off > buf.len() - 2usize {
         return Option.None;
     }
-    let hi = (buf[off] as u16) << 8u16;
+    let hi = (buf[off] as u16) * 256u16;
     let lo = buf[off + 1usize] as u16;
-    return Option.Some(hi | lo);
+    return Option.Some(hi + lo);
 }
 
 pub fn read_be_u32(buf: &[u8], off: usize) -> Option<u32> {
@@ -922,5 +922,45 @@ pub fn encode_ipv4_tcp_frame(
         return Result.Err(PktError.BadChecksum);
     };
     let _ = write_be_u16(out_frame, l4_off + 16usize, csum);
+    return Result.Ok(total_len);
+}
+
+pub fn is_ipv4_fragmented(ip: Ipv4Hdr) -> bool {
+    return (ip.flags_frag & IPV4_FRAG_MASK) != 0u16;
+}
+
+pub fn encode_arp_frame(
+    dst_mac: [u8; 6],
+    src_mac: [u8; 6],
+    oper: u16,
+    sha: [u8; 6],
+    spa: u32,
+    tha: [u8; 6],
+    tpa: u32,
+    out_frame: &mut [u8],
+) -> Result<usize, PktError> {
+    let total_len = ETH_HDR_LEN + ARP_PKT_LEN;
+    if out_frame.len() < total_len {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    if oper != ARP_OPER_REQUEST && oper != ARP_OPER_REPLY {
+        return Result.Err(PktError.InvalidArpHeader);
+    }
+    for i in 0usize..6usize {
+        out_frame[i] = dst_mac[i];
+        out_frame[6usize + i] = src_mac[i];
+    }
+    let _ = write_be_u16(out_frame, 12usize, ETHERTYPE_ARP);
+    let _ = write_be_u16(out_frame, 14usize, ARP_HTYPE_ETH);
+    let _ = write_be_u16(out_frame, 16usize, ETHERTYPE_IPV4);
+    out_frame[18usize] = ARP_HLEN_ETH;
+    out_frame[19usize] = ARP_PLEN_IPV4;
+    let _ = write_be_u16(out_frame, 20usize, oper);
+    for i in 0usize..6usize {
+        out_frame[22usize + i] = sha[i];
+        out_frame[32usize + i] = tha[i];
+    }
+    let _ = write_be_u32(out_frame, 28usize, spa);
+    let _ = write_be_u32(out_frame, 38usize, tpa);
     return Result.Ok(total_len);
 }

@@ -379,3 +379,12 @@ pub fn validate_rt_sigreturn_ucontext(ucontext: &[u8], extra_buf: &[u8]) -> Resu
     }
     return validate_reserved_tlvs(&ucontext[UCONTEXT_RESERVED_OFF..(UCONTEXT_RESERVED_OFF + res_len)], raw_pc, raw_pstate, extra_buf);
 }
+
+pub fn is_valid_sigmask_size(sigsetsize: usize) -> bool {
+    return sigsetsize == 8usize;
+}
+
+pub fn sigset_mask_unmaskable(req_mask: u64) -> u64 {
+    let unmaskable = (1u64 << ((nr.SIGKILL - 1u32) as u64)) | (1u64 << ((nr.SIGSTOP - 1u32) as u64));
+    return req_mask & (~unmaskable);
+}

@@ -1020,7 +1020,7 @@ def run_lima_e2e_pipelines(archive_path, target, lima_vm):
         (dex_root / "data").mkdir(parents=True)
         (dex_root / "data" / "app_bundle.bin").write_bytes(bundle_bytes)
         dex_brfs_path = td_path / "dex_brfs.img"
-        mkfs_brfs.build_image(dex_root, dex_brfs_path, total_blocks=64, ro_prefixes=("/usr", "/lib"))
+        mkfs_brfs.build_image(dex_root, dex_brfs_path, total_blocks=256, ro_prefixes=("/usr", "/lib"))
         dex_brfs_bytes = dex_brfs_path.read_bytes()
         dex_brfs_sectors = len(dex_brfs_bytes) // 512
 
@@ -1108,7 +1108,7 @@ def run_lima_e2e_pipelines(archive_path, target, lima_vm):
             (lroot / "usr" / "lib" / "libgui.so").write_bytes(wl_gui_bytes[:256])
             (lroot / "data" / "app.cfg").write_bytes(b"mode=jitless\n")
             l_brfs_path = td2_path / "linuxd_brfs.img"
-            mkfs_brfs.build_image(lroot, l_brfs_path, total_blocks=64, ro_prefixes=("/usr", "/lib"))
+            mkfs_brfs.build_image(lroot, l_brfs_path, total_blocks=256, ro_prefixes=("/usr", "/lib"))
             l_brfs_bytes = l_brfs_path.read_bytes()
             l_brfs_sectors = len(l_brfs_bytes) // 512
 

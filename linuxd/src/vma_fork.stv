@@ -48,8 +48,8 @@ pub const CLONE_PARENT_SETTID: u64 = 0x0010_0000u64;
 pub const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000u64;
 pub const CLONE_CHILD_SETTID: u64 = 0x0100_0000u64;
 
-pub const MAX_VMAS: usize = 256;
-pub const MAX_FUTEX_WAITERS: usize = 64;
+pub const MAX_VMAS: usize = 512;
+pub const MAX_FUTEX_WAITERS: usize = 128;
 pub const MAX_BROKER_REQS: usize = 32;
 
 pub enum VmaKind {
@@ -154,12 +154,12 @@ pub struct VmaSpace {
     pub aspace_id: u64,
     pub domain_id: u32,
     pub next_hint_va: u64,
-    pub vmas: [Vma; 256],
-    pub waiters: [FutexWaiter; 64],
+    pub vmas: [Vma; 512],
+    pub waiters: [FutexWaiter; 128],
 }
 
-pub fn init_vma_space(aspace_id: u64, domain_id: u32) -> VmaSpace {
-    let empty_vma = Vma.{
+fn empty_vma() -> Vma {
+    return Vma.{
         active: false,
         start: 0u64,
         len: 0u64,
@@ -175,7 +175,10 @@ pub fn init_vma_space(aspace_id: u64, domain_id: u32) -> VmaSpace {
         dontfork: false,
         cow_shared: false,
     };
-    let empty_w = FutexWaiter.{
+}
+
+fn empty_futex_waiter() -> FutexWaiter {
+    return FutexWaiter.{
         active: false,
         is_private: true,
         aspace_id: 0u64,
@@ -184,12 +187,29 @@ pub fn init_vma_space(aspace_id: u64, domain_id: u32) -> VmaSpace {
         byte_offset: 0u64,
         tid: 0i32,
     };
+}
+
+pub fn init_vma_space_in_place(space: &mut VmaSpace) {
+    space.aspace_id = 1u64;
+    space.domain_id = 1u32;
+    space.next_hint_va = 0x0000_0001_0000_0000u64;
+    let ev = empty_vma();
+    for i in 0usize..MAX_VMAS {
+        space.vmas[i] = ev;
+    }
+    let ew = empty_futex_waiter();
+    for i in 0usize..MAX_FUTEX_WAITERS {
+        space.waiters[i] = ew;
+    }
+}
+
+pub fn init_vma_space(aspace_id: u64, domain_id: u32) -> VmaSpace {
     return VmaSpace.{
         aspace_id: aspace_id,
         domain_id: domain_id,
         next_hint_va: 0x0000_0001_0000_0000u64,
-        vmas: [empty_vma; 256],
-        waiters: [empty_w; 64],
+        vmas: [empty_vma(); 512],
+        waiters: [empty_futex_waiter(); 128],
     };
 }
 
@@ -215,6 +235,61 @@ pub fn fork_policy_for(v: &Vma) -> ForkPolicy {
         return ForkPolicy.EagerCopyOrBounce;
     }
     return ForkPolicy.CowShare;
+}
+
+pub fn mark_fork_cow_in_place(space: &mut VmaSpace) {
+    for i in 0usize..MAX_VMAS {
+        if space.vmas[i].active {
+            match fork_policy_for(&space.vmas[i]) {
+                ForkPolicy.CowShare => {
+                    space.vmas[i].cow_shared = true;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn fork_into_in_place(src: &VmaSpace, dst: &mut VmaSpace, child_domain: u32) -> Result<(), isize> {
+    init_vma_space_in_place(dst);
+    dst.aspace_id = src.aspace_id;
+    dst.domain_id = child_domain;
+    dst.next_hint_va = src.next_hint_va;
+    let mut dst_idx: usize = 0usize;
+    for i in 0usize..MAX_VMAS {
+        if src.vmas[i].active {
+            let policy = fork_policy_for(&src.vmas[i]);
+            match policy {
+                ForkPolicy.DontForkSkip => {}
+                ForkPolicy.CowShare => {
+                    if dst_idx >= MAX_VMAS {
+                        return Result.Err(-nr.ENOMEM);
+                    }
+                    let mut c = src.vmas[i];
+                    c.cow_shared = true;
+                    dst.vmas[dst_idx] = c;
+                    dst_idx = dst_idx + 1usize;
+                }
+                ForkPolicy.EagerCopyOrBounce => {
+                    if dst_idx >= MAX_VMAS {
+                        return Result.Err(-nr.ENOMEM);
+                    }
+                    let mut c = src.vmas[i];
+                    c.cow_shared = false;
+                    dst.vmas[dst_idx] = c;
+                    dst_idx = dst_idx + 1usize;
+                }
+                ForkPolicy.SharedInherit => {
+                    if dst_idx >= MAX_VMAS {
+                        return Result.Err(-nr.ENOMEM);
+                    }
+                    dst.vmas[dst_idx] = src.vmas[i];
+                    dst_idx = dst_idx + 1usize;
+                }
+            }
+        }
+    }
+    return Result.Ok(());
 }
 
 impl VmaSpace {
@@ -620,6 +695,169 @@ impl VmaSpace {
         return 0isize;
     }
 
+    pub fn freeze_relro_range(&mut self, start: u64, end: u64) -> Result<(), isize> {
+        if start > end {
+            return Result.Err(-nr.EINVAL);
+        }
+        if start == end {
+            return Result.Ok(());
+        }
+        if (start & (PAGE_SIZE - 1u64)) != 0u64 || (end & (PAGE_SIZE - 1u64)) != 0u64 {
+            return Result.Err(-nr.EINVAL);
+        }
+        if start == 0u64 || end > EL0_USER_LIMIT {
+            return Result.Err(-nr.EINVAL);
+        }
+        let len: u64 = end - start;
+        let mut matched: bool = false;
+        let mut splits_needed: usize = 0usize;
+        let mut was_active: [bool; 512] = [false; 512];
+        for i in 0usize..MAX_VMAS {
+            if self.vmas[i].active && self.vmas[i].len != 0u64 {
+                was_active[i] = true;
+                let v = self.vmas[i];
+                if v.start > 0xFFFF_FFFF_FFFF_FFFFu64 - v.len {
+                    return Result.Err(-nr.ENOMEM);
+                }
+                let v_end = v.start + v.len;
+                if start < v_end && v.start < end {
+                    matched = true;
+                    if (v.max_prot & PROT_READ) == 0u32 {
+                        return Result.Err(-nr.EACCES);
+                    }
+                    if start > v.start && end < v_end {
+                        splits_needed = splits_needed + 2usize;
+                    } else if start <= v.start && end < v_end {
+                        splits_needed = splits_needed + 1usize;
+                    } else if start > v.start && end >= v_end {
+                        splits_needed = splits_needed + 1usize;
+                    }
+                }
+            }
+        }
+        if !matched {
+            return Result.Err(-nr.ENOMEM);
+        }
+        let mut cur_pg = start;
+        while cur_pg < end {
+            if !self.overlaps(cur_pg, PAGE_SIZE, MAX_VMAS) {
+                return Result.Err(-nr.ENOMEM);
+            }
+            cur_pg = cur_pg + PAGE_SIZE;
+        }
+        if splits_needed > 0usize {
+            let mut free_slots: usize = 0usize;
+            for i in 0usize..MAX_VMAS {
+                if !self.vmas[i].active {
+                    free_slots = free_slots + 1usize;
+                }
+            }
+            if splits_needed > free_slots {
+                return Result.Err(-nr.ENOMEM);
+            }
+        }
+        for i in 0usize..MAX_VMAS {
+            if was_active[i] && self.vmas[i].active {
+                let v = self.vmas[i];
+                let v_end = v.start + v.len;
+                if start < v_end && v.start < end {
+                    if start <= v.start && end >= v_end {
+                        self.vmas[i].prot = PROT_READ;
+                        self.vmas[i].max_prot = PROT_READ;
+                    } else if start > v.start && end < v_end {
+                        let Option.Some(mid_slot) = self.alloc_slot() else {
+                            return Result.Err(-nr.ENOMEM);
+                        };
+                        self.vmas[mid_slot] = Vma.{
+                            active: true,
+                            start: start,
+                            len: len,
+                            prot: PROT_READ,
+                            max_prot: PROT_READ,
+                            map_flags: v.map_flags,
+                            kind: v.kind,
+                            backing_obj_id: v.backing_obj_id,
+                            backing_offset: v.backing_offset +% (start - v.start),
+                            registered_dma_pool: v.registered_dma_pool,
+                            has_odirect_anon: v.has_odirect_anon,
+                            noreserve: v.noreserve,
+                            dontfork: v.dontfork,
+                            cow_shared: v.cow_shared,
+                        };
+                        let Option.Some(right_slot) = self.alloc_slot() else {
+                            self.vmas[mid_slot].active = false;
+                            return Result.Err(-nr.ENOMEM);
+                        };
+                        self.vmas[i].len = start - v.start;
+                        self.vmas[right_slot] = Vma.{
+                            active: true,
+                            start: end,
+                            len: v_end - end,
+                            prot: v.prot,
+                            max_prot: v.max_prot,
+                            map_flags: v.map_flags,
+                            kind: v.kind,
+                            backing_obj_id: v.backing_obj_id,
+                            backing_offset: v.backing_offset +% (end - v.start),
+                            registered_dma_pool: v.registered_dma_pool,
+                            has_odirect_anon: v.has_odirect_anon,
+                            noreserve: v.noreserve,
+                            dontfork: v.dontfork,
+                            cow_shared: v.cow_shared,
+                        };
+                    } else if start <= v.start && end < v_end {
+                        let Option.Some(tail_slot) = self.alloc_slot() else {
+                            return Result.Err(-nr.ENOMEM);
+                        };
+                        let delta = end - v.start;
+                        self.vmas[i].len = delta;
+                        self.vmas[i].prot = PROT_READ;
+                        self.vmas[i].max_prot = PROT_READ;
+                        self.vmas[tail_slot] = Vma.{
+                            active: true,
+                            start: end,
+                            len: v_end - end,
+                            prot: v.prot,
+                            max_prot: v.max_prot,
+                            map_flags: v.map_flags,
+                            kind: v.kind,
+                            backing_obj_id: v.backing_obj_id,
+                            backing_offset: v.backing_offset +% delta,
+                            registered_dma_pool: v.registered_dma_pool,
+                            has_odirect_anon: v.has_odirect_anon,
+                            noreserve: v.noreserve,
+                            dontfork: v.dontfork,
+                            cow_shared: v.cow_shared,
+                        };
+                    } else {
+                        let Option.Some(head_slot) = self.alloc_slot() else {
+                            return Result.Err(-nr.ENOMEM);
+                        };
+                        let delta = start - v.start;
+                        self.vmas[i].len = delta;
+                        self.vmas[head_slot] = Vma.{
+                            active: true,
+                            start: start,
+                            len: v_end - start,
+                            prot: PROT_READ,
+                            max_prot: PROT_READ,
+                            map_flags: v.map_flags,
+                            kind: v.kind,
+                            backing_obj_id: v.backing_obj_id,
+                            backing_offset: v.backing_offset +% delta,
+                            registered_dma_pool: v.registered_dma_pool,
+                            has_odirect_anon: v.has_odirect_anon,
+                            noreserve: v.noreserve,
+                            dontfork: v.dontfork,
+                            cow_shared: v.cow_shared,
+                        };
+                    }
+                }
+            }
+        }
+        return Result.Ok(());
+    }
+
     pub fn resolve_cow_write_fault(&mut self, fault_va: u64, fresh_private_obj_id: u64) -> isize {
         if fresh_private_obj_id == 0u64 {
             return -nr.EINVAL;
@@ -651,10 +889,7 @@ impl VmaSpace {
     }
 
     pub fn mremap(&mut self, old_addr: u64, raw_old_len: u64, raw_new_len: u64, flags: u32) -> isize {
-        if (flags & (~(MREMAP_MAYMOVE | MREMAP_FIXED))) != 0u32 {
-            return -nr.EINVAL;
-        }
-        if (flags & MREMAP_FIXED) != 0u32 && (flags & MREMAP_MAYMOVE) == 0u32 {
+        if (flags & (~MREMAP_MAYMOVE)) != 0u32 {
             return -nr.EINVAL;
         }
         if (old_addr & (PAGE_SIZE - 1u64)) != 0u64 {
