@@ -58,7 +58,8 @@ pub const DEFAULT_PIE_BASE: u64 = 0x0000_0000_0040_0000u64;
 pub const DEFAULT_VDSO_BASE: u64 = 0x0000_7FFF_F7FF_0000u64;
 pub const DEFAULT_SHARED_LIB_BASE: u64 = 0x0000_7FFF_F000_0000u64;
 pub const MAX_LOAD_SEGS: usize = 16;
-pub const MAX_AUXV_PAIRS: usize = 20;
+pub const MAX_AUXV_PAIRS: usize = 24;
+pub const MAX_INTERP_PATH_LEN: usize = 128;
 
 pub enum ElfError {
     TooShort,
@@ -119,8 +120,16 @@ pub struct AuxvEntry {
 
 impl Copy for AuxvEntry {}
 
+pub struct InterpPath {
+    pub present: bool,
+    pub len: usize,
+    pub bytes: [u8; 128],
+}
+
+impl Copy for InterpPath {}
+
 pub struct AuxvTable {
-    pub entries: [AuxvEntry; 20],
+    pub entries: [AuxvEntry; 24],
     pub count: usize,
 }
 
@@ -143,10 +152,59 @@ pub struct LoadedImage {
     pub relro_start: u64,
     pub relro_end: u64,
     pub has_interp: bool,
+    pub interp_path: InterpPath,
     pub tls: TlsLayout,
 }
 
 impl Copy for LoadedImage {}
+
+pub fn empty_interp_path() -> InterpPath {
+    return InterpPath.{
+        present: false,
+        len: 0usize,
+        bytes: [0u8; 128],
+    };
+}
+
+pub fn empty_auxv_table() -> AuxvTable {
+    let empty = AuxvEntry.{ key: AT_NULL, val: 0u64 };
+    return AuxvTable.{
+        entries: [empty; 24],
+        count: 0usize,
+    };
+}
+
+pub fn empty_loaded_image() -> LoadedImage {
+    return LoadedImage.{
+        is_pie: false,
+        load_bias: 0u64,
+        entry_pc: 0u64,
+        phdr_va: 0u64,
+        phent: 56u16,
+        phnum: 0u16,
+        text_start: 0u64,
+        text_end: 0u64,
+        data_start: 0u64,
+        data_end: 0u64,
+        state_va: 0u64,
+        vdso_va: 0u64,
+        shared_lib_va: 0u64,
+        relro_start: 0u64,
+        relro_end: 0u64,
+        has_interp: false,
+        interp_path: empty_interp_path(),
+        tls: TlsLayout.{
+            present: false,
+            file_offset: 0u64,
+            filesz: 0u64,
+            memsz: 0u64,
+            alignment: 16u64,
+            tcb_size: TCB_HEADER_VARIANT_I,
+            tpidr_el0: 0u64,
+            total_alloc: 0u64,
+        },
+    };
+}
 
 fn read_le_u16(buf: &[u8], off: usize) -> Result<u16, ElfError> {
     if off > buf.len() || buf.len() - off < 2usize {
@@ -320,6 +378,104 @@ pub fn check_code_site_invariant(
     return Result.Ok(());
 }
 
+pub fn validate_interp_path(raw: &[u8]) -> Result<InterpPath, ElfError> {
+    if raw.len() == 0usize || raw.len() > MAX_INTERP_PATH_LEN {
+        return Result.Err(ElfError.BadPhdrTable);
+    }
+    if raw[raw.len() - 1usize] != 0u8 {
+        return Result.Err(ElfError.BadPhdrTable);
+    }
+    let mut nul_pos: usize = raw.len();
+    for i in 0usize..raw.len() {
+        if raw[i] == 0u8 {
+            nul_pos = i;
+            break;
+        }
+    }
+    if nul_pos == 0usize || nul_pos >= MAX_INTERP_PATH_LEN {
+        return Result.Err(ElfError.BadPhdrTable);
+    }
+    let mut j = nul_pos + 1usize;
+    while j < raw.len() {
+        if raw[j] != 0u8 {
+            return Result.Err(ElfError.BadPhdrTable);
+        }
+        j = j + 1usize;
+    }
+    if raw[0usize] != 47u8 || nul_pos <= 1usize {
+        return Result.Err(ElfError.BadPhdrTable);
+    }
+    if raw[nul_pos - 1usize] == 47u8 {
+        return Result.Err(ElfError.BadPhdrTable);
+    }
+    let mut pos: usize = 1usize;
+    while pos < nul_pos {
+        if raw[pos] == 47u8 {
+            return Result.Err(ElfError.BadPhdrTable);
+        }
+        let seg_start = pos;
+        while pos < nul_pos && raw[pos] != 47u8 {
+            let c = raw[pos];
+            if c < 0x21u8 || c > 0x7Eu8 || c == 92u8 {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
+            pos = pos + 1usize;
+        }
+        let seg_len = pos - seg_start;
+        if seg_len == 0usize {
+            return Result.Err(ElfError.BadPhdrTable);
+        }
+        if seg_len == 1usize && raw[seg_start] == 46u8 {
+            return Result.Err(ElfError.BadPhdrTable);
+        }
+        if seg_len == 2usize && raw[seg_start] == 46u8 && raw[seg_start + 1usize] == 46u8 {
+            return Result.Err(ElfError.BadPhdrTable);
+        }
+        if pos < nul_pos {
+            pos = pos + 1usize;
+            if pos >= nul_pos {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
+        }
+    }
+    let mut out = empty_interp_path();
+    out.present = true;
+    out.len = nul_pos;
+    for k in 0usize..nul_pos {
+        out.bytes[k] = raw[k];
+    }
+    return Result.Ok(out);
+}
+
+pub fn extract_interp_path(buf: &[u8]) -> Result<InterpPath, ElfError> {
+    let eh = parse_ehdr(buf)?;
+    let count = eh.e_phnum as usize;
+    let step = eh.e_phentsize as usize;
+    let base_off = eh.e_phoff as% usize;
+    let buf_len = buf.len() as u64;
+    let mut found = false;
+    let mut out = empty_interp_path();
+    for i in 0usize..count {
+        let ph = parse_phdr(buf, base_off + (i * step))?;
+        if ph.p_kind == PT_INTERP {
+            if found {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
+            if ph.p_filesz == 0u64 || ph.p_filesz > (MAX_INTERP_PATH_LEN as u64) {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
+            if ph.p_offset > buf_len || buf_len - ph.p_offset < ph.p_filesz {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
+            let p_off = ph.p_offset as% usize;
+            let p_sz = ph.p_filesz as% usize;
+            out = validate_interp_path(&buf[p_off..p_off + p_sz])?;
+            found = true;
+        }
+    }
+    return Result.Ok(out);
+}
+
 pub fn plan_image_ex(
     buf: &[u8],
     pie_base: u64,
@@ -345,6 +501,7 @@ pub fn plan_image_ex(
     let mut relro_end: u64 = 0u64;
     let mut has_relro: bool = false;
     let mut has_interp: bool = false;
+    let mut interp_path = empty_interp_path();
     let mut tls = TlsLayout.{
         present: false,
         file_offset: 0u64,
@@ -374,16 +531,15 @@ pub fn plan_image_ex(
             if has_interp {
                 return Result.Err(ElfError.BadPhdrTable);
             }
-            if ph.p_filesz == 0u64 || ph.p_filesz > 4096u64 {
+            if ph.p_filesz == 0u64 || ph.p_filesz > (MAX_INTERP_PATH_LEN as u64) {
                 return Result.Err(ElfError.BadPhdrTable);
             }
             if ph.p_offset > buf_len || buf_len - ph.p_offset < ph.p_filesz {
                 return Result.Err(ElfError.BadPhdrTable);
             }
-            let last_b = (ph.p_offset + ph.p_filesz - 1u64) as% usize;
-            if buf[last_b] != 0u8 {
-                return Result.Err(ElfError.BadPhdrTable);
-            }
+            let p_off = ph.p_offset as% usize;
+            let p_sz = ph.p_filesz as% usize;
+            interp_path = validate_interp_path(&buf[p_off..p_off + p_sz])?;
             has_interp = true;
         } else if ph.p_kind == PT_TLS {
             if tls.present {
@@ -529,6 +685,7 @@ pub fn plan_image_ex(
         relro_start: relro_start,
         relro_end: relro_end,
         has_interp: has_interp,
+        interp_path: interp_path,
         tls: tls,
     });
 }
@@ -553,6 +710,48 @@ fn push_auxv(tab: &mut AuxvTable, key: u64, val: u64) -> Result<(), ElfError> {
     return Result.Ok(());
 }
 
+pub fn build_auxv_in_place(
+    tab: &mut AuxvTable,
+    img: &LoadedImage,
+    hwcap: u64,
+    hwcap2: u64,
+    random_va: u64,
+    execfn_va: u64,
+    interp_base: u64,
+    min_sigstk_sz: u64,
+) -> Result<(), ElfError> {
+    let eff_base = if img.has_interp then interp_base else 0u64;
+    if random_va >= EL0_USER_LIMIT || execfn_va >= EL0_USER_LIMIT || eff_base >= EL0_USER_LIMIT {
+        return Result.Err(ElfError.AddressOutOfEl0Range);
+    }
+    let empty = AuxvEntry.{ key: AT_NULL, val: 0u64 };
+    for i in 0usize..MAX_AUXV_PAIRS {
+        tab.entries[i] = empty;
+    }
+    tab.count = 0usize;
+    let eff_minsig = if min_sigstk_sz == 0u64 then DEFAULT_MINSIGSTKSZ else min_sigstk_sz;
+    push_auxv(tab, AT_PHDR, img.phdr_va)?;
+    push_auxv(tab, AT_PHENT, img.phent as u64)?;
+    push_auxv(tab, AT_PHNUM, img.phnum as u64)?;
+    push_auxv(tab, AT_PAGESZ, PAGE_SIZE)?;
+    push_auxv(tab, AT_BASE, eff_base)?;
+    push_auxv(tab, AT_ENTRY, img.entry_pc)?;
+    push_auxv(tab, AT_UID, 0u64)?;
+    push_auxv(tab, AT_EUID, 0u64)?;
+    push_auxv(tab, AT_GID, 0u64)?;
+    push_auxv(tab, AT_EGID, 0u64)?;
+    push_auxv(tab, AT_HWCAP, hwcap)?;
+    push_auxv(tab, AT_HWCAP2, hwcap2)?;
+    push_auxv(tab, AT_CLKTCK, 100u64)?;
+    push_auxv(tab, AT_SECURE, 0u64)?;
+    push_auxv(tab, AT_RANDOM, random_va)?;
+    push_auxv(tab, AT_EXECFN, execfn_va)?;
+    push_auxv(tab, AT_SYSINFO_EHDR, img.vdso_va)?;
+    push_auxv(tab, AT_MINSIGSTKSZ, eff_minsig)?;
+    push_auxv(tab, AT_NULL, 0u64)?;
+    return Result.Ok(());
+}
+
 pub fn build_auxv(
     img: &LoadedImage,
     hwcap: u64,
@@ -562,23 +761,7 @@ pub fn build_auxv(
     interp_base: u64,
     min_sigstk_sz: u64,
 ) -> Result<AuxvTable, ElfError> {
-    let empty = AuxvEntry.{ key: AT_NULL, val: 0u64 };
-    let mut tab = AuxvTable.{ entries: [empty; 20], count: 0usize };
-    let eff_minsig = if min_sigstk_sz == 0u64 then DEFAULT_MINSIGSTKSZ else min_sigstk_sz;
-    push_auxv(&mut tab, AT_PHDR, img.phdr_va)?;
-    push_auxv(&mut tab, AT_PHENT, img.phent as u64)?;
-    push_auxv(&mut tab, AT_PHNUM, img.phnum as u64)?;
-    push_auxv(&mut tab, AT_PAGESZ, PAGE_SIZE)?;
-    push_auxv(&mut tab, AT_BASE, interp_base)?;
-    push_auxv(&mut tab, AT_ENTRY, img.entry_pc)?;
-    push_auxv(&mut tab, AT_HWCAP, hwcap)?;
-    push_auxv(&mut tab, AT_HWCAP2, hwcap2)?;
-    push_auxv(&mut tab, AT_CLKTCK, 100u64)?;
-    push_auxv(&mut tab, AT_SECURE, 0u64)?;
-    push_auxv(&mut tab, AT_RANDOM, random_va)?;
-    push_auxv(&mut tab, AT_EXECFN, execfn_va)?;
-    push_auxv(&mut tab, AT_SYSINFO_EHDR, img.vdso_va)?;
-    push_auxv(&mut tab, AT_MINSIGSTKSZ, eff_minsig)?;
-    push_auxv(&mut tab, AT_NULL, 0u64)?;
+    let mut tab = empty_auxv_table();
+    build_auxv_in_place(&mut tab, img, hwcap, hwcap2, random_va, execfn_va, interp_base, min_sigstk_sz)?;
     return Result.Ok(tab);
 }

@@ -1,0 +1,363 @@
+import nr;
+import procfs;
+import vma_fork;
+
+pub const PROC_NODE_NONE: u32 = 0u32;
+pub const PROC_NODE_CPUINFO: u32 = 1u32;
+pub const PROC_NODE_MEMINFO: u32 = 2u32;
+pub const PROC_NODE_SELF_MAPS: u32 = 3u32;
+pub const PROC_NODE_SELF_STATUS: u32 = 4u32;
+pub const PROC_NODE_SELF_FD_DIR: u32 = 5u32;
+pub const PROC_NODE_SELF_EXE: u32 = 6u32;
+pub const PROC_NODE_SELF_CMDLINE: u32 = 7u32;
+pub const PROC_NODE_SELF_FD_LINK: u32 = 8u32;
+
+fn eq_slice(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0u8;
+    for i in 0usize..a.len() {
+        diff = diff | (a[i] ^ b[i]);
+    }
+    return diff == 0u8;
+}
+
+fn append_bytes(out: &mut [u8], pos: usize, src: &[u8]) -> usize {
+    let mut p = pos;
+    for i in 0usize..src.len() {
+        if p >= out.len() {
+            return p;
+        }
+        out[p] = src[i];
+        p = p + 1usize;
+    }
+    return p;
+}
+
+fn append_u64_dec(out: &mut [u8], pos: usize, val: u64) -> usize {
+    if val == 0u64 {
+        let z: [u8; 1] = [48u8];
+        return append_bytes(out, pos, &z);
+    }
+    let mut digits: [u8; 20] = [0u8; 20];
+    let mut n: usize = 0usize;
+    let mut cur = val;
+    while cur > 0u64 && n < 20usize {
+        digits[n] = (48u64 + (cur % 10u64)) as% u8;
+        cur = cur / 10u64;
+        n = n + 1usize;
+    }
+    let mut p = pos;
+    let mut i = n;
+    while i > 0usize {
+        i = i - 1usize;
+        if p >= out.len() {
+            return p;
+        }
+        out[p] = digits[i];
+        p = p + 1usize;
+    }
+    return p;
+}
+
+fn append_u64_hex_min(out: &mut [u8], pos: usize, val: u64, min_digits: usize) -> usize {
+    let mut nibs: [u8; 16] = [48u8; 16];
+    let mut n: usize = 0usize;
+    let mut cur = val;
+    while cur > 0u64 || n < min_digits {
+        let d = (cur & 0xFu64) as% u8;
+        nibs[n] = if d < 10u8 then (48u8 + d) else (87u8 + d);
+        cur = cur >> 4u64;
+        n = n + 1usize;
+        if n >= 16usize {
+            break;
+        }
+    }
+    let mut p = pos;
+    let mut i = n;
+    while i > 0usize {
+        i = i - 1usize;
+        if p >= out.len() {
+            return p;
+        }
+        out[p] = nibs[i];
+        p = p + 1usize;
+    }
+    return p;
+}
+
+pub fn proc_classify_path(path: &[u8]) -> u32 {
+    let p_cpuinfo: [u8; 13] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 99u8, 112u8, 117u8, 105u8, 110u8, 102u8, 111u8];
+    if eq_slice(path, &p_cpuinfo) {
+        return PROC_NODE_CPUINFO;
+    }
+    let p_meminfo: [u8; 13] = [47u8, 112u8, 114u8, 111u8, 99u8, 47u8, 109u8, 101u8, 109u8, 105u8, 110u8, 102u8, 111u8];
+    if eq_slice(path, &p_meminfo) {
+        return PROC_NODE_MEMINFO;
+    }
+    match procfs.classify_path(path) {
+        procfs.SpecialNode.ProcSelfMaps => {
+            return PROC_NODE_SELF_MAPS;
+        }
+        procfs.SpecialNode.ProcSelfStatus => {
+            return PROC_NODE_SELF_STATUS;
+        }
+        procfs.SpecialNode.ProcSelfFdDir => {
+            return PROC_NODE_SELF_FD_DIR;
+        }
+        procfs.SpecialNode.ProcSelfExe => {
+            return PROC_NODE_SELF_EXE;
+        }
+        procfs.SpecialNode.ProcSelfCmdline => {
+            return PROC_NODE_SELF_CMDLINE;
+        }
+        procfs.SpecialNode.ProcSelfFdLink(_) => {
+            return PROC_NODE_SELF_FD_LINK;
+        }
+        _ => {
+            return PROC_NODE_NONE;
+        }
+    }
+}
+
+pub fn proc_format_cpuinfo(out: &mut [u8]) -> usize {
+    let txt: [u8; 88] = [
+        112u8, 114u8, 111u8, 99u8, 101u8, 115u8, 115u8, 111u8, 114u8, 9u8, 58u8, 32u8, 48u8, 10u8,
+        70u8, 101u8, 97u8, 116u8, 117u8, 114u8, 101u8, 115u8, 9u8, 58u8, 32u8,
+        102u8, 112u8, 32u8, 97u8, 115u8, 105u8, 109u8, 100u8, 32u8,
+        99u8, 114u8, 99u8, 51u8, 50u8, 32u8,
+        97u8, 116u8, 111u8, 109u8, 105u8, 99u8, 115u8, 32u8,
+        99u8, 112u8, 117u8, 105u8, 100u8, 32u8,
+        97u8, 115u8, 105u8, 109u8, 100u8, 100u8, 112u8, 10u8,
+        67u8, 80u8, 85u8, 32u8, 97u8, 114u8, 99u8, 104u8, 105u8, 116u8, 101u8, 99u8, 116u8, 117u8, 114u8, 101u8, 58u8, 32u8, 56u8, 10u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    ];
+    return append_bytes(out, 0usize, &txt[0usize..82usize]);
+}
+
+pub fn proc_format_meminfo(total_kb: u64, free_kb: u64, avail_kb: u64, out: &mut [u8]) -> usize {
+    let mut pos: usize = 0usize;
+    let l1: [u8; 10] = [77u8, 101u8, 109u8, 84u8, 111u8, 116u8, 97u8, 108u8, 58u8, 32u8];
+    let l2: [u8; 9] = [77u8, 101u8, 109u8, 70u8, 114u8, 101u8, 101u8, 58u8, 32u8];
+    let l3: [u8; 14] = [77u8, 101u8, 109u8, 65u8, 118u8, 97u8, 105u8, 108u8, 97u8, 98u8, 108u8, 101u8, 58u8, 32u8];
+    let unit: [u8; 4] = [32u8, 107u8, 66u8, 10u8];
+    let rest_txt: [u8; 48] = [
+        66u8, 117u8, 102u8, 102u8, 101u8, 114u8, 115u8, 58u8, 32u8, 48u8, 32u8, 107u8, 66u8, 10u8,
+        67u8, 97u8, 99u8, 104u8, 101u8, 100u8, 58u8, 32u8, 48u8, 32u8, 107u8, 66u8, 10u8,
+        83u8, 119u8, 97u8, 112u8, 84u8, 111u8, 116u8, 97u8, 108u8, 58u8, 32u8, 48u8, 32u8, 107u8, 66u8, 10u8,
+        0u8, 0u8, 0u8, 0u8, 0u8,
+    ];
+    pos = append_bytes(out, pos, &l1);
+    pos = append_u64_dec(out, pos, total_kb);
+    pos = append_bytes(out, pos, &unit);
+    pos = append_bytes(out, pos, &l2);
+    pos = append_u64_dec(out, pos, free_kb);
+    pos = append_bytes(out, pos, &unit);
+    pos = append_bytes(out, pos, &l3);
+    pos = append_u64_dec(out, pos, avail_kb);
+    pos = append_bytes(out, pos, &unit);
+    pos = append_bytes(out, pos, &rest_txt[0usize..43usize]);
+    return pos;
+}
+
+pub fn proc_format_status(
+    pid: i32,
+    tgid: i32,
+    ppid: i32,
+    uid: u32,
+    gid: u32,
+    comm: &[u8; 16],
+    comm_len: usize,
+    vm_size_kb: u64,
+    dumpable: bool,
+    no_new_privs: bool,
+    out: &mut [u8],
+) -> usize {
+    let mut pos: usize = 0usize;
+    let k_name: [u8; 6] = [78u8, 97u8, 109u8, 101u8, 58u8, 9u8];
+    let k_state: [u8; 20] = [10u8, 83u8, 116u8, 97u8, 116u8, 101u8, 58u8, 9u8, 82u8, 32u8, 40u8, 114u8, 117u8, 110u8, 110u8, 105u8, 110u8, 103u8, 41u8, 10u8];
+    let k_tgid: [u8; 6] = [84u8, 103u8, 105u8, 100u8, 58u8, 9u8];
+    let k_pid: [u8; 6] = [10u8, 80u8, 105u8, 100u8, 58u8, 9u8];
+    let k_ppid: [u8; 7] = [10u8, 80u8, 80u8, 105u8, 100u8, 58u8, 9u8];
+    let k_uid: [u8; 6] = [10u8, 85u8, 105u8, 100u8, 58u8, 9u8];
+    let k_gid: [u8; 6] = [10u8, 71u8, 105u8, 100u8, 58u8, 9u8];
+    let k_vmsize: [u8; 9] = [10u8, 86u8, 109u8, 83u8, 105u8, 122u8, 101u8, 58u8, 9u8];
+    let k_kb: [u8; 4] = [32u8, 107u8, 66u8, 10u8];
+    let k_nnp: [u8; 12] = [78u8, 111u8, 78u8, 101u8, 119u8, 80u8, 114u8, 105u8, 118u8, 115u8, 58u8, 9u8];
+    let k_dmp: [u8; 11] = [10u8, 68u8, 117u8, 109u8, 112u8, 97u8, 98u8, 108u8, 101u8, 58u8, 9u8];
+    let clen = if comm_len == 0usize then 0usize else (if comm_len < 16usize then comm_len else 15usize);
+    pos = append_bytes(out, pos, &k_name);
+    if clen > 0usize {
+        pos = append_bytes(out, pos, &comm[0usize..clen]);
+    } else {
+        let def_comm: [u8; 4] = [101u8, 108u8, 102u8, 48u8];
+        pos = append_bytes(out, pos, &def_comm);
+    }
+    pos = append_bytes(out, pos, &k_state);
+    pos = append_bytes(out, pos, &k_tgid);
+    pos = append_u64_dec(out, pos, if tgid >= 0i32 then (tgid as% u64) else 0u64);
+    pos = append_bytes(out, pos, &k_pid);
+    pos = append_u64_dec(out, pos, if pid >= 0i32 then (pid as% u64) else 0u64);
+    pos = append_bytes(out, pos, &k_ppid);
+    pos = append_u64_dec(out, pos, if ppid >= 0i32 then (ppid as% u64) else 0u64);
+    pos = append_bytes(out, pos, &k_uid);
+    pos = append_u64_dec(out, pos, uid as u64);
+    pos = append_bytes(out, pos, &k_gid);
+    pos = append_u64_dec(out, pos, gid as u64);
+    pos = append_bytes(out, pos, &k_vmsize);
+    pos = append_u64_dec(out, pos, vm_size_kb);
+    pos = append_bytes(out, pos, &k_kb);
+    pos = append_bytes(out, pos, &k_nnp);
+    pos = append_u64_dec(out, pos, if no_new_privs then 1u64 else 0u64);
+    pos = append_bytes(out, pos, &k_dmp);
+    pos = append_u64_dec(out, pos, if dumpable then 1u64 else 0u64);
+    let nl: [u8; 1] = [10u8];
+    pos = append_bytes(out, pos, &nl);
+    return pos;
+}
+
+pub fn proc_format_maps(vma: &vma_fork.VmaSpace, out: &mut [u8]) -> usize {
+    let mut pos: usize = 0usize;
+    let mut prev_start: u64 = 0u64;
+    let mut have_prev = false;
+    let dash: [u8; 1] = [45u8];
+    let sp: [u8; 1] = [32u8];
+    let dev_col: [u8; 7] = [32u8, 48u8, 48u8, 58u8, 48u8, 48u8, 32u8];
+    let nl: [u8; 1] = [10u8];
+    let mut emitted: usize = 0usize;
+    while emitted < vma_fork.MAX_VMAS && pos < out.len() {
+        let mut best_idx: usize = vma_fork.MAX_VMAS;
+        let mut best_start: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+        for i in 0usize..vma_fork.MAX_VMAS {
+            let v = vma.vmas[i];
+            if v.active && v.len > 0u64 {
+                if !have_prev || v.start > prev_start {
+                    if best_idx == vma_fork.MAX_VMAS || v.start < best_start {
+                        best_idx = i;
+                        best_start = v.start;
+                    }
+                }
+            }
+        }
+        if best_idx >= vma_fork.MAX_VMAS {
+            break;
+        }
+        let v = vma.vmas[best_idx];
+        let v_end = v.start +% v.len;
+        pos = append_u64_hex_min(out, pos, v.start, 8usize);
+        pos = append_bytes(out, pos, &dash);
+        pos = append_u64_hex_min(out, pos, v_end, 8usize);
+        pos = append_bytes(out, pos, &sp);
+        let mut perms: [u8; 4] = [45u8, 45u8, 45u8, 112u8];
+        if (v.prot & vma_fork.PROT_READ) != 0u32 {
+            perms[0] = 114u8;
+        }
+        if (v.prot & vma_fork.PROT_WRITE) != 0u32 {
+            perms[1] = 119u8;
+        }
+        if (v.prot & vma_fork.PROT_EXEC) != 0u32 {
+            perms[2] = 120u8;
+        }
+        if (v.map_flags & vma_fork.MAP_SHARED) != 0u32 {
+            perms[3] = 115u8;
+        }
+        pos = append_bytes(out, pos, &perms);
+        pos = append_bytes(out, pos, &sp);
+        pos = append_u64_hex_min(out, pos, v.backing_offset, 8usize);
+        pos = append_bytes(out, pos, &dev_col);
+        pos = append_u64_dec(out, pos, v.backing_obj_id);
+        pos = append_bytes(out, pos, &nl);
+        prev_start = v.start;
+        have_prev = true;
+        emitted = emitted + 1usize;
+    }
+    return pos;
+}
+
+pub fn proc_format_fd_target(
+    is_dev_null: bool,
+    is_urandom: bool,
+    is_memfd: bool,
+    is_pipe: bool,
+    is_sock: bool,
+    is_vfs: bool,
+    inode_id: u64,
+    out: &mut [u8],
+) -> usize {
+    if is_dev_null {
+        let s: [u8; 9] = [47u8, 100u8, 101u8, 118u8, 47u8, 110u8, 117u8, 108u8, 108u8];
+        return append_bytes(out, 0usize, &s);
+    }
+    if is_urandom {
+        let s: [u8; 12] = [47u8, 100u8, 101u8, 118u8, 47u8, 117u8, 114u8, 97u8, 110u8, 100u8, 111u8, 109u8];
+        return append_bytes(out, 0usize, &s);
+    }
+    if is_memfd {
+        let s: [u8; 12] = [47u8, 109u8, 101u8, 109u8, 102u8, 100u8, 58u8, 112u8, 111u8, 111u8, 108u8, 48u8];
+        return append_bytes(out, 0usize, &s);
+    }
+    if is_pipe {
+        let p: [u8; 6] = [112u8, 105u8, 112u8, 101u8, 58u8, 91u8];
+        let mut pos = append_bytes(out, 0usize, &p);
+        pos = append_u64_dec(out, pos, inode_id);
+        let rb: [u8; 1] = [93u8];
+        return append_bytes(out, pos, &rb);
+    }
+    if is_sock {
+        let p: [u8; 8] = [115u8, 111u8, 99u8, 107u8, 101u8, 116u8, 58u8, 91u8];
+        let mut pos = append_bytes(out, 0usize, &p);
+        pos = append_u64_dec(out, pos, inode_id);
+        let rb: [u8; 1] = [93u8];
+        return append_bytes(out, pos, &rb);
+    }
+    if is_vfs {
+        let p: [u8; 9] = [47u8, 118u8, 102u8, 115u8, 47u8, 105u8, 110u8, 111u8, 95u8];
+        let mut pos = append_bytes(out, 0usize, &p);
+        return append_u64_dec(out, pos, inode_id);
+    }
+    let anon: [u8; 13] = [97u8, 110u8, 111u8, 110u8, 95u8, 105u8, 110u8, 111u8, 100u8, 101u8, 58u8, 102u8, 100u8];
+    return append_bytes(out, 0usize, &anon);
+}
+
+pub fn proc_list_fd_dirents(proc: &procfs.ProcfsState, start_idx: usize, out_buf: &mut [u8]) -> (isize, usize) {
+    if start_idx >= procfs.MAX_FDS {
+        return (0isize, start_idx);
+    }
+    let mut pos: usize = 0usize;
+    let mut idx = start_idx;
+    let mut name_buf: [u8; 16] = [0u8; 16];
+    while idx < procfs.MAX_FDS {
+        if proc.fds[idx].active {
+            let nlen = append_u64_dec(&mut name_buf, 0usize, idx as u64);
+            let raw_len = 19usize + nlen + 1usize;
+            let reclen = (raw_len + 7usize) & (~7usize);
+            if pos + reclen > out_buf.len() {
+                if pos == 0usize {
+                    return (-nr.EINVAL, idx);
+                }
+                break;
+            }
+            for k in 0usize..reclen {
+                out_buf[pos + k] = 0u8;
+            }
+            let ino = (idx as u64) + 1000u64;
+            let d_off = (idx as u64) + 1u64;
+            for b in 0usize..8usize {
+                let sh = (b as% u64) * 8u64;
+                out_buf[pos + b] = ((ino >>% sh) & 0xFFu64) as% u8;
+                out_buf[pos + 8usize + b] = ((d_off >>% sh) & 0xFFu64) as% u8;
+            }
+            out_buf[pos + 16usize] = (reclen & 0xFFusize) as% u8;
+            out_buf[pos + 17usize] = ((reclen >> 8usize) & 0xFFusize) as% u8;
+            out_buf[pos + 18usize] = 10u8;
+            for c in 0usize..nlen {
+                out_buf[pos + 19usize + c] = name_buf[c];
+            }
+            out_buf[pos + 19usize + nlen] = 0u8;
+            pos = pos + reclen;
+        }
+        idx = idx + 1usize;
+    }
+    return (pos as% isize, idx);
+}

@@ -1267,4 +1267,182 @@ theorem witness_four_way_teardown_passive :
     s3.action = .closeConn := by
   decide
 
+def slirpGuestIp : BitVec 32 := 0x0A00020F#32
+def slirpNetmask : BitVec 32 := 0xFFFFFF00#32
+def slirpGatewayIp : BitVec 32 := 0x0A000202#32
+def slirpDnsIp : BitVec 32 := 0x0A000203#32
+def slirpBcastIp : BitVec 32 := 0xFFFFFFFF#32
+def slirpMaxArpEntries : Nat := 16
+def ethTypeArp : Nat := 0x0806
+def arpOperRequest : Nat := 1
+def arpOperReply : Nat := 2
+
+structure SlirpArpEntry where
+  ip : BitVec 32
+  macTag : Nat
+  age : Nat
+  deriving DecidableEq, Repr
+
+structure SlirpNetState where
+  localIp : BitVec 32
+  netmask : BitVec 32
+  gatewayIp : BitVec 32
+  dnsIp : BitVec 32
+  localMacTag : Nat
+  gwMacTag : Nat
+  arpCache : List SlirpArpEntry
+  deriving DecidableEq, Repr
+
+def slirpInitState : SlirpNetState :=
+  { localIp := slirpGuestIp
+    netmask := slirpNetmask
+    gatewayIp := slirpGatewayIp
+    dnsIp := slirpDnsIp
+    localMacTag := 1
+    gwMacTag := 2
+    arpCache :=
+      [ { ip := slirpGatewayIp, macTag := 2, age := 1 }
+      , { ip := slirpDnsIp, macTag := 2, age := 1 } ] }
+
+def slirpNextHopIp (st : SlirpNetState) (dstIp : BitVec 32) : BitVec 32 :=
+  if dstIp == st.localIp then dstIp
+  else if (dstIp &&& st.netmask) == (st.localIp &&& st.netmask) then dstIp
+  else st.gatewayIp
+
+def slirpArpLookup (cache : List SlirpArpEntry) (ip : BitVec 32) : Option Nat :=
+  match cache.find? (fun e => e.ip == ip) with
+  | some e => some e.macTag
+  | none => none
+
+def slirpArpInsert (cache : List SlirpArpEntry) (ip : BitVec 32) (macTag age : Nat) :
+    List SlirpArpEntry :=
+  if ip == 0#32 then cache
+  else
+    let filtered := cache.filter (fun e => e.ip != ip)
+    ({ ip := ip, macTag := macTag, age := age } :: filtered).take slirpMaxArpEntries
+
+def slirpHandleRxArp (st : SlirpNetState) (oper : Nat) (spa tpa : BitVec 32)
+    (shaMacTag age : Nat) (shaIsInvalid shaMatchesPeer : Bool) : Option (SlirpNetState × Bool) :=
+  if spa == 0#32 || spa == st.localIp || shaIsInvalid then none
+  else if (spa == st.gatewayIp || spa == st.dnsIp) && !shaMatchesPeer then none
+  else if oper == arpOperReply then
+    let st' := { st with arpCache := slirpArpInsert st.arpCache spa shaMacTag age }
+    some (st', false)
+  else if oper == arpOperRequest then
+    if tpa != st.localIp then none
+    else
+      let st' := { st with arpCache := slirpArpInsert st.arpCache spa shaMacTag age }
+      some (st', true)
+  else none
+
+def slirpValidateRxIp (st : SlirpNetState) (frameLen ethType version ihl protocol flagsFrag totalLen l4Arg : Nat)
+    (dstIp : BitVec 32) (isTcp : Bool) : Option PayloadSlice :=
+  if dstIp != st.localIp && dstIp != slirpBcastIp then none
+  else if isTcp then validateEthIpv4TcpHdr frameLen ethType version ihl protocol flagsFrag totalLen l4Arg
+  else validateEthIpv4UdpHdr frameLen ethType version ihl protocol flagsFrag totalLen l4Arg
+
+theorem slirpInitState_arp_bounded :
+    slirpInitState.arpCache.length ≤ slirpMaxArpEntries ∧
+    slirpArpLookup slirpInitState.arpCache slirpGatewayIp = some 2 ∧
+    slirpArpLookup slirpInitState.arpCache slirpDnsIp = some 2 := by
+  decide
+
+theorem slirpNextHopIp_routes_external_to_gateway (dstIp : BitVec 32)
+    (hne : dstIp ≠ slirpGuestIp)
+    (hoffnet : (dstIp &&& slirpNetmask) ≠ (slirpGuestIp &&& slirpNetmask)) :
+    slirpNextHopIp slirpInitState dstIp = slirpGatewayIp := by
+  unfold slirpNextHopIp slirpInitState
+  have h1 : (dstIp == slirpGuestIp) = false := beq_false_of_ne hne
+  have h2 : ((dstIp &&& slirpNetmask) == (slirpGuestIp &&& slirpNetmask)) = false := beq_false_of_ne hoffnet
+  simp [h1, h2]
+
+theorem slirpNextHopIp_routes_dns_and_gw_on_subnet :
+    slirpNextHopIp slirpInitState slirpGatewayIp = slirpGatewayIp ∧
+    slirpNextHopIp slirpInitState slirpDnsIp = slirpDnsIp ∧
+    slirpNextHopIp slirpInitState 0x01010101#32 = slirpGatewayIp := by
+  decide
+
+theorem slirpArpInsert_bounded (cache : List SlirpArpEntry) (ip : BitVec 32) (macTag age : Nat)
+    (hcur : cache.length ≤ slirpMaxArpEntries) :
+    (slirpArpInsert cache ip macTag age).length ≤ slirpMaxArpEntries := by
+  unfold slirpArpInsert
+  by_cases hz : ip = 0#32
+  · simp [hz, hcur]
+  · have hne : (ip == 0#32) = false := beq_false_of_ne hz
+    simp only [hne, Bool.false_eq_true, ↓reduceIte, List.length_take]
+    exact Nat.min_le_left _ _
+
+theorem slirpHandleRxArp_rejects_zero_spa (st : SlirpNetState) (oper : Nat) (tpa : BitVec 32)
+    (shaMacTag age : Nat) (shaInv shaPeer : Bool) :
+    slirpHandleRxArp st oper 0#32 tpa shaMacTag age shaInv shaPeer = none := rfl
+
+theorem slirpHandleRxArp_rejects_local_ip_spoof (st : SlirpNetState) (oper : Nat) (tpa : BitVec 32)
+    (shaMacTag age : Nat) (shaInv shaPeer : Bool) :
+    slirpHandleRxArp st oper st.localIp tpa shaMacTag age shaInv shaPeer = none := by
+  unfold slirpHandleRxArp
+  simp
+
+theorem slirpHandleRxArp_rejects_invalid_sha (st : SlirpNetState) (oper : Nat) (spa tpa : BitVec 32)
+    (shaMacTag age : Nat) (shaPeer : Bool) :
+    slirpHandleRxArp st oper spa tpa shaMacTag age true shaPeer = none := by
+  unfold slirpHandleRxArp
+  simp
+
+theorem slirpHandleRxArp_rejects_spoofed_gateway_or_dns_mac
+    (st : SlirpNetState) (oper : Nat) (spa tpa : BitVec 32) (shaMacTag age : Nat) (shaInv : Bool)
+    (hgw : spa = st.gatewayIp ∨ spa = st.dnsIp) :
+    slirpHandleRxArp st oper spa tpa shaMacTag age shaInv false = none := by
+  unfold slirpHandleRxArp
+  rcases hgw with rfl | rfl <;> simp
+
+theorem slirpHandleRxArp_rejects_foreign_request_tpa
+    (st : SlirpNetState) (spa tpa : BitVec 32) (shaMacTag age : Nat) (shaInv shaPeer : Bool)
+    (hne : tpa ≠ st.localIp) :
+    slirpHandleRxArp st arpOperRequest spa tpa shaMacTag age shaInv shaPeer = none := by
+  unfold slirpHandleRxArp
+  have ht : (tpa != st.localIp) = true := bne_iff_ne.mpr hne
+  have hneOp : (arpOperRequest == arpOperReply) = false := by decide
+  split
+  · rfl
+  · split
+    · rfl
+    · simp [hneOp]
+
+theorem slirpValidateRxIp_rejects_fragmented
+    (st : SlirpNetState) (frameLen ethType version ihl protocol flagsFrag totalLen l4Arg : Nat)
+    (dstIp : BitVec 32) (isTcp : Bool)
+    (hfrag : (flagsFrag &&& ipv4FragMask) ≠ 0) :
+    slirpValidateRxIp st frameLen ethType version ihl protocol flagsFrag totalLen l4Arg dstIp isTcp = none := by
+  unfold slirpValidateRxIp
+  cases isTcp with
+  | false =>
+    simp [udp_reject_fragmented frameLen ethType version ihl protocol flagsFrag totalLen l4Arg hfrag]
+  | true =>
+    simp [tcp_reject_fragmented frameLen ethType version ihl protocol flagsFrag totalLen l4Arg hfrag]
+
+theorem slirpValidateRxIp_rejects_foreign_dst_ip
+    (st : SlirpNetState) (frameLen ethType version ihl protocol flagsFrag totalLen l4Arg : Nat)
+    (dstIp : BitVec 32) (isTcp : Bool)
+    (h1 : dstIp ≠ st.localIp) (h2 : dstIp ≠ slirpBcastIp) :
+    slirpValidateRxIp st frameLen ethType version ihl protocol flagsFrag totalLen l4Arg dstIp isTcp = none := by
+  unfold slirpValidateRxIp
+  have hb1 : (dstIp != st.localIp) = true := bne_iff_ne.mpr h1
+  have hb2 : (dstIp != slirpBcastIp) = true := bne_iff_ne.mpr h2
+  simp [hb1, hb2]
+
+theorem slirp_tcp_udp_client_and_malformed_witnesses :
+    let c0 : TcpConn := { state := .closed, iss := 0#32, irs := 0#32, sndUna := 0#32, sndNxt := 0#32, rcvNxt := 0#32, rcvWnd := 65535 }
+    let s1 := tcpActiveOpen c0 5000#32
+    let s2 := tcpStep s1.conn { seq := 9000#32, ack := 5001#32, syn := true, ackFlag := true, fin := false, rst := false, payloadLen := 0 }
+    s1.action = .sendSyn ∧
+    s1.conn.state = .synSent ∧
+    s2.conn.state = .established ∧
+    s2.action = .sendAck ∧
+    slirpValidateRxIp slirpInitState 42 0x0800 4 5 17 0 28 8 slirpGuestIp false =
+      some { payloadOff := 42, payloadLen := 0 } ∧
+    slirpValidateRxIp slirpInitState 42 0x0800 4 5 17 0x2000 28 8 slirpGuestIp false = none ∧
+    slirpValidateRxIp slirpInitState 54 0x0800 4 5 6 0 40 5 0x0A000299#32 true = none ∧
+    slirpValidateRxIp slirpInitState 40 0x0800 4 5 6 0 40 5 slirpGuestIp true = none := by
+  decide
+
 end BraceSys

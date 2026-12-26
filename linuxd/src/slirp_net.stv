@@ -1,0 +1,247 @@
+import nr;
+import pkt_parse;
+import virtio_net;
+
+pub const SLIRP_GUEST_IP: u32 = 0x0A00_020Fu32;
+pub const SLIRP_NETMASK: u32 = 0xFFFF_FF00u32;
+pub const SLIRP_GATEWAY_IP: u32 = 0x0A00_0202u32;
+pub const SLIRP_DNS_IP: u32 = 0x0A00_0203u32;
+pub const SLIRP_GUEST_MAC: [u8; 6] = [0x52u8, 0x54u8, 0x00u8, 0x12u8, 0x34u8, 0x56u8];
+pub const SLIRP_GW_MAC: [u8; 6] = [0x52u8, 0x55u8, 0x0Au8, 0x00u8, 0x02u8, 0x02u8];
+pub const SLIRP_PEER_MAC: [u8; 6] = SLIRP_GW_MAC;
+pub const SLIRP_BCAST_MAC: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8];
+pub const MAX_ARP_ENTRIES: usize = 16;
+
+pub struct ArpEntry {
+    pub valid: bool,
+    pub ip: u32,
+    pub mac: [u8; 6],
+    pub age: u64,
+}
+
+impl Copy for ArpEntry {}
+
+pub struct SlirpNetState {
+    pub local_ip: u32,
+    pub netmask: u32,
+    pub gateway_ip: u32,
+    pub dns_ip: u32,
+    pub local_mac: [u8; 6],
+    pub gw_mac: [u8; 6],
+    pub arp_cache: [ArpEntry; 16],
+    pub arp_tick: u64,
+    pub rx_arp_replies: u64,
+    pub rx_fragments_rejected: u64,
+    pub rx_malformed_rejected: u64,
+}
+
+impl Copy for SlirpNetState {}
+
+fn empty_arp_entry() -> ArpEntry {
+    return ArpEntry.{
+        valid: false,
+        ip: 0u32,
+        mac: [0u8; 6],
+        age: 0u64,
+    };
+}
+
+pub fn slirp_init_in_place(st: &mut SlirpNetState) {
+    st.local_ip = SLIRP_GUEST_IP;
+    st.netmask = SLIRP_NETMASK;
+    st.gateway_ip = SLIRP_GATEWAY_IP;
+    st.dns_ip = SLIRP_DNS_IP;
+    st.local_mac = SLIRP_GUEST_MAC;
+    st.gw_mac = SLIRP_GW_MAC;
+    for i in 0usize..MAX_ARP_ENTRIES {
+        st.arp_cache[i] = empty_arp_entry();
+    }
+    st.arp_tick = 1u64;
+    st.rx_arp_replies = 0u64;
+    st.rx_fragments_rejected = 0u64;
+    st.rx_malformed_rejected = 0u64;
+    st.arp_cache[0] = ArpEntry.{
+        valid: true,
+        ip: SLIRP_GATEWAY_IP,
+        mac: SLIRP_GW_MAC,
+        age: 1u64,
+    };
+    st.arp_cache[1] = ArpEntry.{
+        valid: true,
+        ip: SLIRP_DNS_IP,
+        mac: SLIRP_GW_MAC,
+        age: 1u64,
+    };
+}
+
+pub fn slirp_arp_insert(st: &mut SlirpNetState, ip: u32, mac: [u8; 6]) {
+    if ip == 0u32 {
+        return;
+    }
+    st.arp_tick = st.arp_tick +% 1u64;
+    let mut empty_idx: usize = MAX_ARP_ENTRIES;
+    let mut oldest_idx: usize = 0usize;
+    let mut oldest_age: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+    for i in 0usize..MAX_ARP_ENTRIES {
+        if st.arp_cache[i].valid && st.arp_cache[i].ip == ip {
+            st.arp_cache[i].mac = mac;
+            st.arp_cache[i].age = st.arp_tick;
+            return;
+        }
+        if !st.arp_cache[i].valid && empty_idx == MAX_ARP_ENTRIES {
+            empty_idx = i;
+        }
+        if st.arp_cache[i].valid && st.arp_cache[i].age < oldest_age {
+            oldest_age = st.arp_cache[i].age;
+            oldest_idx = i;
+        }
+    }
+    let slot = if empty_idx < MAX_ARP_ENTRIES then empty_idx else oldest_idx;
+    st.arp_cache[slot] = ArpEntry.{
+        valid: true,
+        ip: ip,
+        mac: mac,
+        age: st.arp_tick,
+    };
+}
+
+pub fn slirp_arp_lookup(st: &SlirpNetState, ip: u32) -> Option<[u8; 6]> {
+    for i in 0usize..MAX_ARP_ENTRIES {
+        if st.arp_cache[i].valid && st.arp_cache[i].ip == ip {
+            return Option.Some(st.arp_cache[i].mac);
+        }
+    }
+    return Option.None;
+}
+
+pub fn slirp_next_hop_ip(st: &SlirpNetState, dst_ip: u32) -> u32 {
+    if dst_ip == st.local_ip {
+        return dst_ip;
+    }
+    if (dst_ip & st.netmask) == (st.local_ip & st.netmask) {
+        return dst_ip;
+    }
+    return st.gateway_ip;
+}
+
+pub fn slirp_resolve_next_hop_mac(st: &SlirpNetState, dst_ip: u32) -> [u8; 6] {
+    if dst_ip == st.local_ip {
+        return st.local_mac;
+    }
+    let nh = slirp_next_hop_ip(st, dst_ip);
+    match slirp_arp_lookup(st, nh) {
+        Option.Some(m) => {
+            return m;
+        }
+        Option.None => {
+            return st.gw_mac;
+        }
+    }
+}
+
+pub fn slirp_build_arp_request_virtio(
+    st: &SlirpNetState,
+    target_ip: u32,
+    tx_virtio_out: &mut [u8],
+) -> Result<usize, isize> {
+    let mut eth_buf: [u8; 64] = [0u8; 64];
+    let zero_mac: [u8; 6] = [0u8; 6];
+    let Result.Ok(eth_len) = pkt_parse.encode_arp_frame(
+        SLIRP_BCAST_MAC,
+        st.local_mac,
+        pkt_parse.ARP_OPER_REQUEST,
+        st.local_mac,
+        st.local_ip,
+        zero_mac,
+        target_ip,
+        &mut eth_buf,
+    ) else {
+        return Result.Err(-nr.EINVAL);
+    };
+    let Option.Some(pkt_len) = virtio_net.net_tx_prepend_virtio_hdr(&eth_buf[0usize..eth_len], tx_virtio_out) else {
+        return Result.Err(-nr.EMSGSIZE);
+    };
+    return Result.Ok(pkt_len);
+}
+
+fn is_invalid_arp_sha(mac: [u8; 6]) -> bool {
+    if (mac[0] & 1u8) != 0u8 {
+        return true;
+    }
+    let or_all = mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5];
+    return or_all == 0u8;
+}
+
+fn eq_mac_addr(a: [u8; 6], b: [u8; 6]) -> bool {
+    let mut diff: u8 = 0u8;
+    for i in 0usize..6usize {
+        diff = diff | (a[i] ^ b[i]);
+    }
+    return diff == 0u8;
+}
+
+pub fn slirp_handle_rx_arp_eth(
+    st: &mut SlirpNetState,
+    eth: &[u8],
+    tx_virtio_out: &mut [u8],
+) -> Result<usize, isize> {
+    let Result.Ok(arp) = pkt_parse.parse_arp_pkt(eth) else {
+        st.rx_malformed_rejected = st.rx_malformed_rejected +% 1u64;
+        return Result.Err(-nr.EINVAL);
+    };
+    if arp.spa == 0u32 || arp.spa == st.local_ip || is_invalid_arp_sha(arp.sha) {
+        st.rx_malformed_rejected = st.rx_malformed_rejected +% 1u64;
+        return Result.Err(-nr.EINVAL);
+    }
+    if (arp.spa == st.gateway_ip || arp.spa == st.dns_ip) && !eq_mac_addr(arp.sha, SLIRP_PEER_MAC) {
+        st.rx_malformed_rejected = st.rx_malformed_rejected +% 1u64;
+        return Result.Err(-nr.EINVAL);
+    }
+    if arp.oper == pkt_parse.ARP_OPER_REPLY {
+        slirp_arp_insert(st, arp.spa, arp.sha);
+        st.rx_arp_replies = st.rx_arp_replies +% 1u64;
+        return Result.Ok(0usize);
+    }
+    if arp.oper == pkt_parse.ARP_OPER_REQUEST {
+        if arp.tpa != st.local_ip {
+            st.rx_malformed_rejected = st.rx_malformed_rejected +% 1u64;
+            return Result.Err(-nr.EINVAL);
+        }
+        slirp_arp_insert(st, arp.spa, arp.sha);
+        let mut rep_eth: [u8; 64] = [0u8; 64];
+        let Result.Ok(rep_len) = pkt_parse.encode_arp_frame(
+            arp.sha,
+            st.local_mac,
+            pkt_parse.ARP_OPER_REPLY,
+            st.local_mac,
+            st.local_ip,
+            arp.sha,
+            arp.spa,
+            &mut rep_eth,
+        ) else {
+            return Result.Err(-nr.EINVAL);
+        };
+        let Option.Some(pkt_len) = virtio_net.net_tx_prepend_virtio_hdr(&rep_eth[0usize..rep_len], tx_virtio_out) else {
+            return Result.Err(-nr.EMSGSIZE);
+        };
+        return Result.Ok(pkt_len);
+    }
+    st.rx_malformed_rejected = st.rx_malformed_rejected +% 1u64;
+    return Result.Err(-nr.EINVAL);
+}
+
+pub fn slirp_validate_rx_ip_eth(st: &mut SlirpNetState, eth: &[u8]) -> Result<pkt_parse.Ipv4Hdr, isize> {
+    let Result.Ok(ip) = pkt_parse.parse_ipv4_hdr(eth) else {
+        st.rx_malformed_rejected = st.rx_malformed_rejected +% 1u64;
+        return Result.Err(-nr.EINVAL);
+    };
+    if pkt_parse.is_ipv4_fragmented(ip) {
+        st.rx_fragments_rejected = st.rx_fragments_rejected +% 1u64;
+        return Result.Err(-nr.EINVAL);
+    }
+    if ip.dst_ip != st.local_ip && ip.dst_ip != 0xFFFF_FFFFu32 {
+        st.rx_malformed_rejected = st.rx_malformed_rejected +% 1u64;
+        return Result.Err(-nr.EINVAL);
+    }
+    return Result.Ok(ip);
+}

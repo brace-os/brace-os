@@ -17,6 +17,8 @@ def wlMaxStrideBytes : BitVec 32 := BitVec.ofNat 32 65536
 def wlZSplitDivider : BitVec 32 := BitVec.ofNat 32 300
 def wlZSystemHud : BitVec 32 := BitVec.ofNat 32 1000
 def wlZHardwareOverlay : BitVec 32 := BitVec.ofNat 32 1100
+def wlSubsurfaceZMax : BitVec 32 := BitVec.ofNat 32 299
+def wlMinimalXkbKeymapLen : Nat := 168
 
 def wlDefaultHudPillW : BitVec 32 := BitVec.ofNat 32 48
 def wlDefaultHudPillH : BitVec 32 := BitVec.ofNat 32 16
@@ -67,6 +69,14 @@ inductive WlObjKind where
   | shmPool
   | buffer
   | callback
+  | output
+  | subcompositor
+  | subsurface
+  | dataDeviceManager
+  | dataSource
+  | dataOffer
+  | dataDevice
+  | pointer
   deriving DecidableEq, Repr
 
 structure MemfdBacking where
@@ -814,5 +824,366 @@ theorem witness_wl_shm_negative_exploits_rejected :
       (BitVec.ofNat 32 1230) (BitVec.ofNat 32 12) true false =
       Except.error .unauthorizedZLevel := by
   exact ⟨rfl, rfl, rfl⟩
+
+structure WlOutputConfig where
+  outputW : BitVec 32
+  outputH : BitVec 32
+  outputScale : Int
+  refreshMhz : Int
+  deriving DecidableEq, Repr
+
+def normalizeWlOutputConfig (w h : BitVec 32) (scale refreshMhz : Int) : WlOutputConfig :=
+  { outputW := if w.toNat == 0 then BitVec.ofNat 32 1 else w
+    outputH := if h.toNat == 0 then BitVec.ofNat 32 1 else h
+    outputScale := if scale ≤ 0 then 1 else scale
+    refreshMhz := if refreshMhz ≤ 0 then 60000 else refreshMhz }
+
+theorem normalizeWlOutputConfig_positive (w h : BitVec 32) (scale refreshMhz : Int) :
+    let cfg := normalizeWlOutputConfig w h scale refreshMhz
+    cfg.outputW.toNat ≥ 1 ∧
+    cfg.outputH.toNat ≥ 1 ∧
+    cfg.outputScale ≥ 1 ∧
+    cfg.refreshMhz ≥ 1 := by
+  unfold normalizeWlOutputConfig
+  dsimp only
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · by_cases hw : w.toNat = 0
+    · simp [hw]
+    · have hne : (w.toNat == 0) = false := beq_false_of_ne hw
+      simp [hne]; omega
+  · by_cases hh : h.toNat = 0
+    · simp [hh]
+    · have hne : (h.toNat == 0) = false := beq_false_of_ne hh
+      simp [hne]; omega
+  · by_cases hs : scale ≤ 0 <;> simp [hs] <;> omega
+  · by_cases hr : refreshMhz ≤ 0 <;> simp [hr] <;> omega
+
+def computeClampedSubsurfaceZ (domainId parentZ : BitVec 32) (subRel : Int) : BitVec 32 :=
+  let raw : Int := (parentZ.toNat : Int) + subRel
+  if domainId.toNat != 0 then
+    if raw < 1 then BitVec.ofNat 32 1
+    else if raw ≥ (wlZSplitDivider.toNat : Int) then wlSubsurfaceZMax
+    else BitVec.ofNat 32 raw.toNat
+  else
+    if raw < 0 then BitVec.ofNat 32 0
+    else if raw > (wlZHardwareOverlay.toNat : Int) then wlZHardwareOverlay
+    else BitVec.ofNat 32 raw.toNat
+
+theorem computeClampedSubsurfaceZ_client_lt_split_and_hud
+    (domainId parentZ : BitVec 32) (subRel : Int)
+    (hclient : domainId.toNat ≠ 0) :
+    (computeClampedSubsurfaceZ domainId parentZ subRel).toNat < wlZSplitDivider.toNat ∧
+    (computeClampedSubsurfaceZ domainId parentZ subRel).toNat < wlZSystemHud.toNat := by
+  unfold computeClampedSubsurfaceZ
+  have hne : (domainId.toNat != 0) = true := bne_iff_ne.mpr hclient
+  simp only [hne, ↓reduceIte]
+  have hdiv : wlZSplitDivider.toNat = 300 := rfl
+  have hhud : wlZSystemHud.toNat = 1000 := rfl
+  have hmax : wlSubsurfaceZMax.toNat = 299 := rfl
+  by_cases h1 : (parentZ.toNat : Int) + subRel < 1
+  · simp only [h1, ↓reduceIte]
+    have h1n : (1#32 : BitVec 32).toNat = 1 := rfl
+    omega
+  · simp only [h1, ↓reduceIte]
+    by_cases h2 : (parentZ.toNat : Int) + subRel ≥ (wlZSplitDivider.toNat : Int)
+    · simp only [h2, ↓reduceIte]
+      omega
+    · simp only [h2, ↓reduceIte]
+      have hrawLt : ((parentZ.toNat : Int) + subRel).toNat < 300 := by omega
+      have hnatLt32 : ((parentZ.toNat : Int) + subRel).toNat < 2 ^ 32 := by omega
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hnatLt32]
+      omega
+
+def checkSubsurfaceAcyclic (parents : Nat → Nat) (fuel childSurfId parentSurfId : Nat) : Bool :=
+  if childSurfId == 0 || parentSurfId == 0 || childSurfId == parentSurfId then false
+  else
+    let rec go : Nat → Nat → Bool
+      | 0, _ => false
+      | steps + 1, cur =>
+        if cur == 0 then true
+        else if cur == childSurfId then false
+        else go steps (parents cur)
+    go fuel parentSurfId
+
+theorem checkSubsurfaceAcyclic_rejects_self (parents : Nat → Nat) (fuel s : Nat) :
+    checkSubsurfaceAcyclic parents fuel s s = false := by
+  unfold checkSubsurfaceAcyclic
+  simp
+
+theorem checkSubsurfaceAcyclic_rejects_direct_cycle
+    (parents : Nat → Nat) (fuel child parent : Nat)
+    (hc0 : child ≠ 0) (hp0 : parent ≠ 0) (hne : child ≠ parent)
+    (hcycle : parents parent = child) :
+    checkSubsurfaceAcyclic parents (fuel + 2) child parent = false := by
+  unfold checkSubsurfaceAcyclic
+  have h1 : (child == 0) = false := beq_false_of_ne hc0
+  have h2 : (parent == 0) = false := beq_false_of_ne hp0
+  have h3 : (child == parent) = false := beq_false_of_ne hne
+  have h4 : (parent == child) = false := beq_false_of_ne (fun h => hne h.symm)
+  simp [h1, h2, h3, h4, hcycle, checkSubsurfaceAcyclic.go]
+
+def wlDataDeviceSetSelectionAllowed
+    (callerDomain focusedDomain privateLockedDomain : BitVec 32)
+    (sourceOwner : Option (BitVec 32)) : Bool :=
+  if callerDomain.toNat != 0 && callerDomain == privateLockedDomain then false
+  else if focusedDomain.toNat == 0 || focusedDomain != callerDomain then false
+  else
+    match sourceOwner with
+    | none => true
+    | some owner => owner == callerDomain
+
+theorem wlDataDevice_blocks_private_locked_domain
+    (dom focused : BitVec 32) (srcOwner : Option (BitVec 32))
+    (hnz : dom.toNat ≠ 0) :
+    wlDataDeviceSetSelectionAllowed dom focused dom srcOwner = false := by
+  unfold wlDataDeviceSetSelectionAllowed
+  have h1 : (dom.toNat != 0) = true := bne_iff_ne.mpr hnz
+  simp [h1]
+
+theorem wlDataDevice_blocks_unfocused_domain
+    (dom focused priv : BitVec 32) (srcOwner : Option (BitVec 32))
+    (hbad : focused.toNat = 0 ∨ focused ≠ dom) :
+    wlDataDeviceSetSelectionAllowed dom focused priv srcOwner = false := by
+  unfold wlDataDeviceSetSelectionAllowed
+  rcases hbad with hz | hne
+  · split <;> simp [hz]
+  · have h2 : (focused != dom) = true := bne_iff_ne.mpr hne
+    split <;> simp [h2]
+
+theorem wlDataDevice_blocks_cross_domain_source
+    (dom focused priv owner : BitVec 32) (hne : owner ≠ dom) :
+    wlDataDeviceSetSelectionAllowed dom focused priv (some owner) = false := by
+  unfold wlDataDeviceSetSelectionAllowed
+  have h1 : (owner == dom) = false := beq_false_of_ne hne
+  split <;> simp [h1]
+
+structure XdgToplevelState where
+  configuredSerial : BitVec 32
+  ackedSerial : BitVec 32
+  winW : Int
+  winH : Int
+  minW : Nat
+  minH : Nat
+  maxW : Nat
+  maxH : Nat
+  closeRequested : Bool
+  deriving DecidableEq, Repr
+
+def validateXdgWindowGeometry (gw gh : Int) : Bool :=
+  gw > 0 && gh > 0 &&
+  gw ≤ (wlMaxSurfaceDim.toNat : Int) &&
+  gh ≤ (wlMaxSurfaceDim.toNat : Int)
+
+def validateXdgSizeBounds (minW minH maxW maxH : Nat) : Bool :=
+  minW ≤ wlMaxSurfaceDim.toNat &&
+  minH ≤ wlMaxSurfaceDim.toNat &&
+  maxW ≤ wlMaxSurfaceDim.toNat &&
+  maxH ≤ wlMaxSurfaceDim.toNat &&
+  (maxW == 0 || minW ≤ maxW) &&
+  (maxH == 0 || minH ≤ maxH)
+
+def xdgAckConfigure (st : XdgToplevelState) (serial : BitVec 32) : XdgToplevelState :=
+  { st with ackedSerial := serial }
+
+theorem validateXdgWindowGeometry_bounds (gw gh : Int)
+    (h : validateXdgWindowGeometry gw gh = true) :
+    0 < gw ∧ 0 < gh ∧ gw ≤ 8192 ∧ gh ≤ 8192 := by
+  unfold validateXdgWindowGeometry at h
+  have hdim : (wlMaxSurfaceDim.toNat : Int) = 8192 := rfl
+  simp only [Bool.and_eq_true, decide_eq_true_eq, hdim] at h
+  omega
+
+theorem validateXdgSizeBounds_rejects_inverted (minW minH maxW maxH : Nat)
+    (hmax : maxW > 0) (hinv : minW > maxW) :
+    validateXdgSizeBounds minW minH maxW maxH = false := by
+  unfold validateXdgSizeBounds
+  have h1 : (maxW == 0) = false := beq_false_of_ne (Nat.ne_of_gt hmax)
+  have h2 : ¬ (minW ≤ maxW) := Nat.not_le_of_gt hinv
+  simp [h1, h2]
+
+theorem xdgAckConfigure_records_serial (st : XdgToplevelState) (serial : BitVec 32) :
+    (xdgAckConfigure st serial).ackedSerial = serial := rfl
+
+def routePointerOrKeyWithHud
+    (top : WlSurfaceEntry)
+    (focusedDomain privateLockedDomain : BitVec 32)
+    (screenW screenH px py : BitVec 32)
+    (hudPrivacyVisible prevPrivacy : Bool) : Except WlShmError (BitVec 32 × BitVec 32) :=
+  let effHud := hudPrivacyVisible || prevPrivacy
+  if effHud && top.zOrder.toNat ≤ wlZSystemHud.toNat && pointInPrivacyHud screenW screenH px py then
+    Except.error .unauthorizedZLevel
+  else if top.domainId == privateLockedDomain && privateLockedDomain.toNat != 0 then
+    Except.error .surfaceDomainMismatch
+  else if focusedDomain.toNat != 0 && focusedDomain != top.domainId then
+    Except.error .surfaceDomainMismatch
+  else if px.toNat < top.x.toNat || py.toNat < top.y.toNat then
+    Except.error .invalidGeometry
+  else
+    Except.ok (BitVec.ofNat 32 (px.toNat - top.x.toNat), BitVec.ofNat 32 (py.toNat - top.y.toNat))
+
+theorem routePointerOrKeyWithHud_blocks_hud_occlusion
+    (top : WlSurfaceEntry) (foc priv sw sh px py : BitVec 32) (hudVis prevPriv : Bool)
+    (hEff : hudVis = true ∨ prevPriv = true)
+    (hLe : top.zOrder.toNat ≤ wlZSystemHud.toNat)
+    (hIn : pointInPrivacyHud sw sh px py = true) :
+    routePointerOrKeyWithHud top foc priv sw sh px py hudVis prevPriv = Except.error .unauthorizedZLevel := by
+  unfold routePointerOrKeyWithHud
+  have he : (hudVis || prevPriv) = true := by cases hEff <;> simp_all
+  simp [he, hLe, hIn]
+
+theorem routePointerOrKeyWithHud_blocks_private_locked
+    (top : WlSurfaceEntry) (foc priv sw sh px py : BitVec 32) (hudVis prevPriv : Bool)
+    (hpriv : priv.toNat ≠ 0) (hdom : top.domainId = priv)
+    (hnoHud : ((hudVis || prevPriv) && decide (top.zOrder.toNat ≤ wlZSystemHud.toNat) && pointInPrivacyHud sw sh px py) = false) :
+    routePointerOrKeyWithHud top foc priv sw sh px py hudVis prevPriv = Except.error .surfaceDomainMismatch := by
+  unfold routePointerOrKeyWithHud
+  dsimp only
+  have hnz : (priv.toNat != 0) = true := bne_iff_ne.mpr hpriv
+  simp only [hnoHud, Bool.false_eq_true, ↓reduceIte, hdom, beq_self_eq_true, hnz, Bool.and_self]
+
+theorem routePointerOrKeyWithHud_blocks_unfocused
+    (top : WlSurfaceEntry) (foc priv sw sh px py : BitVec 32) (hudVis prevPriv : Bool)
+    (hfoc : foc.toNat ≠ 0) (hne : foc ≠ top.domainId)
+    (hnoHud : ((hudVis || prevPriv) && decide (top.zOrder.toNat ≤ wlZSystemHud.toNat) && pointInPrivacyHud sw sh px py) = false) :
+    routePointerOrKeyWithHud top foc priv sw sh px py hudVis prevPriv = Except.error .surfaceDomainMismatch := by
+  unfold routePointerOrKeyWithHud
+  dsimp only
+  have hnz : (foc.toNat != 0) = true := bne_iff_ne.mpr hfoc
+  have hneB : (foc != top.domainId) = true := bne_iff_ne.mpr hne
+  simp only [hnoHud, Bool.false_eq_true, ↓reduceIte]
+  split
+  · rfl
+  · simp [hnz, hneB]
+
+structure XkbKeymapMemfd where
+  valid : Bool
+  execAllowed : Bool
+  readonlySealed : Bool
+  sizeBytes : Nat
+  deriving DecidableEq, Repr
+
+def validXkbKeymapMemfd (k : XkbKeymapMemfd) : Bool :=
+  k.valid && !k.execAllowed && k.readonlySealed && k.sizeBytes == wlMinimalXkbKeymapLen
+
+theorem witness_wayland_protocol_negative_exploits_rejected :
+    (computeClampedSubsurfaceZ (BitVec.ofNat 32 1) (BitVec.ofNat 32 299) 50).toNat < wlZSplitDivider.toNat ∧
+    wlDataDeviceSetSelectionAllowed (BitVec.ofNat 32 2) (BitVec.ofNat 32 1) (BitVec.ofNat 32 2) none = false ∧
+    wlDataDeviceSetSelectionAllowed (BitVec.ofNat 32 1) (BitVec.ofNat 32 0) (BitVec.ofNat 32 2) none = false ∧
+    wlDataDeviceSetSelectionAllowed (BitVec.ofNat 32 1) (BitVec.ofNat 32 1) (BitVec.ofNat 32 2) (some (BitVec.ofNat 32 2)) = false ∧
+    validateXdgWindowGeometry 0 100 = false ∧
+    validateXdgWindowGeometry 100 9000 = false ∧
+    validXkbKeymapMemfd { valid := true, execAllowed := false, readonlySealed := true, sizeBytes := 168 } = true := by
+  decide
+
+def checkFocusedDomainForInput (domainLocked : Bool) (focusedDomain domainId : BitVec 32) : Bool :=
+  !domainLocked && focusedDomain.toNat != 0 && focusedDomain == domainId
+
+def wlSurfaceBelongsToDomain (surfaces : List WlSurfaceEntry) (domainId wlSurfaceId : BitVec 32) : Bool :=
+  wlSurfaceId.toNat != 0 &&
+  surfaces.any (fun s => s.active && s.domainId == domainId && s.wlSurfaceId == wlSurfaceId)
+
+theorem checkFocusedDomainForInput_blocks_locked_or_zero_or_mismatch
+    (locked : Bool) (focused domainId : BitVec 32)
+    (hbad : locked = true ∨ focused.toNat = 0 ∨ focused ≠ domainId) :
+    checkFocusedDomainForInput locked focused domainId = false := by
+  unfold checkFocusedDomainForInput
+  rcases hbad with rfl | hz | hne
+  · rfl
+  · simp [hz]
+  · simp [beq_false_of_ne hne]
+
+theorem wlSurfaceBelongsToDomain_rejects_cross_domain
+    (surfaces : List WlSurfaceEntry) (dom surfId : BitVec 32)
+    (hnone : ∀ s ∈ surfaces, s.active = true → s.wlSurfaceId = surfId → s.domainId ≠ dom) :
+    wlSurfaceBelongsToDomain surfaces dom surfId = false := by
+  unfold wlSurfaceBelongsToDomain
+  by_cases hz : surfId.toNat = 0
+  · simp [hz]
+  · have hany : surfaces.any (fun s => s.active && s.domainId == dom && s.wlSurfaceId == surfId) = false := by
+      rw [Bool.eq_false_iff]
+      intro h
+      rw [List.any_eq_true] at h
+      rcases h with ⟨s, hmem, hs⟩
+      simp only [Bool.and_eq_true, beq_iff_eq] at hs
+      exact hnone s hmem hs.1.1 hs.2 hs.1.2
+    simp [hany]
+
+theorem routePointerOrKeyWithHud_blocks_live_hud_even_when_prev_false
+    (top : WlSurfaceEntry) (foc priv sw sh px py : BitVec 32)
+    (hLe : top.zOrder.toNat ≤ wlZSystemHud.toNat)
+    (hIn : pointInPrivacyHud sw sh px py = true) :
+    routePointerOrKeyWithHud top foc priv sw sh px py true false = Except.error .unauthorizedZLevel :=
+  routePointerOrKeyWithHud_blocks_hud_occlusion top foc priv sw sh px py true false (Or.inl rfl) hLe hIn
+
+def validateXdgAckConfigure (ser cfgSer prevAck : BitVec 32) : Bool :=
+  ser.toNat != 0 && cfgSer.toNat != 0 && ser.toNat ≤ cfgSer.toNat && prevAck.toNat ≤ ser.toNat
+
+def canCommitXdgSurface (hasXdg : Bool) (cfgSer ackedSer : BitVec 32) : Bool :=
+  !hasXdg || (cfgSer.toNat != 0 && ackedSer.toNat != 0 && ackedSer.toNat ≥ cfgSer.toNat)
+
+theorem validateXdgAckConfigure_rejects_zero_future_and_stale
+    (ser cfgSer prevAck : BitVec 32)
+    (hbad : ser.toNat = 0 ∨ cfgSer.toNat = 0 ∨ ser.toNat > cfgSer.toNat ∨ ser.toNat < prevAck.toNat) :
+    validateXdgAckConfigure ser cfgSer prevAck = false := by
+  unfold validateXdgAckConfigure
+  rcases hbad with hs0 | hc0 | hfut | hst
+  · simp [hs0]
+  · simp [hc0]
+  · have : ¬ (ser.toNat ≤ cfgSer.toNat) := Nat.not_le_of_gt hfut
+    simp [this]
+  · have : ¬ (prevAck.toNat ≤ ser.toNat) := Nat.not_le_of_gt hst
+    simp [this]
+
+theorem canCommitXdgSurface_requires_ack_before_commit
+    (cfgSer ackedSer : BitVec 32)
+    (hbad : cfgSer.toNat = 0 ∨ ackedSer.toNat = 0 ∨ ackedSer.toNat < cfgSer.toNat) :
+    canCommitXdgSurface true cfgSer ackedSer = false := by
+  unfold canCommitXdgSurface
+  rcases hbad with hc0 | ha0 | hlt
+  · simp [hc0]
+  · simp [ha0]
+  · have : ¬ (ackedSer.toNat ≥ cfgSer.toNat) := Nat.not_le_of_gt hlt
+    simp [this]
+
+structure SubsurfaceLink where
+  active : Bool
+  domainId : BitVec 32
+  wlSurfaceId : BitVec 32
+  parentWlSurfaceId : BitVec 32
+  subsurfaceId : BitVec 32
+  deriving DecidableEq, Repr
+
+def destroyParentSurfaceDetachesChildren
+    (domainId parentSurfId : BitVec 32) (surfs : List SubsurfaceLink) : List SubsurfaceLink :=
+  surfs.filterMap (fun s =>
+    if s.active && s.domainId == domainId && s.wlSurfaceId == parentSurfId then
+      none
+    else if s.active && s.domainId == domainId && s.parentWlSurfaceId == parentSurfId then
+      some { s with parentWlSurfaceId := 0#32, subsurfaceId := 0#32 }
+    else
+      some s)
+
+theorem destroyParentSurfaceDetachesChildren_no_dangling_parent
+    (domainId parentSurfId : BitVec 32) (surfs : List SubsurfaceLink) (s : SubsurfaceLink)
+    (hparentNz : parentSurfId ≠ 0#32)
+    (hmem : s ∈ destroyParentSurfaceDetachesChildren domainId parentSurfId surfs)
+    (hact : s.active = true) (hdom : s.domainId = domainId) :
+    s.wlSurfaceId ≠ parentSurfId ∧ s.parentWlSurfaceId ≠ parentSurfId := by
+  unfold destroyParentSurfaceDetachesChildren at hmem
+  rw [List.mem_filterMap] at hmem
+  rcases hmem with ⟨orig, _, horig⟩
+  split at horig
+  · cases horig
+  · split at horig
+    · rename_i h1 h2
+      injection horig with hs
+      subst hs
+      simp only [Bool.and_eq_true, beq_iff_eq] at h1 h2
+      exact ⟨fun heq => h1 ⟨⟨h2.1.1, h2.1.2⟩, heq⟩, hparentNz.symm⟩
+    · rename_i h1 h2
+      injection horig with hs
+      subst hs
+      simp only [Bool.and_eq_true, beq_iff_eq] at h1 h2
+      exact ⟨fun heq => h1 ⟨⟨hact, hdom⟩, heq⟩, fun heq => h2 ⟨⟨hact, hdom⟩, heq⟩⟩
 
 end BraceSys

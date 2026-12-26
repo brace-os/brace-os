@@ -2393,4 +2393,35 @@ theorem newly_guarded_ops_exploit_rejections :
     bootInitState, ctxUser, emptyMemSlot, emptyVaultSlot, ProtFlags.rw, ProtFlags.isWx, ProtFlags.within,
     defaultUserDomain, defaultPrivateSpaceDomain]
 
+def scaledLinuxdWaylandSlirpTrace : List (CallerCtx × WholeOsOp) :=
+  [ (ctxUser, .linuxMmap 60 ProtFlags.rw ProtFlags.rw),
+    (ctxUser, .linuxMprotect 60 ProtFlags.ro),
+    (ctxUser, .fsCowCommit 60 123),
+    (ctxUser, .linuxFork 60 61 defaultUserDomain),
+    (ctxUser, .linuxPipeWrite 77 16),
+    (ctxUser, .linuxSpliceCopy 61 8),
+    (ctxUser, .linuxPipeRead 8),
+    (ctxUser, .linuxPipeClose),
+    (ctxUser, .tlsHandshakeSelect 4 true true 901),
+    (ctxUser, .netTcpTlsIo 4 42),
+    (ctxKernel, .shellDispatch defaultUserDomain 1),
+    (ctxUser, .uiCompositorTap defaultUserDomain 16) ]
+
+theorem scaled_linuxd_wayland_slirp_composition_safe :
+    WholeOsSecurityInv (execTrace bootInitState scaledLinuxdWaylandSlirpTrace) ∧
+    ¬ HasSecurityVulnerability (execTrace bootInitState scaledLinuxdWaylandSlirpTrace) ∧
+    (stepWholeOs (execTrace bootInitState scaledLinuxdWaylandSlirpTrace) ctxUser
+      (.linuxMprotect 60 { r := true, w := true, x := true })).1 = .denied ∧
+    (stepWholeOs (execTrace bootInitState scaledLinuxdWaylandSlirpTrace) ctxUser
+      (.uiCompositorTap defaultPrivateSpaceDomain 16)).1 = .denied := by
+  refine ⟨execTrace_preserves_security_inv bootInitState scaledLinuxdWaylandSlirpTrace bootInitState_security_inv,
+    execTrace_from_boot_not_vulnerable scaledLinuxdWaylandSlirpTrace, ?_, ?_⟩
+  · simp [scaledLinuxdWaylandSlirpTrace, execTrace, stepWholeOs, stepLinuxOp, stepSecTlsOp,
+      stepPocketCapUiOp, bootInitState, ctxUser, ctxKernel, emptyMemSlot, emptyTlsSession,
+      ProtFlags.rw, ProtFlags.ro, ProtFlags.isWx, ProtFlags.within, defaultUserDomain]
+  · simp [scaledLinuxdWaylandSlirpTrace, execTrace, stepWholeOs, stepLinuxOp, stepSecTlsOp,
+      stepPocketCapUiOp, bootInitState, ctxUser, ctxKernel, emptyMemSlot, emptyTlsSession,
+      ProtFlags.rw, ProtFlags.ro, ProtFlags.isWx, ProtFlags.within, defaultUserDomain,
+      defaultPrivateSpaceDomain]
+
 end BraceWholeOs

@@ -17,6 +17,18 @@ pub const RIGHT_READ: u32 = 1u32 << 0;
 pub const RIGHT_WRITE: u32 = 1u32 << 1;
 pub const RIGHT_GRANT: u32 = 1u32 << 3;
 
+pub const FD_XFER_NONE: u8 = 0u8;
+pub const FD_XFER_MEMFD: u8 = 1u8;
+pub const FD_XFER_VFS: u8 = 2u8;
+pub const FD_XFER_EVENTFD: u8 = 3u8;
+pub const FD_XFER_PIPE_R: u8 = 4u8;
+pub const FD_XFER_PIPE_W: u8 = 5u8;
+pub const FD_XFER_UNIX: u8 = 6u8;
+pub const FD_XFER_INET: u8 = 7u8;
+pub const FD_XFER_TIMERFD: u8 = 8u8;
+pub const FD_XFER_INOTIFY: u8 = 9u8;
+pub const FD_XFER_DEVNULL: u8 = 10u8;
+
 pub const UNIX_SOCK_BUF: usize = 2048;
 pub const PTY_BUF: usize = 1024;
 
@@ -43,6 +55,9 @@ pub struct CapFdTransfer {
     pub cloexec: bool,
     pub src_domain: u32,
     pub dst_domain: u32,
+    pub fd_kind: u8,
+    pub obj_slot: u16,
+    pub flags_meta: u32,
 }
 
 impl Copy for CapFdTransfer {}
@@ -66,6 +81,9 @@ pub fn empty_cap_transfer() -> CapFdTransfer {
         cloexec: false,
         src_domain: 0u32,
         dst_domain: 0u32,
+        fd_kind: FD_XFER_NONE,
+        obj_slot: 0u16,
+        flags_meta: 0u32,
     };
 }
 
@@ -122,6 +140,9 @@ pub fn validate_and_transfer_scm_rights(
             cloexec: false,
             src_domain: src_domain,
             dst_domain: dst_domain,
+            fd_kind: FD_XFER_NONE,
+            obj_slot: 0u16,
+            flags_meta: 0u32,
         };
     }
     return Result.Ok(ScmRightsResult.{
@@ -129,6 +150,80 @@ pub fn validate_and_transfer_scm_rights(
         msg_flags: msg_flags & (~MSG_CMSG_CLOEXEC),
         transfers: transfers,
     });
+}
+
+pub fn parse_scm_rights_cmsg(cmsg_buf: &[u8], out_fds: &mut [i32; 16]) -> Result<usize, isize> {
+    if cmsg_buf.len() == 0usize {
+        return Result.Ok(0usize);
+    }
+    if cmsg_buf.len() < 16usize {
+        return Result.Err(-nr.EINVAL);
+    }
+    let mut cmsg_len: u64 = 0u64;
+    for b in 0usize..8usize {
+        cmsg_len = cmsg_len | ((cmsg_buf[b] as u64) <<% ((b as% u64) * 8u64));
+    }
+    let mut cmsg_level: u32 = 0u32;
+    let mut cmsg_type: u32 = 0u32;
+    for b in 0usize..4usize {
+        let sh = (b as% u32) * 8u32;
+        cmsg_level = cmsg_level | ((cmsg_buf[8usize + b] as u32) <<% sh);
+        cmsg_type = cmsg_type | ((cmsg_buf[12usize + b] as u32) <<% sh);
+    }
+    if cmsg_level != SOL_SOCKET || cmsg_type != SCM_RIGHTS {
+        return Result.Err(-nr.EINVAL);
+    }
+    if cmsg_len < 16u64 || cmsg_len > (cmsg_buf.len() as u64) {
+        return Result.Err(-nr.EINVAL);
+    }
+    let payload_bytes = cmsg_len - 16u64;
+    if (payload_bytes & 3u64) != 0u64 {
+        return Result.Err(-nr.EINVAL);
+    }
+    let nfds = (payload_bytes / 4u64) as% usize;
+    if nfds == 0usize || nfds > SCM_MAX_FD {
+        return Result.Err(-nr.EINVAL);
+    }
+    for i in 0usize..nfds {
+        let off = 16usize + (i * 4usize);
+        let mut raw_fd: u32 = 0u32;
+        for b in 0usize..4usize {
+            raw_fd = raw_fd | ((cmsg_buf[off + b] as u32) <<% ((b as% u32) * 8u32));
+        }
+        out_fds[i] = raw_fd as% i32;
+    }
+    return Result.Ok(nfds);
+}
+
+pub fn encode_scm_rights_cmsg(fds: &[i32], out_cmsg: &mut [u8]) -> Result<usize, isize> {
+    if fds.len() > SCM_MAX_FD {
+        return Result.Err(-nr.EINVAL);
+    }
+    let raw_len = 16usize + (fds.len() * 4usize);
+    let aligned_len = (raw_len + 7usize) & (~7usize);
+    if out_cmsg.len() < aligned_len {
+        return Result.Err(-nr.EINVAL);
+    }
+    for i in 0usize..aligned_len {
+        out_cmsg[i] = 0u8;
+    }
+    let clen = raw_len as u64;
+    for b in 0usize..8usize {
+        out_cmsg[b] = ((clen >>% ((b as% u64) * 8u64)) & 0xFFu64) as% u8;
+    }
+    for b in 0usize..4usize {
+        let sh = (b as% u32) * 8u32;
+        out_cmsg[8usize + b] = ((SOL_SOCKET >>% sh) & 0xFFu32) as% u8;
+        out_cmsg[12usize + b] = ((SCM_RIGHTS >>% sh) & 0xFFu32) as% u8;
+    }
+    for i in 0usize..fds.len() {
+        let off = 16usize + (i * 4usize);
+        let ufd = fds[i] as% u32;
+        for b in 0usize..4usize {
+            out_cmsg[off + b] = ((ufd >>% ((b as% u32) * 8u32)) & 0xFFu32) as% u8;
+        }
+    }
+    return Result.Ok(aligned_len);
 }
 
 pub const MAX_DGRAM_QUEUE: usize = 64;
@@ -351,6 +446,10 @@ pub fn unix_recv_msg(
         src.pending_rights_count = 0usize;
     }
     return Result.Ok((to_copy, out_flags, delivered_fds));
+}
+
+pub fn unix_peek_pending_rights_count(src: &UnixSockEnd) -> usize {
+    return src.pending_rights_count;
 }
 
 pub struct WinSize {

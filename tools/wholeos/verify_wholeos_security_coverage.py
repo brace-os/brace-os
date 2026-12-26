@@ -299,17 +299,19 @@ def classify_linuxd_fn(name):
         return "linuxCowWriteFault"
     if any(k in name for k in ("fork", "clone")):
         return "linuxFork"
-    if any(k in name for k in ("splice", "sendmsg", "recvmsg", "unix_send", "unix_recv", "broker_handoff")):
+    if any(k in name for k in ("splice", "copy_file_range", "sendmsg", "recvmsg", "unix_send", "unix_recv", "broker_handoff")):
         return "linuxSpliceCopy"
+    if any(k in name for k in ("slirp",)):
+        return "netTcpTlsIo"
     if any(k in name for k in ("pipe_close", "close")):
         return "linuxPipeClose"
     if any(k in name for k in ("pipe_write", "write")):
         return "linuxPipeWrite"
-    if any(k in name for k in ("pipe_read", "pipe", "epoll", "poll_", "socket", "pty", "memfd", "scm_rights", "eventfd", "timerfd")):
+    if any(k in name for k in ("pipe_read", "pipe", "epoll", "poll_", "socket", "pty_", "memfd", "scm_rights", "eventfd", "timerfd", "inotify")):
         return "linuxPipeRead"
     if any(k in name for k in ("mmap", "munmap", "elf", "ehdr", "phdr", "rela", "tls", "auxv", "plan_", "vma", "sig", "ucontext", "untag", "sanitize", "dispatch", "openat", "readlink", "cmdline", "resolve", "procfs", "execve", "init_context", "tlv")):
         return "linuxMmap"
-    if any(k in name for k in ("is_", "has_", "get_", "len", "count", "version", "empty_", "abi_", "read_be", "read_le")):
+    if any(k in name for k in ("is_", "has_", "get_", "len", "count", "version", "empty_", "abi_", "read_be", "read_le")) or name.endswith("_empty"):
         return "pureReadObserver"
     return "linuxMmap"
 
@@ -474,6 +476,13 @@ EXPLICIT_OVERRIDES = {
     ("linuxd", "open_dev_null"): "linuxMmap",
     ("linuxd", "open_generic_fd"): "linuxMmap",
     ("linuxd", "apply_syscall_restart"): "linuxMmap",
+    ("linuxd", "dispatch_read_ext"): "linuxPipeRead",
+    ("linuxd", "dispatch_wl_emit_output_events"): "shellDispatch",
+    ("linuxd", "dispatch_wl_route_pointer_with_hud"): "shellDispatch",
+    ("linuxd", "dispatch_wl_route_keyboard_enter_leave"): "shellDispatch",
+    ("linuxd", "dispatch_wl_route_keyboard_modifiers"): "shellDispatch",
+    ("linuxd", "dispatch_wl_create_xkb_keymap_memfd"): "linuxPipeRead",
+    ("linuxd", "dispatch_epoll_ctl"): "linuxPipeWrite",
     ("app_stack/lifecycle_doze", "checkpoint_frozen_app"): "appCrossDomainIntent",
     ("uitest/simd_pixel_oracle", "blit_damage_rect_clipped"): "uiCompositorTap",
     ("uitest/simd_pixel_oracle", "blit_damage_rect_with_privacy_mask"): "uiCompositorTap",

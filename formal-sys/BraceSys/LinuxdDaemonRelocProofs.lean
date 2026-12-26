@@ -31,11 +31,17 @@ def futexPrivateFlag32 : BitVec 32 := BitVec.ofNat 32 128
 
 def rAarch64None32 : BitVec 32 := BitVec.ofNat 32 0
 def rAarch64Abs64_32 : BitVec 32 := BitVec.ofNat 32 257
+def rAarch64Copy32 : BitVec 32 := BitVec.ofNat 32 1024
 def rAarch64GlobDat32 : BitVec 32 := BitVec.ofNat 32 1025
 def rAarch64JumpSlot32 : BitVec 32 := BitVec.ofNat 32 1026
 def rAarch64Relative32 : BitVec 32 := BitVec.ofNat 32 1027
+def rAarch64TlsDtpmod64_32 : BitVec 32 := BitVec.ofNat 32 1028
+def rAarch64TlsDtprel64_32 : BitVec 32 := BitVec.ofNat 32 1029
 def rAarch64TlsTprel64_32 : BitVec 32 := BitVec.ofNat 32 1030
+def rAarch64Tlsdesc32 : BitVec 32 := BitVec.ofNat 32 1031
 def rAarch64Irelative32 : BitVec 32 := BitVec.ofNat 32 1032
+def ptInterpMaxPathLen : Nat := 128
+def relrBitmapStrideBytes : Nat := 63 * 8
 
 def oRdonly32 : BitVec 32 := BitVec.ofNat 32 0
 def oWronly32 : BitVec 32 := BitVec.ofNat 32 1
@@ -63,6 +69,7 @@ inductive DynRelocError where
   | tlsAlignmentViolation
   | relocOverflow
   | relocTargetOutOfBounds
+  | elfPlanFailed
   deriving DecidableEq, Repr
 
 structure RelroRegion where
@@ -611,5 +618,677 @@ theorem witness_linuxd_negative_exploits_rejected :
     selectDirCapAndRel true .usrRo [4646, 1] = none := by
   refine ⟨rfl, rfl, rfl, rfl, ?_⟩
   decide
+
+def validatePtInterpPhdr (bufLen pFilesz pOffset : Nat) : Bool :=
+  pFilesz > 0 &&
+  pFilesz ≤ ptInterpMaxPathLen &&
+  pOffset ≤ bufLen &&
+  pFilesz ≤ bufLen - pOffset
+
+def validateInterpSegs : Nat → List Nat → Bool
+  | 0, [] => false
+  | segLen, [] => segLen > 0
+  | segLen, b :: rest =>
+    if b == 47 then
+      if segLen == 0 then false
+      else validateInterpSegs 0 rest
+    else if b == 46 then
+      if segLen == 0 then
+        match rest with
+        | [] => false
+        | 47 :: _ => false
+        | 46 :: [] => false
+        | 46 :: 47 :: _ => false
+        | _ => validateInterpSegs (segLen + 1) rest
+      else
+        if b >= 0x21 && b <= 0x7E && b != 92 then validateInterpSegs (segLen + 1) rest else false
+    else
+      if b >= 0x21 && b <= 0x7E && b != 92 then validateInterpSegs (segLen + 1) rest else false
+
+def validateInterpPathBytes (raw : List Nat) : Bool :=
+  if raw.length == 0 || raw.length > ptInterpMaxPathLen then false
+  else
+    match raw with
+    | 47 :: rest =>
+      match rest.reverse with
+      | 0 :: bodyRev =>
+        let body := bodyRev.reverse
+        !body.isEmpty && !(body.contains 0) && validateInterpSegs 0 body
+      | _ => false
+    | _ => false
+
+theorem validatePtInterpPhdr_no_oob (bufLen pFilesz pOffset : Nat)
+    (h : validatePtInterpPhdr bufLen pFilesz pOffset = true) :
+    pFilesz > 0 ∧ pFilesz ≤ ptInterpMaxPathLen ∧ pOffset + pFilesz ≤ bufLen := by
+  unfold validatePtInterpPhdr at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  omega
+
+theorem validateInterpPathBytes_accepts_canonical_ldso :
+    validateInterpPathBytes
+      [47, 108, 105, 98, 47, 108, 100, 45, 108, 105, 110, 117, 120, 45, 97, 97, 114, 99, 104, 54, 52, 46, 115, 111, 46, 49, 0] = true := by
+  decide
+
+theorem validateInterpPathBytes_rejects_exploits :
+    validateInterpPathBytes [] = false ∧
+    validateInterpPathBytes [47, 108, 105, 98] = false ∧
+    validateInterpPathBytes [108, 105, 98, 47, 108, 100, 0] = false ∧
+    validateInterpPathBytes [47, 46, 46, 47, 108, 100, 0] = false ∧
+    validateInterpPathBytes [47, 108, 105, 98, 47, 46, 46, 47, 108, 100, 0] = false ∧
+    validateInterpPathBytes [47, 47, 108, 100, 0] = false ∧
+    validateInterpPathBytes [47, 108, 0, 100, 0] = false := by
+  decide
+
+def relroBlocksRange (relro : Option RelroRegion) (startVa : BitVec 64) (span : Nat) : Bool :=
+  match relro with
+  | none => false
+  | some r =>
+    if !r.frozen || span == 0 then false
+    else if startVa.toNat > linuxdU64Max - span then true
+    else startVa.toNat < r.endVa.toNat && r.startVa.toNat < startVa.toNat + span
+
+def validateRelrTargetSlot (loadBias imgEnd addr : BitVec 64)
+    (relro : Option RelroRegion) (targetWritable targetExec : Bool) : Except DynRelocError Unit :=
+  if addr.toNat % 8 != 0 then
+    Except.error .relocTargetOutOfBounds
+  else if addr.toNat < loadBias.toNat || addr.toNat >= imgEnd.toNat || imgEnd.toNat - addr.toNat < 8 then
+    Except.error .relocTargetOutOfBounds
+  else if addr.toNat >= el0UserLimit64.toNat || el0UserLimit64.toNat - addr.toNat < 8 then
+    Except.error .addressOutOfEl0Range
+  else if relroBlocksRange relro addr 8 then
+    Except.error .relroAlreadyFrozen
+  else if !targetWritable || targetExec then
+    Except.error .relocTargetOutOfBounds
+  else
+    Except.ok ()
+
+def relrStepBase (loadBias imgEnd entry : BitVec 64)
+    (relro : Option RelroRegion) (targetWritable targetExec : Bool) :
+    Except DynRelocError (BitVec 64 × BitVec 64) :=
+  if (entry.toNat &&& 1) != 0 then
+    Except.error .relocTargetOutOfBounds
+  else if loadBias.toNat > linuxdU64Max - entry.toNat then
+    Except.error .relocOverflow
+  else
+    let addr := BitVec.ofNat 64 (loadBias.toNat + entry.toNat)
+    match validateRelrTargetSlot loadBias imgEnd addr relro targetWritable targetExec with
+    | Except.error e => Except.error e
+    | Except.ok () =>
+      if addr.toNat > linuxdU64Max - 8 then
+        Except.error .relocOverflow
+      else
+        Except.ok (addr, BitVec.ofNat 64 (addr.toNat + 8))
+
+def relrStepBitmapBit (hasWhere : Bool) (whereVa loadBias imgEnd : BitVec 64)
+    (bitIdx : Nat) (relro : Option RelroRegion) (targetWritable targetExec : Bool) :
+    Except DynRelocError (BitVec 64) :=
+  if !hasWhere then
+    Except.error .relocTargetOutOfBounds
+  else if bitIdx == 0 || bitIdx >= 64 then
+    Except.error .relocTargetOutOfBounds
+  else
+    let off := (bitIdx - 1) * 8
+    if whereVa.toNat > linuxdU64Max - off then
+      Except.error .relocOverflow
+    else
+      let addr := BitVec.ofNat 64 (whereVa.toNat + off)
+      match validateRelrTargetSlot loadBias imgEnd addr relro targetWritable targetExec with
+      | Except.error e => Except.error e
+      | Except.ok () => Except.ok addr
+
+def relrAdvanceAfterBitmap (whereVa : BitVec 64) : Except DynRelocError (BitVec 64) :=
+  if whereVa.toNat > linuxdU64Max - relrBitmapStrideBytes then
+    Except.error .relocOverflow
+  else
+    Except.ok (BitVec.ofNat 64 (whereVa.toNat + relrBitmapStrideBytes))
+
+theorem relrAdvanceAfterBitmap_no_overflow (whereVa nextVa : BitVec 64)
+    (h : relrAdvanceAfterBitmap whereVa = Except.ok nextVa) :
+    whereVa.toNat + relrBitmapStrideBytes < 2 ^ 64 ∧
+    nextVa.toNat = whereVa.toNat + relrBitmapStrideBytes := by
+  unfold relrAdvanceAfterBitmap at h
+  by_cases hov : whereVa.toNat > linuxdU64Max - relrBitmapStrideBytes
+  · simp [hov] at h
+  · simp only [hov, ↓reduceIte, Except.ok.injEq] at h
+    have hlt64 : whereVa.toNat + relrBitmapStrideBytes < 2 ^ 64 := by
+      unfold linuxdU64Max at hov
+      unfold relrBitmapStrideBytes at hov ⊢
+      omega
+    have hnext : nextVa.toNat = whereVa.toNat + relrBitmapStrideBytes := by
+      rw [← h, BitVec.toNat_ofNat]
+      exact Nat.mod_eq_of_lt hlt64
+    exact ⟨hlt64, hnext⟩
+
+theorem relrAdvanceAfterBitmap_rejects_wrap :
+    relrAdvanceAfterBitmap (BitVec.ofNat 64 0xFFFFFFFFFFFFFF00) = Except.error .relocOverflow := rfl
+
+theorem validateRelrTargetSlot_rejects_nonwritable_or_exec_or_unaligned
+    (loadBias imgEnd addr : BitVec 64) (relro : Option RelroRegion)
+    (targetWritable targetExec : Bool)
+    (hbad : addr.toNat % 8 ≠ 0 ∨ targetWritable = false ∨ targetExec = true) :
+    validateRelrTargetSlot loadBias imgEnd addr relro targetWritable targetExec ≠ Except.ok () := by
+  unfold validateRelrTargetSlot
+  rcases hbad with halign | hw | hex
+  · simp [halign]
+  · repeat (first | split | simp_all)
+  · repeat (first | split | simp_all)
+
+theorem validateRelrTargetSlot_rejects_frozen_relro
+    (loadBias imgEnd addr : BitVec 64) (r : RelroRegion)
+    (targetWritable targetExec : Bool)
+    (hfrozen : r.frozen = true)
+    (halign : addr.toNat % 8 = 0)
+    (hbounds : loadBias.toNat ≤ addr.toNat ∧ addr.toNat < imgEnd.toNat ∧ 8 ≤ imgEnd.toNat - addr.toNat ∧
+      addr.toNat < el0UserLimit64.toNat ∧ 8 ≤ el0UserLimit64.toNat - addr.toNat)
+    (hin : r.startVa.toNat ≤ addr.toNat ∧ addr.toNat < r.endVa.toNat) :
+    validateRelrTargetSlot loadBias imgEnd addr (some r) targetWritable targetExec =
+      Except.error .relroAlreadyFrozen := by
+  unfold validateRelrTargetSlot relroBlocksRange
+  have hn1 : ¬ (addr.toNat < loadBias.toNat) := Nat.not_lt_of_ge hbounds.1
+  have hn2 : ¬ (addr.toNat ≥ imgEnd.toNat) := Nat.not_le_of_gt hbounds.2.1
+  have hn3 : ¬ (imgEnd.toNat - addr.toNat < 8) := Nat.not_lt_of_ge hbounds.2.2.1
+  have hn4 : ¬ (addr.toNat ≥ el0UserLimit64.toNat) := Nat.not_le_of_gt hbounds.2.2.2.1
+  have hn5 : ¬ (el0UserLimit64.toNat - addr.toNat < 8) := Nat.not_lt_of_ge hbounds.2.2.2.2
+  have hn6 : ¬ (addr.toNat > linuxdU64Max - 8) := by
+    have : el0UserLimit64.toNat < linuxdU64Max := by decide
+    omega
+  have hltStart : r.startVa.toNat < addr.toNat + 8 := by omega
+  simp [halign, hn1, hn2, hn3, hn4, hn5, hfrozen, hn6, hin.2, hltStart]
+
+theorem relrBitmap_requires_hasWhere (whereVa loadBias imgEnd : BitVec 64) (bitIdx : Nat)
+    (relro : Option RelroRegion) (tw te : Bool) :
+    relrStepBitmapBit false whereVa loadBias imgEnd bitIdx relro tw te =
+      Except.error .relocTargetOutOfBounds := rfl
+
+structure TlsRelocCtx where
+  dtpmod : BitVec 64
+  tcbOffset : BitVec 64
+  tlsTotalAlloc : BitVec 64
+  tlsMemsz : BitVec 64
+  tlsdescResolverVa : BitVec 64
+  tlsdescArg : BitVec 64
+  deriving DecidableEq, Repr
+
+structure AppliedRelocPair where
+  targetVa : BitVec 64
+  valueLo : BitVec 64
+  valueHi : BitVec 64
+  rKind : BitVec 32
+  deriving DecidableEq, Repr
+
+structure CopyRelocPlan where
+  targetVa : BitVec 64
+  srcVa : BitVec 64
+  copySize : BitVec 64
+  deriving DecidableEq, Repr
+
+def checkedSignedAdd64 (base rAddend : BitVec 64) : Except DynRelocError (BitVec 64) :=
+  if rAddend.toInt ≥ 0 then
+    let pos := rAddend.toNat
+    if base.toNat > linuxdU64Max - pos then Except.error .relocOverflow
+    else Except.ok (BitVec.ofNat 64 (base.toNat + pos))
+  else
+    let mag := (BitVec.ofNat 64 0 - rAddend).toNat
+    if mag > base.toNat then Except.error .relocOverflow
+    else Except.ok (BitVec.ofNat 64 (base.toNat - mag))
+
+def applyAarch64RelaWithCtx
+    (loadBias imgEnd : BitVec 64) (rela : Rela64) (symAddr : BitVec 64)
+    (ctx : TlsRelocCtx) (relro : Option RelroRegion)
+    (targetWritable targetExec : Bool) : Except DynRelocError AppliedReloc :=
+  let kind := relocType rela.rInfo
+  if kind != rAarch64None32 && (!targetWritable || targetExec) then
+    Except.error .relocTargetOutOfBounds
+  else if loadBias.toNat > el0UserLimit64.toNat || el0UserLimit64.toNat - loadBias.toNat < rela.rOffset.toNat then
+    Except.error .relocOverflow
+  else
+    let targetVa := BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)
+    if targetVa.toNat >= imgEnd.toNat || imgEnd.toNat - targetVa.toNat < 8 then
+      Except.error .relocTargetOutOfBounds
+    else if relroBlocksRange relro targetVa 8 then
+      Except.error .relroAlreadyFrozen
+    else if kind == rAarch64TlsDtpmod64_32 then
+      if ctx.dtpmod.toNat == 0 then Except.error .tlsAlignmentViolation
+      else Except.ok { targetVa := targetVa, value := ctx.dtpmod, rKind := kind }
+    else if kind == rAarch64TlsDtprel64_32 then
+      match checkedSignedAdd64 symAddr rela.rAddend with
+      | Except.error e => Except.error e
+      | Except.ok v =>
+        if ctx.tlsMemsz.toNat != 0 && v.toNat > ctx.tlsMemsz.toNat then
+          Except.error .relocTargetOutOfBounds
+        else
+          Except.ok { targetVa := targetVa, value := v, rKind := kind }
+    else
+      applyAarch64RelaChecked loadBias imgEnd rela symAddr ctx.tcbOffset ctx.tlsTotalAlloc relro targetWritable targetExec
+
+def applyAarch64TlsdescChecked
+    (loadBias imgEnd : BitVec 64) (rela : Rela64) (ctx : TlsRelocCtx) (symAddr : BitVec 64)
+    (relro : Option RelroRegion) (targetWritable targetExec : Bool) :
+    Except DynRelocError AppliedRelocPair :=
+  let kind := relocType rela.rInfo
+  if kind != rAarch64Tlsdesc32 then
+    Except.error .unsupportedReloc
+  else if !targetWritable || targetExec then
+    Except.error .relocTargetOutOfBounds
+  else if loadBias.toNat > el0UserLimit64.toNat || el0UserLimit64.toNat - loadBias.toNat < rela.rOffset.toNat then
+    Except.error .relocOverflow
+  else
+    let targetVa := BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)
+    if targetVa.toNat % 8 != 0 || targetVa.toNat >= imgEnd.toNat || imgEnd.toNat - targetVa.toNat < 16 then
+      Except.error .relocTargetOutOfBounds
+    else if el0UserLimit64.toNat - targetVa.toNat < 16 then
+      Except.error .addressOutOfEl0Range
+    else if relroBlocksRange relro targetVa 16 then
+      Except.error .relroAlreadyFrozen
+    else if ctx.tlsdescResolverVa.toNat == 0 || ctx.tlsdescResolverVa.toNat >= el0UserLimit64.toNat then
+      Except.error .tlsAlignmentViolation
+    else
+      if ctx.tlsTotalAlloc.toNat != 0 then
+        match checkedTlsTprel ctx.tcbOffset symAddr rela.rAddend ctx.tlsTotalAlloc with
+        | Except.error e => Except.error e
+        | Except.ok argVal =>
+          Except.ok { targetVa := targetVa, valueLo := ctx.tlsdescResolverVa, valueHi := argVal, rKind := rAarch64Tlsdesc32 }
+      else
+        Except.ok { targetVa := targetVa, valueLo := ctx.tlsdescResolverVa, valueHi := ctx.tlsdescArg, rKind := rAarch64Tlsdesc32 }
+
+def planCopyRelocChecked
+    (loadBias imgEnd : BitVec 64) (rela : Rela64) (symAddr symSize : BitVec 64)
+    (relro : Option RelroRegion) (targetWritable targetExec : Bool) :
+    Except DynRelocError CopyRelocPlan :=
+  let kind := relocType rela.rInfo
+  if kind != rAarch64Copy32 then
+    Except.error .unsupportedReloc
+  else if !targetWritable || targetExec then
+    Except.error .relocTargetOutOfBounds
+  else if symSize.toNat == 0 || symAddr.toNat == 0 || symAddr.toNat >= el0UserLimit64.toNat ||
+      el0UserLimit64.toNat - symAddr.toNat < symSize.toNat then
+    Except.error .relocTargetOutOfBounds
+  else if loadBias.toNat > el0UserLimit64.toNat || el0UserLimit64.toNat - loadBias.toNat < rela.rOffset.toNat then
+    Except.error .relocOverflow
+  else
+    let targetVa := BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)
+    if targetVa.toNat >= imgEnd.toNat || imgEnd.toNat - targetVa.toNat < symSize.toNat ||
+        el0UserLimit64.toNat - targetVa.toNat < symSize.toNat then
+      Except.error .relocTargetOutOfBounds
+    else if relroBlocksRange relro targetVa symSize.toNat then
+      Except.error .relroAlreadyFrozen
+    else
+      Except.ok { targetVa := targetVa, srcVa := symAddr, copySize := symSize }
+
+theorem applyAarch64TlsdescChecked_16byte_pair_bounds
+    (loadBias imgEnd : BitVec 64) (rela : Rela64) (ctx : TlsRelocCtx) (symAddr : BitVec 64)
+    (relro : Option RelroRegion) (tw te : Bool) (out : AppliedRelocPair)
+    (h : applyAarch64TlsdescChecked loadBias imgEnd rela ctx symAddr relro tw te = Except.ok out) :
+    tw = true ∧ te = false ∧
+    out.targetVa.toNat % 8 = 0 ∧
+    out.targetVa.toNat + 16 ≤ imgEnd.toNat ∧
+    out.targetVa.toNat + 16 ≤ el0UserLimit64.toNat ∧
+    out.valueLo.toNat > 0 ∧
+    out.valueLo.toNat < el0UserLimit64.toNat ∧
+    relroBlocksRange relro out.targetVa 16 = false := by
+  have hel : el0UserLimit64.toNat = 0x0001000000000000 := rfl
+  unfold applyAarch64TlsdescChecked at h
+  by_cases h1 : (relocType rela.rInfo != rAarch64Tlsdesc32) = true
+  · simp [h1] at h
+  · by_cases h2 : (!tw || te) = true
+    · simp [h1, h2] at h
+    · by_cases h3 : (loadBias.toNat > el0UserLimit64.toNat || el0UserLimit64.toNat - loadBias.toNat < rela.rOffset.toNat) = true
+      · simp [h1, h2, h3] at h
+      · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte] at h
+        have htw : tw = true := by cases tw <;> simp_all
+        have hte : te = false := by cases te <;> simp_all
+        by_cases h4 : ((BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)).toNat % 8 != 0 ||
+            (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)).toNat >= imgEnd.toNat ||
+            imgEnd.toNat - (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)).toNat < 16) = true
+        · simp only [h4, ↓reduceIte] at h; cases h
+        · simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h5 : el0UserLimit64.toNat - (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)).toNat < 16
+          · simp only [h5, ↓reduceIte] at h; cases h
+          · simp only [h5, ↓reduceIte] at h
+            by_cases h6 : relroBlocksRange relro (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)) 16 = true
+            · simp only [h6, ↓reduceIte] at h; cases h
+            · simp only [h6, Bool.false_eq_true, ↓reduceIte] at h
+              by_cases h7 : (ctx.tlsdescResolverVa.toNat == 0 || ctx.tlsdescResolverVa.toNat >= el0UserLimit64.toNat) = true
+              · simp only [h7, ↓reduceIte] at h; cases h
+              · simp only [h7, Bool.false_eq_true, ↓reduceIte] at h
+                have htvOut : out.targetVa = BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat) ∧
+                    out.valueLo = ctx.tlsdescResolverVa := by
+                  by_cases h8 : (ctx.tlsTotalAlloc.toNat != 0) = true
+                  · simp only [h8, ↓reduceIte] at h
+                    cases hm : checkedTlsTprel ctx.tcbOffset symAddr rela.rAddend ctx.tlsTotalAlloc with
+                    | error e => simp [hm] at h
+                    | ok argVal => simp [hm] at h; rw [← h]; exact ⟨rfl, rfl⟩
+                  · simp only [h8, Bool.false_eq_true, ↓reduceIte] at h
+                    simp at h; rw [← h]; exact ⟨rfl, rfl⟩
+                rw [htvOut.1, htvOut.2]
+                have hrel : relroBlocksRange relro (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)) 16 = false :=
+                  Bool.eq_false_iff.mpr h6
+                simp only [Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq, beq_iff_eq] at h4 h7
+                exact ⟨htw, hte, by omega, by omega, by omega, by omega, by omega, hrel⟩
+
+theorem planCopyRelocChecked_bounds
+    (loadBias imgEnd : BitVec 64) (rela : Rela64) (symAddr symSize : BitVec 64)
+    (relro : Option RelroRegion) (tw te : Bool) (plan : CopyRelocPlan)
+    (h : planCopyRelocChecked loadBias imgEnd rela symAddr symSize relro tw te = Except.ok plan) :
+    tw = true ∧ te = false ∧
+    plan.copySize.toNat > 0 ∧
+    plan.srcVa.toNat + plan.copySize.toNat ≤ el0UserLimit64.toNat ∧
+    plan.targetVa.toNat + plan.copySize.toNat ≤ imgEnd.toNat ∧
+    plan.targetVa.toNat + plan.copySize.toNat ≤ el0UserLimit64.toNat ∧
+    relroBlocksRange relro plan.targetVa plan.copySize.toNat = false := by
+  have hel : el0UserLimit64.toNat = 0x0001000000000000 := rfl
+  unfold planCopyRelocChecked at h
+  by_cases h1 : (relocType rela.rInfo != rAarch64Copy32) = true
+  · simp [h1] at h
+  · by_cases h2 : (!tw || te) = true
+    · simp [h1, h2] at h
+    · by_cases h3 : (symSize.toNat == 0 || symAddr.toNat == 0 || symAddr.toNat >= el0UserLimit64.toNat ||
+          el0UserLimit64.toNat - symAddr.toNat < symSize.toNat) = true
+      · simp [h1, h2, h3] at h
+      · by_cases h4 : (loadBias.toNat > el0UserLimit64.toNat || el0UserLimit64.toNat - loadBias.toNat < rela.rOffset.toNat) = true
+        · simp [h1, h2, h3, h4] at h
+        · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte] at h
+          have htw : tw = true := by cases tw <;> simp_all
+          have hte : te = false := by cases te <;> simp_all
+          by_cases h5 : ((BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)).toNat >= imgEnd.toNat ||
+              imgEnd.toNat - (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)).toNat < symSize.toNat ||
+              el0UserLimit64.toNat - (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)).toNat < symSize.toNat) = true
+          · simp only [h5, ↓reduceIte] at h; cases h
+          · by_cases h6 : relroBlocksRange relro (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)) symSize.toNat = true
+            · simp only [h5, h6, Bool.false_eq_true, ↓reduceIte] at h; cases h
+            · simp only [h5, h6, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at h
+              rw [← h]
+              dsimp only
+              have hrel : relroBlocksRange relro (BitVec.ofNat 64 (loadBias.toNat + rela.rOffset.toNat)) symSize.toNat = false :=
+                Bool.eq_false_iff.mpr h6
+              simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at h3 h5
+              exact ⟨htw, hte, by omega, by omega, by omega, by omega, hrel⟩
+
+theorem applyAarch64RelaWithCtx_dtpmod_rejects_zero
+    (loadBias imgEnd : BitVec 64) (rela : Rela64) (symAddr : BitVec 64)
+    (ctx : TlsRelocCtx) (relro : Option RelroRegion) (tw te : Bool)
+    (hkind : relocType rela.rInfo = rAarch64TlsDtpmod64_32)
+    (hzero : ctx.dtpmod.toNat = 0) :
+    ∃ err, applyAarch64RelaWithCtx loadBias imgEnd rela symAddr ctx relro tw te = Except.error err := by
+  unfold applyAarch64RelaWithCtx
+  simp only [hkind]
+  repeat (first | split | simp_all | exact ⟨_, rfl⟩)
+
+def wxCheckMmapMprotectMremap (prot maxProt : BitVec 32) : Bool :=
+  isValidWxProt prot &&
+  isValidWxProt maxProt &&
+  ((prot.toNat &&& protWrite32.toNat) == 0 || (maxProt.toNat &&& protWrite32.toNat) != 0) &&
+  ((prot.toNat &&& protExec32.toNat) == 0 || (maxProt.toNat &&& protExec32.toNat) != 0)
+
+theorem wxCheckMmapMprotectMremap_blocks_wx_and_relro_escalation :
+    wxCheckMmapMprotectMremap (protWrite32 ||| protExec32) (protRead32 ||| protWrite32 ||| protExec32) = false ∧
+    wxCheckMmapMprotectMremap (relroFreezeToProtRead (protRead32 ||| protWrite32)) protRead32 = true ∧
+    wxCheckMmapMprotectMremap (protRead32 ||| protWrite32) (relroFreezeToProtRead (protRead32 ||| protWrite32)) = false := by
+  decide
+
+structure OfdRefState where
+  openProcFds : List Nat
+  inFlightUnixQueue : List Nat
+  resourceActive : Nat → Bool
+
+def ofdHasLiveRef (st : OfdRefState) (ofdId : Nat) : Bool :=
+  st.openProcFds.contains ofdId || st.inFlightUnixQueue.contains ofdId
+
+def ofdInvariant (st : OfdRefState) : Prop :=
+  ∀ ofdId, ofdHasLiveRef st ofdId = true → st.resourceActive ofdId = true
+
+def closeProcFdOfd (st : OfdRefState) (ofdId : Nat) : OfdRefState :=
+  let open' := st.openProcFds.erase ofdId
+  let active' := fun id =>
+    if id == ofdId && !(open'.contains ofdId || st.inFlightUnixQueue.contains ofdId) then false
+    else st.resourceActive id
+  { openProcFds := open', inFlightUnixQueue := st.inFlightUnixQueue, resourceActive := active' }
+
+def recvmsgScmRightsOfd (st : OfdRefState) (ofdId : Nat) : OfdRefState :=
+  if st.inFlightUnixQueue.contains ofdId then
+    { openProcFds := ofdId :: st.openProcFds
+      inFlightUnixQueue := st.inFlightUnixQueue.erase ofdId
+      resourceActive := st.resourceActive }
+  else
+    st
+
+theorem closeProcFdOfd_preserves_ofdInvariant (st : OfdRefState)
+    (hinv : ofdInvariant st) (target : Nat) :
+    ofdInvariant (closeProcFdOfd st target) := by
+  intro id hid
+  unfold closeProcFdOfd at hid ⊢
+  unfold ofdHasLiveRef at hid
+  dsimp only at hid ⊢
+  by_cases heq : id = target
+  · subst heq
+    have hcond : ((id == id) && !((st.openProcFds.erase id).contains id || st.inFlightUnixQueue.contains id)) = false := by
+      rw [hid]; simp
+    simp only [hcond, Bool.false_eq_true, ↓reduceIte]
+    apply hinv
+    unfold ofdHasLiveRef
+    simp only [Bool.or_eq_true, List.contains_iff_mem] at hid ⊢
+    rcases hid with hm | hm
+    · exact Or.inl (List.mem_of_mem_erase hm)
+    · exact Or.inr hm
+  · have hne : (id == target) = false := beq_false_of_ne heq
+    simp only [hne, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    apply hinv
+    unfold ofdHasLiveRef
+    simp only [Bool.or_eq_true, List.contains_iff_mem] at hid ⊢
+    rcases hid with hm | hm
+    · exact Or.inl (List.mem_of_mem_erase hm)
+    · exact Or.inr hm
+
+theorem closeProcFdOfd_preserves_inflight_resource (st : OfdRefState)
+    (hinv : ofdInvariant st) (ofdId : Nat)
+    (hinq : ofdId ∈ st.inFlightUnixQueue) :
+    (closeProcFdOfd st ofdId).resourceActive ofdId = true ∧
+    (recvmsgScmRightsOfd (closeProcFdOfd st ofdId) ofdId).resourceActive ofdId = true ∧
+    ofdId ∈ (recvmsgScmRightsOfd (closeProcFdOfd st ofdId) ofdId).openProcFds := by
+  have h1 : (closeProcFdOfd st ofdId).resourceActive ofdId = true := by
+    apply closeProcFdOfd_preserves_ofdInvariant st hinv ofdId ofdId
+    unfold ofdHasLiveRef closeProcFdOfd
+    simp [hinq]
+  have hcont : ofdId ∈ (closeProcFdOfd st ofdId).inFlightUnixQueue := by
+    unfold closeProcFdOfd
+    exact hinq
+  refine ⟨h1, ?_, ?_⟩
+  · unfold recvmsgScmRightsOfd
+    simp [hcont, h1]
+  · unfold recvmsgScmRightsOfd
+    simp [hcont]
+
+theorem closeProcFdOfd_frees_when_last_ref_gone (st : OfdRefState) (ofdId : Nat)
+    (hnotOpen : ofdId ∉ st.openProcFds.erase ofdId)
+    (hnotQueue : ofdId ∉ st.inFlightUnixQueue) :
+    (closeProcFdOfd st ofdId).resourceActive ofdId = false := by
+  unfold closeProcFdOfd
+  simp [hnotOpen, hnotQueue]
+
+theorem witness_relr_and_tlsdesc_and_copy_negative_rejected :
+    applyAarch64RelaWithCtx (BitVec.ofNat 64 0x400000) (BitVec.ofNat 64 0x410000)
+      { rOffset := BitVec.ofNat 64 0x1000, rInfo := BitVec.ofNat 64 1028, rAddend := BitVec.ofNat 64 0 }
+      (BitVec.ofNat 64 0)
+      { dtpmod := 0#64, tcbOffset := 16#64, tlsTotalAlloc := 64#64, tlsMemsz := 32#64, tlsdescResolverVa := 0x401000#64, tlsdescArg := 0#64 }
+      none true false = Except.error .tlsAlignmentViolation ∧
+    applyAarch64TlsdescChecked (BitVec.ofNat 64 0x400000) (BitVec.ofNat 64 0x410000)
+      { rOffset := BitVec.ofNat 64 0x1004, rInfo := BitVec.ofNat 64 1031, rAddend := BitVec.ofNat 64 0 }
+      { dtpmod := 1#64, tcbOffset := 16#64, tlsTotalAlloc := 64#64, tlsMemsz := 32#64, tlsdescResolverVa := 0x401000#64, tlsdescArg := 0#64 }
+      (BitVec.ofNat 64 8) none true false = Except.error .relocTargetOutOfBounds ∧
+    planCopyRelocChecked (BitVec.ofNat 64 0x400000) (BitVec.ofNat 64 0x410000)
+      { rOffset := BitVec.ofNat 64 0x1000, rInfo := BitVec.ofNat 64 1024, rAddend := BitVec.ofNat 64 0 }
+      (BitVec.ofNat 64 0x500000) (BitVec.ofNat 64 0) none true false = Except.error .relocTargetOutOfBounds := by
+  exact ⟨rfl, rfl, rfl⟩
+
+structure VmaPermState where
+  active : Bool
+  startVa : BitVec 64
+  len : BitVec 64
+  prot : BitVec 32
+  maxProt : BitVec 32
+  deriving DecidableEq, Repr
+
+def freezeVmaRelroFull (v : VmaPermState) : Except Int VmaPermState :=
+  if !v.active || v.len.toNat == 0 then
+    Except.error (-12)
+  else if (v.maxProt.toNat &&& protRead32.toNat) == 0 then
+    Except.error (-13)
+  else
+    Except.ok { v with prot := protRead32, maxProt := protRead32 }
+
+def vmaMprotectChecked (v : VmaPermState) (newProt : BitVec 32) : Except Int VmaPermState :=
+  if !v.active then
+    Except.error (-12)
+  else if !isValidWxProt newProt then
+    Except.error (-22)
+  else if ((newProt.toNat &&& protWrite32.toNat) != 0 && (v.maxProt.toNat &&& protWrite32.toNat) == 0) ||
+      ((newProt.toNat &&& protExec32.toNat) != 0 && (v.maxProt.toNat &&& protExec32.toNat) == 0) ||
+      ((newProt.toNat &&& protRead32.toNat) != 0 && (v.maxProt.toNat &&& protRead32.toNat) == 0) then
+    Except.error (-13)
+  else
+    Except.ok { v with prot := newProt }
+
+theorem freezeRelro_locks_prot_and_maxProt_and_rejects_rw_mprotect
+    (v v' : VmaPermState) (h : freezeVmaRelroFull v = Except.ok v') :
+    v'.prot = protRead32 ∧
+    v'.maxProt = protRead32 ∧
+    vmaMprotectChecked v' (protRead32 ||| protWrite32) = Except.error (-13) := by
+  unfold freezeVmaRelroFull at h
+  by_cases h1 : (!v.active || v.len.toNat == 0) = true
+  · simp [h1] at h
+  · by_cases h2 : ((v.maxProt.toNat &&& protRead32.toNat) == 0) = true
+    · simp [h1, h2] at h
+    · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at h
+      rw [← h]
+      have hact : v.active = true := by cases ha : v.active <;> simp_all
+      refine ⟨rfl, rfl, ?_⟩
+      unfold vmaMprotectChecked
+      simp [hact, protRead32, protWrite32, protExec32, isValidWxProt]
+
+def vaRangesOverlap64 (aLo aHi bLo bHi : BitVec 64) : Bool :=
+  if aLo.toNat >= aHi.toNat || bLo.toNat >= bHi.toNat then false
+  else aLo.toNat < bHi.toNat && bLo.toNat < aHi.toNat
+
+structure DualElfPlanInput where
+  mainHasInterp : Bool
+  interpHasInterp : Bool
+  tlsBlockBase : BitVec 64
+  mainTlsPresent : Bool
+  mainTlsTotalAlloc : BitVec 64
+  interpTlsPresent : Bool
+  interpTlsTotalAlloc : BitVec 64
+  mainLo : BitVec 64
+  mainHi : BitVec 64
+  interpLo : BitVec 64
+  interpHi : BitVec 64
+  deriving DecidableEq, Repr
+
+def pageAlignUp64 (n : Nat) : Nat :=
+  ((n + 4095) / 4096) * 4096
+
+def planDualElfSecurityCheck (inp : DualElfPlanInput) : Except DynRelocError (BitVec 64) :=
+  if !inp.mainHasInterp || inp.interpHasInterp then
+    Except.error .elfPlanFailed
+  else
+    let mainSpan := if inp.mainTlsPresent then pageAlignUp64 inp.mainTlsTotalAlloc.toNat else 0
+    if inp.tlsBlockBase.toNat > el0UserLimit64.toNat ||
+        el0UserLimit64.toNat - inp.tlsBlockBase.toNat < mainSpan then
+      Except.error .addressOutOfEl0Range
+    else
+      let interpTlsBase := BitVec.ofNat 64 (inp.tlsBlockBase.toNat + mainSpan)
+      if vaRangesOverlap64 inp.mainLo inp.mainHi inp.interpLo inp.interpHi then
+        Except.error .codeSiteOrderViolation
+      else if inp.mainTlsPresent && inp.mainTlsTotalAlloc.toNat > 0 &&
+          (inp.tlsBlockBase.toNat + inp.mainTlsTotalAlloc.toNat > el0UserLimit64.toNat ||
+           vaRangesOverlap64 inp.tlsBlockBase (BitVec.ofNat 64 (inp.tlsBlockBase.toNat + inp.mainTlsTotalAlloc.toNat)) inp.mainLo inp.mainHi ||
+           vaRangesOverlap64 inp.tlsBlockBase (BitVec.ofNat 64 (inp.tlsBlockBase.toNat + inp.mainTlsTotalAlloc.toNat)) inp.interpLo inp.interpHi) then
+        Except.error .codeSiteOrderViolation
+      else if inp.interpTlsPresent && inp.interpTlsTotalAlloc.toNat > 0 &&
+          (interpTlsBase.toNat + inp.interpTlsTotalAlloc.toNat > el0UserLimit64.toNat ||
+           vaRangesOverlap64 interpTlsBase (BitVec.ofNat 64 (interpTlsBase.toNat + inp.interpTlsTotalAlloc.toNat)) inp.mainLo inp.mainHi ||
+           vaRangesOverlap64 interpTlsBase (BitVec.ofNat 64 (interpTlsBase.toNat + inp.interpTlsTotalAlloc.toNat)) inp.interpLo inp.interpHi ||
+           (inp.mainTlsPresent && vaRangesOverlap64 interpTlsBase (BitVec.ofNat 64 (interpTlsBase.toNat + inp.interpTlsTotalAlloc.toNat))
+              inp.tlsBlockBase (BitVec.ofNat 64 (inp.tlsBlockBase.toNat + inp.mainTlsTotalAlloc.toNat)))) then
+        Except.error .codeSiteOrderViolation
+      else
+        Except.ok interpTlsBase
+
+theorem planDualElfSecurityCheck_rejects_nested_interp (inp : DualElfPlanInput)
+    (hnested : inp.interpHasInterp = true) :
+    planDualElfSecurityCheck inp = Except.error .elfPlanFailed := by
+  unfold planDualElfSecurityCheck
+  simp [hnested]
+
+theorem planDualElfSecurityCheck_disjoint_tls (inp : DualElfPlanInput) (interpTlsBase : BitVec 64)
+    (hm : inp.mainTlsPresent = true)
+    (hok : planDualElfSecurityCheck inp = Except.ok interpTlsBase) :
+    inp.tlsBlockBase.toNat + inp.mainTlsTotalAlloc.toNat ≤ interpTlsBase.toNat := by
+  unfold planDualElfSecurityCheck at hok
+  have hel : el0UserLimit64.toNat = 0x0001000000000000 := rfl
+  repeat (first | split at hok | contradiction | simp_all)
+  subst hok
+  unfold pageAlignUp64
+  have hlt : inp.tlsBlockBase.toNat + ((inp.mainTlsTotalAlloc.toNat + 4095) / 4096) * 4096 < 2 ^ 64 := by omega
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
+  omega
+
+def scmRecvPrecheck (freeFdsIn3ToMax neededFds bufCap : Nat) : Except Int Unit :=
+  if neededFds > 16 then Except.error (-40)
+  else if bufCap < neededFds then Except.error (-28)
+  else if freeFdsIn3ToMax < neededFds then Except.error (-24)
+  else Except.ok ()
+
+theorem scmRecvPrecheck_rejects_emfile_before_drain
+    (freeFds neededFds bufCap : Nat)
+    (hle : neededFds ≤ 16) (hcap : neededFds ≤ bufCap) (hno : freeFds < neededFds) :
+    scmRecvPrecheck freeFds neededFds bufCap = Except.error (-24) := by
+  unfold scmRecvPrecheck
+  have h1 : ¬ (neededFds > 16) := Nat.not_lt_of_ge hle
+  have h2 : ¬ (bufCap < neededFds) := Nat.not_lt_of_ge hcap
+  simp [h1, h2, hno]
+
+structure PipeScmRefState where
+  procReaders : Nat
+  procWriters : Nat
+  queuedReaders : Nat
+  queuedWriters : Nat
+  deriving DecidableEq, Repr
+
+def PipeScmRefState.totalReaders (st : PipeScmRefState) : Nat :=
+  st.procReaders + st.queuedReaders
+
+def pipeSendmsgEnqueue (st : PipeScmRefState) (isReader : Bool) : PipeScmRefState :=
+  if isReader then { st with queuedReaders := st.queuedReaders + 1 }
+  else { st with queuedWriters := st.queuedWriters + 1 }
+
+def pipeRecvmsgInstall (st : PipeScmRefState) (isReader : Bool) : PipeScmRefState :=
+  if isReader then
+    if st.queuedReaders > 0 then
+      { st with procReaders := st.procReaders + 1, queuedReaders := st.queuedReaders - 1 }
+    else st
+  else
+    if st.queuedWriters > 0 then
+      { st with procWriters := st.procWriters + 1, queuedWriters := st.queuedWriters - 1 }
+    else st
+
+def pipeCloseProcFd (st : PipeScmRefState) (isReader : Bool) : PipeScmRefState :=
+  if isReader then { st with procReaders := st.procReaders - 1 }
+  else { st with procWriters := st.procWriters - 1 }
+
+theorem pipeScmRef_symmetry_and_non_premature_close (st : PipeScmRefState)
+    (hproc : st.procReaders ≥ 1) :
+    let st1 := pipeSendmsgEnqueue st true
+    let st2 := pipeCloseProcFd st1 true
+    let st3 := pipeRecvmsgInstall st2 true
+    st1.totalReaders = st.totalReaders + 1 ∧
+    st2.totalReaders = st.totalReaders ∧
+    st2.totalReaders ≥ 1 ∧
+    st3.totalReaders = st.totalReaders ∧
+    st3.procReaders = st.procReaders := by
+  unfold pipeSendmsgEnqueue pipeCloseProcFd pipeRecvmsgInstall PipeScmRefState.totalReaders
+  dsimp only
+  have hq : st.queuedReaders + 1 > 0 := Nat.succ_pos _
+  simp only [↓reduceIte, hq]
+  omega
 
 end BraceSys

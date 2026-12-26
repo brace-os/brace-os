@@ -9,8 +9,10 @@ cap_vfs = { path = "../fs/cap_vfs" }
 tcp_sm = { path = "../net/tcp_sm" }
 pkt_parse = { path = "../net/pkt_parse" }
 virtio_blk = { path = "../drivers/virtio_blk" }
+virtio_input = { path = "../mobile/virtio_input" }
 virtio_net = { path = "../drivers/virtio_net" }
 pl011 = { path = "../drivers/pl011" }
 brace_shell = { path = "../shell/brace_shell" }
 brace_ui = { path = "../ui/brace_ui" }
 ramfb = { path = "../mobile/ramfb" }
+tls13 = { path = "../security/tls13" }

@@ -85,6 +85,30 @@ pub fn compositor_try_init(
     });
 }
 
+pub fn compositor_init_in_place(
+    comp: &mut BraceCompositor,
+    screen_w: u32,
+    screen_h: u32,
+    screen_stride: u32,
+) {
+    let clamped_w = if screen_w == 0u32 then 1u32 else (if screen_w > ring_proto.MAX_SURFACE_DIM then ring_proto.MAX_SURFACE_DIM else screen_w);
+    let clamped_h = if screen_h == 0u32 then 1u32 else (if screen_h > ring_proto.MAX_SURFACE_DIM then ring_proto.MAX_SURFACE_DIM else screen_h);
+    let min_stride = clamped_w * 4u32;
+    let raw_stride = if screen_stride < min_stride then min_stride else screen_stride;
+    let capped_stride = if raw_stride > ring_proto.MAX_STRIDE_BYTES then ring_proto.MAX_STRIDE_BYTES else raw_stride;
+    let aligned_stride = (capped_stride / 4u32) * 4u32;
+    comp.screen_w = clamped_w;
+    comp.screen_h = clamped_h;
+    comp.screen_stride = aligned_stride;
+    comp.direct_scanout_obj = 0u64;
+    comp.frames_presented = 0u64;
+    let mut i: usize = 0usize;
+    while i < MAX_SURFACES {
+        comp.surfaces[i] = empty_surface();
+        i = i + 1usize;
+    }
+}
+
 pub fn compositor_init(screen_w: u32, screen_h: u32, screen_stride: u32) -> BraceCompositor {
     let clamped_w = if screen_w == 0u32 then 1u32 else (if screen_w > ring_proto.MAX_SURFACE_DIM then ring_proto.MAX_SURFACE_DIM else screen_w);
     let clamped_h = if screen_h == 0u32 then 1u32 else (if screen_h > ring_proto.MAX_SURFACE_DIM then ring_proto.MAX_SURFACE_DIM else screen_h);

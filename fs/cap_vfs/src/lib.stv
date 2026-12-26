@@ -697,10 +697,10 @@ fn inode_to_stat(ino: cow_flash.BrfsInode) -> VfsStat without(unsafe, alloc, rec
     let ifmt: u32 = if is_dir then S_IFDIR else S_IFREG;
     let full_mode: u32 = ifmt | (ino.mode & 0x0FFFu32);
     let tail_blk: u64 = if (ino.size_bytes % 512u64) != 0u64 then 1u64 else 0u64;
-    let blocks_512: u64 = if is_dir then cow_flash.BRFS_SECTORS_PER_BLOCK else ((ino.size_bytes / 512u64) + tail_blk);
+    let blocks_512: u64 = if is_dir then (cow_flash.BRFS_DIR_BLOCKS * cow_flash.BRFS_SECTORS_PER_BLOCK) else ((ino.size_bytes / 512u64) + tail_blk);
     return VfsStat.{
         inode_id: ino.inode_id,
-        size_bytes: if is_dir then cow_flash.BRFS_BLOCK_BYTES else ino.size_bytes,
+        size_bytes: if is_dir then (cow_flash.BRFS_DIR_BLOCKS * cow_flash.BRFS_BLOCK_BYTES) else ino.size_bytes,
         dir_gen: ino.dir_gen,
         mode: full_mode,
         flags: ino.flags,
@@ -925,7 +925,7 @@ pub fn vfs_openat(
         return Result.Ok(VfsOpenResult.{
             is_dir: true,
             inode_id: target_id,
-            size_bytes: cow_flash.BRFS_BLOCK_BYTES,
+            size_bytes: cow_flash.BRFS_DIR_BLOCKS * cow_flash.BRFS_BLOCK_BYTES,
             mode: S_IFDIR | (ino.mode & 0x0FFFu32),
             flags: ino.flags,
             file_cap: FileCap.{ inode_id: 0u64, rights: 0u32, dir_gen: 0u64 },
@@ -1080,12 +1080,13 @@ pub fn vfs_pwrite_file(
     }
 }
 
-pub fn vfs_getdents(
+pub fn vfs_getdents_range(
     vol: &cow_flash.BrfsVolume,
     image: &[u8],
     cap: DirCap,
+    start_idx: usize,
     out_entries: &mut [VfsDirent],
-) -> Result<usize, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+) -> Result<(usize, usize), VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     match validate_dir_cap(vol, cap) {
         Result.Ok(_) => {}
         Result.Err(e) => {
@@ -1102,9 +1103,12 @@ pub fn vfs_getdents(
             return Result.Err(map_brfs_err(e));
         }
     }
+    if start_idx >= cow_flash.MAX_DIR_ENTRIES {
+        return Result.Ok((0usize, cow_flash.MAX_DIR_ENTRIES));
+    }
     let cap_len: usize = out_entries.len();
     let mut count: usize = 0usize;
-    let mut i: usize = 0usize;
+    let mut i: usize = start_idx;
     while i < cow_flash.MAX_DIR_ENTRIES && count < cap_len {
         let ent: cow_flash.DirEntry = tbl.entries[i];
         if ent.valid {
@@ -1129,7 +1133,23 @@ pub fn vfs_getdents(
         }
         i = i +% 1usize;
     }
-    return Result.Ok(count);
+    return Result.Ok((count, i));
+}
+
+pub fn vfs_getdents(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: DirCap,
+    out_entries: &mut [VfsDirent],
+) -> Result<usize, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match vfs_getdents_range(vol, image, cap, 0usize, out_entries) {
+        Result.Ok((count, _next)) => {
+            return Result.Ok(count);
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
 }
 
 pub fn vfs_mkdirat(

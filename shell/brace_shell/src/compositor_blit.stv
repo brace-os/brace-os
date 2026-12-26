@@ -52,6 +52,19 @@ pub struct RoutedKeyEvent {
 
 impl Copy for RoutedKeyEvent {}
 
+pub struct RoutedPointerEvent {
+    pub delivered: bool,
+    pub target_surface_id: u32,
+    pub target_domain_id: u32,
+    pub wl_surface_id: u32,
+    pub wl_pointer_obj: u32,
+    pub local_x_24_8: i32,
+    pub local_y_24_8: i32,
+    pub wire_bytes: usize,
+}
+
+impl Copy for RoutedPointerEvent {}
+
 pub fn rects_overlap_u32(
     ax: u32,
     ay: u32,
@@ -621,10 +634,25 @@ pub fn route_virtio_touch_to_wayland(
     );
 }
 
-pub fn route_virtio_key_to_wayland(
+fn check_focused_domain_for_input(
+    ws: &brace_shell.ShellWorkspace,
+    domain_id: u32,
+) -> Result<(), brace_shell.ShellError> {
+    if brace_shell.shell_is_domain_locked(ws, domain_id) {
+        return Result.Err(brace_shell.ShellError.UnauthorizedCapability);
+    }
+    let focused_dom = brace_shell.shell_focused_domain(ws);
+    if focused_dom == 0u32 || focused_dom != domain_id {
+        return Result.Err(brace_shell.ShellError.SurfaceDomainMismatch);
+    }
+    return Result.Ok(());
+}
+
+pub fn route_virtio_key_to_wayland_with_hud(
     ws: &brace_shell.ShellWorkspace,
     wl: &wl_shm.WlShmServerState,
     ev: virtio_input.VirtioInputEvent,
+    hud_privacy_visible: bool,
     focus_x_px: u32,
     focus_y_px: u32,
     _fallback_kbd_obj: u32,
@@ -641,8 +669,16 @@ pub fn route_virtio_key_to_wayland(
     let Option.Some(top) = hit_test_top_surface(ws, focus_x_px, focus_y_px) else {
         return Result.Err(brace_shell.ShellError.SurfaceNotFound);
     };
-    if brace_shell.shell_prev_privacy(ws) && top.z_order <= brace_shell.Z_SYSTEM_HUD && point_in_privacy_hud(ws, focus_x_px, focus_y_px) {
+    let eff_hud = hud_privacy_visible || brace_shell.shell_prev_privacy(ws);
+    if eff_hud && top.z_order <= brace_shell.Z_SYSTEM_HUD && point_in_privacy_hud(ws, focus_x_px, focus_y_px) {
         return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);
+    }
+    if brace_shell.shell_is_domain_locked(ws, top.domain_id) {
+        return Result.Err(brace_shell.ShellError.UnauthorizedCapability);
+    }
+    let focused_dom = brace_shell.shell_focused_domain(ws);
+    if focused_dom != 0u32 && focused_dom != top.domain_id {
+        return Result.Err(brace_shell.ShellError.SurfaceDomainMismatch);
     }
     let Option.Some(entry) = wl_shm.wl_find_surface_by_shell_id(wl, top.surface_id) else {
         return Result.Err(brace_shell.ShellError.SurfaceNotFound);
@@ -700,4 +736,258 @@ pub fn route_virtio_key_to_wayland(
         state: key_state,
         wire_bytes: WL_KEYBOARD_KEY_BYTES as usize,
     });
+}
+
+pub fn route_virtio_key_to_wayland(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    ev: virtio_input.VirtioInputEvent,
+    focus_x_px: u32,
+    focus_y_px: u32,
+    _fallback_kbd_obj: u32,
+    serial: u32,
+    time_ms: u32,
+    out_wire: &mut [u8],
+) -> Result<RoutedKeyEvent, brace_shell.ShellError> {
+    return route_virtio_key_to_wayland_with_hud(
+        ws,
+        wl,
+        ev,
+        brace_shell.shell_prev_privacy(ws),
+        focus_x_px,
+        focus_y_px,
+        _fallback_kbd_obj,
+        serial,
+        time_ms,
+        out_wire,
+    );
+}
+
+pub fn route_virtio_pointer_to_wayland_with_hud(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    ev: virtio_input.PointerEvent,
+    hud_privacy_visible: bool,
+    target_domain_hint: u32,
+    serial: u32,
+    out_wire: &mut [u8],
+) -> Result<RoutedPointerEvent, brace_shell.ShellError> {
+    if ev.kind == virtio_input.POINTER_FRAME {
+        check_focused_domain_for_input(ws, target_domain_hint)?;
+        let Option.Some(p_obj) = wl_shm.wl_find_domain_pointer_obj(wl, target_domain_hint) else {
+            return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+        };
+        match wayland_wire.encode_wl_pointer_frame(out_wire, p_obj) {
+            Result.Ok(n) => {
+                return Result.Ok(RoutedPointerEvent.{
+                    delivered: true,
+                    target_surface_id: 0u32,
+                    target_domain_id: target_domain_hint,
+                    wl_surface_id: 0u32,
+                    wl_pointer_obj: p_obj,
+                    local_x_24_8: 0i32,
+                    local_y_24_8: 0i32,
+                    wire_bytes: n,
+                });
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    }
+
+    let Option.Some(top) = hit_test_top_surface(ws, ev.x_px, ev.y_px) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    let eff_hud = hud_privacy_visible || brace_shell.shell_prev_privacy(ws);
+    if eff_hud && top.z_order <= brace_shell.Z_SYSTEM_HUD && point_in_privacy_hud(ws, ev.x_px, ev.y_px) {
+        return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);
+    }
+    if brace_shell.shell_is_domain_locked(ws, top.domain_id) {
+        return Result.Err(brace_shell.ShellError.UnauthorizedCapability);
+    }
+    let focused_dom = brace_shell.shell_focused_domain(ws);
+    if focused_dom != 0u32 && focused_dom != top.domain_id {
+        return Result.Err(brace_shell.ShellError.SurfaceDomainMismatch);
+    }
+    let Option.Some(entry) = wl_shm.wl_find_surface_by_shell_id(wl, top.surface_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    if entry.domain_id != top.domain_id {
+        return Result.Err(brace_shell.ShellError.SurfaceDomainMismatch);
+    }
+    let wl_surf_id = entry.wl_surface_id;
+    let Option.Some(p_obj) = wl_shm.wl_find_domain_pointer_obj(wl, top.domain_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    let local_x = ev.x_px - top.x;
+    let local_y = ev.y_px - top.y;
+    let local_x_24_8: i32 = ((local_x as i64) << 8i64) as% i32;
+    let local_y_24_8: i32 = ((local_y as i64) << 8i64) as% i32;
+    let time_ms: u32 = (ev.timestamp_ns / 1_000_000u64) as% u32;
+
+    let mut written: usize = 0usize;
+    if ev.kind == virtio_input.POINTER_MOTION {
+        match wayland_wire.encode_wl_pointer_motion(out_wire, p_obj, time_ms, local_x_24_8, local_y_24_8) {
+            Result.Ok(n) => {
+                written = n;
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    } else if ev.kind == virtio_input.POINTER_BUTTON {
+        match wayland_wire.encode_wl_pointer_button(out_wire, p_obj, serial, time_ms, ev.button, ev.state) {
+            Result.Ok(n) => {
+                written = n;
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    } else if ev.kind == virtio_input.POINTER_AXIS {
+        match wayland_wire.encode_wl_pointer_axis(out_wire, p_obj, time_ms, ev.axis, ev.value_24_8) {
+            Result.Ok(n) => {
+                written = n;
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    } else {
+        return Result.Err(brace_shell.ShellError.InvalidGeometry);
+    }
+
+    return Result.Ok(RoutedPointerEvent.{
+        delivered: true,
+        target_surface_id: top.surface_id,
+        target_domain_id: top.domain_id,
+        wl_surface_id: wl_surf_id,
+        wl_pointer_obj: p_obj,
+        local_x_24_8: local_x_24_8,
+        local_y_24_8: local_y_24_8,
+        wire_bytes: written,
+    });
+}
+
+pub fn route_virtio_pointer_to_wayland(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    ev: virtio_input.PointerEvent,
+    target_domain_hint: u32,
+    serial: u32,
+    out_wire: &mut [u8],
+) -> Result<RoutedPointerEvent, brace_shell.ShellError> {
+    return route_virtio_pointer_to_wayland_with_hud(
+        ws,
+        wl,
+        ev,
+        brace_shell.shell_prev_privacy(ws),
+        target_domain_hint,
+        serial,
+        out_wire,
+    );
+}
+
+pub fn route_pointer_enter_leave(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    domain_id: u32,
+    wl_surface_id: u32,
+    enter: bool,
+    serial: u32,
+    local_x_24_8: i32,
+    local_y_24_8: i32,
+    out_wire: &mut [u8],
+) -> Result<usize, brace_shell.ShellError> {
+    if !wl_shm.wl_surface_belongs_to_domain(wl, domain_id, wl_surface_id) {
+        return Result.Err(brace_shell.ShellError.SurfaceDomainMismatch);
+    }
+    if enter {
+        check_focused_domain_for_input(ws, domain_id)?;
+    }
+    let Option.Some(p_obj) = wl_shm.wl_find_domain_pointer_obj(wl, domain_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    if enter {
+        match wayland_wire.encode_wl_pointer_enter(out_wire, p_obj, serial, wl_surface_id, local_x_24_8, local_y_24_8) {
+            Result.Ok(n) => {
+                return Result.Ok(n);
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    }
+    match wayland_wire.encode_wl_pointer_leave(out_wire, p_obj, serial, wl_surface_id) {
+        Result.Ok(n) => {
+            return Result.Ok(n);
+        }
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
+}
+
+pub fn route_keyboard_enter_leave(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    domain_id: u32,
+    wl_surface_id: u32,
+    enter: bool,
+    serial: u32,
+    out_wire: &mut [u8],
+) -> Result<usize, brace_shell.ShellError> {
+    if !wl_shm.wl_surface_belongs_to_domain(wl, domain_id, wl_surface_id) {
+        return Result.Err(brace_shell.ShellError.SurfaceDomainMismatch);
+    }
+    if enter {
+        check_focused_domain_for_input(ws, domain_id)?;
+    }
+    let Option.Some(k_obj) = wl_shm.wl_find_domain_keyboard_obj(wl, domain_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    if enter {
+        match wayland_wire.encode_wl_keyboard_enter(out_wire, k_obj, serial, wl_surface_id) {
+            Result.Ok(n) => {
+                return Result.Ok(n);
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    }
+    match wayland_wire.encode_wl_keyboard_leave(out_wire, k_obj, serial, wl_surface_id) {
+        Result.Ok(n) => {
+            return Result.Ok(n);
+        }
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
+}
+
+pub fn route_keyboard_modifiers(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    domain_id: u32,
+    serial: u32,
+    mods_depressed: u32,
+    mods_latched: u32,
+    mods_locked: u32,
+    group: u32,
+    out_wire: &mut [u8],
+) -> Result<usize, brace_shell.ShellError> {
+    check_focused_domain_for_input(ws, domain_id)?;
+    let Option.Some(k_obj) = wl_shm.wl_find_domain_keyboard_obj(wl, domain_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    match wayland_wire.encode_wl_keyboard_modifiers(out_wire, k_obj, serial, mods_depressed, mods_latched, mods_locked, group) {
+        Result.Ok(n) => {
+            return Result.Ok(n);
+        }
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
 }

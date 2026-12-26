@@ -4,6 +4,7 @@ import brace_shell.wl_shm;
 import brace_ui.wayland_wire;
 import cap_vfs;
 import cow_flash;
+import csprng;
 import dyn_reloc;
 import elf_loader;
 import epoll_pipe;
@@ -17,20 +18,175 @@ import nr;
 import pkt_parse;
 import pl011;
 import procfs;
+import procfs_sys;
 import ramfb;
+import slirp_net;
 import socket_pty;
 import tcp_sm;
 import virtio_blk;
+import virtio_input;
 import virtio_net;
 import vma_fork;
 
-pub const MAX_PROCS: usize = 16usize;
-pub const MAX_VFS_HANDLES: usize = 32usize;
-pub const MAX_INET_SOCKS: usize = 16usize;
-pub const MAX_MAPPED_PAGES: usize = 256usize;
-pub const MAX_MEMFD_REGIONS: usize = 16usize;
-pub const MAX_UNIX_SOCKS: usize = 8usize;
+pub const MAX_PROCS: usize = 32usize;
+pub const MAX_VFS_HANDLES: usize = 256usize;
+pub const MAX_INET_SOCKS: usize = 64usize;
+pub const MAX_MAPPED_PAGES: usize = 4096usize;
+pub const MAX_GUEST_PAGES: usize = 4096usize;
+pub const MAX_MEMFD_REGIONS: usize = 64usize;
+pub const MEMFD_ARENA_LIMIT: usize = 0x2000_0000usize;
+pub const MEMFD_REGION_MAX_BYTES: usize = 0x0400_0000usize;
+pub const MAX_UNIX_SOCKS: usize = 32usize;
+pub const MAX_EVENTFDS: usize = 32usize;
+pub const MAX_TIMERFDS: usize = 16usize;
+pub const MAX_INOTIFYS: usize = 16usize;
+pub const MAX_PIPES: usize = 16usize;
+pub const MAX_EPOLLS: usize = 4usize;
 pub const DEFAULT_BRK_BASE: u64 = 0x0000_0000_0100_0000u64;
+
+pub const FD_EXT_NONE: u8 = 0u8;
+pub const FD_EXT_EVENTFD: u8 = 3u8;
+pub const FD_EXT_PIPE_R: u8 = 4u8;
+pub const FD_EXT_PIPE_W: u8 = 5u8;
+pub const FD_EXT_TIMERFD: u8 = 8u8;
+pub const FD_EXT_INOTIFY: u8 = 9u8;
+pub const FD_EXT_EPOLL: u8 = 11u8;
+pub const FD_EXT_URANDOM: u8 = 12u8;
+pub const FD_EXT_PROC: u8 = 13u8;
+
+pub struct GuestPagePool {
+    pub base_pa: usize,
+    pub va_base: usize,
+    pub total_pages: usize,
+    pub free_count: usize,
+    pub alloc_count: u64,
+    pub allocated_bits: [u64; 64],
+    pub seeded: bool,
+}
+
+impl Copy for GuestPagePool {}
+
+pub fn guest_pool_empty() -> GuestPagePool {
+    return GuestPagePool.{
+        base_pa: 0usize,
+        va_base: 0usize,
+        total_pages: 0usize,
+        free_count: 0usize,
+        alloc_count: 0u64,
+        allocated_bits: [0u64; 64],
+        seeded: false,
+    };
+}
+
+pub fn guest_pool_init_in_place(pool: &mut GuestPagePool) {
+    pool.base_pa = 0usize;
+    pool.va_base = 0usize;
+    pool.total_pages = 0usize;
+    pool.free_count = 0usize;
+    pool.alloc_count = 0u64;
+    for i in 0usize..64usize {
+        pool.allocated_bits[i] = 0u64;
+    }
+    pool.seeded = false;
+}
+
+pub fn guest_pool_seed(pool: &mut GuestPagePool, base_pa: usize, count: usize) -> bool {
+    if pool.seeded || base_pa == 0usize || (base_pa & 0xFFFusize) != 0usize {
+        return false;
+    }
+    if count == 0usize || count > MAX_GUEST_PAGES {
+        return false;
+    }
+    let span = count * slab.PAGE_BYTES;
+    if base_pa > slab.PHYS_RAM_MAX_PA || span > slab.PHYS_RAM_MAX_PA - base_pa {
+        return false;
+    }
+    pool.base_pa = base_pa;
+    pool.va_base = 0usize;
+    pool.total_pages = count;
+    pool.free_count = count;
+    pool.alloc_count = 0u64;
+    for i in 0usize..64usize {
+        pool.allocated_bits[i] = 0u64;
+    }
+    pool.seeded = true;
+    return true;
+}
+
+pub fn guest_pool_bind_va(pool: &mut GuestPagePool, va_base: usize) -> bool {
+    if !pool.seeded || pool.va_base != 0usize || pool.free_count != pool.total_pages {
+        return false;
+    }
+    if va_base == 0usize || (va_base & 0xFFFusize) != 0usize {
+        return false;
+    }
+    let span = pool.total_pages * slab.PAGE_BYTES;
+    if va_base > 0xFFFF_FFFF_FFFF_FFFFusize - span {
+        return false;
+    }
+    if !hw_state.scrub_raw_range_checked(va_base, 0usize, span) {
+        return false;
+    }
+    pool.va_base = va_base;
+    return true;
+}
+
+pub fn guest_pool_alloc_page(pool: &mut GuestPagePool) -> Option<usize> {
+    if !pool.seeded || pool.va_base == 0usize || pool.free_count == 0usize {
+        return Option.None;
+    }
+    let mut idx: usize = 0usize;
+    while idx < pool.total_pages {
+        let word = idx >> 6;
+        let bit = 1u64 << ((idx & 63usize) as u64);
+        if (pool.allocated_bits[word] & bit) == 0u64 {
+            let off = idx * slab.PAGE_BYTES;
+            if !hw_state.scrub_raw_range_checked(pool.va_base + off, 0usize, slab.PAGE_BYTES) {
+                return Option.None;
+            }
+            pool.allocated_bits[word] = pool.allocated_bits[word] | bit;
+            pool.free_count = pool.free_count - 1usize;
+            pool.alloc_count = pool.alloc_count +% 1u64;
+            return Option.Some(pool.base_pa + off);
+        }
+        idx = idx + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn guest_pool_free_page(pool: &mut GuestPagePool, pa: usize) -> bool {
+    if !pool.seeded || pool.va_base == 0usize || (pa & 0xFFFusize) != 0usize || pa < pool.base_pa {
+        return false;
+    }
+    let off = pa - pool.base_pa;
+    let idx = off >> 12;
+    if idx >= pool.total_pages {
+        return false;
+    }
+    let word = idx >> 6;
+    let bit = 1u64 << ((idx & 63usize) as u64);
+    if (pool.allocated_bits[word] & bit) == 0u64 {
+        return false;
+    }
+    if !hw_state.scrub_raw_range_checked(pool.va_base + off, 0usize, slab.PAGE_BYTES) {
+        return false;
+    }
+    pool.allocated_bits[word] = pool.allocated_bits[word] & (~bit);
+    pool.free_count = pool.free_count + 1usize;
+    return true;
+}
+
+fn guest_pa_to_host_va(pool: &GuestPagePool, pa: usize) -> Option<usize> {
+    if !pool.seeded || pool.va_base == 0usize || (pa & 0xFFFusize) != 0usize || pa < pool.base_pa {
+        return Option.None;
+    }
+    let off = pa - pool.base_pa;
+    let span = pool.total_pages * slab.PAGE_BYTES;
+    if off >= span {
+        return Option.None;
+    }
+    return Option.Some(pool.va_base + off);
+}
 
 pub const DEFAULT_LOCAL_IP: u32 = 0x0A00_020Fu32;
 pub const DEFAULT_LOCAL_MAC: [u8; 6] = [0x52u8, 0x54u8, 0x00u8, 0x12u8, 0x34u8, 0x56u8];
@@ -63,6 +219,11 @@ pub struct ProcSlot {
     pub has_image: bool,
     pub last_image: elf_loader.LoadedImage,
     pub auxv: elf_loader.AuxvTable,
+    pub dumpable: bool,
+    pub no_new_privs: bool,
+    pub seccomp_mode: u32,
+    pub comm: [u8; 16],
+    pub comm_len: usize,
 }
 
 impl Copy for ProcSlot {}
@@ -137,17 +298,18 @@ impl Copy for MemfdRegionSlot {}
 
 pub struct LinuxdRuntime {
     pub vma: vma_fork.VmaSpace,
-    pub proc_vmas: [vma_fork.VmaSpace; 16],
+    pub proc_vmas: [vma_fork.VmaSpace; 32],
     pub proc: procfs.ProcfsState,
-    pub procs: [ProcSlot; 16],
+    pub procs: [ProcSlot; 32],
     pub active_proc_idx: usize,
     pub next_pid: i32,
     pub next_domain_id: u32,
     pub next_ofd_id: u64,
     pub phys_pool: slab.PhysPagePool,
+    pub guest_pool: GuestPagePool,
     pub ram_align_off: usize,
     pub asid_alloc: vmsa.AsidAllocator,
-    pub mapped_pages: [MappedPageEntry; 256],
+    pub mapped_pages: [MappedPageEntry; 4096],
     pub hw_mode: bool,
     pub sched: sched.McsScheduler,
     pub broker: broker.BraceBroker,
@@ -168,62 +330,46 @@ pub struct LinuxdRuntime {
     pub blk_total_sectors: u64,
     pub blk_sector_reads: u64,
     pub blk_sector_writes: u64,
-    pub vfs_handles: [VfsOpenHandle; 32],
-    pub fd_ofd_ids: [u64; 256],
-    pub fd_obj_idx: [u8; 256],
-    pub fd_nonblock: [bool; 256],
-    pub fd_is_vfs: [bool; 256],
-    pub fd_is_vfs_dir: [bool; 256],
-    pub fd_is_inet: [bool; 256],
-    pub fd_is_unix: [bool; 256],
-    pub fd_inet_is_stream: [bool; 256],
-    pub fd_rights: [u32; 256],
-    pub unix_socks: [socket_pty.UnixSockEnd; 8],
-    pub unix_peer_idx: [u8; 8],
-    pub inet_socks: [InetSockSlot; 16],
+    pub vfs_handles: [VfsOpenHandle; 256],
+    pub fd_ofd_ids: [u64; 512],
+    pub fd_obj_idx: [u16; 512],
+    pub fd_nonblock: [bool; 512],
+    pub fd_is_vfs: [bool; 512],
+    pub fd_is_vfs_dir: [bool; 512],
+    pub fd_is_inet: [bool; 512],
+    pub fd_is_unix: [bool; 512],
+    pub fd_inet_is_stream: [bool; 512],
+    pub fd_rights: [u32; 512],
+    pub fd_ext_kind: [u8; 512],
+    pub fd_ext_off: [u64; 512],
+    pub unix_socks: [socket_pty.UnixSockEnd; 32],
+    pub unix_peer_idx: [u8; 32],
+    pub inet_socks: [InetSockSlot; 64],
     pub next_ephemeral_port: u16,
     pub net_tx_frames: u64,
     pub net_rx_frames: u64,
     pub shell_ws: brace_shell.ShellWorkspace,
     pub wl_srv: wl_shm.WlShmServerState,
-    pub memfd_regions: [MemfdRegionSlot; 16],
+    pub memfd_regions: [MemfdRegionSlot; 64],
     pub next_memfd_arena_off: usize,
     pub uart_tx_bytes: u64,
+    pub eventfds: [epoll_pipe.EventFd; 32],
+    pub timerfds: [epoll_pipe.TimerFd; 16],
+    pub inotifys: [epoll_pipe.InotifyInstance; 16],
+    pub pipes: [epoll_pipe.PipeRing; 16],
+    pub pipe_active: [bool; 16],
+    pub epolls: [epoll_pipe.EpollInstance; 4],
+    pub epoll_active: [bool; 4],
+    pub csprng: csprng.CsprngState,
+    pub slirp: slirp_net.SlirpNetState,
+    pub now_ns: u64,
 }
 
 fn empty_loaded_image() -> elf_loader.LoadedImage {
-    return elf_loader.LoadedImage.{
-        is_pie: false,
-        load_bias: 0u64,
-        entry_pc: 0u64,
-        phdr_va: 0u64,
-        phent: 56u16,
-        phnum: 0u16,
-        text_start: 0u64,
-        text_end: 0u64,
-        data_start: 0u64,
-        data_end: 0u64,
-        state_va: 0u64,
-        vdso_va: 0u64,
-        shared_lib_va: 0u64,
-        relro_start: 0u64,
-        relro_end: 0u64,
-        has_interp: false,
-        tls: elf_loader.TlsLayout.{
-            present: false,
-            file_offset: 0u64,
-            filesz: 0u64,
-            memsz: 0u64,
-            alignment: 16u64,
-            tcb_size: 16u64,
-            tpidr_el0: 0u64,
-            total_alloc: 0u64,
-        },
-    };
+    return elf_loader.empty_loaded_image();
 }
 
 fn empty_proc_slot() -> ProcSlot {
-    let empty_aux = elf_loader.AuxvEntry.{ key: 0u64, val: 0u64 };
     return ProcSlot.{
         active: false,
         pid: 0i32,
@@ -245,8 +391,41 @@ fn empty_proc_slot() -> ProcSlot {
         brk_current: DEFAULT_BRK_BASE,
         vma_owner_idx: 0usize,
         has_image: false,
-        last_image: empty_loaded_image(),
-        auxv: elf_loader.AuxvTable.{ entries: [empty_aux; 20], count: 0usize },
+        last_image: elf_loader.empty_loaded_image(),
+        auxv: elf_loader.empty_auxv_table(),
+        dumpable: true,
+        no_new_privs: false,
+        seccomp_mode: 0u32,
+        comm: [0u8; 16],
+        comm_len: 0usize,
+    };
+}
+
+fn empty_eventfd_rt() -> epoll_pipe.EventFd {
+    return epoll_pipe.EventFd.{
+        active: false,
+        counter: 0u64,
+        semaphore: false,
+        nonblock: false,
+        cloexec: false,
+        ofd_id: 0u64,
+        ready_gen: 0u64,
+        prev_mask: 0u32,
+    };
+}
+
+fn empty_timerfd_rt() -> epoll_pipe.TimerFd {
+    return epoll_pipe.TimerFd.{
+        active: false,
+        armed: false,
+        nonblock: false,
+        cloexec: false,
+        clock_id: nr.CLOCK_MONOTONIC,
+        interval_ns: 0u64,
+        next_expiry_ns: 0u64,
+        expirations: 0u64,
+        ofd_id: 0u64,
+        ready_gen: 0u64,
     };
 }
 
@@ -322,10 +501,126 @@ fn empty_dircap() -> cap_vfs.DirCap {
     return cap_vfs.DirCap.{ dir_inode_id: 0u64, rights: 0u32, max_depth: 0usize, dir_gen: 0u64 };
 }
 
+pub fn dispatch_runtime_init_in_place(rt: &mut LinuxdRuntime, screen_w: u32, screen_h: u32, hw_mode: bool) {
+    vma_fork.init_vma_space_in_place(&mut rt.vma);
+    for i in 0usize..MAX_PROCS {
+        vma_fork.init_vma_space_in_place(&mut rt.proc_vmas[i]);
+        rt.procs[i] = empty_proc_slot();
+    }
+    procfs.init_procfs_in_place(&mut rt.proc);
+    rt.active_proc_idx = 0usize;
+    rt.next_pid = 101i32;
+    rt.next_domain_id = 2u32;
+    rt.next_ofd_id = 1u64;
+    rt.phys_pool = slab.phys_pool_init();
+    guest_pool_init_in_place(&mut rt.guest_pool);
+    rt.ram_align_off = 0usize;
+    rt.asid_alloc = vmsa.asid_alloc_init();
+    for i in 0usize..MAX_MAPPED_PAGES {
+        rt.mapped_pages[i] = empty_mapped_page();
+    }
+    rt.hw_mode = hw_mode;
+    rt.sched = sched.mcs_init();
+    rt.broker = broker.broker_new();
+    rt.last_broker_msg = Option.None;
+    rt.last_parent_tid = 0i32;
+    rt.last_clone_tls = 0u64;
+    rt.last_clone_cleartid = 0u64;
+    cow_flash.brfs_volume_init_in_place(&mut rt.brfs_vol);
+    rt.brfs_mounted = false;
+    rt.root_ro_cap = empty_dircap();
+    rt.root_rw_cap = empty_dircap();
+    rt.usr_ro_cap = empty_dircap();
+    rt.lib_ro_cap = empty_dircap();
+    rt.data_rw_cap = empty_dircap();
+    rt.has_usr_cap = false;
+    rt.has_lib_cap = false;
+    rt.has_data_cap = false;
+    rt.blk_total_sectors = 0u64;
+    rt.blk_sector_reads = 0u64;
+    rt.blk_sector_writes = 0u64;
+    for i in 0usize..MAX_VFS_HANDLES {
+        rt.vfs_handles[i] = empty_vfs_handle();
+    }
+    for i in 0usize..procfs.MAX_FDS {
+        rt.fd_ofd_ids[i] = 0u64;
+        rt.fd_obj_idx[i] = 0u16;
+        rt.fd_nonblock[i] = false;
+        rt.fd_is_vfs[i] = false;
+        rt.fd_is_vfs_dir[i] = false;
+        rt.fd_is_inet[i] = false;
+        rt.fd_is_unix[i] = false;
+        rt.fd_inet_is_stream[i] = false;
+        rt.fd_rights[i] = 0u32;
+        rt.fd_ext_kind[i] = 0u8;
+        rt.fd_ext_off[i] = 0u64;
+    }
+    for i in 0usize..MAX_UNIX_SOCKS {
+        rt.unix_socks[i] = socket_pty.empty_unix_sock();
+        rt.unix_peer_idx[i] = 0xFFu8;
+    }
+    for i in 0usize..MAX_INET_SOCKS {
+        rt.inet_socks[i] = empty_inet_sock();
+    }
+    rt.next_ephemeral_port = DEFAULT_EPHEMERAL_PORT;
+    rt.net_tx_frames = 0u64;
+    rt.net_rx_frames = 0u64;
+    brace_shell.shell_init_stride_in_place(&mut rt.shell_ws, screen_w, screen_h, screen_w * 4u32);
+    let _ = brace_shell.register_domain(&mut rt.shell_ws, 0u32, 1u64, 1u32);
+    let _ = brace_shell.register_domain(&mut rt.shell_ws, 1u32, 2u64, 1u32);
+    wl_shm.wl_server_init_in_place(&mut rt.wl_srv);
+    wl_shm.wl_set_output_dims(&mut rt.wl_srv, screen_w, screen_h, 1i32, 60000i32);
+    for i in 0usize..MAX_MEMFD_REGIONS {
+        rt.memfd_regions[i] = empty_memfd_region();
+    }
+    rt.next_memfd_arena_off = 0usize;
+    rt.uart_tx_bytes = 0u64;
+    for i in 0usize..MAX_EVENTFDS {
+        rt.eventfds[i] = empty_eventfd_rt();
+    }
+    for i in 0usize..MAX_TIMERFDS {
+        rt.timerfds[i] = empty_timerfd_rt();
+    }
+    for i in 0usize..MAX_INOTIFYS {
+        rt.inotifys[i] = epoll_pipe.empty_inotify_instance();
+    }
+    for i in 0usize..MAX_PIPES {
+        epoll_pipe.pipe_init_in_place(&mut rt.pipes[i], 0u64, 0u64);
+        rt.pipe_active[i] = false;
+    }
+    for i in 0usize..MAX_EPOLLS {
+        epoll_pipe.epoll_init_in_place(&mut rt.epolls[i], 0u64, false);
+        rt.epoll_active[i] = false;
+    }
+    let empty_seed: [u8; 0] = [];
+    csprng.csprng_init_in_place(&mut rt.csprng, &empty_seed);
+    slirp_net.slirp_init_in_place(&mut rt.slirp);
+    rt.now_ns = 1_000_000u64;
+}
+
 pub fn dispatch_runtime_new(screen_w: u32, screen_h: u32, hw_mode: bool) -> LinuxdRuntime {
     let mut ws = brace_shell.shell_init(screen_w, screen_h, screen_w * 4u32);
     let _ = brace_shell.register_domain(&mut ws, 0u32, 1u64, 1u32);
     let _ = brace_shell.register_domain(&mut ws, 1u32, 2u64, 1u32);
+    let mut rng = csprng.csprng_empty();
+    let empty_seed: [u8; 0] = [];
+    csprng.csprng_init_in_place(&mut rng, &empty_seed);
+    let mut slirp = slirp_net.SlirpNetState.{
+        local_ip: slirp_net.SLIRP_GUEST_IP,
+        netmask: slirp_net.SLIRP_NETMASK,
+        gateway_ip: slirp_net.SLIRP_GATEWAY_IP,
+        dns_ip: slirp_net.SLIRP_DNS_IP,
+        local_mac: slirp_net.SLIRP_GUEST_MAC,
+        gw_mac: slirp_net.SLIRP_GW_MAC,
+        arp_cache: [slirp_net.ArpEntry.{ valid: false, ip: 0u32, mac: [0u8; 6], age: 0u64 }; 16],
+        arp_tick: 1u64,
+        rx_arp_replies: 0u64,
+        rx_fragments_rejected: 0u64,
+        rx_malformed_rejected: 0u64,
+    };
+    slirp_net.slirp_init_in_place(&mut slirp);
+    let mut wl = wl_shm.wl_server_init();
+    wl_shm.wl_set_output_dims(&mut wl, screen_w, screen_h, 1i32, 60000i32);
     return LinuxdRuntime.{
         vma: vma_fork.init_vma_space(1u64, 1u32),
         proc_vmas: [
@@ -345,34 +640,34 @@ pub fn dispatch_runtime_new(screen_w: u32, screen_h: u32, hw_mode: bool) -> Linu
             vma_fork.init_vma_space(1u64, 1u32),
             vma_fork.init_vma_space(1u64, 1u32),
             vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
+            vma_fork.init_vma_space(1u64, 1u32),
         ],
         proc: procfs.init_procfs(),
-        procs: [
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-            empty_proc_slot(),
-        ],
+        procs: [empty_proc_slot(); 32],
         active_proc_idx: 0usize,
         next_pid: 101i32,
         next_domain_id: 2u32,
         next_ofd_id: 1u64,
         phys_pool: slab.phys_pool_init(),
+        guest_pool: guest_pool_empty(),
         ram_align_off: 0usize,
         asid_alloc: vmsa.asid_alloc_init(),
-        mapped_pages: [empty_mapped_page(); 256],
+        mapped_pages: [empty_mapped_page(); 4096],
         hw_mode: hw_mode,
         sched: sched.mcs_init(),
         broker: broker.broker_new(),
@@ -393,16 +688,18 @@ pub fn dispatch_runtime_new(screen_w: u32, screen_h: u32, hw_mode: bool) -> Linu
         blk_total_sectors: 0u64,
         blk_sector_reads: 0u64,
         blk_sector_writes: 0u64,
-        vfs_handles: [empty_vfs_handle(); 32],
-        fd_ofd_ids: [0u64; 256],
-        fd_obj_idx: [0u8; 256],
-        fd_nonblock: [false; 256],
-        fd_is_vfs: [false; 256],
-        fd_is_vfs_dir: [false; 256],
-        fd_is_inet: [false; 256],
-        fd_is_unix: [false; 256],
-        fd_inet_is_stream: [false; 256],
-        fd_rights: [0u32; 256],
+        vfs_handles: [empty_vfs_handle(); 256],
+        fd_ofd_ids: [0u64; 512],
+        fd_obj_idx: [0u16; 512],
+        fd_nonblock: [false; 512],
+        fd_is_vfs: [false; 512],
+        fd_is_vfs_dir: [false; 512],
+        fd_is_inet: [false; 512],
+        fd_is_unix: [false; 512],
+        fd_inet_is_stream: [false; 512],
+        fd_rights: [0u32; 512],
+        fd_ext_kind: [0u8; 512],
+        fd_ext_off: [0u64; 512],
         unix_socks: [
             socket_pty.empty_unix_sock(),
             socket_pty.empty_unix_sock(),
@@ -412,22 +709,61 @@ pub fn dispatch_runtime_new(screen_w: u32, screen_h: u32, hw_mode: bool) -> Linu
             socket_pty.empty_unix_sock(),
             socket_pty.empty_unix_sock(),
             socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
         ],
-        unix_peer_idx: [0xFFu8; 8],
-        inet_socks: [empty_inet_sock(); 16],
+        unix_peer_idx: [0xFFu8; 32],
+        inet_socks: [empty_inet_sock(); 64],
         next_ephemeral_port: DEFAULT_EPHEMERAL_PORT,
         net_tx_frames: 0u64,
         net_rx_frames: 0u64,
         shell_ws: ws,
-        wl_srv: wl_shm.wl_server_init(),
-        memfd_regions: [empty_memfd_region(); 16],
+        wl_srv: wl,
+        memfd_regions: [empty_memfd_region(); 64],
         next_memfd_arena_off: 0usize,
         uart_tx_bytes: 0u64,
+        eventfds: [empty_eventfd_rt(); 32],
+        timerfds: [empty_timerfd_rt(); 16],
+        inotifys: [epoll_pipe.empty_inotify_instance(); 16],
+        pipes: [epoll_pipe.pipe_init(0u64, 0u64); 16],
+        pipe_active: [false; 16],
+        epolls: [
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+        ],
+        epoll_active: [false; 4],
+        csprng: rng,
+        slirp: slirp,
+        now_ns: 1_000_000u64,
     };
 }
 
 pub fn dispatch_bind_phys_ram(rt: &mut LinuxdRuntime, phys_ram: &mut [u8], base_pa: usize) -> bool {
-    if phys_ram.len() < slab.PAGE_BYTES {
+    if phys_ram.len() < slab.PAGE_BYTES * 2usize {
         return false;
     }
     let raw_va = (&phys_ram[0] as *const u8) as usize;
@@ -439,17 +775,30 @@ pub fn dispatch_bind_phys_ram(rt: &mut LinuxdRuntime, phys_ram: &mut [u8], base_
     if align_off >= phys_ram.len() {
         return false;
     }
-    let mut avail_pages = (phys_ram.len() - align_off) / slab.PAGE_BYTES;
-    if avail_pages == 0usize {
+    let avail_pages = (phys_ram.len() - align_off) / slab.PAGE_BYTES;
+    if avail_pages < 2usize {
         return false;
     }
-    if avail_pages > slab.MAX_PHYS_PAGES {
-        avail_pages = slab.MAX_PHYS_PAGES;
+    let pt_pages = if avail_pages <= 512usize then (if avail_pages > 64usize then 64usize else avail_pages / 2usize) else slab.MAX_PHYS_PAGES;
+    let rem_pages = avail_pages - pt_pages;
+    let guest_pages = if rem_pages > MAX_GUEST_PAGES then MAX_GUEST_PAGES else rem_pages;
+    if guest_pages == 0usize {
+        return false;
     }
-    if !slab.phys_page_seed(&mut rt.phys_pool, base_pa, avail_pages) {
+    rt.phys_pool = slab.phys_pool_init();
+    guest_pool_init_in_place(&mut rt.guest_pool);
+    if !slab.phys_page_seed(&mut rt.phys_pool, base_pa, pt_pages) {
         return false;
     }
     if !slab.phys_page_bind_va(&mut rt.phys_pool, aligned_va) {
+        return false;
+    }
+    let guest_pa = base_pa + (pt_pages * slab.PAGE_BYTES);
+    let guest_va = aligned_va + (pt_pages * slab.PAGE_BYTES);
+    if !guest_pool_seed(&mut rt.guest_pool, guest_pa, guest_pages) {
+        return false;
+    }
+    if !guest_pool_bind_va(&mut rt.guest_pool, guest_va) {
         return false;
     }
     rt.ram_align_off = align_off;
@@ -478,8 +827,13 @@ pub fn dispatch_bind_phys_ram(rt: &mut LinuxdRuntime, phys_ram: &mut [u8], base_
         brk_current: DEFAULT_BRK_BASE,
         vma_owner_idx: 0usize,
         has_image: false,
-        last_image: empty_loaded_image(),
-        auxv: elf_loader.AuxvTable.{ entries: [elf_loader.AuxvEntry.{ key: 0u64, val: 0u64 }; 20], count: 0usize },
+        last_image: elf_loader.empty_loaded_image(),
+        auxv: elf_loader.empty_auxv_table(),
+        dumpable: true,
+        no_new_privs: false,
+        seccomp_mode: 0u32,
+        comm: [0u8; 16],
+        comm_len: 0usize,
     };
     rt.sched.tasks[0] = sched.SchedContext.{
         id: 100u32,
@@ -531,7 +885,8 @@ fn phys_ram_offset_for_pa(rt: &LinuxdRuntime, pa: u64, phys_ram_len: usize) -> O
         return Option.None;
     }
     let rel = (pa - base_u64) as% usize;
-    let total_span = rt.phys_pool.total_pages * slab.PAGE_BYTES;
+    let total_pages = rt.phys_pool.total_pages + rt.guest_pool.total_pages;
+    let total_span = total_pages * slab.PAGE_BYTES;
     if rel >= total_span {
         return Option.None;
     }
@@ -625,18 +980,18 @@ fn map_fresh_phys_page_rt(
         return Result.Err(-nr.EINVAL);
     };
     let dom = rt.procs[proc_idx].domain_id;
-    let Option.Some(pa_usize) = slab.phys_alloc_page(&mut rt.phys_pool) else {
+    let Option.Some(pa_usize) = guest_pool_alloc_page(&mut rt.guest_pool) else {
         return Result.Err(-nr.ENOMEM);
     };
     let pa = pa_usize as u64;
     match vmsa.map_el0_page(&mut rt.procs[proc_idx].pt, &mut rt.phys_pool, page_va, pa, vmsa.MemAttr.NormalWB, perm) {
         Result.Ok(()) => {}
         Result.Err(vmsa.VmsaError.WxViolation) => {
-            let _ = slab.phys_free_page(&mut rt.phys_pool, pa_usize);
+            let _ = guest_pool_free_page(&mut rt.guest_pool, pa_usize);
             return Result.Err(-nr.EINVAL);
         }
         Result.Err(_) => {
-            let _ = slab.phys_free_page(&mut rt.phys_pool, pa_usize);
+            let _ = guest_pool_free_page(&mut rt.guest_pool, pa_usize);
             return Result.Err(-nr.ENOMEM);
         }
     }
@@ -656,7 +1011,7 @@ fn map_fresh_phys_page_rt(
     }
     if !stored {
         let _ = unmap_pt_page_rt(rt, proc_idx, page_va);
-        let _ = slab.phys_free_page(&mut rt.phys_pool, pa_usize);
+        let _ = guest_pool_free_page(&mut rt.guest_pool, pa_usize);
         return Result.Err(-nr.ENOMEM);
     }
     return Result.Ok(pa);
@@ -672,7 +1027,7 @@ fn free_mapped_page_rt(rt: &mut LinuxdRuntime, proc_idx: usize, page_va: u64) {
         Option.Some(idx) => {
             let pa = rt.mapped_pages[idx].pa as usize;
             rt.mapped_pages[idx] = empty_mapped_page();
-            let _ = slab.phys_free_page(&mut rt.phys_pool, pa);
+            let _ = guest_pool_free_page(&mut rt.guest_pool, pa);
         }
         Option.None => {}
     }
@@ -941,7 +1296,7 @@ pub fn vma_mmap_backed(
             }
         }
     }
-    let avail_phys = rt.phys_pool.free_count;
+    let avail_phys = rt.guest_pool.free_count;
     if prot != vma_fork.PROT_NONE {
         if n_pages > avail_phys + reusable {
             return -nr.ENOMEM;
@@ -1032,7 +1387,7 @@ pub fn vma_mprotect_backed(rt: &mut LinuxdRuntime, addr: u64, raw_len: u64, new_
                 need_alloc = need_alloc + 1usize;
             }
         }
-        if need_alloc > rt.phys_pool.free_count || need_alloc > count_free_mapped_slots(rt) {
+        if need_alloc > rt.guest_pool.free_count || need_alloc > count_free_mapped_slots(rt) {
             return -nr.ENOMEM;
         }
     }
@@ -1059,6 +1414,141 @@ pub fn vma_mprotect_backed(rt: &mut LinuxdRuntime, addr: u64, raw_len: u64, new_
         }
     }
     return 0isize;
+}
+
+pub fn vma_mremap_backed(
+    rt: &mut LinuxdRuntime,
+    phys_ram: &mut [u8],
+    old_addr: u64,
+    raw_old_len: u64,
+    raw_new_len: u64,
+    flags: u32,
+) -> isize {
+    if raw_old_len == 0u64 || raw_new_len == 0u64 || (old_addr & 0xFFFu64) != 0u64 {
+        return -nr.EINVAL;
+    }
+    let Option.Some(old_len) = align_up_el0_len(raw_old_len) else {
+        return -nr.EINVAL;
+    };
+    let Option.Some(new_len) = align_up_el0_len(raw_new_len) else {
+        return -nr.EINVAL;
+    };
+    let proc_idx = rt.active_proc_idx;
+    let Option.Some(vidx) = proc_vma_idx_opt(rt, proc_idx) else {
+        return -nr.EINVAL;
+    };
+    let mut v_prot: u32 = vma_fork.PROT_NONE;
+    let mut found_vma = false;
+    for i in 0usize..vma_fork.MAX_VMAS {
+        let v = rt.proc_vmas[vidx].vmas[i];
+        if v.active && v.start == old_addr && v.len == old_len {
+            v_prot = v.prot;
+            found_vma = true;
+            break;
+        }
+    }
+    if !found_vma {
+        return -nr.EFAULT;
+    }
+    if !vma_fork.is_valid_wx_prot(v_prot) {
+        return -nr.EACCES;
+    }
+    let old_pages = (old_len / elf_loader.PAGE_SIZE) as% usize;
+    let new_pages = (new_len / elf_loader.PAGE_SIZE) as% usize;
+    let dom = rt.procs[proc_idx].domain_id;
+    let mut need_extra: usize = 0usize;
+    if new_pages > old_pages && v_prot != vma_fork.PROT_NONE {
+        need_extra = new_pages - old_pages;
+        if need_extra > rt.guest_pool.free_count || need_extra > count_free_mapped_slots(rt) {
+            return -nr.ENOMEM;
+        }
+    }
+    let rc = rt.proc_vmas[vidx].mremap(old_addr, raw_old_len, raw_new_len, flags);
+    if rc < 0isize {
+        return rc;
+    }
+    let new_addr = rc as% u64;
+    if new_addr == old_addr {
+        if new_pages < old_pages {
+            for p in new_pages..old_pages {
+                free_mapped_page_rt(rt, proc_idx, old_addr + ((p as u64) * elf_loader.PAGE_SIZE));
+            }
+        } else if new_pages > old_pages && v_prot != vma_fork.PROT_NONE {
+            for p in old_pages..new_pages {
+                let nva = old_addr + ((p as u64) * elf_loader.PAGE_SIZE);
+                if find_mapped_page_idx(rt, dom, nva).is_none() {
+                    match map_fresh_phys_page_rt(rt, proc_idx, nva, v_prot) {
+                        Result.Ok(_) => {}
+                        Result.Err(e) => {
+                            return e;
+                        }
+                    }
+                }
+            }
+        }
+        return rc;
+    }
+    let move_pages = if old_pages < new_pages then old_pages else new_pages;
+    let need_move_slots = move_pages + (if new_pages > move_pages then (new_pages - move_pages) else 0usize);
+    if v_prot != vma_fork.PROT_NONE && count_free_mapped_slots(rt) < need_move_slots {
+        return -nr.ENOMEM;
+    }
+    let mut tmp_pg: [u8; 4096] = [0u8; 4096];
+    let mut moved_ok: usize = 0usize;
+    for p in 0usize..move_pages {
+        let ova = old_addr + ((p as u64) * elf_loader.PAGE_SIZE);
+        let nva = new_addr + ((p as u64) * elf_loader.PAGE_SIZE);
+        if find_mapped_page_idx(rt, dom, ova).is_some() {
+            let had_data = vma_read_user_bytes(rt, proc_idx, phys_ram, ova, &mut tmp_pg);
+            if v_prot != vma_fork.PROT_NONE {
+                match map_fresh_phys_page_rt(rt, proc_idx, nva, v_prot) {
+                    Result.Ok(new_pa) => {
+                        if had_data {
+                            let _ = vma_write_user_bytes(rt, proc_idx, phys_ram, nva, &tmp_pg);
+                        }
+                        if (v_prot & vma_fork.PROT_EXEC) != 0u32 {
+                            match guest_pa_to_host_va(&rt.guest_pool, new_pa as usize) {
+                                Option.Some(pg_va_host) => {
+                                    vmsa.sync_icache_for_range(pg_va_host, slab.PAGE_BYTES);
+                                }
+                                Option.None => {}
+                            }
+                        }
+                        free_mapped_page_rt(rt, proc_idx, ova);
+                        moved_ok = p + 1usize;
+                    }
+                    Result.Err(e) => {
+                        for r in 0usize..moved_ok {
+                            free_mapped_page_rt(rt, proc_idx, new_addr + ((r as u64) * elf_loader.PAGE_SIZE));
+                        }
+                        return e;
+                    }
+                }
+            } else {
+                free_mapped_page_rt(rt, proc_idx, ova);
+            }
+        }
+    }
+    if old_pages > move_pages {
+        for p in move_pages..old_pages {
+            free_mapped_page_rt(rt, proc_idx, old_addr + ((p as u64) * elf_loader.PAGE_SIZE));
+        }
+    }
+    if new_pages > move_pages && v_prot != vma_fork.PROT_NONE {
+        for p in move_pages..new_pages {
+            let nva = new_addr + ((p as u64) * elf_loader.PAGE_SIZE);
+            match map_fresh_phys_page_rt(rt, proc_idx, nva, v_prot) {
+                Result.Ok(_) => {}
+                Result.Err(e) => {
+                    for r in 0usize..p {
+                        free_mapped_page_rt(rt, proc_idx, new_addr + ((r as u64) * elf_loader.PAGE_SIZE));
+                    }
+                    return e;
+                }
+            }
+        }
+    }
+    return rc;
 }
 
 fn elf_flags_to_prot(p_flags: u32) -> u32 {
@@ -1144,8 +1634,12 @@ fn copy_elf_segment_to_phys_pages(
                     }
                 }
                 if (prot & vma_fork.PROT_EXEC) != 0u32 {
-                    let pg_va_host = rt.phys_pool.va_base + ((pa as usize) - rt.phys_pool.base_pa);
-                    vmsa.sync_icache_for_range(pg_va_host, slab.PAGE_BYTES);
+                    match guest_pa_to_host_va(&rt.guest_pool, pa as usize) {
+                        Option.Some(pg_va_host) => {
+                            vmsa.sync_icache_for_range(pg_va_host, slab.PAGE_BYTES);
+                        }
+                        Option.None => {}
+                    }
                 }
             }
             Result.Err(e) => {
@@ -1160,7 +1654,7 @@ fn copy_elf_segment_to_phys_pages(
     return Result.Ok((seg_lo, seg_len));
 }
 
-fn rollback_elf_ranges(rt: &mut LinuxdRuntime, proc_idx: usize, vas: &[u64; 20], lens: &[u64; 20], cnt: usize) {
+fn rollback_elf_ranges(rt: &mut LinuxdRuntime, proc_idx: usize, vas: &[u64; 32], lens: &[u64; 32], cnt: usize) {
     let vidx = proc_vma_idx(rt, proc_idx);
     for i in 0usize..cnt {
         let va = vas[i];
@@ -1175,6 +1669,58 @@ fn rollback_elf_ranges(rt: &mut LinuxdRuntime, proc_idx: usize, vas: &[u64; 20],
     }
 }
 
+fn apply_relr_table_rt(
+    rt: &LinuxdRuntime,
+    proc_idx: usize,
+    elf_buf: &[u8],
+    phys_ram: &mut [u8],
+    dyn_info: &dyn_reloc.DynRelaInfo,
+    load_bias: u64,
+    img_end: u64,
+    relro: Option<dyn_reloc.RelroRegion>,
+) -> Result<usize, isize> {
+    if !dyn_info.has_relr && dyn_info.relr_sz == 0u64 {
+        return Result.Ok(0usize);
+    }
+    let Result.Ok(mut cur) = dyn_reloc.init_relr_cursor(elf_buf, dyn_info) else {
+        return Result.Err(-nr.EINVAL);
+    };
+    let mut applied: usize = 0usize;
+    while applied < 8192usize {
+        match dyn_reloc.next_relr_target(elf_buf, &mut cur, load_bias, img_end, relro) {
+            Result.Ok(Option.None) => {
+                return Result.Ok(applied);
+            }
+            Result.Ok(Option.Some(target_va)) => {
+                if (target_va & 7u64) != 0u64 || target_va >= elf_loader.EL0_USER_LIMIT || elf_loader.EL0_USER_LIMIT - target_va < 8u64 {
+                    return Result.Err(-nr.EINVAL);
+                }
+                if !is_user_range_writable_nonexec(rt, proc_idx, target_va, 8u64) {
+                    return Result.Err(-nr.EACCES);
+                }
+                let Option.Some(addend) = vma_read_user_u64(rt, proc_idx, phys_ram, target_va) else {
+                    return Result.Err(-nr.EFAULT);
+                };
+                if addend > 0xFFFF_FFFF_FFFF_FFFFu64 - load_bias {
+                    return Result.Err(-nr.EINVAL);
+                }
+                let val = addend + load_bias;
+                if val >= elf_loader.EL0_USER_LIMIT {
+                    return Result.Err(-nr.EINVAL);
+                }
+                if !vma_write_user_u64(rt, proc_idx, phys_ram, target_va, val) {
+                    return Result.Err(-nr.EFAULT);
+                }
+                applied = applied + 1usize;
+            }
+            Result.Err(_) => {
+                return Result.Err(-nr.EINVAL);
+            }
+        }
+    }
+    return Result.Err(-nr.EINVAL);
+}
+
 fn apply_rela_table(
     rt: &LinuxdRuntime,
     proc_idx: usize,
@@ -1187,6 +1733,7 @@ fn apply_rela_table(
     img_end: u64,
     tcb_offset: u64,
     tls_total_alloc: u64,
+    dtpmod: u64,
 ) -> Result<usize, isize> {
     if table_va == 0u64 && table_sz == 0u64 {
         return Result.Ok(0usize);
@@ -1204,6 +1751,14 @@ fn apply_rela_table(
     if count > 4096usize {
         return Result.Err(-nr.EINVAL);
     }
+    let tls_ctx = dyn_reloc.TlsRelocContext.{
+        dtpmod: dtpmod,
+        tcb_offset: tcb_offset,
+        tls_total_alloc: tls_total_alloc,
+        tls_memsz: if tls_total_alloc > tcb_offset then tls_total_alloc - tcb_offset else 0u64,
+        tlsdesc_resolver_va: elf_loader.DEFAULT_VDSO_BASE,
+        tlsdesc_arg: 0u64,
+    };
     let mut applied: usize = 0usize;
     for i in 0usize..count {
         let off = base_off + (i * 24usize);
@@ -1216,15 +1771,17 @@ fn apply_rela_table(
             return Result.Err(-nr.EINVAL);
         }
         let mut sym_addr: u64 = 0u64;
-        if rkind == dyn_reloc.R_AARCH64_ABS64 || rkind == dyn_reloc.R_AARCH64_GLOB_DAT || rkind == dyn_reloc.R_AARCH64_JUMP_SLOT {
-            let Result.Ok((sa, st_type)) = dyn_reloc.rela_sym_value_at(elf_buf, dyn_info, sym_idx, load_bias) else {
+        let mut sym_size: u64 = 0u64;
+        if rkind == dyn_reloc.R_AARCH64_ABS64 || rkind == dyn_reloc.R_AARCH64_GLOB_DAT || rkind == dyn_reloc.R_AARCH64_JUMP_SLOT || rkind == dyn_reloc.R_AARCH64_COPY {
+            let Result.Ok((sa, ssz, st_type)) = dyn_reloc.rela_sym_info_at(elf_buf, dyn_info, sym_idx, load_bias) else {
                 return Result.Err(-nr.EINVAL);
             };
             if st_type == 6u8 {
                 return Result.Err(-nr.EINVAL);
             }
             sym_addr = sa;
-        } else if rkind == dyn_reloc.R_AARCH64_TLS_TPREL64 {
+            sym_size = ssz;
+        } else if rkind == dyn_reloc.R_AARCH64_TLS_TPREL64 || rkind == dyn_reloc.R_AARCH64_TLS_DTPREL64 || rkind == dyn_reloc.R_AARCH64_TLSDESC {
             if tls_total_alloc == 0u64 {
                 return Result.Err(-nr.EINVAL);
             }
@@ -1242,32 +1799,324 @@ fn apply_rela_table(
             return Result.Err(-nr.EINVAL);
         }
         let target_va = load_bias + rela.r_offset;
-        let writable_nonexec = if rkind == dyn_reloc.R_AARCH64_NONE then true else is_user_range_writable_nonexec(rt, proc_idx, target_va, 8u64);
+        let check_span = if rkind == dyn_reloc.R_AARCH64_TLSDESC then 16u64 else if rkind == dyn_reloc.R_AARCH64_COPY then sym_size else 8u64;
+        let writable_nonexec = if rkind == dyn_reloc.R_AARCH64_NONE then true else is_user_range_writable_nonexec(rt, proc_idx, target_va, check_span);
         if !writable_nonexec {
             return Result.Err(-nr.EACCES);
         }
-        let Result.Ok(res) = dyn_reloc.apply_aarch64_rela_checked(
-            load_bias,
-            img_end,
-            rela,
-            sym_addr,
-            tcb_offset,
-            tls_total_alloc,
-            0u64,
-            Option.None,
-            writable_nonexec,
-            false,
-        ) else {
-            return Result.Err(-nr.EINVAL);
-        };
-        if res.r_kind != dyn_reloc.R_AARCH64_NONE {
-            if !vma_write_user_u64(rt, proc_idx, phys_ram, res.target_va, res.value) {
+        if rkind == dyn_reloc.R_AARCH64_COPY {
+            let Result.Ok(cplan) = dyn_reloc.plan_copy_reloc_checked(
+                load_bias,
+                img_end,
+                rela,
+                sym_addr,
+                sym_size,
+                Option.None,
+                writable_nonexec,
+                false,
+            ) else {
+                return Result.Err(-nr.EINVAL);
+            };
+            if cplan.copy_size > 4096u64 {
+                return Result.Err(-nr.EINVAL);
+            }
+            let csz = cplan.copy_size as% usize;
+            let mut copy_buf: [u8; 4096] = [0u8; 4096];
+            if !vma_read_user_bytes(rt, proc_idx, phys_ram, cplan.src_va, &mut copy_buf[0usize..csz]) {
+                return Result.Err(-nr.EFAULT);
+            }
+            if !vma_write_user_bytes(rt, proc_idx, phys_ram, cplan.target_va, &copy_buf[0usize..csz]) {
                 return Result.Err(-nr.EFAULT);
             }
             applied = applied + 1usize;
+        } else if rkind == dyn_reloc.R_AARCH64_TLSDESC {
+            let Result.Ok(pair) = dyn_reloc.apply_aarch64_tlsdesc_checked(
+                load_bias,
+                img_end,
+                rela,
+                tls_ctx,
+                sym_addr,
+                Option.None,
+                writable_nonexec,
+                false,
+            ) else {
+                return Result.Err(-nr.EINVAL);
+            };
+            if !vma_write_user_u64(rt, proc_idx, phys_ram, pair.target_va, pair.value_lo) {
+                return Result.Err(-nr.EFAULT);
+            }
+            if !vma_write_user_u64(rt, proc_idx, phys_ram, pair.target_va + 8u64, pair.value_hi) {
+                return Result.Err(-nr.EFAULT);
+            }
+            applied = applied + 1usize;
+        } else {
+            let Result.Ok(res) = dyn_reloc.apply_aarch64_rela_with_ctx(
+                load_bias,
+                img_end,
+                rela,
+                sym_addr,
+                tls_ctx,
+                0u64,
+                Option.None,
+                writable_nonexec,
+                false,
+            ) else {
+                return Result.Err(-nr.EINVAL);
+            };
+            if res.r_kind != dyn_reloc.R_AARCH64_NONE {
+                if !vma_write_user_u64(rt, proc_idx, phys_ram, res.target_va, res.value) {
+                    return Result.Err(-nr.EFAULT);
+                }
+                applied = applied + 1usize;
+            }
         }
     }
     return Result.Ok(applied);
+}
+
+fn freeze_elf_relro_rt(
+    rt: &mut LinuxdRuntime,
+    proc_idx: usize,
+    relro_start: u64,
+    relro_end: u64,
+) -> Result<(), isize> {
+    if relro_end <= relro_start {
+        return Result.Ok(());
+    }
+    if relro_end > elf_loader.EL0_USER_LIMIT {
+        return Result.Err(-nr.EINVAL);
+    }
+    let vidx = proc_vma_idx(rt, proc_idx);
+    let r_page_start = relro_start & elf_loader.PAGE_MASK;
+    let r_page_end = (relro_end + (elf_loader.PAGE_SIZE - 1u64)) & elf_loader.PAGE_MASK;
+    match rt.proc_vmas[vidx].freeze_relro_range(r_page_start, r_page_end) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut cur_r = r_page_start;
+    while cur_r < r_page_end {
+        remap_page_prot_rt(rt, proc_idx, cur_r, vma_fork.PROT_READ)?;
+        cur_r = cur_r + elf_loader.PAGE_SIZE;
+    }
+    return Result.Ok(());
+}
+
+fn apply_all_dyn_relocs_rt(
+    rt: &LinuxdRuntime,
+    proc_idx: usize,
+    elf_buf: &[u8],
+    phys_ram: &mut [u8],
+    load_bias: u64,
+    max_end: u64,
+    tcb_offset: u64,
+    tls_total_alloc: u64,
+    dtpmod: u64,
+    relro_start: u64,
+    relro_end: u64,
+) -> Result<usize, isize> {
+    let Result.Ok(dyn_info) = dyn_reloc.parse_dynamic_rela_info(elf_buf) else {
+        return Result.Err(-nr.EINVAL);
+    };
+    let mut relro_opt: Option<dyn_reloc.RelroRegion> = Option.None;
+    if relro_end > relro_start {
+        relro_opt = Option.Some(dyn_reloc.RelroRegion.{ start: relro_start, end: relro_end, frozen: false });
+    }
+    let mut total: usize = 0usize;
+    if dyn_info.has_dynamic {
+        let nr1 = apply_relr_table_rt(rt, proc_idx, elf_buf, phys_ram, &dyn_info, load_bias, max_end, relro_opt)?;
+        total = total + nr1;
+        let nr2 = apply_rela_table(
+            rt,
+            proc_idx,
+            elf_buf,
+            phys_ram,
+            &dyn_info,
+            dyn_info.rela_vaddr,
+            dyn_info.rela_sz,
+            load_bias,
+            max_end,
+            tcb_offset,
+            tls_total_alloc,
+            dtpmod,
+        )?;
+        total = total + nr2;
+        if dyn_info.pltrel_is_rela && dyn_info.jmprel_vaddr != 0u64 && dyn_info.pltrel_sz != 0u64 {
+            let nr3 = apply_rela_table(
+                rt,
+                proc_idx,
+                elf_buf,
+                phys_ram,
+                &dyn_info,
+                dyn_info.jmprel_vaddr,
+                dyn_info.pltrel_sz,
+                load_bias,
+                max_end,
+                tcb_offset,
+                tls_total_alloc,
+                dtpmod,
+            )?;
+            total = total + nr3;
+        }
+    }
+    return Result.Ok(total);
+}
+
+fn map_and_relocate_dyn_elf(
+    rt: &mut LinuxdRuntime,
+    proc_idx: usize,
+    elf_buf: &[u8],
+    phys_ram: &mut [u8],
+    load_bias: u64,
+    relro_start: u64,
+    relro_end: u64,
+    tcb_offset: u64,
+    tls_total_alloc: u64,
+    dtpmod: u64,
+) -> Result<usize, isize> {
+    let Result.Ok(eh) = elf_loader.parse_ehdr(elf_buf) else {
+        return Result.Err(-nr.EINVAL);
+    };
+    let count = eh.e_phnum as usize;
+    let step = eh.e_phentsize as usize;
+    let base = eh.e_phoff as% usize;
+    let mut rb_vas: [u64; 32] = [0u64; 32];
+    let mut rb_lens: [u64; 32] = [0u64; 32];
+    let mut rb_cnt: usize = 0usize;
+    let mut max_end: u64 = 0u64;
+    for i in 0usize..count {
+        let Result.Ok(ph) = elf_loader.parse_phdr(elf_buf, base + (i * step)) else {
+            rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
+            return Result.Err(-nr.EINVAL);
+        };
+        if ph.p_kind == elf_loader.PT_LOAD {
+            if (ph.p_flags & elf_loader.PF_W) != 0u32 && (ph.p_flags & elf_loader.PF_X) != 0u32 {
+                rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
+                return Result.Err(-nr.EACCES);
+            }
+            if ph.p_memsz > 0u64 {
+                let prot = elf_flags_to_prot(ph.p_flags);
+                match copy_elf_segment_to_phys_pages(rt, proc_idx, elf_buf, phys_ram, ph, load_bias, prot) {
+                    Result.Ok((sva, slen)) => {
+                        if sva + slen > max_end {
+                            max_end = sva + slen;
+                        }
+                        if rb_cnt < 32usize {
+                            rb_vas[rb_cnt] = sva;
+                            rb_lens[rb_cnt] = slen;
+                            rb_cnt = rb_cnt + 1usize;
+                        }
+                    }
+                    Result.Err(e) => {
+                        rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
+                        return Result.Err(e);
+                    }
+                }
+            }
+        }
+    }
+    match apply_all_dyn_relocs_rt(rt, proc_idx, elf_buf, phys_ram, load_bias, max_end, tcb_offset, tls_total_alloc, dtpmod, relro_start, relro_end) {
+        Result.Ok(n_relocs) => {
+            match freeze_elf_relro_rt(rt, proc_idx, relro_start, relro_end) {
+                Result.Ok(()) => {
+                    return Result.Ok(n_relocs);
+                }
+                Result.Err(e) => {
+                    rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
+                    return Result.Err(e);
+                }
+            }
+        }
+        Result.Err(e) => {
+            rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
+            return Result.Err(e);
+        }
+    }
+}
+
+fn map_tls_segment_rt(
+    rt: &mut LinuxdRuntime,
+    proc_idx: usize,
+    elf_buf: &[u8],
+    phys_ram: &mut [u8],
+    tls: &elf_loader.TlsLayout,
+    set_proc_tpidr: bool,
+    rb_vas: &mut [u64; 32],
+    rb_lens: &mut [u64; 32],
+    rb_cnt: &mut usize,
+) -> Result<(), isize> {
+    if !tls.present {
+        return Result.Ok(());
+    }
+    let vidx = proc_vma_idx(rt, proc_idx);
+    let tls_pages = ((tls.total_alloc + elf_loader.PAGE_SIZE - 1u64) / elf_loader.PAGE_SIZE) as% usize;
+    let tls_vma_len = (tls_pages as u64) * elf_loader.PAGE_SIZE;
+    let trc = rt.proc_vmas[vidx].mmap(
+        tls.tpidr_el0,
+        tls_vma_len,
+        vma_fork.PROT_READ | vma_fork.PROT_WRITE,
+        vma_fork.MAP_PRIVATE | vma_fork.MAP_ANONYMOUS | vma_fork.MAP_FIXED_NOREPLACE,
+        vma_fork.VmaKind.Anonymous,
+        0u64,
+        0u64,
+    );
+    if trc < 0isize {
+        return Result.Err(trc);
+    }
+    let cnt_cur = *rb_cnt;
+    if cnt_cur < 32usize {
+        rb_vas[cnt_cur] = tls.tpidr_el0;
+        rb_lens[cnt_cur] = tls_vma_len;
+        *rb_cnt = cnt_cur + 1usize;
+    }
+    for tp in 0usize..tls_pages {
+        let pva = tls.tpidr_el0 + ((tp as u64) * elf_loader.PAGE_SIZE);
+        let _ = map_fresh_phys_page_rt(rt, proc_idx, pva, vma_fork.PROT_READ | vma_fork.PROT_WRITE)?;
+    }
+    if tls.filesz > 0u64 {
+        let foff = tls.file_offset as% usize;
+        let fsz = tls.filesz as% usize;
+        if foff > elf_buf.len() || elf_buf.len() - foff < fsz {
+            return Result.Err(-nr.EINVAL);
+        }
+        if !vma_write_user_bytes(rt, proc_idx, phys_ram, tls.tpidr_el0 + tls.tcb_size, &elf_buf[foff..foff + fsz]) {
+            return Result.Err(-nr.EFAULT);
+        }
+    }
+    if set_proc_tpidr {
+        rt.procs[proc_idx].tls_base = tls.tpidr_el0;
+        rt.sched.tasks[rt.procs[proc_idx].sched_slot].tpidr_el0 = tls.tpidr_el0;
+    }
+    return Result.Ok(());
+}
+
+fn rollback_added_vmas_and_proc(
+    rt: &mut LinuxdRuntime,
+    proc_idx: usize,
+    was_active: &[bool; 512],
+) {
+    let vidx = proc_vma_idx(rt, proc_idx);
+    for i in 0usize..vma_fork.MAX_VMAS {
+        if !was_active[i] && rt.proc_vmas[vidx].vmas[i].active {
+            let va = rt.proc_vmas[vidx].vmas[i].start;
+            let len = rt.proc_vmas[vidx].vmas[i].len;
+            if len > 0u64 {
+                let n_pages = (len / elf_loader.PAGE_SIZE) as% usize;
+                for p in 0usize..n_pages {
+                    free_mapped_page_rt(rt, proc_idx, va + ((p as u64) * elf_loader.PAGE_SIZE));
+                }
+                let _ = rt.proc_vmas[vidx].munmap(va, len);
+            }
+        }
+    }
+    rt.procs[proc_idx].has_image = false;
+    rt.procs[proc_idx].last_image = empty_loaded_image();
+    rt.procs[proc_idx].entry_pc = 0u64;
+    rt.procs[proc_idx].tls_base = 0u64;
+    rt.procs[proc_idx].auxv = elf_loader.empty_auxv_table();
+    rt.sched.tasks[rt.procs[proc_idx].sched_slot].elr_el1 = 0u64;
+    rt.sched.tasks[rt.procs[proc_idx].sched_slot].tpidr_el0 = 0u64;
 }
 
 pub fn dispatch_load_elf(
@@ -1334,8 +2183,8 @@ pub fn dispatch_load_elf(
     ) else {
         return Result.Err(-nr.EINVAL);
     };
-    let mut rb_vas: [u64; 20] = [0u64; 20];
-    let mut rb_lens: [u64; 20] = [0u64; 20];
+    let mut rb_vas: [u64; 32] = [0u64; 32];
+    let mut rb_lens: [u64; 32] = [0u64; 32];
     let mut rb_cnt: usize = 0usize;
     for i in 0usize..count {
         let Result.Ok(ph) = elf_loader.parse_phdr(elf_buf, base_off + (i * step)) else {
@@ -1346,7 +2195,7 @@ pub fn dispatch_load_elf(
             let prot = elf_flags_to_prot(ph.p_flags);
             match copy_elf_segment_to_phys_pages(rt, proc_idx, elf_buf, phys_ram, ph, load_bias, prot) {
                 Result.Ok((sva, slen)) => {
-                    if rb_cnt < 20usize {
+                    if rb_cnt < 32usize {
                         rb_vas[rb_cnt] = sva;
                         rb_lens[rb_cnt] = slen;
                         rb_cnt = rb_cnt + 1usize;
@@ -1359,130 +2208,81 @@ pub fn dispatch_load_elf(
             }
         }
     }
-    let vidx = proc_vma_idx(rt, proc_idx);
     if img.tls.present {
-        let tls_pages = ((img.tls.total_alloc + elf_loader.PAGE_SIZE - 1u64) / elf_loader.PAGE_SIZE) as% usize;
-        let tls_vma_len = (tls_pages as u64) * elf_loader.PAGE_SIZE;
-        let trc = rt.proc_vmas[vidx].mmap(
-            img.tls.tpidr_el0,
-            tls_vma_len,
+        match map_tls_segment_rt(rt, proc_idx, elf_buf, phys_ram, &img.tls, true, &mut rb_vas, &mut rb_lens, &mut rb_cnt) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
+                return Result.Err(e);
+            }
+        }
+    }
+    let tcb_off = if img.tls.present then img.tls.tcb_size else elf_loader.TCB_HEADER_VARIANT_I;
+    let tls_tot = if img.tls.present then img.tls.total_alloc else 0u64;
+    let dtpmod = if img.tls.present then 1u64 else 0u64;
+    let mut reloc_count: usize = 0usize;
+    match apply_all_dyn_relocs_rt(rt, proc_idx, elf_buf, phys_ram, load_bias, max_end, tcb_off, tls_tot, dtpmod, img.relro_start, img.relro_end) {
+        Result.Ok(rc) => {
+            reloc_count = rc;
+        }
+        Result.Err(e) => {
+            rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
+            return Result.Err(e);
+        }
+    }
+    match freeze_elf_relro_rt(rt, proc_idx, img.relro_start, img.relro_end) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
+            return Result.Err(e);
+        }
+    }
+    let mut rand_va: u64 = 0u64;
+    let mut execfn_va: u64 = 0u64;
+    let rand_cand = 0x0000_7FFF_E000_0000u64;
+    let vidx = proc_vma_idx(rt, proc_idx);
+    if rt.guest_pool.free_count >= 1usize && count_free_mapped_slots(rt) >= 1usize && !rt.proc_vmas[vidx].overlaps_range(rand_cand, elf_loader.PAGE_SIZE) {
+        let rrc = rt.proc_vmas[vidx].mmap(
+            rand_cand,
+            elf_loader.PAGE_SIZE,
             vma_fork.PROT_READ | vma_fork.PROT_WRITE,
             vma_fork.MAP_PRIVATE | vma_fork.MAP_ANONYMOUS | vma_fork.MAP_FIXED_NOREPLACE,
             vma_fork.VmaKind.Anonymous,
             0u64,
             0u64,
         );
-        if trc < 0isize {
-            rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-            return Result.Err(trc);
-        }
-        if rb_cnt < 20usize {
-            rb_vas[rb_cnt] = img.tls.tpidr_el0;
-            rb_lens[rb_cnt] = tls_vma_len;
-            rb_cnt = rb_cnt + 1usize;
-        }
-        for tp in 0usize..tls_pages {
-            let pva = img.tls.tpidr_el0 + ((tp as u64) * elf_loader.PAGE_SIZE);
-            match map_fresh_phys_page_rt(rt, proc_idx, pva, vma_fork.PROT_READ | vma_fork.PROT_WRITE) {
-                Result.Ok(_) => {}
-                Result.Err(e) => {
-                    rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-                    return Result.Err(e);
+        if rrc >= 0isize {
+            match map_fresh_phys_page_rt(rt, proc_idx, rand_cand, vma_fork.PROT_READ | vma_fork.PROT_WRITE) {
+                Result.Ok(_) => {
+                    let mut rbytes: [u8; 16] = [0u8; 16];
+                    let _ = csprng.csprng_fill_bytes(&mut rt.csprng, &mut rbytes);
+                    if vma_write_user_bytes(rt, proc_idx, phys_ram, rand_cand, &rbytes) {
+                        rand_va = rand_cand;
+                    }
+                    let exec_str: [u8; 5] = [47u8, 97u8, 112u8, 112u8, 0u8];
+                    if vma_write_user_bytes(rt, proc_idx, phys_ram, rand_cand + 64u64, &exec_str) {
+                        execfn_va = rand_cand + 64u64;
+                    }
+                    if rb_cnt < 32usize {
+                        rb_vas[rb_cnt] = rand_cand;
+                        rb_lens[rb_cnt] = elf_loader.PAGE_SIZE;
+                        rb_cnt = rb_cnt + 1usize;
+                    }
                 }
-            }
-        }
-        if img.tls.filesz > 0u64 {
-            let foff = img.tls.file_offset as% usize;
-            let fsz = img.tls.filesz as% usize;
-            if foff > elf_buf.len() || elf_buf.len() - foff < fsz {
-                rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-                return Result.Err(-nr.EINVAL);
-            }
-            if !vma_write_user_bytes(rt, proc_idx, phys_ram, img.tls.tpidr_el0 + img.tls.tcb_size, &elf_buf[foff..foff + fsz]) {
-                rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-                return Result.Err(-nr.EFAULT);
-            }
-        }
-        rt.procs[proc_idx].tls_base = img.tls.tpidr_el0;
-        rt.sched.tasks[rt.procs[proc_idx].sched_slot].tpidr_el0 = img.tls.tpidr_el0;
-    }
-    let Result.Ok(dyn_info) = dyn_reloc.parse_dynamic_rela_info(elf_buf) else {
-        rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-        return Result.Err(-nr.EINVAL);
-    };
-    let mut reloc_count: usize = 0usize;
-    if dyn_info.has_dynamic {
-        let tcb_off = if img.tls.present then img.tls.tcb_size else elf_loader.TCB_HEADER_VARIANT_I;
-        let tls_tot = if img.tls.present then img.tls.total_alloc else 0u64;
-        match apply_rela_table(
-            rt,
-            proc_idx,
-            elf_buf,
-            phys_ram,
-            &dyn_info,
-            dyn_info.rela_vaddr,
-            dyn_info.rela_sz,
-            load_bias,
-            max_end,
-            tcb_off,
-            tls_tot,
-        ) {
-            Result.Ok(n1) => {
-                reloc_count = reloc_count + n1;
-            }
-            Result.Err(e) => {
-                rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-                return Result.Err(e);
-            }
-        }
-        if dyn_info.pltrel_is_rela && dyn_info.jmprel_vaddr != 0u64 && dyn_info.pltrel_sz != 0u64 {
-            match apply_rela_table(
-                rt,
-                proc_idx,
-                elf_buf,
-                phys_ram,
-                &dyn_info,
-                dyn_info.jmprel_vaddr,
-                dyn_info.pltrel_sz,
-                load_bias,
-                max_end,
-                tcb_off,
-                tls_tot,
-            ) {
-                Result.Ok(n2) => {
-                    reloc_count = reloc_count + n2;
-                }
-                Result.Err(e) => {
-                    rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-                    return Result.Err(e);
+                Result.Err(_) => {
+                    let _ = rt.proc_vmas[vidx].munmap(rand_cand, elf_loader.PAGE_SIZE);
                 }
             }
         }
     }
-    if img.relro_end > img.relro_start {
-        if img.relro_end > elf_loader.EL0_USER_LIMIT {
-            rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-            return Result.Err(-nr.EINVAL);
-        }
-        let r_page_start = img.relro_start & elf_loader.PAGE_MASK;
-        let r_page_end = (img.relro_end + (elf_loader.PAGE_SIZE - 1u64)) & elf_loader.PAGE_MASK;
-        let mrc = rt.proc_vmas[vidx].mprotect(r_page_start, r_page_end - r_page_start, vma_fork.PROT_READ);
-        if mrc < 0isize {
-            rollback_elf_ranges(rt, proc_idx, &rb_vas, &rb_lens, rb_cnt);
-            return Result.Err(mrc);
-        }
-        let mut cur_r = r_page_start;
-        while cur_r < r_page_end {
-            remap_page_prot_rt(rt, proc_idx, cur_r, vma_fork.PROT_READ)?;
-            cur_r = cur_r + elf_loader.PAGE_SIZE;
-        }
-    }
-    let Result.Ok(auxv) = elf_loader.build_auxv(
+    let mut auxv = elf_loader.empty_auxv_table();
+    let Result.Ok(()) = elf_loader.build_auxv_in_place(
+        &mut auxv,
         &img,
         elf_loader.HWCAP_ASIMD,
         0u64,
-        0u64,
-        0u64,
+        rand_va,
+        execfn_va,
         0u64,
         elf_loader.DEFAULT_MINSIGSTKSZ,
     ) else {
@@ -1510,7 +2310,9 @@ pub fn dispatch_load_dual_elf(
     if proc_idx >= MAX_PROCS || !rt.procs[proc_idx].active {
         return Result.Err(-nr.EINVAL);
     }
-    let Result.Ok(plan) = dyn_reloc.plan_dual_elf(
+    let mut plan = dyn_reloc.empty_dual_elf_plan();
+    let Result.Ok(()) = dyn_reloc.plan_dual_elf_in_place(
+        &mut plan,
         main_buf,
         interp_buf,
         pie_base,
@@ -1527,98 +2329,199 @@ pub fn dispatch_load_dual_elf(
     ) else {
         return Result.Err(-nr.EINVAL);
     };
+    let vidx = proc_vma_idx(rt, proc_idx);
+    let mut was_active: [bool; 512] = [false; 512];
+    for i in 0usize..vma_fork.MAX_VMAS {
+        was_active[i] = rt.proc_vmas[vidx].vmas[i].active;
+    }
     let Result.Ok((_mimg, mut n_total)) = dispatch_load_elf(rt, proc_idx, main_buf, phys_ram, pie_base, tls_block_base) else {
         return Result.Err(-nr.EINVAL);
     };
-    let Result.Ok(ieh) = elf_loader.parse_ehdr(interp_buf) else {
-        return Result.Err(-nr.EINVAL);
-    };
-    let icount = ieh.e_phnum as usize;
-    let istep = ieh.e_phentsize as usize;
-    let ibase = ieh.e_phoff as% usize;
-    let mut irb_vas: [u64; 20] = [0u64; 20];
-    let mut irb_lens: [u64; 20] = [0u64; 20];
+    let mut irb_vas: [u64; 32] = [0u64; 32];
+    let mut irb_lens: [u64; 32] = [0u64; 32];
     let mut irb_cnt: usize = 0usize;
-    let mut interp_max_end: u64 = 0u64;
-    for i in 0usize..icount {
-        let Result.Ok(ph) = elf_loader.parse_phdr(interp_buf, ibase + (i * istep)) else {
-            rollback_elf_ranges(rt, proc_idx, &irb_vas, &irb_lens, irb_cnt);
-            return Result.Err(-nr.EINVAL);
-        };
-        if ph.p_kind == elf_loader.PT_LOAD && ph.p_memsz > 0u64 {
-            let prot = elf_flags_to_prot(ph.p_flags);
-            match copy_elf_segment_to_phys_pages(rt, proc_idx, interp_buf, phys_ram, ph, plan.interp_load_bias, prot) {
-                Result.Ok((sva, slen)) => {
-                    if sva + slen > interp_max_end {
-                        interp_max_end = sva + slen;
-                    }
-                    if irb_cnt < 20usize {
-                        irb_vas[irb_cnt] = sva;
-                        irb_lens[irb_cnt] = slen;
-                        irb_cnt = irb_cnt + 1usize;
-                    }
-                }
-                Result.Err(e) => {
-                    rollback_elf_ranges(rt, proc_idx, &irb_vas, &irb_lens, irb_cnt);
-                    return Result.Err(e);
-                }
-            }
-        }
-    }
-    let Result.Ok(idyn) = dyn_reloc.parse_dynamic_rela_info(interp_buf) else {
-        rollback_elf_ranges(rt, proc_idx, &irb_vas, &irb_lens, irb_cnt);
-        return Result.Err(-nr.EINVAL);
-    };
-    if idyn.has_dynamic {
-        let itcb = if plan.interp_image.tls.present then plan.interp_image.tls.tcb_size else elf_loader.TCB_HEADER_VARIANT_I;
-        let itls = if plan.interp_image.tls.present then plan.interp_image.tls.total_alloc else 0u64;
-        match apply_rela_table(
-            rt,
-            proc_idx,
-            interp_buf,
-            phys_ram,
-            &idyn,
-            idyn.rela_vaddr,
-            idyn.rela_sz,
-            plan.interp_load_bias,
-            interp_max_end,
-            itcb,
-            itls,
-        ) {
-            Result.Ok(ni) => {
-                n_total = n_total + ni;
-            }
+    if plan.interp_image.tls.present {
+        match map_tls_segment_rt(rt, proc_idx, interp_buf, phys_ram, &plan.interp_image.tls, false, &mut irb_vas, &mut irb_lens, &mut irb_cnt) {
+            Result.Ok(()) => {}
             Result.Err(e) => {
                 rollback_elf_ranges(rt, proc_idx, &irb_vas, &irb_lens, irb_cnt);
+                rollback_added_vmas_and_proc(rt, proc_idx, &was_active);
                 return Result.Err(e);
             }
         }
     }
-    if plan.interp_image.relro_end > plan.interp_image.relro_start {
-        let ir_start = plan.interp_image.relro_start & elf_loader.PAGE_MASK;
-        let ir_end = (plan.interp_image.relro_end + (elf_loader.PAGE_SIZE - 1u64)) & elf_loader.PAGE_MASK;
-        let vidx = proc_vma_idx(rt, proc_idx);
-        let imrc = rt.proc_vmas[vidx].mprotect(ir_start, ir_end - ir_start, vma_fork.PROT_READ);
-        if imrc < 0isize {
+    let itcb = if plan.interp_image.tls.present then plan.interp_image.tls.tcb_size else elf_loader.TCB_HEADER_VARIANT_I;
+    let itls = if plan.interp_image.tls.present then plan.interp_image.tls.total_alloc else 0u64;
+    let idtpmod = if plan.interp_image.tls.present then 2u64 else 0u64;
+    match map_and_relocate_dyn_elf(
+        rt,
+        proc_idx,
+        interp_buf,
+        phys_ram,
+        plan.interp_load_bias,
+        plan.interp_image.relro_start,
+        plan.interp_image.relro_end,
+        itcb,
+        itls,
+        idtpmod,
+    ) {
+        Result.Ok(ni) => {
+            n_total = n_total + ni;
+        }
+        Result.Err(e) => {
             rollback_elf_ranges(rt, proc_idx, &irb_vas, &irb_lens, irb_cnt);
-            return Result.Err(imrc);
+            rollback_added_vmas_and_proc(rt, proc_idx, &was_active);
+            return Result.Err(e);
         }
-        let mut icur = ir_start;
-        while icur < ir_end {
-            match remap_page_prot_rt(rt, proc_idx, icur, vma_fork.PROT_READ) {
-                Result.Ok(()) => {}
-                Result.Err(e) => {
-                    rollback_elf_ranges(rt, proc_idx, &irb_vas, &irb_lens, irb_cnt);
-                    return Result.Err(e);
-                }
-            }
-            icur = icur + elf_loader.PAGE_SIZE;
+    }
+    let mut live_rand_va: u64 = 0u64;
+    let mut live_execfn_va: u64 = 0u64;
+    for ai in 0usize..rt.procs[proc_idx].auxv.count {
+        if rt.procs[proc_idx].auxv.entries[ai].key == elf_loader.AT_RANDOM {
+            live_rand_va = rt.procs[proc_idx].auxv.entries[ai].val;
+        } else if rt.procs[proc_idx].auxv.entries[ai].key == elf_loader.AT_EXECFN {
+            live_execfn_va = rt.procs[proc_idx].auxv.entries[ai].val;
         }
+    }
+    if live_rand_va != 0u64 || live_execfn_va != 0u64 {
+        let _ = elf_loader.build_auxv_in_place(
+            &mut plan.auxv,
+            &plan.main_image,
+            elf_loader.HWCAP_ASIMD,
+            0u64,
+            live_rand_va,
+            live_execfn_va,
+            plan.interp_image.load_bias,
+            elf_loader.DEFAULT_MINSIGSTKSZ,
+        );
     }
     rt.procs[proc_idx].entry_pc = plan.interp_entry_pc;
     rt.procs[proc_idx].auxv = plan.auxv;
     rt.sched.tasks[rt.procs[proc_idx].sched_slot].elr_el1 = plan.interp_entry_pc;
     return Result.Ok((plan, n_total));
+}
+
+fn load_exec_bytes_from_brfs(
+    rt: &mut LinuxdRuntime,
+    disk_image: &mut [u8],
+    path: &[u8],
+    out_buf: &mut [u8],
+) -> Result<usize, isize> {
+    if !rt.brfs_mounted {
+        return Result.Err(-nr.ENOENT);
+    }
+    let mut rel_buf: [u8; 512] = [0u8; 512];
+    let (dcap, rel_len, is_ro_tree) = select_dircap_and_rel(rt, nr.AT_FDCWD, path, &mut rel_buf)?;
+    if (dcap.rights & cap_vfs.RIGHT_EXEC) == 0u32 {
+        return Result.Err(-nr.EACCES);
+    }
+    let rel = &rel_buf[0usize..rel_len];
+    let Result.Ok(ores) = cap_vfs.vfs_openat(&mut rt.brfs_vol, disk_image, dcap, rel, nr.O_RDONLY, 0u32) else {
+        return Result.Err(-nr.ENOENT);
+    };
+    if ores.is_dir {
+        return Result.Err(-nr.EISDIR);
+    }
+    if (ores.file_cap.rights & cap_vfs.RIGHT_EXEC) == 0u32 {
+        return Result.Err(-nr.EACCES);
+    }
+    if !is_ro_tree && (ores.flags & cow_flash.INODE_FLAG_READONLY) == 0u16 {
+        return Result.Err(-nr.EACCES);
+    }
+    if ores.size_bytes == 0u64 || ores.size_bytes > (out_buf.len() as u64) {
+        return Result.Err(-nr.EINVAL);
+    }
+    let sz = ores.size_bytes as% usize;
+    match cap_vfs.vfs_pread_file(&rt.brfs_vol, disk_image, ores.file_cap, 0u64, &mut out_buf[0usize..sz]) {
+        Result.Ok(n) => {
+            return Result.Ok(n);
+        }
+        Result.Err(e) => {
+            return Result.Err(map_vfs_err_to_errno(e));
+        }
+    }
+}
+
+pub fn dispatch_load_shared_lib_from_brfs(
+    rt: &mut LinuxdRuntime,
+    proc_idx: usize,
+    disk_image: &mut [u8],
+    phys_ram: &mut [u8],
+    path: &[u8],
+    lib_base: u64,
+    lib_buf: &mut [u8],
+) -> Result<(elf_loader.LoadedImage, usize), isize> {
+    if proc_idx >= MAX_PROCS || !rt.procs[proc_idx].active {
+        return Result.Err(-nr.EINVAL);
+    }
+    let lib_len = load_exec_bytes_from_brfs(rt, disk_image, path, lib_buf)?;
+    let lib_slice = &lib_buf[0usize..lib_len];
+    let Result.Ok(eh) = elf_loader.parse_ehdr(lib_slice) else {
+        return Result.Err(-nr.EINVAL);
+    };
+    if eh.e_kind != elf_loader.ET_DYN {
+        return Result.Err(-nr.EINVAL);
+    }
+    let Result.Ok(limg) = elf_loader.plan_image_ex(
+        lib_slice,
+        lib_base,
+        0u64,
+        elf_loader.DEFAULT_VDSO_BASE,
+        0u64,
+        0u64,
+        false,
+    ) else {
+        return Result.Err(-nr.EINVAL);
+    };
+    let n_relocs = map_and_relocate_dyn_elf(
+        rt,
+        proc_idx,
+        lib_slice,
+        phys_ram,
+        limg.load_bias,
+        limg.relro_start,
+        limg.relro_end,
+        elf_loader.TCB_HEADER_VARIANT_I,
+        0u64,
+        3u64,
+    )?;
+    return Result.Ok((limg, n_relocs));
+}
+
+pub fn dispatch_load_dual_elf_from_brfs(
+    rt: &mut LinuxdRuntime,
+    proc_idx: usize,
+    disk_image: &mut [u8],
+    phys_ram: &mut [u8],
+    main_path: &[u8],
+    pie_base: u64,
+    interp_base: u64,
+    tls_block_base: u64,
+    main_buf: &mut [u8],
+    interp_buf: &mut [u8],
+) -> Result<(dyn_reloc.DualElfPlan, usize), isize> {
+    if proc_idx >= MAX_PROCS || !rt.procs[proc_idx].active {
+        return Result.Err(-nr.EINVAL);
+    }
+    let main_len = load_exec_bytes_from_brfs(rt, disk_image, main_path, main_buf)?;
+    let main_slice = &main_buf[0usize..main_len];
+    let Result.Ok(ipath) = elf_loader.extract_interp_path(main_slice) else {
+        return Result.Err(-nr.EINVAL);
+    };
+    if !ipath.present || ipath.len == 0usize {
+        return Result.Err(-nr.EINVAL);
+    }
+    let interp_len = load_exec_bytes_from_brfs(rt, disk_image, &ipath.bytes[0usize..ipath.len], interp_buf)?;
+    return dispatch_load_dual_elf(
+        rt,
+        proc_idx,
+        main_slice,
+        &interp_buf[0usize..interp_len],
+        phys_ram,
+        pie_base,
+        interp_base,
+        tls_block_base,
+    );
 }
 
 pub fn elf_get_proc_slot(rt: &LinuxdRuntime, proc_idx: usize) -> Option<ProcSlot> {
@@ -1932,12 +2835,14 @@ pub fn dispatch_vfs_openat(
     };
     let fi = fd as% usize;
     rt.fd_ofd_ids[fi] = alloc_rt_ofd_id(rt);
-    rt.fd_obj_idx[fi] = hidx as% u8;
+    rt.fd_obj_idx[fi] = hidx as% u16;
     rt.fd_nonblock[fi] = (flags & nr.O_NONBLOCK) != 0u32;
     rt.fd_is_vfs[fi] = true;
     rt.fd_is_vfs_dir[fi] = ores.is_dir;
     rt.fd_is_inet[fi] = false;
     rt.fd_is_unix[fi] = false;
+    rt.fd_ext_kind[fi] = FD_EXT_NONE;
+    rt.fd_ext_off[fi] = 0u64;
     let raw_vfs_r = if ores.is_dir then ores.dir_cap.rights else ores.file_cap.rights;
     let mut ipc_r: u32 = 0u32;
     if (raw_vfs_r & cap_vfs.RIGHT_READ) != 0u32 {
@@ -2156,14 +3061,26 @@ pub fn dispatch_vfs_getdents64(
     fd: i32,
     out_buf: &mut [u8],
 ) -> isize {
-    if !rt.brfs_mounted {
-        return -nr.EBADF;
-    }
     if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
         return -nr.EBADF;
     }
     let fi = fd as% usize;
-    if !rt.proc.fds[fi].active || !rt.fd_is_vfs[fi] {
+    if !rt.proc.fds[fi].active {
+        return -nr.EBADF;
+    }
+    if rt.fd_ext_kind[fi] == FD_EXT_PROC {
+        if rt.fd_obj_idx[fi] != (procfs_sys.PROC_NODE_SELF_FD_DIR as% u16) {
+            return -nr.ENOTDIR;
+        }
+        let start_ord = rt.fd_ext_off[fi] as% usize;
+        let (nwritten, next_ord) = procfs_sys.proc_list_fd_dirents(&rt.proc, start_ord, out_buf);
+        if nwritten < 0isize {
+            return nwritten;
+        }
+        rt.fd_ext_off[fi] = next_ord as u64;
+        return nwritten;
+    }
+    if !rt.brfs_mounted || !rt.fd_is_vfs[fi] {
         return -nr.EBADF;
     }
     if !rt.fd_is_vfs_dir[fi] {
@@ -2174,47 +3091,60 @@ pub fn dispatch_vfs_getdents64(
         return -nr.EBADF;
     }
     let dcap = rt.vfs_handles[hidx].dir_cap;
-    let start_idx = rt.vfs_handles[hidx].offset as% usize;
+    let start_ord = rt.vfs_handles[hidx].offset as% usize;
     let mut dents: [cap_vfs.VfsDirent; 32] = [cap_vfs.empty_vfs_dirent(); 32];
-    let Result.Ok(cnt) = cap_vfs.vfs_getdents(&rt.brfs_vol, disk_image, dcap, &mut dents) else {
-        return -nr.EIO;
-    };
-    if start_idx >= cnt {
-        return 0isize;
-    }
+    let mut scan_idx: usize = 0usize;
+    let mut cur_ord: usize = 0usize;
     let mut pos: usize = 0usize;
-    let mut idx = start_idx;
-    while idx < cnt {
-        let ent = dents[idx];
-        let nlen = ent.name_len as usize;
-        let raw_len = 19usize + nlen + 1usize;
-        let reclen = (raw_len + 7usize) & (~7usize);
-        if pos + reclen > out_buf.len() {
+    let mut hit_full = false;
+    while scan_idx < cow_flash.MAX_DIR_ENTRIES && !hit_full {
+        let Result.Ok((cnt, next_scan)) = cap_vfs.vfs_getdents_range(&rt.brfs_vol, disk_image, dcap, scan_idx, &mut dents) else {
+            return -nr.EIO;
+        };
+        if cnt == 0usize {
             break;
         }
-        for k in 0usize..reclen {
-            out_buf[pos + k] = 0u8;
+        for k in 0usize..cnt {
+            if cur_ord < start_ord {
+                cur_ord = cur_ord + 1usize;
+                continue;
+            }
+            let ent = dents[k];
+            let nlen = ent.name_len as usize;
+            let raw_len = 19usize + nlen + 1usize;
+            let reclen = (raw_len + 7usize) & (~7usize);
+            if pos + reclen > out_buf.len() {
+                hit_full = true;
+                break;
+            }
+            for z in 0usize..reclen {
+                out_buf[pos + z] = 0u8;
+            }
+            let d_off = (cur_ord + 1usize) as u64;
+            for b in 0usize..8usize {
+                let sh = (b as% u64) * 8u64;
+                out_buf[pos + b] = ((ent.inode_id >>% sh) & 0xFFu64) as% u8;
+                out_buf[pos + 8usize + b] = ((d_off >>% sh) & 0xFFu64) as% u8;
+            }
+            out_buf[pos + 16usize] = (reclen & 0xFFusize) as% u8;
+            out_buf[pos + 17usize] = ((reclen >> 8usize) & 0xFFusize) as% u8;
+            out_buf[pos + 18usize] = ent.dt_type;
+            for c in 0usize..nlen {
+                out_buf[pos + 19usize + c] = ent.name_bytes[c];
+            }
+            out_buf[pos + 19usize + nlen] = 0u8;
+            pos = pos + reclen;
+            cur_ord = cur_ord + 1usize;
         }
-        let d_off = (idx + 1usize) as u64;
-        for b in 0usize..8usize {
-            let sh = (b as% u64) * 8u64;
-            out_buf[pos + b] = ((ent.inode_id >>% sh) & 0xFFu64) as% u8;
-            out_buf[pos + 8usize + b] = ((d_off >>% sh) & 0xFFu64) as% u8;
+        if next_scan <= scan_idx {
+            break;
         }
-        out_buf[pos + 16usize] = (reclen & 0xFFusize) as% u8;
-        out_buf[pos + 17usize] = ((reclen >> 8usize) & 0xFFusize) as% u8;
-        out_buf[pos + 18usize] = ent.dt_type;
-        for c in 0usize..nlen {
-            out_buf[pos + 19usize + c] = ent.name_bytes[c];
-        }
-        out_buf[pos + 19usize + nlen] = 0u8;
-        pos = pos + reclen;
-        idx = idx + 1usize;
+        scan_idx = next_scan;
     }
-    if pos == 0usize && idx < cnt {
+    if pos == 0usize && hit_full {
         return -nr.EINVAL;
     }
-    rt.vfs_handles[hidx].offset = idx as u64;
+    rt.vfs_handles[hidx].offset = cur_ord as u64;
     return pos as% isize;
 }
 
@@ -2286,8 +3216,12 @@ pub fn dispatch_vfs_mmap_private(
                             return -nr.EFAULT;
                         };
                         let pa = leaf & vmsa.PTE_ADDR_MASK;
-                        let pg_va_host = rt.phys_pool.va_base + ((pa as usize) - rt.phys_pool.base_pa);
-                        vmsa.sync_icache_for_range(pg_va_host, slab.PAGE_BYTES);
+                        match guest_pa_to_host_va(&rt.guest_pool, pa as usize) {
+                            Option.Some(pg_va_host) => {
+                                vmsa.sync_icache_for_range(pg_va_host, slab.PAGE_BYTES);
+                            }
+                            Option.None => {}
+                        }
                     }
                 }
             }
@@ -2404,33 +3338,71 @@ pub fn dispatch_vfs_renameat2(
     }
 }
 
-pub fn dispatch_close_fd(rt: &mut LinuxdRuntime, fd: i32) -> isize {
-    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
-        return -nr.EBADF;
+fn ofd_in_flight_ref_exists(rt: &LinuxdRuntime, ofd_id: u64, fd_kind: u8, obj_slot: usize) -> bool {
+    for i in 0usize..procfs.MAX_FDS {
+        if rt.proc.fds[i].active {
+            if ofd_id != 0u64 && rt.fd_ofd_ids[i] == ofd_id {
+                return true;
+            }
+            if fd_kind == socket_pty.FD_XFER_MEMFD && rt.proc.fds[i].memfd_idx >= 0i32 && (rt.proc.fds[i].memfd_idx as% usize) == obj_slot {
+                return true;
+            } else if fd_kind == socket_pty.FD_XFER_VFS && rt.fd_is_vfs[i] && (rt.fd_obj_idx[i] as usize) == obj_slot {
+                return true;
+            } else if fd_kind == socket_pty.FD_XFER_UNIX && rt.fd_is_unix[i] && (rt.fd_obj_idx[i] as usize) == obj_slot {
+                return true;
+            } else if fd_kind == socket_pty.FD_XFER_INET && rt.fd_is_inet[i] && (rt.fd_obj_idx[i] as usize) == obj_slot {
+                return true;
+            } else if fd_kind != socket_pty.FD_XFER_NONE && rt.fd_ext_kind[i] == fd_kind && (rt.fd_obj_idx[i] as usize) == obj_slot {
+                return true;
+            }
+        }
     }
-    let fi = fd as% usize;
-    if !rt.proc.fds[fi].active {
-        return -nr.EBADF;
+    for u in 0usize..MAX_UNIX_SOCKS {
+        if rt.unix_socks[u].active {
+            let cnt = rt.unix_socks[u].pending_rights_count;
+            for k in 0usize..cnt {
+                let xf = rt.unix_socks[u].pending_rights[k];
+                if xf.active {
+                    if ofd_id != 0u64 && xf.ofd_id == ofd_id {
+                        return true;
+                    }
+                    if fd_kind != socket_pty.FD_XFER_NONE && xf.fd_kind == fd_kind && (xf.obj_slot as usize) == obj_slot {
+                        return true;
+                    }
+                }
+            }
+        }
     }
-    let obj_idx = rt.fd_obj_idx[fi] as usize;
-    let m_idx = rt.proc.fds[fi].memfd_idx;
-    let is_vfs = rt.fd_is_vfs[fi];
-    let is_inet = rt.fd_is_inet[fi];
-    let is_unix = rt.fd_is_unix[fi];
-    let _ = rt.proc.close_fd(fd);
-    rt.fd_ofd_ids[fi] = 0u64;
-    rt.fd_obj_idx[fi] = 0u8;
-    rt.fd_nonblock[fi] = false;
-    rt.fd_is_vfs[fi] = false;
-    rt.fd_is_vfs_dir[fi] = false;
-    rt.fd_is_inet[fi] = false;
-    rt.fd_is_unix[fi] = false;
-    rt.fd_inet_is_stream[fi] = false;
-    rt.fd_rights[fi] = 0u32;
-    if m_idx >= 0i32 && (m_idx as% usize) < procfs.MAX_MEMFDS {
-        let mi = m_idx as% usize;
-        if !rt.proc.memfds[mi].active {
-            let oid = rt.proc.memfds[mi].backing_obj_id;
+    return false;
+}
+
+fn release_non_unix_ofd_rt(
+    rt: &mut LinuxdRuntime,
+    ofd_id: u64,
+    fd_kind: u8,
+    obj_slot: usize,
+) {
+    if (fd_kind == FD_EXT_PIPE_R || fd_kind == FD_EXT_PIPE_W) && obj_slot < MAX_PIPES {
+        if rt.pipe_active[obj_slot] {
+            if fd_kind == FD_EXT_PIPE_R {
+                rt.pipes[obj_slot].close_reader();
+            } else {
+                rt.pipes[obj_slot].close_writer();
+            }
+            if rt.pipes[obj_slot].readers == 0u32 && rt.pipes[obj_slot].writers == 0u32 && !ofd_in_flight_ref_exists(rt, ofd_id, fd_kind, obj_slot) {
+                epoll_pipe.pipe_init_in_place(&mut rt.pipes[obj_slot], 0u64, 0u64);
+                rt.pipe_active[obj_slot] = false;
+            }
+        }
+        return;
+    }
+    if ofd_in_flight_ref_exists(rt, ofd_id, fd_kind, obj_slot) {
+        return;
+    }
+    if fd_kind == socket_pty.FD_XFER_MEMFD && obj_slot < procfs.MAX_MEMFDS {
+        if rt.proc.memfds[obj_slot].active {
+            let oid = rt.proc.memfds[obj_slot].backing_obj_id;
+            rt.proc.memfds[obj_slot].active = false;
             for r in 0usize..MAX_MEMFD_REGIONS {
                 if rt.memfd_regions[r].active && rt.memfd_regions[r].backing_obj_id == oid {
                     let end_off = rt.memfd_regions[r].arena_byte_off + rt.memfd_regions[r].byte_len;
@@ -2441,20 +3413,132 @@ pub fn dispatch_close_fd(rt: &mut LinuxdRuntime, fd: i32) -> isize {
                 }
             }
         }
-    } else if is_vfs && obj_idx < MAX_VFS_HANDLES {
-        rt.vfs_handles[obj_idx] = empty_vfs_handle();
-    } else if is_inet && obj_idx < MAX_INET_SOCKS {
-        let _ = tcp_sm.tcp_app_close(rt.inet_socks[obj_idx].tcb);
-        rt.inet_socks[obj_idx] = empty_inet_sock();
-    } else if is_unix && obj_idx < MAX_UNIX_SOCKS {
-        rt.unix_socks[obj_idx] = socket_pty.empty_unix_sock();
-        rt.unix_peer_idx[obj_idx] = 0xFFu8;
+    } else if fd_kind == socket_pty.FD_XFER_VFS && obj_slot < MAX_VFS_HANDLES {
+        rt.vfs_handles[obj_slot] = empty_vfs_handle();
+    } else if fd_kind == socket_pty.FD_XFER_INET && obj_slot < MAX_INET_SOCKS {
+        if rt.inet_socks[obj_slot].active {
+            let _ = tcp_sm.tcp_app_close(rt.inet_socks[obj_slot].tcb);
+            rt.inet_socks[obj_slot] = empty_inet_sock();
+        }
+    } else if fd_kind == FD_EXT_EVENTFD && obj_slot < MAX_EVENTFDS {
+        rt.eventfds[obj_slot] = empty_eventfd_rt();
+    } else if fd_kind == FD_EXT_TIMERFD && obj_slot < MAX_TIMERFDS {
+        rt.timerfds[obj_slot] = empty_timerfd_rt();
+    } else if fd_kind == FD_EXT_INOTIFY && obj_slot < MAX_INOTIFYS {
+        rt.inotifys[obj_slot] = epoll_pipe.empty_inotify_instance();
+    } else if fd_kind == FD_EXT_EPOLL && obj_slot < MAX_EPOLLS {
+        epoll_pipe.epoll_init_in_place(&mut rt.epolls[obj_slot], 0u64, false);
+        rt.epoll_active[obj_slot] = false;
+    }
+}
+
+fn release_unreferenced_ofd_rt(
+    rt: &mut LinuxdRuntime,
+    ofd_id: u64,
+    fd_kind: u8,
+    obj_slot: usize,
+) {
+    if fd_kind != socket_pty.FD_XFER_UNIX {
+        release_non_unix_ofd_rt(rt, ofd_id, fd_kind, obj_slot);
+        return;
+    }
+    let mut work_slots: [usize; 32] = [0usize; 32];
+    let mut work_ofds: [u64; 32] = [0u64; 32];
+    work_slots[0] = obj_slot;
+    work_ofds[0] = ofd_id;
+    let mut w_head: usize = 0usize;
+    let mut w_tail: usize = 1usize;
+    while w_head < w_tail {
+        let cur_slot = work_slots[w_head];
+        let cur_ofd = work_ofds[w_head];
+        w_head = w_head + 1usize;
+        if cur_slot >= MAX_UNIX_SOCKS || !rt.unix_socks[cur_slot].active {
+            continue;
+        }
+        rt.unix_socks[cur_slot].active = false;
+        if ofd_in_flight_ref_exists(rt, cur_ofd, socket_pty.FD_XFER_UNIX, cur_slot) {
+            rt.unix_socks[cur_slot].active = true;
+            continue;
+        }
+        let drained = rt.unix_socks[cur_slot].pending_rights;
+        let drained_cnt = rt.unix_socks[cur_slot].pending_rights_count;
+        rt.unix_socks[cur_slot] = socket_pty.empty_unix_sock();
+        rt.unix_peer_idx[cur_slot] = 0xFFu8;
         for p in 0usize..MAX_UNIX_SOCKS {
-            if rt.unix_peer_idx[p] == (obj_idx as% u8) {
+            if rt.unix_peer_idx[p] == (cur_slot as% u8) {
                 rt.unix_peer_idx[p] = 0xFFu8;
             }
         }
+        for k in 0usize..drained_cnt {
+            let xf = drained[k];
+            if xf.active {
+                if xf.fd_kind == socket_pty.FD_XFER_UNIX {
+                    if w_tail < MAX_UNIX_SOCKS {
+                        work_slots[w_tail] = xf.obj_slot as usize;
+                        work_ofds[w_tail] = xf.ofd_id;
+                        w_tail = w_tail + 1usize;
+                    }
+                } else {
+                    release_non_unix_ofd_rt(rt, xf.ofd_id, xf.fd_kind, xf.obj_slot as usize);
+                }
+            }
+        }
     }
+}
+
+pub fn dispatch_close_fd(rt: &mut LinuxdRuntime, fd: i32) -> isize {
+    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let fi = fd as% usize;
+    if !rt.proc.fds[fi].active {
+        return -nr.EBADF;
+    }
+    let ofd_id = rt.fd_ofd_ids[fi];
+    let obj_idx = rt.fd_obj_idx[fi] as usize;
+    let m_idx = rt.proc.fds[fi].memfd_idx;
+    let is_vfs = rt.fd_is_vfs[fi];
+    let is_inet = rt.fd_is_inet[fi];
+    let is_unix = rt.fd_is_unix[fi];
+    let ext_kind = rt.fd_ext_kind[fi];
+    let mut fd_kind: u8 = socket_pty.FD_XFER_NONE;
+    let mut release_slot = obj_idx;
+    let mut saved_memfd_valid = false;
+    let mut saved_memfd = procfs.MemfdEntry.{ active: false, sealed: false, allow_sealing: false, seals: 0u32, exec_allowed: false, size: 0u64, backing_obj_id: 0u64 };
+    if m_idx >= 0i32 && (m_idx as% usize) < procfs.MAX_MEMFDS {
+        fd_kind = socket_pty.FD_XFER_MEMFD;
+        release_slot = m_idx as% usize;
+        saved_memfd = rt.proc.memfds[release_slot];
+        saved_memfd_valid = saved_memfd.active;
+    } else if is_vfs {
+        fd_kind = socket_pty.FD_XFER_VFS;
+    } else if is_inet {
+        fd_kind = socket_pty.FD_XFER_INET;
+    } else if is_unix {
+        fd_kind = socket_pty.FD_XFER_UNIX;
+    } else if ext_kind != FD_EXT_NONE {
+        fd_kind = ext_kind;
+    }
+    let _ = rt.proc.close_fd(fd);
+    rt.fd_ofd_ids[fi] = 0u64;
+    rt.fd_obj_idx[fi] = 0u16;
+    rt.fd_nonblock[fi] = false;
+    rt.fd_is_vfs[fi] = false;
+    rt.fd_is_vfs_dir[fi] = false;
+    rt.fd_is_inet[fi] = false;
+    rt.fd_is_unix[fi] = false;
+    rt.fd_inet_is_stream[fi] = false;
+    rt.fd_rights[fi] = 0u32;
+    rt.fd_ext_kind[fi] = FD_EXT_NONE;
+    rt.fd_ext_off[fi] = 0u64;
+    if fd_kind == socket_pty.FD_XFER_MEMFD && saved_memfd_valid {
+        if ofd_in_flight_ref_exists(rt, ofd_id, fd_kind, release_slot) {
+            rt.proc.memfds[release_slot] = saved_memfd;
+            return 0isize;
+        }
+        rt.proc.memfds[release_slot] = saved_memfd;
+    }
+    release_unreferenced_ofd_rt(rt, ofd_id, fd_kind, release_slot);
     return 0isize;
 }
 
@@ -2535,9 +3619,37 @@ pub fn dispatch_clone_thread(
         child_pt = npt;
         child_pt.asid_generation = child_asid_gen;
         child_vma_idx = pslot;
-        let mut forked = rt.proc_vmas[cur_p.vma_owner_idx].fork_into(child_tid as% u64);
-        forked.domain_id = child_dom;
-        rt.proc_vmas[pslot] = forked;
+        vma_fork.mark_fork_cow_in_place(&mut rt.proc_vmas[cur_p.vma_owner_idx]);
+        vma_fork.init_vma_space_in_place(&mut rt.proc_vmas[pslot]);
+        rt.proc_vmas[pslot].aspace_id = child_tid as% u64;
+        rt.proc_vmas[pslot].domain_id = child_dom;
+        rt.proc_vmas[pslot].next_hint_va = rt.proc_vmas[cur_p.vma_owner_idx].next_hint_va;
+        let mut dst_vma_i: usize = 0usize;
+        for vi in 0usize..vma_fork.MAX_VMAS {
+            let src_v = rt.proc_vmas[cur_p.vma_owner_idx].vmas[vi];
+            if src_v.active && dst_vma_i < vma_fork.MAX_VMAS {
+                let policy = vma_fork.fork_policy_for(&src_v);
+                match policy {
+                    vma_fork.ForkPolicy.DontForkSkip => {}
+                    vma_fork.ForkPolicy.CowShare => {
+                        let mut c = src_v;
+                        c.cow_shared = true;
+                        rt.proc_vmas[pslot].vmas[dst_vma_i] = c;
+                        dst_vma_i = dst_vma_i + 1usize;
+                    }
+                    vma_fork.ForkPolicy.EagerCopyOrBounce => {
+                        let mut c = src_v;
+                        c.cow_shared = false;
+                        rt.proc_vmas[pslot].vmas[dst_vma_i] = c;
+                        dst_vma_i = dst_vma_i + 1usize;
+                    }
+                    vma_fork.ForkPolicy.SharedInherit => {
+                        rt.proc_vmas[pslot].vmas[dst_vma_i] = src_v;
+                        dst_vma_i = dst_vma_i + 1usize;
+                    }
+                }
+            }
+        }
     }
     let eff_sp = if cres.child_sp != 0u64 then cres.child_sp else cur_p.sp_el0;
     let eff_tls = if cres.child_tls != 0u64 then cres.child_tls else cur_p.tls_base;
@@ -2564,6 +3676,11 @@ pub fn dispatch_clone_thread(
         has_image: cur_p.has_image,
         last_image: cur_p.last_image,
         auxv: cur_p.auxv,
+        dumpable: cur_p.dumpable,
+        no_new_privs: cur_p.no_new_privs,
+        seccomp_mode: cur_p.seccomp_mode,
+        comm: cur_p.comm,
+        comm_len: cur_p.comm_len,
     };
     if !share_vm {
         for m in 0usize..MAX_MAPPED_PAGES {
@@ -2593,10 +3710,10 @@ pub fn dispatch_clone_thread(
                     rt.procs[pslot] = empty_proc_slot();
                     return -nr.ENOMEM;
                 };
-                if rt.phys_pool.seeded {
-                    match slab.phys_page_pa_to_va(&rt.phys_pool, mp.pa as usize) {
+                if rt.guest_pool.seeded {
+                    match guest_pa_to_host_va(&rt.guest_pool, mp.pa as usize) {
                         Option.Some(src_va) => {
-                            match slab.phys_page_pa_to_va(&rt.phys_pool, child_pa as usize) {
+                            match guest_pa_to_host_va(&rt.guest_pool, child_pa as usize) {
                                 Option.Some(dst_va) => {
                                     for w in 0usize..512usize {
                                         let wo = w * 8usize;
@@ -2793,17 +3910,21 @@ pub fn dispatch_socketpair_unix_rt(
     let ia = fd_a as% usize;
     let ib = fd_b as% usize;
     rt.fd_ofd_ids[ia] = ofd_a;
-    rt.fd_obj_idx[ia] = si_a as% u8;
+    rt.fd_obj_idx[ia] = si_a as% u16;
     rt.fd_nonblock[ia] = nb;
     rt.fd_is_unix[ia] = true;
     rt.fd_is_inet[ia] = false;
     rt.fd_is_vfs[ia] = false;
+    rt.fd_ext_kind[ia] = FD_EXT_NONE;
+    rt.fd_ext_off[ia] = 0u64;
     rt.fd_ofd_ids[ib] = ofd_b;
-    rt.fd_obj_idx[ib] = si_b as% u8;
+    rt.fd_obj_idx[ib] = si_b as% u16;
     rt.fd_nonblock[ib] = nb;
     rt.fd_is_unix[ib] = true;
     rt.fd_is_inet[ib] = false;
     rt.fd_is_vfs[ib] = false;
+    rt.fd_ext_kind[ib] = FD_EXT_NONE;
+    rt.fd_ext_off[ib] = 0u64;
     out_fds[0] = fd_a;
     out_fds[1] = fd_b;
     return 0isize;
@@ -2841,11 +3962,13 @@ pub fn dispatch_socket_create(
         rt.unix_socks[s_slot].cloexec = cloexec;
         let fi = fd as% usize;
         rt.fd_ofd_ids[fi] = ofd;
-        rt.fd_obj_idx[fi] = s_slot as% u8;
+        rt.fd_obj_idx[fi] = s_slot as% u16;
         rt.fd_nonblock[fi] = nonblock;
         rt.fd_is_unix[fi] = true;
         rt.fd_is_inet[fi] = false;
         rt.fd_is_vfs[fi] = false;
+        rt.fd_ext_kind[fi] = FD_EXT_NONE;
+        rt.fd_ext_off[fi] = 0u64;
         rt.fd_rights[fi] = socket_pty.RIGHT_READ | socket_pty.RIGHT_WRITE | socket_pty.RIGHT_GRANT;
         return fd as% isize;
     }
@@ -2880,12 +4003,15 @@ pub fn dispatch_socket_create(
     rt.inet_socks[sidx] = sock;
     let fi = fd as% usize;
     rt.fd_ofd_ids[fi] = ofd;
-    rt.fd_obj_idx[fi] = sidx as% u8;
+    rt.fd_obj_idx[fi] = sidx as% u16;
     rt.fd_nonblock[fi] = nonblock;
     rt.fd_is_inet[fi] = true;
     rt.fd_is_unix[fi] = false;
     rt.fd_inet_is_stream[fi] = is_stream;
     rt.fd_is_vfs[fi] = false;
+    rt.fd_ext_kind[fi] = FD_EXT_NONE;
+    rt.fd_ext_off[fi] = 0u64;
+    rt.fd_rights[fi] = socket_pty.RIGHT_READ | socket_pty.RIGHT_WRITE | socket_pty.RIGHT_GRANT;
     return fd as% isize;
 }
 
@@ -3090,11 +4216,15 @@ pub fn dispatch_socket_accept(rt: &mut LinuxdRuntime, listen_fd: i32) -> Result<
     rt.inet_socks[sidx].tcb = tcp_sm.tcp_listen(rt.inet_socks[sidx].tcb.iss +% 0x10000u32, DEFAULT_TCP_WINDOW);
     let fi = new_fd as% usize;
     rt.fd_ofd_ids[fi] = ofd;
-    rt.fd_obj_idx[fi] = new_sidx as% u8;
+    rt.fd_obj_idx[fi] = new_sidx as% u16;
     rt.fd_nonblock[fi] = false;
     rt.fd_is_inet[fi] = true;
     rt.fd_is_unix[fi] = false;
     rt.fd_inet_is_stream[fi] = true;
+    rt.fd_is_vfs[fi] = false;
+    rt.fd_ext_kind[fi] = FD_EXT_NONE;
+    rt.fd_ext_off[fi] = 0u64;
+    rt.fd_rights[fi] = socket_pty.RIGHT_READ | socket_pty.RIGHT_WRITE | socket_pty.RIGHT_GRANT;
     return Result.Ok((new_fd, peer_ip, peer_port));
 }
 
@@ -3352,10 +4482,10 @@ pub fn dispatch_memfd_create_with_arena(
     byte_len: usize,
     allow_grant: bool,
 ) -> isize {
-    if byte_len == 0usize || (byte_len & 3usize) != 0usize || byte_len > 0x0400_0000usize {
+    if byte_len == 0usize || (byte_len & 3usize) != 0usize || byte_len > MEMFD_REGION_MAX_BYTES {
         return -nr.EINVAL;
     }
-    if byte_len > 0x1000_0000usize - rt.next_memfd_arena_off {
+    if byte_len > MEMFD_ARENA_LIMIT - rt.next_memfd_arena_off {
         return -nr.ENOMEM;
     }
     let mut rslot = MAX_MEMFD_REGIONS;
@@ -3385,11 +4515,14 @@ pub fn dispatch_memfd_create_with_arena(
     let obj_id = rt.proc.memfds[m_idx].backing_obj_id;
     rt.proc.memfds[m_idx].size = byte_len as u64;
     rt.fd_ofd_ids[fi] = alloc_rt_ofd_id(rt);
-    rt.fd_obj_idx[fi] = 0u8;
+    rt.fd_obj_idx[fi] = 0u16;
     rt.fd_nonblock[fi] = false;
     rt.fd_is_vfs[fi] = false;
+    rt.fd_is_vfs_dir[fi] = false;
     rt.fd_is_inet[fi] = false;
     rt.fd_is_unix[fi] = false;
+    rt.fd_ext_kind[fi] = FD_EXT_NONE;
+    rt.fd_ext_off[fi] = 0u64;
     let off = rt.next_memfd_arena_off;
     rt.next_memfd_arena_off = rt.next_memfd_arena_off + byte_len;
     let base_r = socket_pty.RIGHT_READ | socket_pty.RIGHT_WRITE;
@@ -3454,12 +4587,42 @@ pub fn dispatch_memfd_write_pixels(
     return -nr.EBADF;
 }
 
-pub fn dispatch_scm_rights_sendmsg(
+fn describe_rt_fd(rt: &LinuxdRuntime, fi: usize) -> (u8, u16, u64, u32) {
+    if !rt.proc.fds[fi].active {
+        return (socket_pty.FD_XFER_NONE, 0u16, 0u64, 0u32);
+    }
+    if rt.proc.fds[fi].memfd_idx >= 0i32 {
+        let mi = rt.proc.fds[fi].memfd_idx as% usize;
+        return (socket_pty.FD_XFER_MEMFD, mi as% u16, rt.proc.memfds[mi].backing_obj_id, 0u32);
+    }
+    if rt.fd_is_vfs[fi] {
+        let hi = rt.fd_obj_idx[fi] as usize;
+        let oid = if hi < MAX_VFS_HANDLES then rt.vfs_handles[hi].inode_id else rt.fd_ofd_ids[fi];
+        let meta = if rt.fd_is_vfs_dir[fi] then 1u32 else 0u32;
+        return (socket_pty.FD_XFER_VFS, rt.fd_obj_idx[fi], oid, meta);
+    }
+    if rt.fd_is_unix[fi] {
+        return (socket_pty.FD_XFER_UNIX, rt.fd_obj_idx[fi], rt.fd_ofd_ids[fi], 0u32);
+    }
+    if rt.fd_is_inet[fi] {
+        let meta = if rt.fd_inet_is_stream[fi] then 1u32 else 0u32;
+        return (socket_pty.FD_XFER_INET, rt.fd_obj_idx[fi], rt.fd_ofd_ids[fi], meta);
+    }
+    if rt.fd_ext_kind[fi] != FD_EXT_NONE {
+        return (rt.fd_ext_kind[fi], rt.fd_obj_idx[fi], rt.fd_ofd_ids[fi], 0u32);
+    }
+    if rt.proc.fds[fi].is_dev_null {
+        return (socket_pty.FD_XFER_DEVNULL, 0u16, rt.fd_ofd_ids[fi], 0u32);
+    }
+    return (socket_pty.FD_XFER_NONE, 0u16, rt.fd_ofd_ids[fi], 0u32);
+}
+
+fn scm_rights_sendmsg_impl(
     rt: &mut LinuxdRuntime,
     sock_fd: i32,
     payload: &[u8],
-    pass_fd: i32,
-    requested_rights: u32,
+    pass_fds: &[i32],
+    requested_rights: &[u32],
     dst_domain: u32,
 ) -> isize {
     if sock_fd < 0i32 || (sock_fd as% usize) >= procfs.MAX_FDS {
@@ -3480,34 +4643,51 @@ pub fn dispatch_scm_rights_sendmsg(
     if rt.unix_socks[peer].ofd_id != rt.unix_socks[si].peer_id || rt.unix_socks[si].peer_id == 0u64 {
         return -nr.EPIPE;
     }
-    let mut active_mask: [bool; 256] = [false; 256];
-    let mut obj_ids: [u64; 256] = [0u64; 256];
+    let mut active_mask: [bool; 512] = [false; 512];
+    let mut obj_ids: [u64; 512] = [0u64; 512];
     for i in 0usize..procfs.MAX_FDS {
         active_mask[i] = rt.proc.fds[i].active;
-        if rt.proc.fds[i].active && rt.proc.fds[i].memfd_idx >= 0i32 {
-            obj_ids[i] = rt.proc.memfds[rt.proc.fds[i].memfd_idx as% usize].backing_obj_id;
-        }
+        let (_k, _s, oid, _m) = describe_rt_fd(rt, i);
+        obj_ids[i] = oid;
     }
-    let fds: [i32; 1] = [pass_fd];
-    let reqs: [u32; 1] = [requested_rights];
     let src_domain = rt.procs[rt.active_proc_idx].domain_id;
     let res = socket_pty.validate_and_transfer_scm_rights(
         socket_pty.SOL_SOCKET,
         socket_pty.SCM_RIGHTS,
-        &fds,
+        pass_fds,
         &active_mask,
         &rt.fd_ofd_ids,
         &obj_ids,
         &rt.fd_rights,
-        &reqs,
+        requested_rights,
         0u32,
         src_domain,
         dst_domain,
     );
     match res {
-        Result.Ok(scm) => {
+        Result.Ok(mut scm) => {
+            for k in 0usize..scm.sent_fds {
+                let fd_num = pass_fds[k];
+                if fd_num >= 0i32 && (fd_num as% usize) < procfs.MAX_FDS {
+                    let (fk, os, _oid, fm) = describe_rt_fd(rt, fd_num as% usize);
+                    scm.transfers[k].fd_kind = fk;
+                    scm.transfers[k].obj_slot = os;
+                    scm.transfers[k].flags_meta = fm;
+                }
+            }
             match socket_pty.unix_send_msg(&mut rt.unix_socks[peer], payload, Option.Some(scm)) {
                 Result.Ok(n) => {
+                    for k in 0usize..scm.sent_fds {
+                        let xf = scm.transfers[k];
+                        let pslot = xf.obj_slot as usize;
+                        if pslot < MAX_PIPES && rt.pipe_active[pslot] {
+                            if xf.fd_kind == socket_pty.FD_XFER_PIPE_R {
+                                rt.pipes[pslot].readers = rt.pipes[pslot].readers +% 1u32;
+                            } else if xf.fd_kind == socket_pty.FD_XFER_PIPE_W {
+                                rt.pipes[pslot].writers = rt.pipes[pslot].writers +% 1u32;
+                            }
+                        }
+                    }
                     return n as% isize;
                 }
                 Result.Err(e) => {
@@ -3519,6 +4699,141 @@ pub fn dispatch_scm_rights_sendmsg(
             return e;
         }
     }
+}
+
+pub fn dispatch_scm_rights_sendmsg(
+    rt: &mut LinuxdRuntime,
+    sock_fd: i32,
+    payload: &[u8],
+    pass_fd: i32,
+    requested_rights: u32,
+    dst_domain: u32,
+) -> isize {
+    let fds: [i32; 1] = [pass_fd];
+    let reqs: [u32; 1] = [requested_rights];
+    return scm_rights_sendmsg_impl(rt, sock_fd, payload, &fds, &reqs, dst_domain);
+}
+
+pub fn dispatch_scm_rights_sendmsg_multi(
+    rt: &mut LinuxdRuntime,
+    sock_fd: i32,
+    payload: &[u8],
+    pass_fds: &[i32],
+    requested_rights: &[u32],
+    dst_domain: u32,
+) -> isize {
+    return scm_rights_sendmsg_impl(rt, sock_fd, payload, pass_fds, requested_rights, dst_domain);
+}
+
+fn release_xfer_slice(
+    rt: &mut LinuxdRuntime,
+    xfers: &[socket_pty.CapFdTransfer; 16],
+    start: usize,
+    cnt: usize,
+) {
+    let mut i = start;
+    while i < cnt && i < 16usize {
+        let xf = xfers[i];
+        if xf.active && xf.fd_kind != socket_pty.FD_XFER_NONE && xf.fd_kind != socket_pty.FD_XFER_DEVNULL {
+            release_unreferenced_ofd_rt(rt, xf.ofd_id, xf.fd_kind, xf.obj_slot as usize);
+        }
+        i = i + 1usize;
+    }
+}
+
+pub fn dispatch_scm_rights_recvmsg(
+    rt: &mut LinuxdRuntime,
+    sock_fd: i32,
+    payload_out: &mut [u8],
+    msg_flags: u32,
+    received_fds_out: &mut [i32],
+) -> Result<(usize, usize, u32), isize> {
+    if sock_fd < 0i32 || (sock_fd as% usize) >= procfs.MAX_FDS {
+        return Result.Err(-nr.EBADF);
+    }
+    let sfi = sock_fd as% usize;
+    if !rt.proc.fds[sfi].active || !rt.fd_is_unix[sfi] {
+        return Result.Err(-nr.ENOTSOCK);
+    }
+    let si = rt.fd_obj_idx[sfi] as usize;
+    if si >= MAX_UNIX_SOCKS || !rt.unix_socks[si].active {
+        return Result.Err(-nr.EBADF);
+    }
+    if rt.unix_socks[si].pending_rights_count == 0usize && rt.unix_socks[si].rx_len == 0usize && rt.unix_socks[si].dgram_count == 0usize {
+        return Result.Err(-nr.EAGAIN);
+    }
+    let needed_fds = socket_pty.unix_peek_pending_rights_count(&rt.unix_socks[si]);
+    if needed_fds > socket_pty.SCM_MAX_FD {
+        return Result.Err(-nr.ETOOMANYREFS);
+    }
+    if received_fds_out.len() < needed_fds {
+        return Result.Err(-nr.ENOSPC);
+    }
+    let mut free_fds: usize = 0usize;
+    for i in 3usize..procfs.MAX_FDS {
+        if !rt.proc.fds[i].active {
+            free_fds = free_fds + 1usize;
+        }
+    }
+    if free_fds < needed_fds {
+        return Result.Err(-nr.EMFILE);
+    }
+    let mut xfers: [socket_pty.CapFdTransfer; 16] = [socket_pty.empty_cap_transfer(); 16];
+    let (nbytes, out_flags, nfds) = socket_pty.unix_recv_msg(&mut rt.unix_socks[si], payload_out, msg_flags, &mut xfers)?;
+    let cloexec = (msg_flags & socket_pty.MSG_CMSG_CLOEXEC) != 0u32;
+    let mut installed: usize = 0usize;
+    for k in 0usize..nfds {
+        if k >= received_fds_out.len() {
+            release_xfer_slice(rt, &xfers, k, nfds);
+            break;
+        }
+        let xf = xfers[k];
+        let Result.Ok(new_fd) = rt.proc.open_generic_fd(cloexec) else {
+            for u in 0usize..installed {
+                let _ = dispatch_close_fd(rt, received_fds_out[u]);
+                received_fds_out[u] = -1i32;
+            }
+            release_xfer_slice(rt, &xfers, k, nfds);
+            return Result.Err(-nr.EMFILE);
+        };
+        let fi = new_fd as% usize;
+        rt.fd_ofd_ids[fi] = xf.ofd_id;
+        rt.fd_obj_idx[fi] = xf.obj_slot;
+        rt.fd_nonblock[fi] = false;
+        rt.fd_is_vfs[fi] = false;
+        rt.fd_is_vfs_dir[fi] = false;
+        rt.fd_is_unix[fi] = false;
+        rt.fd_is_inet[fi] = false;
+        rt.fd_inet_is_stream[fi] = false;
+        rt.fd_ext_kind[fi] = FD_EXT_NONE;
+        rt.fd_ext_off[fi] = 0u64;
+        rt.fd_rights[fi] = xf.transferred_rights;
+        if (xf.transferred_rights & socket_pty.RIGHT_WRITE) != 0u32 {
+            rt.proc.fds[fi].acc_mode = nr.O_RDWR;
+        } else {
+            rt.proc.fds[fi].acc_mode = nr.O_RDONLY;
+        }
+        if xf.fd_kind == socket_pty.FD_XFER_MEMFD {
+            rt.proc.fds[fi].memfd_idx = xf.obj_slot as% i32;
+        } else if xf.fd_kind == socket_pty.FD_XFER_VFS {
+            rt.fd_is_vfs[fi] = true;
+            rt.fd_is_vfs_dir[fi] = (xf.flags_meta & 1u32) != 0u32;
+        } else if xf.fd_kind == socket_pty.FD_XFER_UNIX {
+            rt.fd_is_unix[fi] = true;
+        } else if xf.fd_kind == socket_pty.FD_XFER_INET {
+            rt.fd_is_inet[fi] = true;
+            rt.fd_inet_is_stream[fi] = (xf.flags_meta & 1u32) != 0u32;
+        } else if xf.fd_kind == socket_pty.FD_XFER_PIPE_R || xf.fd_kind == socket_pty.FD_XFER_PIPE_W {
+            rt.fd_ext_kind[fi] = xf.fd_kind;
+        } else if xf.fd_kind == socket_pty.FD_XFER_DEVNULL {
+            rt.proc.fds[fi].is_dev_null = true;
+        } else if xf.fd_kind != socket_pty.FD_XFER_NONE {
+            rt.fd_ext_kind[fi] = xf.fd_kind;
+        }
+        received_fds_out[k] = new_fd;
+        installed = installed + 1usize;
+    }
+    return Result.Ok((nbytes, installed, out_flags));
 }
 
 pub fn dispatch_wl_shm_recvmsg_and_composite(
@@ -3544,18 +4859,21 @@ pub fn dispatch_wl_shm_recvmsg_and_composite(
         return Result.Err(-nr.EBADF);
     }
     let mut wire_buf: [u8; 256] = [0u8; 256];
-    let mut out_fds: [socket_pty.CapFdTransfer; 4] = [socket_pty.empty_cap_transfer(); 4];
+    let mut out_fds: [socket_pty.CapFdTransfer; 16] = [socket_pty.empty_cap_transfer(); 16];
     let Result.Ok((nbytes, _flags, nfds)) = socket_pty.unix_recv_msg(&mut rt.unix_socks[si], &mut wire_buf, 0u32, &mut out_fds) else {
         return Result.Err(-nr.EAGAIN);
     };
     if nfds == 0usize || !out_fds[0].active {
+        release_xfer_slice(rt, &out_fds, 0usize, nfds);
         return Result.Err(-nr.EACCES);
     }
     if (out_fds[0].transferred_rights & socket_pty.RIGHT_READ) == 0u32 {
+        release_xfer_slice(rt, &out_fds, 0usize, nfds);
         return Result.Err(-nr.EACCES);
     }
     let caller_dom = rt.procs[rt.active_proc_idx].domain_id;
     if out_fds[0].dst_domain != caller_dom {
+        release_xfer_slice(rt, &out_fds, 0usize, nfds);
         return Result.Err(-nr.EACCES);
     }
     let target_obj = out_fds[0].obj_id;
@@ -3578,6 +4896,7 @@ pub fn dispatch_wl_shm_recvmsg_and_composite(
         }
     }
     let Option.Some(_) = memfd_opt else {
+        release_xfer_slice(rt, &out_fds, 0usize, nfds);
         return Result.Err(-nr.EACCES);
     };
     let mut events_out: [u8; 512] = [0u8; 512];
@@ -3602,12 +4921,14 @@ pub fn dispatch_wl_shm_recvmsg_and_composite(
         ) {
             Result.Ok(dres) => {
                 if dres.consumed_bytes == 0usize {
+                    release_xfer_slice(rt, &out_fds, 0usize, nfds);
                     return Result.Err(-nr.EINVAL);
                 }
                 consumed = consumed + dres.consumed_bytes;
                 last_res = dres;
             }
             Result.Err(_) => {
+                release_xfer_slice(rt, &out_fds, 0usize, nfds);
                 return Result.Err(-nr.EACCES);
             }
         }
@@ -3622,8 +4943,10 @@ pub fn dispatch_wl_shm_recvmsg_and_composite(
         0x0010_1820u32,
         false,
     ) else {
+        release_xfer_slice(rt, &out_fds, 0usize, nfds);
         return Result.Err(-nr.EINVAL);
     };
+    release_xfer_slice(rt, &out_fds, 0usize, nfds);
     return Result.Ok((last_res, creport));
 }
 
@@ -3635,6 +4958,1433 @@ pub fn dispatch_pl011_write_log(rt: &mut LinuxdRuntime, uart: &pl011.Pl011<0u32>
         }
         Result.Err(_) => {
             return -nr.EIO;
+        }
+    }
+}
+
+pub fn dispatch_slirp_rx_virtio_pkt(
+    rt: &mut LinuxdRuntime,
+    rx_virtio_pkt: &[u8],
+    tx_reply_out: &mut [u8],
+) -> Result<usize, isize> {
+    let mut eth_buf: [u8; 1600] = [0u8; 1600];
+    let Option.Some(eth_len) = virtio_net.net_rx_strip_virtio_hdr(rx_virtio_pkt, &mut eth_buf) else {
+        rt.slirp.rx_malformed_rejected = rt.slirp.rx_malformed_rejected +% 1u64;
+        return Result.Err(-nr.EINVAL);
+    };
+    let eth = &eth_buf[0usize..eth_len];
+    let Result.Ok(eh) = pkt_parse.parse_eth_hdr(eth) else {
+        rt.slirp.rx_malformed_rejected = rt.slirp.rx_malformed_rejected +% 1u64;
+        return Result.Err(-nr.EINVAL);
+    };
+    if eh.ethertype == pkt_parse.ETHERTYPE_ARP {
+        let rep_len = slirp_net.slirp_handle_rx_arp_eth(&mut rt.slirp, eth, tx_reply_out)?;
+        rt.net_rx_frames = rt.net_rx_frames +% 1u64;
+        if rep_len == 0usize {
+            return Result.Ok(0usize);
+        }
+        rt.net_tx_frames = rt.net_tx_frames +% 1u64;
+        return Result.Ok(rep_len);
+    }
+    let _ = slirp_net.slirp_validate_rx_ip_eth(&mut rt.slirp, eth)?;
+    return dispatch_socket_rx_virtio_pkt(rt, rx_virtio_pkt, tx_reply_out);
+}
+
+pub fn dispatch_socket_connect_slirp(
+    rt: &mut LinuxdRuntime,
+    fd: i32,
+    remote_ip: u32,
+    remote_port: u16,
+    tx_virtio_out: &mut [u8],
+) -> isize {
+    if remote_ip == rt.slirp.local_ip {
+        let lmac = rt.slirp.local_mac;
+        return dispatch_socket_connect(rt, fd, remote_ip, remote_port, lmac, tx_virtio_out);
+    }
+    let nh = slirp_net.slirp_next_hop_ip(&rt.slirp, remote_ip);
+    match slirp_net.slirp_arp_lookup(&rt.slirp, nh) {
+        Option.Some(mac) => {
+            return dispatch_socket_connect(rt, fd, remote_ip, remote_port, mac, tx_virtio_out);
+        }
+        Option.None => {
+            let _ = slirp_net.slirp_build_arp_request_virtio(&rt.slirp, nh, tx_virtio_out);
+            return -nr.EAGAIN;
+        }
+    }
+}
+
+fn format_proc_fd_buf(rt: &LinuxdRuntime, kind: u8, out_buf: &mut [u8]) -> usize {
+    if kind == (procfs_sys.PROC_NODE_CPUINFO as% u8) {
+        return procfs_sys.proc_format_cpuinfo(out_buf);
+    }
+    if kind == (procfs_sys.PROC_NODE_MEMINFO as% u8) {
+        let tot_kb = (rt.guest_pool.total_pages as u64) * 4u64;
+        let free_kb = (rt.guest_pool.free_count as u64) * 4u64;
+        return procfs_sys.proc_format_meminfo(tot_kb, free_kb, free_kb, out_buf);
+    }
+    if kind == (procfs_sys.PROC_NODE_SELF_STATUS as% u8) {
+        let p = rt.procs[rt.active_proc_idx];
+        let vm_kb = ((rt.guest_pool.total_pages - rt.guest_pool.free_count) as u64) * 4u64;
+        return procfs_sys.proc_format_status(
+            p.pid,
+            p.tgid,
+            p.ppid,
+            0u32,
+            0u32,
+            &p.comm,
+            p.comm_len,
+            vm_kb,
+            p.dumpable,
+            p.no_new_privs,
+            out_buf,
+        );
+    }
+    if kind == (procfs_sys.PROC_NODE_SELF_MAPS as% u8) {
+        let vidx = proc_vma_idx(rt, rt.active_proc_idx);
+        return procfs_sys.proc_format_maps(&rt.proc_vmas[vidx], out_buf);
+    }
+    return 0usize;
+}
+
+fn open_ext_generic_fd(rt: &mut LinuxdRuntime, cloexec: bool, ext_kind: u8, obj_idx: u16, nonblock: bool, rights: u32) -> isize {
+    let Result.Ok(fd) = rt.proc.open_generic_fd(cloexec) else {
+        return -nr.EMFILE;
+    };
+    let fi = fd as% usize;
+    rt.fd_ofd_ids[fi] = alloc_rt_ofd_id(rt);
+    rt.fd_obj_idx[fi] = obj_idx;
+    rt.fd_nonblock[fi] = nonblock;
+    rt.fd_is_vfs[fi] = false;
+    rt.fd_is_vfs_dir[fi] = false;
+    rt.fd_is_inet[fi] = false;
+    rt.fd_is_unix[fi] = false;
+    rt.fd_inet_is_stream[fi] = false;
+    rt.fd_rights[fi] = rights;
+    rt.fd_ext_kind[fi] = ext_kind;
+    rt.fd_ext_off[fi] = 0u64;
+    return fd as% isize;
+}
+
+pub fn dispatch_openat_ext(
+    rt: &mut LinuxdRuntime,
+    disk_image: &mut [u8],
+    dirfd: i32,
+    path: &[u8],
+    flags: u32,
+    mode: u32,
+) -> isize {
+    let cloexec = (flags & nr.O_CLOEXEC) != 0u32;
+    let nonblock = (flags & nr.O_NONBLOCK) != 0u32;
+    match procfs.classify_path(path) {
+        procfs.SpecialNode.DevUrandom | procfs.SpecialNode.DevRandom => {
+            return open_ext_generic_fd(rt, cloexec, FD_EXT_URANDOM, 0u16, nonblock, socket_pty.RIGHT_READ);
+        }
+        _ => {}
+    }
+    let pkind = procfs_sys.proc_classify_path(path);
+    if pkind != procfs_sys.PROC_NODE_NONE {
+        let acc = flags & nr.O_ACCMODE;
+        if acc != nr.O_RDONLY {
+            return -nr.EACCES;
+        }
+        if pkind == procfs_sys.PROC_NODE_SELF_FD_LINK {
+            return -nr.ENOENT;
+        }
+        return open_ext_generic_fd(rt, cloexec, FD_EXT_PROC, pkind as% u16, nonblock, socket_pty.RIGHT_READ);
+    }
+    return dispatch_vfs_openat(rt, disk_image, dirfd, path, flags, mode);
+}
+
+pub fn dispatch_read_ext(
+    rt: &mut LinuxdRuntime,
+    disk_image: &[u8],
+    fd: i32,
+    out_buf: &mut [u8],
+) -> isize {
+    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let fi = fd as% usize;
+    if !rt.proc.fds[fi].active {
+        return -nr.EBADF;
+    }
+    let ek = rt.fd_ext_kind[fi];
+    if ek == FD_EXT_URANDOM {
+        match csprng.csprng_fill_bytes(&mut rt.csprng, out_buf) {
+            Result.Ok(n) => {
+                return n as% isize;
+            }
+            Result.Err(e) => {
+                return e;
+            }
+        }
+    }
+    if ek == FD_EXT_PROC {
+        let pkind = rt.fd_obj_idx[fi] as% u8;
+        if pkind == (procfs_sys.PROC_NODE_SELF_FD_DIR as% u8) {
+            return -nr.EISDIR;
+        }
+        let mut scratch: [u8; 4096] = [0u8; 4096];
+        let tot = format_proc_fd_buf(rt, pkind, &mut scratch);
+        let cur = rt.fd_ext_off[fi] as% usize;
+        if cur >= tot {
+            return 0isize;
+        }
+        let rem = tot - cur;
+        let to_copy = if out_buf.len() < rem then out_buf.len() else rem;
+        for i in 0usize..to_copy {
+            out_buf[i] = scratch[cur + i];
+        }
+        rt.fd_ext_off[fi] = (cur + to_copy) as u64;
+        return to_copy as% isize;
+    }
+    if ek == FD_EXT_PIPE_R {
+        let pslot = rt.fd_obj_idx[fi] as usize;
+        if pslot >= MAX_PIPES || !rt.pipe_active[pslot] {
+            return -nr.EBADF;
+        }
+        return rt.pipes[pslot].read(out_buf, rt.fd_nonblock[fi]);
+    }
+    if ek == FD_EXT_EVENTFD {
+        let eslot = rt.fd_obj_idx[fi] as usize;
+        if eslot >= MAX_EVENTFDS || !rt.eventfds[eslot].active {
+            return -nr.EBADF;
+        }
+        if out_buf.len() < 8usize {
+            return -nr.EINVAL;
+        }
+        match rt.eventfds[eslot].read() {
+            Result.Ok(val) => {
+                for b in 0usize..8usize {
+                    out_buf[b] = ((val >>% ((b as% u64) * 8u64)) & 0xFFu64) as% u8;
+                }
+                return 8isize;
+            }
+            Result.Err(e) => {
+                return e;
+            }
+        }
+    }
+    if ek == FD_EXT_TIMERFD {
+        let tslot = rt.fd_obj_idx[fi] as usize;
+        if tslot >= MAX_TIMERFDS || !rt.timerfds[tslot].active {
+            return -nr.EBADF;
+        }
+        if out_buf.len() < 8usize {
+            return -nr.EINVAL;
+        }
+        rt.timerfds[tslot].tick(rt.now_ns);
+        match rt.timerfds[tslot].read() {
+            Result.Ok(val) => {
+                for b in 0usize..8usize {
+                    out_buf[b] = ((val >>% ((b as% u64) * 8u64)) & 0xFFu64) as% u8;
+                }
+                return 8isize;
+            }
+            Result.Err(e) => {
+                return e;
+            }
+        }
+    }
+    if ek == FD_EXT_INOTIFY {
+        let islot = rt.fd_obj_idx[fi] as usize;
+        if islot >= MAX_INOTIFYS || !rt.inotifys[islot].active {
+            return -nr.EBADF;
+        }
+        return epoll_pipe.inotify_read_events(&mut rt.inotifys[islot], out_buf);
+    }
+    return dispatch_vfs_read(rt, disk_image, fd, out_buf);
+}
+
+pub fn dispatch_write_ext(
+    rt: &mut LinuxdRuntime,
+    disk_image: &mut [u8],
+    fd: i32,
+    data: &[u8],
+) -> isize {
+    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let fi = fd as% usize;
+    if !rt.proc.fds[fi].active {
+        return -nr.EBADF;
+    }
+    let ek = rt.fd_ext_kind[fi];
+    if ek == FD_EXT_PROC || ek == FD_EXT_URANDOM {
+        return if ek == FD_EXT_PROC then -nr.EACCES else (data.len() as% isize);
+    }
+    if ek == FD_EXT_PIPE_W {
+        let pslot = rt.fd_obj_idx[fi] as usize;
+        if pslot >= MAX_PIPES || !rt.pipe_active[pslot] {
+            return -nr.EBADF;
+        }
+        return rt.pipes[pslot].write(data, rt.fd_nonblock[fi]);
+    }
+    if ek == FD_EXT_EVENTFD {
+        let eslot = rt.fd_obj_idx[fi] as usize;
+        if eslot >= MAX_EVENTFDS || !rt.eventfds[eslot].active {
+            return -nr.EBADF;
+        }
+        if data.len() < 8usize {
+            return -nr.EINVAL;
+        }
+        let mut add_val: u64 = 0u64;
+        for b in 0usize..8usize {
+            add_val = add_val | ((data[b] as u64) <<% ((b as% u64) * 8u64));
+        }
+        match rt.eventfds[eslot].write(add_val) {
+            Result.Ok(()) => {
+                return 8isize;
+            }
+            Result.Err(e) => {
+                return e;
+            }
+        }
+    }
+    return dispatch_vfs_write(rt, disk_image, fd, data);
+}
+
+pub fn dispatch_readlinkat_ext(
+    rt: &LinuxdRuntime,
+    dirfd: i32,
+    path: &[u8],
+    out_buf: &mut [u8],
+) -> isize {
+    let _ = dirfd;
+    match procfs.classify_path(path) {
+        procfs.SpecialNode.ProcSelfFdLink(target_fd) => {
+            if target_fd < 0i32 || (target_fd as% usize) >= procfs.MAX_FDS {
+                return -nr.ENOENT;
+            }
+            let fi = target_fd as% usize;
+            if !rt.proc.fds[fi].active {
+                return -nr.ENOENT;
+            }
+            let (fk, _os, oid, _fm) = describe_rt_fd(rt, fi);
+            let is_dn = fk == socket_pty.FD_XFER_DEVNULL;
+            let is_ur = fk == FD_EXT_URANDOM;
+            let is_mf = fk == socket_pty.FD_XFER_MEMFD;
+            let is_pp = fk == socket_pty.FD_XFER_PIPE_R || fk == socket_pty.FD_XFER_PIPE_W;
+            let is_sk = fk == socket_pty.FD_XFER_UNIX || fk == socket_pty.FD_XFER_INET;
+            let is_vf = fk == socket_pty.FD_XFER_VFS;
+            let n = procfs_sys.proc_format_fd_target(is_dn, is_ur, is_mf, is_pp, is_sk, is_vf, oid, out_buf);
+            return if n == 0usize then -nr.EINVAL else (n as% isize);
+        }
+        _ => {}
+    }
+    match rt.proc.readlink_magic(path, out_buf) {
+        Result.Ok(n) => {
+            return n as% isize;
+        }
+        Result.Err(procfs.ProcfsError.BufferTooSmall) => {
+            return -nr.EINVAL;
+        }
+        Result.Err(procfs.ProcfsError.NotSymlink) => {
+            return -nr.EINVAL;
+        }
+        Result.Err(_) => {
+            return -nr.ENOENT;
+        }
+    }
+}
+
+pub fn dispatch_getrandom(rt: &mut LinuxdRuntime, out_buf: &mut [u8], flags: u32) -> isize {
+    let fchk = csprng.csprng_check_getrandom_flags(flags);
+    if fchk < 0isize {
+        return fchk;
+    }
+    match csprng.csprng_fill_bytes(&mut rt.csprng, out_buf) {
+        Result.Ok(n) => {
+            return n as% isize;
+        }
+        Result.Err(e) => {
+            return e;
+        }
+    }
+}
+
+fn write_u32_le_rt(out: &mut [u8], off: usize, v: u32) {
+    out[off] = (v & 0xFFu32) as% u8;
+    out[off + 1usize] = ((v >> 8u32) & 0xFFu32) as% u8;
+    out[off + 2usize] = ((v >> 16u32) & 0xFFu32) as% u8;
+    out[off + 3usize] = ((v >> 24u32) & 0xFFu32) as% u8;
+}
+
+fn write_u64_le_rt(out: &mut [u8], off: usize, v: u64) {
+    for b in 0usize..8usize {
+        out[off + b] = ((v >>% ((b as% u64) * 8u64)) & 0xFFu64) as% u8;
+    }
+}
+
+pub fn dispatch_vfs_statx(
+    rt: &LinuxdRuntime,
+    disk_image: &[u8],
+    dirfd: i32,
+    path: &[u8],
+    mask: u32,
+    statx_out: &mut [u8],
+) -> isize {
+    if statx_out.len() < 256usize {
+        return -nr.EFAULT;
+    }
+    if (mask & 0x8000_0000u32) != 0u32 {
+        return -nr.EINVAL;
+    }
+    let mut rel_buf: [u8; 512] = [0u8; 512];
+    let mut dcap = empty_dircap();
+    let mut rel_len: usize = 0usize;
+    match select_dircap_and_rel(rt, dirfd, path, &mut rel_buf) {
+        Result.Ok((c, rl, _ro)) => {
+            dcap = c;
+            rel_len = rl;
+        }
+        Result.Err(e) => {
+            return e;
+        }
+    }
+    let rel = &rel_buf[0usize..rel_len];
+    match cap_vfs.vfs_statat(&rt.brfs_vol, disk_image, dcap, rel) {
+        Result.Ok(st) => {
+            for i in 0usize..256usize {
+                statx_out[i] = 0u8;
+            }
+            write_u32_le_rt(statx_out, 0usize, nr.STATX_BASIC_STATS);
+            write_u32_le_rt(statx_out, 4usize, 4096u32);
+            write_u32_le_rt(statx_out, 16usize, 1u32);
+            statx_out[28] = (st.mode & 0xFFu32) as% u8;
+            statx_out[29] = ((st.mode >> 8u32) & 0xFFu32) as% u8;
+            write_u64_le_rt(statx_out, 40usize, st.inode_id);
+            write_u64_le_rt(statx_out, 48usize, st.size_bytes);
+            write_u64_le_rt(statx_out, 56usize, (st.size_bytes + 511u64) / 512u64);
+            return 0isize;
+        }
+        Result.Err(e) => {
+            return map_vfs_err_to_errno(e);
+        }
+    }
+}
+
+pub fn dispatch_vfs_faccessat2(
+    rt: &LinuxdRuntime,
+    disk_image: &[u8],
+    dirfd: i32,
+    path: &[u8],
+    mode: u32,
+    flags: u32,
+) -> isize {
+    if (flags & (~nr.AT_EACCESS)) != 0u32 {
+        return -nr.EINVAL;
+    }
+    if (mode & (~(nr.R_OK | nr.W_OK | nr.X_OK))) != 0u32 {
+        return -nr.EINVAL;
+    }
+    let mut rel_buf: [u8; 512] = [0u8; 512];
+    let mut dcap = empty_dircap();
+    let mut rel_len: usize = 0usize;
+    let mut is_ro_tree = false;
+    match select_dircap_and_rel(rt, dirfd, path, &mut rel_buf) {
+        Result.Ok((c, rl, ro)) => {
+            dcap = c;
+            rel_len = rl;
+            is_ro_tree = ro;
+        }
+        Result.Err(e) => {
+            return e;
+        }
+    }
+    let rel = &rel_buf[0usize..rel_len];
+    match cap_vfs.vfs_statat(&rt.brfs_vol, disk_image, dcap, rel) {
+        Result.Ok(st) => {
+            if (mode & nr.W_OK) != 0u32 {
+                if is_ro_tree || (dcap.rights & cap_vfs.RIGHT_WRITE) == 0u32 || (st.flags & cow_flash.INODE_FLAG_READONLY) != 0u16 {
+                    return -nr.EACCES;
+                }
+            }
+            if (mode & nr.X_OK) != 0u32 {
+                if (dcap.rights & cap_vfs.RIGHT_EXEC) == 0u32 || (st.mode & 0x49u32) == 0u32 {
+                    return -nr.EACCES;
+                }
+            }
+            return 0isize;
+        }
+        Result.Err(e) => {
+            return map_vfs_err_to_errno(e);
+        }
+    }
+}
+
+pub fn dispatch_copy_file_range(
+    rt: &mut LinuxdRuntime,
+    disk_image: &mut [u8],
+    fd_in: i32,
+    off_in: u64,
+    fd_out: i32,
+    off_out: u64,
+    copy_len: usize,
+    flags: u32,
+) -> isize {
+    if flags != 0u32 {
+        return -nr.EINVAL;
+    }
+    if !rt.brfs_mounted {
+        return -nr.EBADF;
+    }
+    if fd_in < 0i32 || (fd_in as% usize) >= procfs.MAX_FDS || fd_out < 0i32 || (fd_out as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let fin = fd_in as% usize;
+    let fout = fd_out as% usize;
+    if !rt.proc.fds[fin].active || !rt.fd_is_vfs[fin] || rt.fd_is_vfs_dir[fin] {
+        return -nr.EBADF;
+    }
+    if !rt.proc.fds[fout].active || !rt.fd_is_vfs[fout] || rt.fd_is_vfs_dir[fout] {
+        return -nr.EBADF;
+    }
+    if rt.proc.fds[fout].acc_mode == nr.O_RDONLY {
+        return -nr.EBADF;
+    }
+    let hin = rt.fd_obj_idx[fin] as usize;
+    let hout = rt.fd_obj_idx[fout] as usize;
+    if hin >= MAX_VFS_HANDLES || !rt.vfs_handles[hin].active || hout >= MAX_VFS_HANDLES || !rt.vfs_handles[hout].active {
+        return -nr.EBADF;
+    }
+    if rt.vfs_handles[hout].readonly {
+        return -nr.EROFS;
+    }
+    if copy_len == 0usize {
+        return 0isize;
+    }
+    let req = if copy_len <= 4096usize then copy_len else 4096usize;
+    let mut xbuf: [u8; 4096] = [0u8; 4096];
+    let nread = dispatch_vfs_pread64(rt, disk_image, fd_in, off_in, &mut xbuf[0usize..req]);
+    if nread <= 0isize {
+        return nread;
+    }
+    let n_u = nread as% usize;
+    let h_out = rt.vfs_handles[hout];
+    match cap_vfs.vfs_pwrite_file(&mut rt.brfs_vol, disk_image, h_out.file_cap, off_out, &xbuf[0usize..n_u], false) {
+        Result.Ok(nw) => {
+            let new_end = off_out + (nw as u64);
+            if new_end > rt.vfs_handles[hout].size_bytes {
+                rt.vfs_handles[hout].size_bytes = new_end;
+            }
+            return nw as% isize;
+        }
+        Result.Err(e) => {
+            return map_vfs_err_to_errno(e);
+        }
+    }
+}
+
+pub fn dispatch_close_range(
+    rt: &mut LinuxdRuntime,
+    first_fd: u32,
+    last_fd: u32,
+    flags: u32,
+) -> isize {
+    if (flags & (~(nr.CLOSE_RANGE_UNSHARE | nr.CLOSE_RANGE_CLOEXEC))) != 0u32 {
+        return -nr.EINVAL;
+    }
+    if first_fd > last_fd {
+        return -nr.EINVAL;
+    }
+    let max_idx = procfs.MAX_FDS - 1usize;
+    let start = first_fd as usize;
+    if start > max_idx {
+        return 0isize;
+    }
+    let raw_end = last_fd as usize;
+    let end = if raw_end > max_idx then max_idx else raw_end;
+    let set_cloexec = (flags & nr.CLOSE_RANGE_CLOEXEC) != 0u32;
+    let mut cur = start;
+    while cur <= end {
+        if rt.proc.fds[cur].active {
+            if set_cloexec {
+                rt.proc.fds[cur].cloexec = true;
+            } else {
+                let _ = dispatch_close_fd(rt, cur as% i32);
+            }
+        }
+        cur = cur + 1usize;
+    }
+    return 0isize;
+}
+
+pub fn dispatch_prctl(
+    rt: &mut LinuxdRuntime,
+    option: u32,
+    arg2: u64,
+    name_buf: &mut [u8],
+) -> isize {
+    let p = rt.active_proc_idx;
+    if p >= MAX_PROCS || !rt.procs[p].active {
+        return -nr.EINVAL;
+    }
+    if option == nr.PR_SET_NAME {
+        let mut nlen: usize = 0usize;
+        while nlen < 15usize && nlen < name_buf.len() && name_buf[nlen] != 0u8 {
+            rt.procs[p].comm[nlen] = name_buf[nlen];
+            nlen = nlen + 1usize;
+        }
+        for z in nlen..16usize {
+            rt.procs[p].comm[z] = 0u8;
+        }
+        rt.procs[p].comm_len = nlen;
+        return 0isize;
+    }
+    if option == nr.PR_GET_NAME {
+        if name_buf.len() < 16usize {
+            return -nr.EFAULT;
+        }
+        let clen = rt.procs[p].comm_len;
+        for i in 0usize..clen {
+            name_buf[i] = rt.procs[p].comm[i];
+        }
+        for z in clen..16usize {
+            name_buf[z] = 0u8;
+        }
+        return 0isize;
+    }
+    if option == nr.PR_SET_DUMPABLE {
+        if arg2 != 0u64 && arg2 != 1u64 {
+            return -nr.EINVAL;
+        }
+        rt.procs[p].dumpable = arg2 == 1u64;
+        return 0isize;
+    }
+    if option == nr.PR_GET_DUMPABLE {
+        return if rt.procs[p].dumpable then 1isize else 0isize;
+    }
+    if option == nr.PR_SET_NO_NEW_PRIVS {
+        if arg2 != 1u64 {
+            return -nr.EINVAL;
+        }
+        rt.procs[p].no_new_privs = true;
+        return 0isize;
+    }
+    if option == nr.PR_GET_NO_NEW_PRIVS {
+        return if rt.procs[p].no_new_privs then 1isize else 0isize;
+    }
+    if option == nr.PR_CAPBSET_READ {
+        if arg2 >= 64u64 {
+            return -nr.EINVAL;
+        }
+        return if arg2 <= 40u64 then 1isize else 0isize;
+    }
+    return -nr.EINVAL;
+}
+
+pub fn dispatch_seccomp(rt: &mut LinuxdRuntime, op: u32, flags: u32) -> isize {
+    let p = rt.active_proc_idx;
+    if p >= MAX_PROCS || !rt.procs[p].active {
+        return -nr.EINVAL;
+    }
+    if flags != 0u32 {
+        return -nr.EINVAL;
+    }
+    if op == nr.SECCOMP_GET_ACTION_AVAIL {
+        return 0isize;
+    }
+    if op == nr.SECCOMP_SET_MODE_STRICT {
+        rt.procs[p].seccomp_mode = 1u32;
+        return 0isize;
+    }
+    if op == nr.SECCOMP_SET_MODE_FILTER {
+        if !rt.procs[p].no_new_privs {
+            return -nr.EACCES;
+        }
+        rt.procs[p].seccomp_mode = 2u32;
+        return 0isize;
+    }
+    return -nr.EINVAL;
+}
+
+pub fn dispatch_pipe2(rt: &mut LinuxdRuntime, flags: u32, out_fds: &mut [i32]) -> isize {
+    if out_fds.len() < 2usize {
+        return -nr.EFAULT;
+    }
+    if (flags & (~(nr.O_NONBLOCK | nr.O_CLOEXEC))) != 0u32 {
+        return -nr.EINVAL;
+    }
+    let mut pslot = MAX_PIPES;
+    for i in 0usize..MAX_PIPES {
+        if !rt.pipe_active[i] {
+            pslot = i;
+            break;
+        }
+    }
+    if pslot >= MAX_PIPES {
+        return -nr.EMFILE;
+    }
+    let cloexec = (flags & nr.O_CLOEXEC) != 0u32;
+    let nonblock = (flags & nr.O_NONBLOCK) != 0u32;
+    let r_ofd = alloc_rt_ofd_id(rt);
+    let w_ofd = alloc_rt_ofd_id(rt);
+    let Result.Ok(rfd) = rt.proc.open_generic_fd(cloexec) else {
+        return -nr.EMFILE;
+    };
+    let Result.Ok(wfd) = rt.proc.open_generic_fd(cloexec) else {
+        let _ = rt.proc.close_fd(rfd);
+        return -nr.EMFILE;
+    };
+    rt.pipe_active[pslot] = true;
+    epoll_pipe.pipe_init_in_place(&mut rt.pipes[pslot], r_ofd, w_ofd);
+    let ri = rfd as% usize;
+    let wi = wfd as% usize;
+    rt.fd_ofd_ids[ri] = r_ofd;
+    rt.fd_obj_idx[ri] = pslot as% u16;
+    rt.fd_nonblock[ri] = nonblock;
+    rt.fd_ext_kind[ri] = FD_EXT_PIPE_R;
+    rt.fd_ext_off[ri] = 0u64;
+    rt.fd_rights[ri] = socket_pty.RIGHT_READ | socket_pty.RIGHT_GRANT;
+    rt.fd_ofd_ids[wi] = w_ofd;
+    rt.fd_obj_idx[wi] = pslot as% u16;
+    rt.fd_nonblock[wi] = nonblock;
+    rt.fd_ext_kind[wi] = FD_EXT_PIPE_W;
+    rt.fd_ext_off[wi] = 0u64;
+    rt.fd_rights[wi] = socket_pty.RIGHT_WRITE | socket_pty.RIGHT_GRANT;
+    out_fds[0] = rfd;
+    out_fds[1] = wfd;
+    return 0isize;
+}
+
+pub fn dispatch_eventfd2(rt: &mut LinuxdRuntime, initval: u64, flags: u32) -> isize {
+    let mut slot = MAX_EVENTFDS;
+    for i in 0usize..MAX_EVENTFDS {
+        if !rt.eventfds[i].active {
+            slot = i;
+            break;
+        }
+    }
+    if slot >= MAX_EVENTFDS {
+        return -nr.EMFILE;
+    }
+    let ofd = alloc_rt_ofd_id(rt);
+    let Result.Ok(efd) = epoll_pipe.eventfd2(ofd, initval, flags) else {
+        return -nr.EINVAL;
+    };
+    let cloexec = (flags & epoll_pipe.EFD_CLOEXEC) != 0u32;
+    let nonblock = (flags & epoll_pipe.EFD_NONBLOCK) != 0u32;
+    let rfd = open_ext_generic_fd(rt, cloexec, FD_EXT_EVENTFD, slot as% u16, nonblock, socket_pty.RIGHT_READ | socket_pty.RIGHT_WRITE | socket_pty.RIGHT_GRANT);
+    if rfd < 0isize {
+        return rfd;
+    }
+    rt.eventfds[slot] = efd;
+    rt.fd_ofd_ids[rfd as% usize] = ofd;
+    return rfd;
+}
+
+pub fn dispatch_timerfd_create(rt: &mut LinuxdRuntime, clockid: u32, flags: u32) -> isize {
+    let mut slot = MAX_TIMERFDS;
+    for i in 0usize..MAX_TIMERFDS {
+        if !rt.timerfds[i].active {
+            slot = i;
+            break;
+        }
+    }
+    if slot >= MAX_TIMERFDS {
+        return -nr.EMFILE;
+    }
+    let ofd = alloc_rt_ofd_id(rt);
+    let Result.Ok(tfd) = epoll_pipe.timerfd_create(ofd, clockid as% i32, flags) else {
+        return -nr.EINVAL;
+    };
+    let cloexec = (flags & epoll_pipe.TFD_CLOEXEC) != 0u32;
+    let nonblock = (flags & epoll_pipe.TFD_NONBLOCK) != 0u32;
+    let rfd = open_ext_generic_fd(rt, cloexec, FD_EXT_TIMERFD, slot as% u16, nonblock, socket_pty.RIGHT_READ | socket_pty.RIGHT_WRITE);
+    if rfd < 0isize {
+        return rfd;
+    }
+    rt.timerfds[slot] = tfd;
+    rt.fd_ofd_ids[rfd as% usize] = ofd;
+    return rfd;
+}
+
+pub fn dispatch_timerfd_settime(
+    rt: &mut LinuxdRuntime,
+    fd: i32,
+    flags: u32,
+    initial_ns: u64,
+    interval_ns: u64,
+) -> isize {
+    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let fi = fd as% usize;
+    if !rt.proc.fds[fi].active || rt.fd_ext_kind[fi] != FD_EXT_TIMERFD {
+        return -nr.EBADF;
+    }
+    let tslot = rt.fd_obj_idx[fi] as usize;
+    if tslot >= MAX_TIMERFDS || !rt.timerfds[tslot].active {
+        return -nr.EBADF;
+    }
+    match rt.timerfds[tslot].settime(flags, rt.now_ns, initial_ns, interval_ns) {
+        Result.Ok(()) => {
+            return 0isize;
+        }
+        Result.Err(e) => {
+            return e;
+        }
+    }
+}
+
+pub fn dispatch_inotify_init1(rt: &mut LinuxdRuntime, flags: u32) -> isize {
+    let mut slot = MAX_INOTIFYS;
+    for i in 0usize..MAX_INOTIFYS {
+        if !rt.inotifys[i].active {
+            slot = i;
+            break;
+        }
+    }
+    if slot >= MAX_INOTIFYS {
+        return -nr.EMFILE;
+    }
+    let ofd = alloc_rt_ofd_id(rt);
+    let Result.Ok(ino) = epoll_pipe.inotify_init1(ofd, flags) else {
+        return -nr.EINVAL;
+    };
+    let cloexec = (flags & epoll_pipe.IN_CLOEXEC) != 0u32;
+    let nonblock = (flags & epoll_pipe.IN_NONBLOCK) != 0u32;
+    let rfd = open_ext_generic_fd(rt, cloexec, FD_EXT_INOTIFY, slot as% u16, nonblock, socket_pty.RIGHT_READ);
+    if rfd < 0isize {
+        return rfd;
+    }
+    rt.inotifys[slot] = ino;
+    rt.fd_ofd_ids[rfd as% usize] = ofd;
+    return rfd;
+}
+
+fn read_guest_bytes_rt(
+    rt: &LinuxdRuntime,
+    proc_idx: usize,
+    va: u64,
+    out: &mut [u8],
+) -> bool {
+    if proc_idx >= MAX_PROCS || !rt.procs[proc_idx].active {
+        return false;
+    }
+    if va == 0u64 || va >= vmsa.EL0_VA_LIMIT || (out.len() as u64) > vmsa.EL0_VA_LIMIT - va {
+        return false;
+    }
+    for done in 0usize..out.len() {
+        let cur_va = va + (done as u64);
+        let page_va = cur_va & elf_loader.PAGE_MASK;
+        let in_page = (cur_va & 0xFFFu64) as% usize;
+        let Option.Some(leaf) = vmsa.lookup_el0_leaf_pte(&rt.procs[proc_idx].pt, &rt.phys_pool, page_va) else {
+            return false;
+        };
+        if !vmsa.verify_el0_leaf_pte(leaf) {
+            return false;
+        }
+        let pa = leaf & vmsa.PTE_ADDR_MASK;
+        let Option.Some(host_va) = guest_pa_to_host_va(&rt.guest_pool, pa as usize) else {
+            return false;
+        };
+        let Option.Some(b) = hw_state.slab_read_u8_checked(host_va + in_page) else {
+            return false;
+        };
+        out[done] = b;
+    }
+    return true;
+}
+
+fn write_guest_bytes_rt(
+    rt: &LinuxdRuntime,
+    proc_idx: usize,
+    va: u64,
+    data: &[u8],
+) -> bool {
+    if proc_idx >= MAX_PROCS || !rt.procs[proc_idx].active {
+        return false;
+    }
+    if va == 0u64 || va >= vmsa.EL0_VA_LIMIT || (data.len() as u64) > vmsa.EL0_VA_LIMIT - va {
+        return false;
+    }
+    if !is_user_range_writable_nonexec(rt, proc_idx, va, data.len() as u64) {
+        return false;
+    }
+    for done in 0usize..data.len() {
+        let cur_va = va + (done as u64);
+        let page_va = cur_va & elf_loader.PAGE_MASK;
+        let in_page = (cur_va & 0xFFFu64) as% usize;
+        let Option.Some(leaf) = vmsa.lookup_el0_leaf_pte(&rt.procs[proc_idx].pt, &rt.phys_pool, page_va) else {
+            return false;
+        };
+        if !vmsa.verify_el0_leaf_pte(leaf) {
+            return false;
+        }
+        let pa = leaf & vmsa.PTE_ADDR_MASK;
+        let Option.Some(host_va) = guest_pa_to_host_va(&rt.guest_pool, pa as usize) else {
+            return false;
+        };
+        if !hw_state.slab_write_u8_checked(host_va + in_page, data[done]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn read_le_i64_rt(buf: &[u8], off: usize) -> i64 {
+    let mut v: u64 = 0u64;
+    for b in 0usize..8usize {
+        v = v | ((buf[off + b] as u64) <<% ((b as% u64) * 8u64));
+    }
+    return v as% i64;
+}
+
+pub fn dispatch_inotify_add_watch(
+    rt: &mut LinuxdRuntime,
+    disk_image: &[u8],
+    fd: i32,
+    path: &[u8],
+    mask: u32,
+) -> isize {
+    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let fi = fd as% usize;
+    if !rt.proc.fds[fi].active || rt.fd_ext_kind[fi] != FD_EXT_INOTIFY {
+        return -nr.EBADF;
+    }
+    let slot = rt.fd_obj_idx[fi] as usize;
+    if slot >= MAX_INOTIFYS || !rt.inotifys[slot].active {
+        return -nr.EBADF;
+    }
+    if path.len() == 0usize {
+        return -nr.ENOENT;
+    }
+    let mut ino_id: u64 = 0u64;
+    let mut found_special = false;
+    match procfs.classify_path(path) {
+        procfs.SpecialNode.DevNull | procfs.SpecialNode.DevUrandom | procfs.SpecialNode.DevRandom => {
+            found_special = true;
+        }
+        procfs.SpecialNode.ProcSelfFdLink(tfd) => {
+            if tfd < 0i32 || (tfd as% usize) >= procfs.MAX_FDS || !rt.proc.fds[tfd as% usize].active {
+                return -nr.ENOENT;
+            }
+            found_special = true;
+        }
+        _ => {}
+    }
+    if !found_special && procfs_sys.proc_classify_path(path) != procfs_sys.PROC_NODE_NONE {
+        found_special = true;
+    }
+    if found_special {
+        ino_id = 1u64;
+        for i in 0usize..path.len() {
+            ino_id = (ino_id *% 131u64) +% (path[i] as u64);
+        }
+    } else {
+        let mut rel_buf: [u8; 512] = [0u8; 512];
+        let mut dcap = empty_dircap();
+        let mut rel_len: usize = 0usize;
+        match select_dircap_and_rel(rt, nr.AT_FDCWD, path, &mut rel_buf) {
+            Result.Ok((c, rl, _ro)) => {
+                dcap = c;
+                rel_len = rl;
+            }
+            Result.Err(e) => {
+                return e;
+            }
+        }
+        let rel = &rel_buf[0usize..rel_len];
+        match cap_vfs.vfs_statat(&rt.brfs_vol, disk_image, dcap, rel) {
+            Result.Ok(st) => {
+                ino_id = st.inode_id;
+            }
+            Result.Err(e) => {
+                return map_vfs_err_to_errno(e);
+            }
+        }
+    }
+    match epoll_pipe.inotify_add_watch(&mut rt.inotifys[slot], ino_id, mask) {
+        Result.Ok(wd) => {
+            return wd as isize;
+        }
+        Result.Err(e) => {
+            return e;
+        }
+    }
+}
+
+pub fn dispatch_inotify_rm_watch(rt: &mut LinuxdRuntime, fd: i32, wd: i32) -> isize {
+    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let fi = fd as% usize;
+    if !rt.proc.fds[fi].active || rt.fd_ext_kind[fi] != FD_EXT_INOTIFY {
+        return -nr.EBADF;
+    }
+    let slot = rt.fd_obj_idx[fi] as usize;
+    if slot >= MAX_INOTIFYS || !rt.inotifys[slot].active {
+        return -nr.EBADF;
+    }
+    return epoll_pipe.inotify_rm_watch(&mut rt.inotifys[slot], wd);
+}
+
+pub fn dispatch_epoll_create1(rt: &mut LinuxdRuntime, flags: u32) -> isize {
+    let mut slot = MAX_EPOLLS;
+    for i in 0usize..MAX_EPOLLS {
+        if !rt.epoll_active[i] {
+            slot = i;
+            break;
+        }
+    }
+    if slot >= MAX_EPOLLS {
+        return -nr.EMFILE;
+    }
+    let ofd = alloc_rt_ofd_id(rt);
+    let Result.Ok(ep) = epoll_pipe.epoll_create1(ofd, flags) else {
+        return -nr.EINVAL;
+    };
+    let cloexec = (flags & epoll_pipe.EPOLL_CLOEXEC) != 0u32;
+    let rfd = open_ext_generic_fd(rt, cloexec, FD_EXT_EPOLL, slot as% u16, false, socket_pty.RIGHT_READ);
+    if rfd < 0isize {
+        return rfd;
+    }
+    rt.epolls[slot] = ep;
+    rt.epoll_active[slot] = true;
+    rt.fd_ofd_ids[rfd as% usize] = ofd;
+    return rfd;
+}
+
+pub fn dispatch_epoll_ctl(
+    rt: &mut LinuxdRuntime,
+    epfd: i32,
+    op: u32,
+    fd: i32,
+    events: u32,
+    data: u64,
+) -> isize {
+    if epfd < 0i32 || (epfd as% usize) >= procfs.MAX_FDS || fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let efi = epfd as% usize;
+    let tfi = fd as% usize;
+    if !rt.proc.fds[efi].active || rt.fd_ext_kind[efi] != FD_EXT_EPOLL || !rt.proc.fds[tfi].active {
+        return -nr.EBADF;
+    }
+    if epfd == fd {
+        return -nr.EINVAL;
+    }
+    let eslot = rt.fd_obj_idx[efi] as usize;
+    if eslot >= MAX_EPOLLS || !rt.epoll_active[eslot] {
+        return -nr.EBADF;
+    }
+    let ofd_id = rt.fd_ofd_ids[tfi];
+    match rt.epolls[eslot].ctl(op, ofd_id, events, data) {
+        Result.Ok(()) => {
+            return 0isize;
+        }
+        Result.Err(epoll_pipe.EpollError.AlreadyExists) => {
+            return -nr.EEXIST;
+        }
+        Result.Err(epoll_pipe.EpollError.NotFound) => {
+            return -nr.ENOENT;
+        }
+        Result.Err(epoll_pipe.EpollError.TableFull) => {
+            return -nr.ENOSPC;
+        }
+        Result.Err(epoll_pipe.EpollError.InvalidOfd) => {
+            return -nr.EBADF;
+        }
+        Result.Err(_) => {
+            return -nr.EINVAL;
+        }
+    }
+}
+
+fn ofd_ready_state_rt(rt: &LinuxdRuntime, ofd_id: u64) -> (u32, u64) {
+    for i in 0usize..procfs.MAX_FDS {
+        if rt.proc.fds[i].active && rt.fd_ofd_ids[i] == ofd_id {
+            let ek = rt.fd_ext_kind[i];
+            let slot = rt.fd_obj_idx[i] as usize;
+            if ek == FD_EXT_PIPE_R && slot < MAX_PIPES && rt.pipe_active[slot] {
+                return (rt.pipes[slot].ready_mask_read(), rt.pipes[slot].read_ready_gen);
+            }
+            if ek == FD_EXT_PIPE_W && slot < MAX_PIPES && rt.pipe_active[slot] {
+                return (rt.pipes[slot].ready_mask_write(), rt.pipes[slot].write_ready_gen);
+            }
+            if ek == FD_EXT_EVENTFD && slot < MAX_EVENTFDS && rt.eventfds[slot].active {
+                return (rt.eventfds[slot].ready_mask(), rt.eventfds[slot].ready_gen);
+            }
+            if ek == FD_EXT_TIMERFD && slot < MAX_TIMERFDS && rt.timerfds[slot].active {
+                return (rt.timerfds[slot].ready_mask(), rt.timerfds[slot].ready_gen);
+            }
+            if ek == FD_EXT_INOTIFY && slot < MAX_INOTIFYS && rt.inotifys[slot].active {
+                return (epoll_pipe.inotify_ready_mask(&rt.inotifys[slot]), rt.inotifys[slot].ready_gen);
+            }
+            if rt.fd_is_unix[i] && slot < MAX_UNIX_SOCKS && rt.unix_socks[slot].active {
+                let mut m: u32 = 0u32;
+                let us = &rt.unix_socks[slot];
+                if us.rx_len > 0usize || us.dgram_count > 0usize || us.pending_rights_count > 0usize {
+                    m = m | epoll_pipe.EPOLLIN;
+                }
+                let p = rt.unix_peer_idx[slot] as usize;
+                if p < MAX_UNIX_SOCKS && rt.unix_socks[p].active {
+                    m = m | epoll_pipe.EPOLLOUT;
+                }
+                return (m, 1u64);
+            }
+            if rt.fd_is_vfs[i] || ek == FD_EXT_URANDOM || ek == FD_EXT_PROC || rt.proc.fds[i].is_dev_null {
+                return (epoll_pipe.EPOLLIN | epoll_pipe.EPOLLOUT, 1u64);
+            }
+        }
+    }
+    return (0u32, 0u64);
+}
+
+pub fn dispatch_epoll_pwait(
+    rt: &mut LinuxdRuntime,
+    epfd: i32,
+    out_events: &mut [epoll_pipe.EpollEvent],
+    has_timespec_ptr: bool,
+    timespec_va: u64,
+) -> isize {
+    if epfd < 0i32 || (epfd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let efi = epfd as% usize;
+    if !rt.proc.fds[efi].active || rt.fd_ext_kind[efi] != FD_EXT_EPOLL {
+        return -nr.EBADF;
+    }
+    let eslot = rt.fd_obj_idx[efi] as usize;
+    if eslot >= MAX_EPOLLS || !rt.epoll_active[eslot] {
+        return -nr.EBADF;
+    }
+    if out_events.len() == 0usize {
+        return -nr.EINVAL;
+    }
+    if has_timespec_ptr {
+        if timespec_va != 0u64 {
+            let mut ts_buf: [u8; 16] = [0u8; 16];
+            if !read_guest_bytes_rt(rt, rt.active_proc_idx, timespec_va, &mut ts_buf) {
+                return -nr.EFAULT;
+            }
+            let tv_sec = read_le_i64_rt(&ts_buf, 0usize);
+            let tv_nsec = read_le_i64_rt(&ts_buf, 8usize);
+            if tv_sec < 0i64 || tv_nsec < 0i64 || tv_nsec >= 1_000_000_000i64 {
+                return -nr.EINVAL;
+            }
+        }
+    }
+    let mut ofds: [u64; 64] = [0u64; 64];
+    let mut masks: [u32; 64] = [0u32; 64];
+    let mut gens: [u64; 64] = [0u64; 64];
+    let mut cnt: usize = 0usize;
+    for i in 0usize..epoll_pipe.MAX_EPOLL_ENTRIES {
+        if rt.epolls[eslot].entries[i].active {
+            let oid = rt.epolls[eslot].entries[i].ofd_id;
+            let (m, g) = ofd_ready_state_rt(rt, oid);
+            ofds[cnt] = oid;
+            masks[cnt] = m;
+            gens[cnt] = g;
+            cnt = cnt + 1usize;
+        }
+    }
+    let emitted = rt.epolls[eslot].poll_batch(&ofds[0usize..cnt], &masks[0usize..cnt], &gens[0usize..cnt], out_events);
+    return emitted as% isize;
+}
+
+pub fn dispatch_timerfd_gettime(rt: &LinuxdRuntime, fd: i32, out_curr: &mut [u64]) -> isize {
+    if out_curr.len() < 2usize {
+        return -nr.EFAULT;
+    }
+    if fd < 0i32 || (fd as% usize) >= procfs.MAX_FDS {
+        return -nr.EBADF;
+    }
+    let fi = fd as% usize;
+    if !rt.proc.fds[fi].active || rt.fd_ext_kind[fi] != FD_EXT_TIMERFD {
+        return -nr.EBADF;
+    }
+    let tslot = rt.fd_obj_idx[fi] as usize;
+    if tslot >= MAX_TIMERFDS || !rt.timerfds[tslot].active {
+        return -nr.EBADF;
+    }
+    let t = rt.timerfds[tslot];
+    let rem_ns = if !t.armed || t.next_expiry_ns <= rt.now_ns then 0u64 else (t.next_expiry_ns - rt.now_ns);
+    out_curr[0] = rem_ns;
+    out_curr[1] = t.interval_ns;
+    return 0isize;
+}
+
+pub fn dispatch_execve_rt(rt: &mut LinuxdRuntime) -> isize {
+    let p = rt.active_proc_idx;
+    if p >= MAX_PROCS || !rt.procs[p].active || !rt.procs[p].has_image {
+        return -nr.ENOEXEC;
+    }
+    for i in 0usize..procfs.MAX_FDS {
+        if rt.proc.fds[i].active && rt.proc.fds[i].cloexec {
+            let _ = dispatch_close_fd(rt, i as% i32);
+        }
+    }
+    return 0isize;
+}
+
+pub fn dispatch_rt_syscall(
+    rt: &mut LinuxdRuntime,
+    nr_id: u32,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+) -> isize {
+    if nr_id == (nr.NR_CLONE3 as% u32) || nr_id == (nr.NR_RSEQ as% u32) || nr_id == (nr.NR_IO_URING_SETUP as% u32) || nr_id == (nr.NR_IO_URING_ENTER as% u32) || nr_id == (nr.NR_IO_URING_REGISTER as% u32) || nr_id == (nr.NR_USERFAULTFD as% u32) || nr_id == (nr.NR_LANDLOCK_CREATE_RULESET as% u32) || nr_id == (nr.NR_LANDLOCK_ADD_RULE as% u32) || nr_id == (nr.NR_LANDLOCK_RESTRICT_SELF as% u32) {
+        return -nr.ENOSYS;
+    }
+    if nr_id == (nr.NR_MEMBARRIER as% u32) {
+        let cmd = a0 as% u32;
+        let flags = a1 as% u32;
+        if flags != 0u32 {
+            return -nr.EINVAL;
+        }
+        if cmd == nr.MEMBARRIER_CMD_QUERY {
+            return (nr.MEMBARRIER_CMD_GLOBAL | nr.MEMBARRIER_CMD_PRIVATE_EXPEDITED | nr.MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED) as% isize;
+        }
+        if cmd == nr.MEMBARRIER_CMD_GLOBAL || cmd == nr.MEMBARRIER_CMD_PRIVATE_EXPEDITED || cmd == nr.MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED {
+            return 0isize;
+        }
+        return -nr.EINVAL;
+    }
+    if nr_id == (nr.NR_CLOSE_RANGE as% u32) {
+        return dispatch_close_range(rt, a0 as% u32, a1 as% u32, a2 as% u32);
+    }
+    if nr_id == (nr.NR_PRCTL as% u32) {
+        let option = a0 as% u32;
+        let mut nbuf: [u8; 16] = [0u8; 16];
+        if option == nr.PR_SET_NAME {
+            let p = rt.active_proc_idx;
+            if a1 == 0u64 {
+                return -nr.EFAULT;
+            }
+            for i in 0usize..16usize {
+                let mut ch: [u8; 1] = [0u8; 1];
+                if !read_guest_bytes_rt(rt, p, a1 + (i as u64), &mut ch) {
+                    return -nr.EFAULT;
+                }
+                nbuf[i] = ch[0];
+                if ch[0] == 0u8 {
+                    break;
+                }
+            }
+            return dispatch_prctl(rt, option, a1, &mut nbuf);
+        }
+        if option == nr.PR_GET_NAME {
+            let rc = dispatch_prctl(rt, option, a1, &mut nbuf);
+            if rc < 0isize {
+                return rc;
+            }
+            if !write_guest_bytes_rt(rt, rt.active_proc_idx, a1, &nbuf) {
+                return -nr.EFAULT;
+            }
+            return 0isize;
+        }
+        return dispatch_prctl(rt, option, a1, &mut nbuf);
+    }
+    if nr_id == (nr.NR_SECCOMP as% u32) {
+        return dispatch_seccomp(rt, a0 as% u32, a1 as% u32);
+    }
+    if nr_id == (nr.NR_EVENTFD2 as% u32) {
+        return dispatch_eventfd2(rt, a0, a1 as% u32);
+    }
+    if nr_id == (nr.NR_EPOLL_CREATE1 as% u32) {
+        return dispatch_epoll_create1(rt, a0 as% u32);
+    }
+    if nr_id == (nr.NR_EPOLL_CTL as% u32) {
+        return dispatch_epoll_ctl(rt, a0 as% i32, a1 as% u32, a2 as% i32, a3 as% u32, 0u64);
+    }
+    if nr_id == (nr.NR_TIMERFD_CREATE as% u32) {
+        return dispatch_timerfd_create(rt, a0 as% u32, a1 as% u32);
+    }
+    if nr_id == (nr.NR_TIMERFD_SETTIME as% u32) {
+        return dispatch_timerfd_settime(rt, a0 as% i32, a1 as% u32, a2, a3);
+    }
+    if nr_id == (nr.NR_TIMERFD_GETTIME as% u32) {
+        let mut curr: [u64; 2] = [0u64; 2];
+        let rc = dispatch_timerfd_gettime(rt, a0 as% i32, &mut curr);
+        if rc < 0isize {
+            return rc;
+        }
+        if a1 != 0u64 {
+            let mut its: [u8; 32] = [0u8; 32];
+            write_u64_le_rt(&mut its, 0usize, curr[1] / 1_000_000_000u64);
+            write_u64_le_rt(&mut its, 8usize, curr[1] % 1_000_000_000u64);
+            write_u64_le_rt(&mut its, 16usize, curr[0] / 1_000_000_000u64);
+            write_u64_le_rt(&mut its, 24usize, curr[0] % 1_000_000_000u64);
+            if !write_guest_bytes_rt(rt, rt.active_proc_idx, a1, &its) {
+                return -nr.EFAULT;
+            }
+        } else {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    }
+    if nr_id == (nr.NR_INOTIFY_INIT1 as% u32) {
+        return dispatch_inotify_init1(rt, a0 as% u32);
+    }
+    if nr_id == (nr.NR_INOTIFY_RM_WATCH as% u32) {
+        return dispatch_inotify_rm_watch(rt, a0 as% i32, a1 as% i32);
+    }
+    if nr_id == (nr.NR_EPOLL_PWAIT as% u32) || nr_id == (nr.NR_EPOLL_PWAIT2 as% u32) {
+        let epfd = a0 as% i32;
+        let max_ev = a2 as% i32;
+        if max_ev <= 0i32 || max_ev > 64i32 {
+            return -nr.EINVAL;
+        }
+        let mut evs: [epoll_pipe.EpollEvent; 64] = [epoll_pipe.EpollEvent.{ events: 0u32, data: 0u64, ofd_id: 0u64 }; 64];
+        let is_pwait2 = nr_id == (nr.NR_EPOLL_PWAIT2 as% u32);
+        let cnt = dispatch_epoll_pwait(rt, epfd, &mut evs[0usize..(max_ev as% usize)], is_pwait2, if is_pwait2 then a3 else 0u64);
+        if cnt < 0isize {
+            return cnt;
+        }
+        if a1 != 0u64 && cnt > 0isize {
+            let n = cnt as% usize;
+            let mut ebuf: [u8; 16] = [0u8; 16];
+            for k in 0usize..n {
+                for z in 0usize..16usize {
+                    ebuf[z] = 0u8;
+                }
+                write_u32_le_rt(&mut ebuf, 0usize, evs[k].events);
+                write_u64_le_rt(&mut ebuf, 8usize, evs[k].data);
+                if !write_guest_bytes_rt(rt, rt.active_proc_idx, a1 + ((k as u64) * 16u64), &ebuf) {
+                    return -nr.EFAULT;
+                }
+            }
+        }
+        return cnt;
+    }
+    if nr_id == (nr.NR_EXECVE as% u32) {
+        if a0 != 0u64 {
+            let mut b: [u8; 1] = [0u8; 1];
+            if !read_guest_bytes_rt(rt, rt.active_proc_idx, a0, &mut b) {
+                return -nr.EFAULT;
+            }
+        }
+        return dispatch_execve_rt(rt);
+    }
+    if nr_id == (nr.NR_CLOSE as% u32) {
+        return dispatch_close_fd(rt, a0 as% i32);
+    }
+    if nr_id == (nr.NR_GETPID as% u32) {
+        return rt.procs[rt.active_proc_idx].pid as isize;
+    }
+    if nr_id == (nr.NR_GETTID as% u32) {
+        return rt.procs[rt.active_proc_idx].tid as isize;
+    }
+    if nr_id == (nr.NR_GETPPID as% u32) {
+        return rt.procs[rt.active_proc_idx].ppid as isize;
+    }
+    if nr_id == (nr.NR_SCHED_YIELD as% u32) {
+        return 0isize;
+    }
+    return -nr.ENOSYS;
+}
+
+pub fn dispatch_wl_emit_output_events(
+    rt: &LinuxdRuntime,
+    output_obj: u32,
+    out_events: &mut [u8],
+) -> isize {
+    match wl_shm.wl_emit_output_events(&rt.wl_srv, output_obj, out_events) {
+        Result.Ok(n) => {
+            return n as% isize;
+        }
+        Result.Err(_) => {
+            return -nr.EINVAL;
+        }
+    }
+}
+
+pub fn dispatch_wl_create_xkb_keymap_memfd(
+    rt: &mut LinuxdRuntime,
+    pool_arena: &mut [u32],
+) -> isize {
+    let mut km_bytes: [u8; 256] = [0u8; 256];
+    let klen = wl_shm.wl_write_minimal_xkb_keymap(&mut km_bytes);
+    if klen == 0usize {
+        return -nr.EINVAL;
+    }
+    let aligned = (klen + 3usize) & (~3usize);
+    let fd_rc = dispatch_memfd_create_with_arena(rt, nr.MFD_ALLOW_SEALING, aligned, true);
+    if fd_rc < 0isize {
+        return fd_rc;
+    }
+    let fd = fd_rc as% i32;
+    let words = aligned / 4usize;
+    let mut packed: [u32; 64] = [0u32; 64];
+    for w in 0usize..words {
+        let base = w * 4usize;
+        let b0 = if base < klen then km_bytes[base] as u32 else 0u32;
+        let b1 = if base + 1usize < klen then km_bytes[base + 1usize] as u32 else 0u32;
+        let b2 = if base + 2usize < klen then km_bytes[base + 2usize] as u32 else 0u32;
+        let b3 = if base + 3usize < klen then km_bytes[base + 3usize] as u32 else 0u32;
+        packed[w] = b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32);
+    }
+    let wrc = dispatch_memfd_write_pixels(rt, fd, &packed[0usize..words], pool_arena);
+    if wrc < 0isize {
+        let _ = dispatch_close_fd(rt, fd);
+        return wrc;
+    }
+    let fi = fd as% usize;
+    let mi = rt.proc.fds[fi].memfd_idx as% usize;
+    rt.proc.memfds[mi].seals = nr.F_SEAL_WRITE | nr.F_SEAL_SHRINK | nr.F_SEAL_GROW;
+    rt.proc.memfds[mi].sealed = true;
+    return fd_rc;
+}
+
+pub fn dispatch_wl_route_pointer_with_hud(
+    rt: &LinuxdRuntime,
+    ev: virtio_input.PointerEvent,
+    hud_privacy_visible: bool,
+    target_domain_hint: u32,
+    serial: u32,
+    out_wire: &mut [u8],
+) -> Result<compositor_blit.RoutedPointerEvent, isize> {
+    match compositor_blit.route_virtio_pointer_to_wayland_with_hud(&rt.shell_ws, &rt.wl_srv, ev, hud_privacy_visible, target_domain_hint, serial, out_wire) {
+        Result.Ok(r) => {
+            return Result.Ok(r);
+        }
+        Result.Err(_) => {
+            return Result.Err(-nr.EACCES);
+        }
+    }
+}
+
+pub fn dispatch_wl_route_keyboard_enter_leave(
+    rt: &LinuxdRuntime,
+    domain_id: u32,
+    wl_surface_id: u32,
+    enter: bool,
+    serial: u32,
+    out_wire: &mut [u8],
+) -> isize {
+    match compositor_blit.route_keyboard_enter_leave(&rt.shell_ws, &rt.wl_srv, domain_id, wl_surface_id, enter, serial, out_wire) {
+        Result.Ok(n) => {
+            return n as% isize;
+        }
+        Result.Err(_) => {
+            return -nr.EACCES;
+        }
+    }
+}
+
+pub fn dispatch_wl_route_keyboard_modifiers(
+    rt: &LinuxdRuntime,
+    domain_id: u32,
+    serial: u32,
+    mods_depressed: u32,
+    mods_latched: u32,
+    mods_locked: u32,
+    group: u32,
+    out_wire: &mut [u8],
+) -> isize {
+    match compositor_blit.route_keyboard_modifiers(&rt.shell_ws, &rt.wl_srv, domain_id, serial, mods_depressed, mods_latched, mods_locked, group, out_wire) {
+        Result.Ok(n) => {
+            return n as% isize;
+        }
+        Result.Err(_) => {
+            return -nr.EACCES;
         }
     }
 }

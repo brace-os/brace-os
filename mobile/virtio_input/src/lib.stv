@@ -8,11 +8,20 @@ pub const VIRTIO_DEV_INPUT: u32 = 18u32;
 
 pub const EV_SYN: u16 = 0x00u16;
 pub const EV_KEY: u16 = 0x01u16;
+pub const EV_REL: u16 = 0x02u16;
 pub const EV_ABS: u16 = 0x03u16;
 
 pub const SYN_REPORT: u16 = 0x00u16;
 pub const SYN_DROPPED: u16 = 0x03u16;
+pub const BTN_LEFT: u16 = 0x110u16;
+pub const BTN_RIGHT: u16 = 0x111u16;
+pub const BTN_MIDDLE: u16 = 0x112u16;
 pub const BTN_TOUCH: u16 = 0x14Au16;
+
+pub const REL_X: u16 = 0x00u16;
+pub const REL_Y: u16 = 0x01u16;
+pub const REL_HWHEEL: u16 = 0x06u16;
+pub const REL_WHEEL: u16 = 0x08u16;
 
 pub const ABS_X: u16 = 0x00u16;
 pub const ABS_Y: u16 = 0x01u16;
@@ -29,6 +38,11 @@ pub const TOUCH_UP: u32 = 2u32;
 pub const TOUCH_MOTION: u32 = 3u32;
 pub const TOUCH_FRAME: u32 = 4u32;
 
+pub const POINTER_MOTION: u32 = 1u32;
+pub const POINTER_BUTTON: u32 = 2u32;
+pub const POINTER_AXIS: u32 = 3u32;
+pub const POINTER_FRAME: u32 = 4u32;
+
 pub const MAX_TOUCH_SLOTS: usize = 16usize;
 pub const VIRTIO_INPUT_EVENT_BYTES: usize = 8usize;
 
@@ -41,6 +55,19 @@ pub struct TouchEvent {
 }
 
 impl Copy for TouchEvent {}
+
+pub struct PointerEvent {
+    pub kind: u32,
+    pub x_px: u32,
+    pub y_px: u32,
+    pub button: u32,
+    pub state: u32,
+    pub axis: u32,
+    pub value_24_8: i32,
+    pub timestamp_ns: u64,
+}
+
+impl Copy for PointerEvent {}
 
 pub struct VirtioInputEvent {
     pub ev_type: u16,
@@ -462,6 +489,244 @@ impl TouchStateMachine {
     }
 
     pub fn ingest_event(&mut self, ev: VirtioInputEvent, timestamp_ns: u64, out: &mut [TouchEvent]) -> u32 {
+        if ev.ev_type == EV_SYN && ev.code == SYN_REPORT {
+            return self.flush_frame(timestamp_ns, out);
+        }
+        self.apply_event(ev);
+        return 0u32;
+    }
+}
+
+pub struct PointerStateMachine {
+    screen_w: u32,
+    screen_h: u32,
+    x_px: u32,
+    y_px: u32,
+    dirty_pos: bool,
+    pending_btn: bool,
+    pending_btn_code: u32,
+    pending_btn_state: u32,
+    pending_vwheel: bool,
+    vwheel_val: i32,
+    pending_hwheel: bool,
+    hwheel_val: i32,
+    pending_frame: bool,
+}
+
+fn clamp_dim_pos(cur: u32, delta: i32, dim: u32) -> u32 {
+    if dim == 0u32 {
+        return 0u32;
+    }
+    let next = (cur as i64) + (delta as i64);
+    if next < 0i64 {
+        return 0u32;
+    }
+    let max_i64 = (dim - 1u32) as i64;
+    if next > max_i64 {
+        return dim - 1u32;
+    }
+    return next as% u32;
+}
+
+fn clamp_wheel_24_8(delta: i32) -> i32 {
+    let clamped = if delta > 128i32 then 128i32 else (if delta < -128i32 then -128i32 else delta);
+    return clamped *% 3840i32;
+}
+
+impl PointerStateMachine {
+    pub fn new(screen_w: u32, screen_h: u32) -> PointerStateMachine {
+        return PointerStateMachine.{
+            screen_w: screen_w,
+            screen_h: screen_h,
+            x_px: 0u32,
+            y_px: 0u32,
+            dirty_pos: false,
+            pending_btn: false,
+            pending_btn_code: 0u32,
+            pending_btn_state: 0u32,
+            pending_vwheel: false,
+            vwheel_val: 0i32,
+            pending_hwheel: false,
+            hwheel_val: 0i32,
+            pending_frame: false,
+        };
+    }
+
+    pub fn set_screen_dims(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+        if screen_w > 0u32 && self.x_px >= screen_w {
+            self.x_px = screen_w - 1u32;
+        }
+        if screen_h > 0u32 && self.y_px >= screen_h {
+            self.y_px = screen_h - 1u32;
+        }
+    }
+
+    pub fn cur_x(&self) -> u32 {
+        return self.x_px;
+    }
+
+    pub fn cur_y(&self) -> u32 {
+        return self.y_px;
+    }
+
+    pub fn apply_event(&mut self, ev: VirtioInputEvent) {
+        if ev.ev_type == EV_SYN && ev.code == SYN_DROPPED {
+            self.dirty_pos = false;
+            self.pending_btn = false;
+            self.pending_vwheel = false;
+            self.vwheel_val = 0i32;
+            self.pending_hwheel = false;
+            self.hwheel_val = 0i32;
+            self.pending_frame = false;
+            return;
+        }
+        if ev.ev_type == EV_ABS {
+            if ev.code == ABS_X {
+                match scale_abs_coord_checked(ev.value, self.screen_w) {
+                    Option.Some(px) => {
+                        self.x_px = px;
+                        self.dirty_pos = true;
+                    }
+                    Option.None => {}
+                }
+            } else if ev.code == ABS_Y {
+                match scale_abs_coord_checked(ev.value, self.screen_h) {
+                    Option.Some(py) => {
+                        self.y_px = py;
+                        self.dirty_pos = true;
+                    }
+                    Option.None => {}
+                }
+            }
+        } else if ev.ev_type == EV_REL {
+            let delta = ev.value as% i32;
+            if ev.code == REL_X {
+                self.x_px = clamp_dim_pos(self.x_px, delta, self.screen_w);
+                self.dirty_pos = true;
+            } else if ev.code == REL_Y {
+                self.y_px = clamp_dim_pos(self.y_px, delta, self.screen_h);
+                self.dirty_pos = true;
+            } else if ev.code == REL_WHEEL {
+                self.vwheel_val = clamp_wheel_24_8(delta);
+                self.pending_vwheel = true;
+            } else if ev.code == REL_HWHEEL {
+                self.hwheel_val = clamp_wheel_24_8(delta);
+                self.pending_hwheel = true;
+            }
+        } else if ev.ev_type == EV_KEY {
+            if ev.code == BTN_LEFT || ev.code == BTN_RIGHT || ev.code == BTN_MIDDLE {
+                self.pending_btn = true;
+                self.pending_btn_code = ev.code as u32;
+                self.pending_btn_state = if ev.value != 0u32 then 1u32 else 0u32;
+            }
+        }
+    }
+
+    pub fn flush_frame(&mut self, timestamp_ns: u64, out: &mut [PointerEvent]) -> u32 {
+        if self.screen_w == 0u32 || self.screen_h == 0u32 {
+            return 0u32;
+        }
+        let cap = out.len();
+        let mut emitted: usize = 0usize;
+        let mut deferred = false;
+        if self.dirty_pos {
+            if emitted < cap {
+                out[emitted] = PointerEvent.{
+                    kind: POINTER_MOTION,
+                    x_px: self.x_px,
+                    y_px: self.y_px,
+                    button: 0u32,
+                    state: 0u32,
+                    axis: 0u32,
+                    value_24_8: 0i32,
+                    timestamp_ns: timestamp_ns,
+                };
+                emitted = emitted + 1usize;
+                self.dirty_pos = false;
+                self.pending_frame = true;
+            } else {
+                deferred = true;
+            }
+        }
+        if self.pending_btn {
+            if emitted < cap {
+                out[emitted] = PointerEvent.{
+                    kind: POINTER_BUTTON,
+                    x_px: self.x_px,
+                    y_px: self.y_px,
+                    button: self.pending_btn_code,
+                    state: self.pending_btn_state,
+                    axis: 0u32,
+                    value_24_8: 0i32,
+                    timestamp_ns: timestamp_ns,
+                };
+                emitted = emitted + 1usize;
+                self.pending_btn = false;
+                self.pending_frame = true;
+            } else {
+                deferred = true;
+            }
+        }
+        if self.pending_vwheel {
+            if emitted < cap {
+                out[emitted] = PointerEvent.{
+                    kind: POINTER_AXIS,
+                    x_px: self.x_px,
+                    y_px: self.y_px,
+                    button: 0u32,
+                    state: 0u32,
+                    axis: 0u32,
+                    value_24_8: self.vwheel_val,
+                    timestamp_ns: timestamp_ns,
+                };
+                emitted = emitted + 1usize;
+                self.pending_vwheel = false;
+                self.vwheel_val = 0i32;
+                self.pending_frame = true;
+            } else {
+                deferred = true;
+            }
+        }
+        if self.pending_hwheel {
+            if emitted < cap {
+                out[emitted] = PointerEvent.{
+                    kind: POINTER_AXIS,
+                    x_px: self.x_px,
+                    y_px: self.y_px,
+                    button: 0u32,
+                    state: 0u32,
+                    axis: 1u32,
+                    value_24_8: self.hwheel_val,
+                    timestamp_ns: timestamp_ns,
+                };
+                emitted = emitted + 1usize;
+                self.pending_hwheel = false;
+                self.hwheel_val = 0i32;
+                self.pending_frame = true;
+            } else {
+                deferred = true;
+            }
+        }
+        if self.pending_frame && !deferred && emitted < cap {
+            out[emitted] = PointerEvent.{
+                kind: POINTER_FRAME,
+                x_px: self.x_px,
+                y_px: self.y_px,
+                button: 0u32,
+                state: 0u32,
+                axis: 0u32,
+                value_24_8: 0i32,
+                timestamp_ns: timestamp_ns,
+            };
+            emitted = emitted + 1usize;
+            self.pending_frame = false;
+        }
+        return emitted as% u32;
+    }
+
+    pub fn ingest_event(&mut self, ev: VirtioInputEvent, timestamp_ns: u64, out: &mut [PointerEvent]) -> u32 {
         if ev.ev_type == EV_SYN && ev.code == SYN_REPORT {
             return self.flush_frame(timestamp_ns, out);
         }
