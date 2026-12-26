@@ -289,7 +289,7 @@ def build_crafted_pie_elf(rela_into_text=False, relro_vaddr=0, relro_memsz=0):
     return bytes(buf)
 
 
-def build_crafted_r7_elf(kind):
+def build_crafted_malformed_elf(kind):
     if kind == "gnu_stack_x":
         phdrs = [
             (1, 5, 0x0000, 0x0000, 0x1000, 0x1000, 0x1000),
@@ -1001,7 +1001,7 @@ def render_oracle_stv(exec_gt, pie_gt, interp_gt, brfs_sectors):
         "    return 0i32;",
         "}",
         "",
-        "fn test_redteam_isolation(rt: &mut daemon.LinuxdRuntime, exec_wrap_elf: &[u8], pie_rela_text: &[u8], pie_relro_oob: &[u8], pie_relro_sub: &[u8], disk_img: &mut [u8], phys_ram: &mut [u8]) -> i32 {",
+        "fn test_adversarial_isolation(rt: &mut daemon.LinuxdRuntime, exec_wrap_elf: &[u8], pie_rela_text: &[u8], pie_relro_oob: &[u8], pie_relro_sub: &[u8], disk_img: &mut [u8], phys_ram: &mut [u8]) -> i32 {",
         "    daemon.dispatch_runtime_init_in_place(rt, 64u32, 64u32, false);",
         "    if !daemon.dispatch_bind_phys_ram(rt, phys_ram, 0x4000_0000usize) { return 110i32; }",
         "    if daemon.dispatch_load_elf(rt, 0usize, pie_rela_text, phys_ram, 0x0000_0000_0040_0000u64, 0x0000_0000_0050_0000u64).is_ok() { return 111i32; }",
@@ -1057,7 +1057,7 @@ def render_oracle_stv(exec_gt, pie_gt, interp_gt, brfs_sectors):
         "    return 0i32;",
         "}",
         "",
-        "fn test_redteam_r7(rt: &mut daemon.LinuxdRuntime, r7_stack_x: &[u8], r7_many: &[u8], r7_relr: &[u8], r7_tls: &[u8], disk_img: &mut [u8], phys_ram: &mut [u8]) -> i32 {",
+        "fn test_adversarial_boundary_regressions(rt: &mut daemon.LinuxdRuntime, adv_stack_x: &[u8], adv_many: &[u8], adv_relr: &[u8], adv_tls: &[u8], disk_img: &mut [u8], phys_ram: &mut [u8]) -> i32 {",
         "    daemon.dispatch_runtime_init_in_place(rt, 64u32, 64u32, false);",
         "    if !daemon.dispatch_bind_phys_ram(rt, phys_ram, 0x4000_0000usize) { return 200i32; }",
         f"    if daemon.dispatch_brfs_mount(rt, disk_img, {brfs_sectors}u64) != 0isize {{ return 201i32; }}",
@@ -1065,14 +1065,14 @@ def render_oracle_stv(exec_gt, pie_gt, interp_gt, brfs_sectors):
         "    if daemon.dispatch_vfs_openat(rt, disk_img, nr.AT_FDCWD, b\"/etc/passwd\", nr.O_CREAT | nr.O_WRONLY, 420u32) >= 0isize { return 202i32; }",
         "    if daemon.dispatch_vfs_openat(rt, disk_img, nr.AT_FDCWD, b\"/proc/self/maps\", nr.O_CREAT | nr.O_WRONLY, 420u32) >= 0isize { return 203i32; }",
         "    if daemon.dispatch_vfs_openat(rt, disk_img, nr.AT_FDCWD, b\"/data\", nr.O_CREAT | nr.O_WRONLY, 420u32) >= 0isize { return 204i32; }",
-        "    let r7_wfd = daemon.dispatch_vfs_openat(rt, disk_img, nr.AT_FDCWD, b\"/data/r7.txt\", nr.O_CREAT | nr.O_WRONLY, 420u32) as% i32;",
-        "    if r7_wfd < 0i32 { return 205i32; }",
-        "    if daemon.dispatch_vfs_write(rt, disk_img, r7_wfd, b\"abc\") != 3isize { return 206i32; }",
-        "    let _ = daemon.dispatch_close_fd(rt, r7_wfd);",
-        "    let r7_rofd = daemon.dispatch_vfs_openat(rt, disk_img, nr.AT_FDCWD, b\"/data/r7.txt\", nr.O_RDONLY, 0u32) as% i32;",
-        "    if r7_rofd < 0i32 { return 207i32; }",
-        "    if daemon.dispatch_vfs_write(rt, disk_img, r7_rofd, b\"x\") >= 0isize { return 208i32; }",
-        "    let _ = daemon.dispatch_close_fd(rt, r7_rofd);",
+        "    let adv_wfd = daemon.dispatch_vfs_openat(rt, disk_img, nr.AT_FDCWD, b\"/data/ro_check.txt\", nr.O_CREAT | nr.O_WRONLY, 420u32) as% i32;",
+        "    if adv_wfd < 0i32 { return 205i32; }",
+        "    if daemon.dispatch_vfs_write(rt, disk_img, adv_wfd, b\"abc\") != 3isize { return 206i32; }",
+        "    let _ = daemon.dispatch_close_fd(rt, adv_wfd);",
+        "    let adv_rofd = daemon.dispatch_vfs_openat(rt, disk_img, nr.AT_FDCWD, b\"/data/ro_check.txt\", nr.O_RDONLY, 0u32) as% i32;",
+        "    if adv_rofd < 0i32 { return 207i32; }",
+        "    if daemon.dispatch_vfs_write(rt, disk_img, adv_rofd, b\"x\") >= 0isize { return 208i32; }",
+        "    let _ = daemon.dispatch_close_fd(rt, adv_rofd);",
         "",
         "    if daemon.dispatch_vfs_mkdirat(rt, disk_img, nr.AT_FDCWD, b\"/data/dgen\", 493u32) != 0isize { return 209i32; }",
         "    let dgen_fd = daemon.dispatch_vfs_openat(rt, disk_img, nr.AT_FDCWD, b\"/data/dgen\", nr.O_RDONLY, 0u32) as% i32;",
@@ -1150,15 +1150,15 @@ def render_oracle_stv(exec_gt, pie_gt, interp_gt, brfs_sectors):
         "    if lfd < 0i32 || cfd < 0i32 { return 248i32; }",
         "    if daemon.dispatch_socket_bind(rt, lfd, daemon.DEFAULT_LOCAL_IP, 8090u16) != 0isize { return 249i32; }",
         "    if daemon.dispatch_socket_listen(rt, lfd, 4i32) != 0isize { return 250i32; }",
-        "    let mut r7_syn: [u8; 256] = [0u8; 256];",
-        "    let r7_syn_len = daemon.dispatch_socket_connect(rt, cfd, daemon.DEFAULT_LOCAL_IP, 8090u16, daemon.DEFAULT_LOCAL_MAC, &mut r7_syn);",
-        "    if r7_syn_len <= 0isize { return 251i32; }",
-        "    let mut r7_sa: [u8; 256] = [0u8; 256];",
-        "    let Result.Ok(r7_sa_len) = daemon.dispatch_socket_rx_virtio_pkt(rt, &r7_syn[0usize..(r7_syn_len as% usize)], &mut r7_sa) else { return 251i32; };",
-        "    let mut r7_ack: [u8; 256] = [0u8; 256];",
-        "    let Result.Ok(r7_ack_len) = daemon.dispatch_socket_rx_virtio_pkt(rt, &r7_sa[0usize..r7_sa_len], &mut r7_ack) else { return 251i32; };",
-        "    let mut r7_rep: [u8; 256] = [0u8; 256];",
-        "    let Result.Ok(_) = daemon.dispatch_socket_rx_virtio_pkt(rt, &r7_ack[0usize..r7_ack_len], &mut r7_rep) else { return 251i32; };",
+        "    let mut adv_syn: [u8; 256] = [0u8; 256];",
+        "    let adv_syn_len = daemon.dispatch_socket_connect(rt, cfd, daemon.DEFAULT_LOCAL_IP, 8090u16, daemon.DEFAULT_LOCAL_MAC, &mut adv_syn);",
+        "    if adv_syn_len <= 0isize { return 251i32; }",
+        "    let mut adv_sa: [u8; 256] = [0u8; 256];",
+        "    let Result.Ok(adv_sa_len) = daemon.dispatch_socket_rx_virtio_pkt(rt, &adv_syn[0usize..(adv_syn_len as% usize)], &mut adv_sa) else { return 251i32; };",
+        "    let mut adv_ack: [u8; 256] = [0u8; 256];",
+        "    let Result.Ok(adv_ack_len) = daemon.dispatch_socket_rx_virtio_pkt(rt, &adv_sa[0usize..adv_sa_len], &mut adv_ack) else { return 251i32; };",
+        "    let mut adv_rep: [u8; 256] = [0u8; 256];",
+        "    let Result.Ok(_) = daemon.dispatch_socket_rx_virtio_pkt(rt, &adv_ack[0usize..adv_ack_len], &mut adv_rep) else { return 251i32; };",
         "    let Result.Ok((acc_fd, _, _)) = daemon.dispatch_socket_accept(rt, lfd) else { return 252i32; };",
         "    let _ = daemon.dispatch_close_fd(rt, acc_fd);",
         "    match daemon.dispatch_socket_accept(rt, lfd) {",
@@ -1169,10 +1169,10 @@ def render_oracle_stv(exec_gt, pie_gt, interp_gt, brfs_sectors):
         "    daemon.dispatch_runtime_init_in_place(rt, 64u32, 64u32, false);",
         "    if !daemon.dispatch_bind_phys_ram(rt, phys_ram, 0x4000_0000usize) { return 242i32; }",
         "    let pool_before = rt.phys_pool.free_count;",
-        "    if daemon.dispatch_load_elf(rt, 0usize, r7_stack_x, phys_ram, 0x0000_0000_0040_0000u64, 0x500000u64).is_ok() { return 243i32; }",
-        "    if daemon.dispatch_load_elf(rt, 0usize, r7_many, phys_ram, 0x0000_0000_0040_0000u64, 0x500000u64).is_ok() { return 244i32; }",
-        "    if daemon.dispatch_load_elf(rt, 0usize, r7_relr, phys_ram, 0x0000_0000_0040_0000u64, 0x500000u64).is_ok() { return 245i32; }",
-        "    if daemon.dispatch_load_elf(rt, 0usize, r7_tls, phys_ram, 0x0000_0000_0040_0000u64, 0x500000u64).is_ok() { return 246i32; }",
+        "    if daemon.dispatch_load_elf(rt, 0usize, adv_stack_x, phys_ram, 0x0000_0000_0040_0000u64, 0x500000u64).is_ok() { return 243i32; }",
+        "    if daemon.dispatch_load_elf(rt, 0usize, adv_many, phys_ram, 0x0000_0000_0040_0000u64, 0x500000u64).is_ok() { return 244i32; }",
+        "    if daemon.dispatch_load_elf(rt, 0usize, adv_relr, phys_ram, 0x0000_0000_0040_0000u64, 0x500000u64).is_ok() { return 245i32; }",
+        "    if daemon.dispatch_load_elf(rt, 0usize, adv_tls, phys_ram, 0x0000_0000_0040_0000u64, 0x500000u64).is_ok() { return 246i32; }",
         "    let Option.Some(ps_eb) = daemon.elf_get_proc_slot(rt, 0usize) else { return 247i32; };",
         "    if ps_eb.pt.mapped_pages != 0u32 || rt.proc_vmas[0].overlaps_range(0x400000u64, 0x10000u64) || rt.phys_pool.free_count + ((ps_eb.pt.pt_pages as usize) - 1usize) != pool_before { return 247i32; }",
         "    return 0i32;",
@@ -1561,10 +1561,10 @@ def render_oracle_stv(exec_gt, pie_gt, interp_gt, brfs_sectors):
         "    let Result.Ok(pie_rela_v) = io.read_file(\"pie_rela_text.elf\") else { io.eprint(\"ERR: read pie_rela_text.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
         "    let Result.Ok(pie_relro_oob_v) = io.read_file(\"pie_relro_oob.elf\") else { io.eprint(\"ERR: read pie_relro_oob.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
         "    let Result.Ok(pie_relro_sub_v) = io.read_file(\"pie_relro_sub.elf\") else { io.eprint(\"ERR: read pie_relro_sub.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
-        "    let Result.Ok(r7_sx_v) = io.read_file(\"r7_stack_x.elf\") else { io.eprint(\"ERR: read r7_stack_x.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
-        "    let Result.Ok(r7_many_v) = io.read_file(\"r7_many.elf\") else { io.eprint(\"ERR: read r7_many.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
-        "    let Result.Ok(r7_relr_v) = io.read_file(\"r7_relr.elf\") else { io.eprint(\"ERR: read r7_relr.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
-        "    let Result.Ok(r7_tls_v) = io.read_file(\"r7_tls.elf\") else { io.eprint(\"ERR: read r7_tls.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
+        "    let Result.Ok(adv_sx_v) = io.read_file(\"adv_stack_x.elf\") else { io.eprint(\"ERR: read adv_stack_x.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
+        "    let Result.Ok(adv_many_v) = io.read_file(\"adv_many.elf\") else { io.eprint(\"ERR: read adv_many.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
+        "    let Result.Ok(adv_relr_v) = io.read_file(\"adv_relr.elf\") else { io.eprint(\"ERR: read adv_relr.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
+        "    let Result.Ok(adv_tls_v) = io.read_file(\"adv_tls.elf\") else { io.eprint(\"ERR: read adv_tls.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
         "    let Result.Ok(bad_trav_v) = io.read_file(\"bad_interp_trav.elf\") else { io.eprint(\"ERR: read bad_interp_trav.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
         "    let Result.Ok(bad_nonul_v) = io.read_file(\"bad_interp_nonul.elf\") else { io.eprint(\"ERR: read bad_interp_nonul.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
         "    let Result.Ok(bad_relr_v) = io.read_file(\"bad_relr_odd.elf\") else { io.eprint(\"ERR: read bad_relr_odd.elf\\n\"); let z: u32 = 0u32; let _ = 1u32 / z; return; };",
@@ -1592,15 +1592,15 @@ def render_oracle_stv(exec_gt, pie_gt, interp_gt, brfs_sectors):
         "        main_scratch.push(0u8);",
         "        interp_scratch.push(0u8);",
         "    }",
-        "    let rc3 = test_redteam_isolation(&mut rt, exec_wrap_v.as_slice(), pie_rela_v.as_slice(), pie_relro_oob_v.as_slice(), pie_relro_sub_v.as_slice(), disk_v.as_mut_slice(), phys_ram.as_mut_slice());",
+        "    let rc3 = test_adversarial_isolation(&mut rt, exec_wrap_v.as_slice(), pie_rela_v.as_slice(), pie_relro_oob_v.as_slice(), pie_relro_sub_v.as_slice(), disk_v.as_mut_slice(), phys_ram.as_mut_slice());",
         "    if rc3 != 0i32 {",
-        "        io.eprint(f\"ERR: test_redteam_isolation failed rc3={rc3}\\n\");",
+        "        io.eprint(f\"ERR: test_adversarial_isolation failed rc3={rc3}\\n\");",
         "        let z3: u32 = 0u32;",
         "        let _ = 1u32 / z3;",
         "    }",
-        "    let rc4 = test_redteam_r7(&mut rt, r7_sx_v.as_slice(), r7_many_v.as_slice(), r7_relr_v.as_slice(), r7_tls_v.as_slice(), disk_v.as_mut_slice(), phys_ram.as_mut_slice());",
+        "    let rc4 = test_adversarial_boundary_regressions(&mut rt, adv_sx_v.as_slice(), adv_many_v.as_slice(), adv_relr_v.as_slice(), adv_tls_v.as_slice(), disk_v.as_mut_slice(), phys_ram.as_mut_slice());",
         "    if rc4 != 0i32 {",
-        "        io.eprint(f\"ERR: test_redteam_r7 failed rc4={rc4}\\n\");",
+        "        io.eprint(f\"ERR: test_adversarial_boundary_regressions failed rc4={rc4}\\n\");",
         "        let z4: u32 = 0u32;",
         "        let _ = 1u32 / z4;",
         "    }",
@@ -1737,10 +1737,10 @@ def run_linuxd_suite(lima_vm):
         _add_tar_bytes(tf, "pie_rela_text.elf", build_crafted_pie_elf(rela_into_text=True))
         _add_tar_bytes(tf, "pie_relro_oob.elf", build_crafted_pie_elf(relro_vaddr=0x90000000, relro_memsz=0x2000))
         _add_tar_bytes(tf, "pie_relro_sub.elf", build_crafted_pie_elf(relro_vaddr=0x2100, relro_memsz=0x100))
-        _add_tar_bytes(tf, "r7_stack_x.elf", build_crafted_r7_elf("gnu_stack_x"))
-        _add_tar_bytes(tf, "r7_many.elf", build_crafted_r7_elf("many_loads"))
-        _add_tar_bytes(tf, "r7_relr.elf", build_crafted_r7_elf("dt_relr"))
-        _add_tar_bytes(tf, "r7_tls.elf", build_crafted_r7_elf("tls_no_pt_tls"))
+        _add_tar_bytes(tf, "adv_stack_x.elf", build_crafted_malformed_elf("gnu_stack_x"))
+        _add_tar_bytes(tf, "adv_many.elf", build_crafted_malformed_elf("many_loads"))
+        _add_tar_bytes(tf, "adv_relr.elf", build_crafted_malformed_elf("dt_relr"))
+        _add_tar_bytes(tf, "adv_tls.elf", build_crafted_malformed_elf("tls_no_pt_tls"))
         _add_tar_bytes(tf, "bad_interp_trav.elf", build_crafted_dyn_elf("bad_interp_trav"))
         _add_tar_bytes(tf, "bad_interp_nonul.elf", build_crafted_dyn_elf("bad_interp_nonul"))
         _add_tar_bytes(tf, "bad_relr_odd.elf", build_crafted_dyn_elf("bad_relr_odd"))
@@ -1788,10 +1788,10 @@ def run_linuxd_suite(lima_vm):
         "cp \"$TMP/in/pie_rela_text.elf\" \"$TMP/ws/pie_rela_text.elf\"\n"
         "cp \"$TMP/in/pie_relro_oob.elf\" \"$TMP/ws/pie_relro_oob.elf\"\n"
         "cp \"$TMP/in/pie_relro_sub.elf\" \"$TMP/ws/pie_relro_sub.elf\"\n"
-        "cp \"$TMP/in/r7_stack_x.elf\" \"$TMP/ws/r7_stack_x.elf\"\n"
-        "cp \"$TMP/in/r7_many.elf\" \"$TMP/ws/r7_many.elf\"\n"
-        "cp \"$TMP/in/r7_relr.elf\" \"$TMP/ws/r7_relr.elf\"\n"
-        "cp \"$TMP/in/r7_tls.elf\" \"$TMP/ws/r7_tls.elf\"\n"
+        "cp \"$TMP/in/adv_stack_x.elf\" \"$TMP/ws/adv_stack_x.elf\"\n"
+        "cp \"$TMP/in/adv_many.elf\" \"$TMP/ws/adv_many.elf\"\n"
+        "cp \"$TMP/in/adv_relr.elf\" \"$TMP/ws/adv_relr.elf\"\n"
+        "cp \"$TMP/in/adv_tls.elf\" \"$TMP/ws/adv_tls.elf\"\n"
         "cp \"$TMP/in/bad_interp_trav.elf\" \"$TMP/ws/bad_interp_trav.elf\"\n"
         "cp \"$TMP/in/bad_interp_nonul.elf\" \"$TMP/ws/bad_interp_nonul.elf\"\n"
         "cp \"$TMP/in/bad_relr_odd.elf\" \"$TMP/ws/bad_relr_odd.elf\"\n"
@@ -1825,7 +1825,7 @@ def main():
 
     check_hygiene_and_lint()
     killed, total = run_linuxd_suite(args.lima_vm)
-    print(f"verify_linuxd_e2e_mutants: differential=PASS e2e=PASS redteam=PASS mutants_killed={killed}/{total} PASS")
+    print(f"verify_linuxd_e2e_mutants: differential=PASS e2e=PASS adversarial=PASS mutants_killed={killed}/{total} PASS")
     return 0
 
 

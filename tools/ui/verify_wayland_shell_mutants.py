@@ -1370,9 +1370,9 @@ def run_oracle_suite(mods):
     })
 
     xd_err = wl.call("wl_register_memfd_pool", [srv, 2, 31, memfd_dom1])
-    assert xd_err.tag == "Err" and xd_err.value.tag == "CrossDomainMemfdDenied", f"R4 cross-domain memfd accepted: {xd_err}"
+    assert xd_err.tag == "Err" and xd_err.value.tag == "CrossDomainMemfdDenied", f"cross-domain memfd accepted: {xd_err}"
     rv_err = wl.call("wl_register_memfd_pool", [srv, 1, 31, memfd_revoked])
-    assert rv_err.tag == "Err" and rv_err.value.tag == "MemfdExpiredOrRevoked", f"R4 revoked memfd accepted: {rv_err}"
+    assert rv_err.tag == "Err" and rv_err.value.tag == "MemfdExpiredOrRevoked", f"revoked memfd accepted: {rv_err}"
 
     cp_msg = make_wl_msg(11, ww.consts["WL_SHM_CREATE_POOL"], [30, 4096])
     cp_missing = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, cp_msg, opt_none, 0, 0, bs.consts["Z_APP_SURFACE"], ev_out])
@@ -1453,7 +1453,7 @@ def run_oracle_suite(mods):
     assert s2_res.tag == "Ok"
     s2_id = s2_res.value
 
-    assert cb.call("is_surface_unoccluded", [ws, s1_id]) is False, "R5 occluded S1 must report unoccluded=false"
+    assert cb.call("is_surface_unoccluded", [ws, s1_id]) is False, "occluded S1 must report unoccluded=false"
     assert cb.call("is_surface_unoccluded", [ws, s2_id]) is True, "top S2 must report unoccluded=true"
 
     comp_res2 = cb.call("composite_workspace_to_ramfb", [ws, srv, pool_arena, 0x10000000, fb_info, fb_pixels, 0x00000010, False])
@@ -1508,7 +1508,7 @@ def run_oracle_suite(mods):
     rev_cnt = wl.call("wl_revoke_memfd_pool", [srv, 1, 77])
     assert rev_cnt == 1
     att_after = wl.call("wl_attach_surface_buffer", [srv, 1, 20, 40, 0, 0])
-    assert att_after.tag == "Err", f"R4 revoked pool buffer still attachable: {att_after}"
+    assert att_after.tag == "Err", f"revoked pool buffer still attachable: {att_after}"
 
     base_pools = wl.call("wl_active_pool_count", [srv])
     base_bufs = wl.call("wl_active_buffer_count", [srv])
@@ -1604,10 +1604,10 @@ def run_oracle_suite(mods):
     assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, pd_rs, opt_none, 0, 0, bs.consts["Z_APP_SURFACE"], ev_out]).tag == "Ok"
     assert wl.call("wl_active_pool_count", [srv]) == base_pools
 
-    run_r5_jailbreak_regressions(mods, ev_out, opt_none, opt_some)
+    run_compositor_isolation_regressions(mods, ev_out, opt_none, opt_some)
 
 
-def run_r5_jailbreak_regressions(mods, ev_out, opt_none, opt_some):
+def run_compositor_isolation_regressions(mods, ev_out, opt_none, opt_some):
     bs = mods["brace_shell"]
     ww = mods["wayland_wire"]
     wl = mods["wl_shm"]

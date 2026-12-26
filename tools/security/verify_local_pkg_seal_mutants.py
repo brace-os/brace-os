@@ -691,7 +691,7 @@ def main():
     if not args.skip_native_lima:
         run_native_stave_harness_lima()
         native_status = "OK"
-    print(f"verify_local_pkg_seal_mutants: PASS (golden=OK, redteam=OK, mutants={killed}/{total} killed, native_lima={native_status})")
+    print(f"verify_local_pkg_seal_mutants: PASS (golden=OK, adversarial=OK, mutants={killed}/{total} killed, native_lima={native_status})")
     return 0
 
 

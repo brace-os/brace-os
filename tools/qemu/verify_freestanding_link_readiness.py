@@ -339,26 +339,26 @@ def probe_upstream_stave_gaps(archive_path, lima_vm, expected_ver, expected_comm
         "echo '===VER==='",
         "cat \"$REL\"",
         "\"$STAVE\" --version || true",
-        "echo '===U1==='",
-        "\"$STAVE\" build dex/ir2a64 --target aarch64-none 2>&1; echo \"U1_RC=$?\"",
-        "echo '===U3_CHECK==='",
-        "\"$STAVE\" check kernel/hal --target aarch64-linux 2>&1; echo \"U3_CHECK_RC=$?\"",
-        "echo '===U3_NONE==='",
-        "mkdir -p \"$TMP/ws/u3_bin/src\"",
-        "printf 'name = \"u3_bin\"\\nkind = \"bin\"\\n[dependencies]\\nhal = { path = \"../kernel/hal\" }\\n' > \"$TMP/ws/u3_bin/stave.toml\"",
-        "printf 'import hal.barriers;\\npub extern \"C\" fn _start() { barriers.isb(); }\\n' > \"$TMP/ws/u3_bin/src/main.stv\"",
-        "\"$STAVE\" build u3_bin --target aarch64-none --hal-package hal 2>&1; echo \"U3_NONE_RC=$?\"",
-        "echo '===U2==='",
+        "echo '===LIB_NONE==='",
+        "\"$STAVE\" build dex/ir2a64 --target aarch64-none 2>&1; echo \"LIB_NONE_RC=$?\"",
+        "echo '===HAL_CHECK==='",
+        "\"$STAVE\" check kernel/hal --target aarch64-linux 2>&1; echo \"HAL_CHECK_RC=$?\"",
+        "echo '===HAL_NONE==='",
+        "mkdir -p \"$TMP/ws/hal_bin/src\"",
+        "printf 'name = \"hal_bin\"\\nkind = \"bin\"\\n[dependencies]\\nhal = { path = \"../kernel/hal\" }\\n' > \"$TMP/ws/hal_bin/stave.toml\"",
+        "printf 'import hal.barriers;\\npub extern \"C\" fn _start() { barriers.isb(); }\\n' > \"$TMP/ws/hal_bin/src/main.stv\"",
+        "\"$STAVE\" build hal_bin --target aarch64-none --hal-package hal 2>&1; echo \"HAL_NONE_RC=$?\"",
+        "echo '===ENTRY_LINK==='",
         "printf '.section .text.boot, \"ax\", %%progbits\\n.global _start\\n_start:\\n    ret\\n' > \"$TMP/boot_stub.S\"",
         "as -o \"$TMP/boot_stub.o\" \"$TMP/boot_stub.S\" || exit 2",
-        "mkdir -p \"$TMP/ws/u2_nostart/src\" \"$TMP/ws/u2_dupstart/src\"",
-        "printf 'name = \"u2_nostart\"\\nkind = \"bin\"\\n' > \"$TMP/ws/u2_nostart/stave.toml\"",
-        "printf 'pub extern \"C\" fn kernel_entry() {}\\n' > \"$TMP/ws/u2_nostart/src/main.stv\"",
-        "\"$STAVE\" build u2_nostart --target aarch64-none --object \"$TMP/boot_stub.o\" 2>&1; echo \"U2A_RC=$?\"",
-        "printf 'name = \"u2_dupstart\"\\nkind = \"bin\"\\n' > \"$TMP/ws/u2_dupstart/stave.toml\"",
-        "printf 'pub extern \"C\" fn _start() {}\\n' > \"$TMP/ws/u2_dupstart/src/main.stv\"",
-        "\"$STAVE\" build u2_dupstart --target aarch64-none --object \"$TMP/boot_stub.o\" 2>&1; echo \"U2B_RC=$?\"",
-        f"\"$STAVE\" build u2_dupstart --target aarch64-none -T {q_root}/boot/link.ld 2>&1; echo \"U2C_RC=$?\"",
+        "mkdir -p \"$TMP/ws/entry_nostart/src\" \"$TMP/ws/entry_dupstart/src\"",
+        "printf 'name = \"entry_nostart\"\\nkind = \"bin\"\\n' > \"$TMP/ws/entry_nostart/stave.toml\"",
+        "printf 'pub extern \"C\" fn kernel_entry() {}\\n' > \"$TMP/ws/entry_nostart/src/main.stv\"",
+        "\"$STAVE\" build entry_nostart --target aarch64-none --object \"$TMP/boot_stub.o\" 2>&1; echo \"ENTRY_NOSTART_RC=$?\"",
+        "printf 'name = \"entry_dupstart\"\\nkind = \"bin\"\\n' > \"$TMP/ws/entry_dupstart/stave.toml\"",
+        "printf 'pub extern \"C\" fn _start() {}\\n' > \"$TMP/ws/entry_dupstart/src/main.stv\"",
+        "\"$STAVE\" build entry_dupstart --target aarch64-none --object \"$TMP/boot_stub.o\" 2>&1; echo \"ENTRY_DUPSTART_RC=$?\"",
+        f"\"$STAVE\" build entry_dupstart --target aarch64-none -T {q_root}/boot/link.ld 2>&1; echo \"ENTRY_LINKSCRIPT_RC=$?\"",
     ])
     res = run_host_or_lima(script, lima_vm)
     out = res.stdout.decode("utf-8", errors="replace") + "\n" + res.stderr.decode("utf-8", errors="replace")
@@ -367,20 +367,20 @@ def probe_upstream_stave_gaps(archive_path, lima_vm, expected_ver, expected_comm
 
     if f"version {expected_ver}" not in out or f"commit {expected_commit}" not in out:
         raise RuntimeError(f"stave RELEASE metadata mismatch (expected {expected_ver} {expected_commit}):\n{out}")
-    if "building a library for `aarch64-none` is not implemented yet" not in out or "U1_RC=2" not in out:
-        raise RuntimeError(f"Gap U1 did not reproduce as expected:\n{out}")
-    if "U2A_RC=1" not in out or "has no `fn main`" not in out:
-        raise RuntimeError(f"Gap U2a (external _start) did not reproduce as expected:\n{out}")
-    if "U2B_RC=3" not in out or 'duplicate global symbol "_start"' not in out:
-        raise RuntimeError(f"Gap U2b (duplicate _start) did not reproduce as expected:\n{out}")
-    if "U2C_RC=2" not in out or "unknown or unsupported flag `-T`" not in out:
-        raise RuntimeError(f"Gap U2c (-T linker script) did not reproduce as expected:\n{out}")
-    if "U3_CHECK_RC=0" not in out:
-        raise RuntimeError(f"Gap U3 check baseline failed:\n{out}")
-    if "U3_NONE_RC=2" not in out or "without a body" not in out:
-        raise RuntimeError(f"Gap U3 (--hal-package hal extern C rejection) did not reproduce as expected:\n{out}")
+    if "building a library for `aarch64-none` is not implemented yet" not in out or "LIB_NONE_RC=2" not in out:
+        raise RuntimeError(f"bare-metal library target limit did not reproduce as expected:\n{out}")
+    if "ENTRY_NOSTART_RC=1" not in out or "has no `fn main`" not in out:
+        raise RuntimeError(f"external _start limit (external _start) did not reproduce as expected:\n{out}")
+    if "ENTRY_DUPSTART_RC=3" not in out or 'duplicate global symbol "_start"' not in out:
+        raise RuntimeError(f"duplicate _start limit (duplicate _start) did not reproduce as expected:\n{out}")
+    if "ENTRY_LINKSCRIPT_RC=2" not in out or "unknown or unsupported flag `-T`" not in out:
+        raise RuntimeError(f"-T linker script limit (-T linker script) did not reproduce as expected:\n{out}")
+    if "HAL_CHECK_RC=0" not in out:
+        raise RuntimeError(f"hal extern C limit check baseline failed:\n{out}")
+    if "HAL_NONE_RC=2" not in out or "without a body" not in out:
+        raise RuntimeError(f"hal extern C limit (--hal-package hal extern C rejection) did not reproduce as expected:\n{out}")
 
-    print("[GAP-PROBE] U1=confirmed(lib aarch64-none unimplemented) U2=confirmed(no external _start / no -T) U3=confirmed(extern C vs stave-intrinsic split)")
+    print("[TOOLCHAIN-PROBE] lib_aarch64_none=confirmed(unimplemented) entry_linkscript=confirmed(no external _start / no -T) hal_extern_split=confirmed(extern C vs stave-intrinsic split)")
 
 
 M_LOOP_INSNS = [
@@ -1169,10 +1169,10 @@ def main(argv=None):
         probe_upstream_stave_gaps(archive_path, args.lima_vm, expected_ver, expected_commit)
         run_lima_e2e_pipelines(archive_path, target, args.lima_vm)
 
-    print("UPSTREAM_STAVE_GAPS=U1,U2,U3")
+    print("UPSTREAM_STAVE_LIMITS=lib_aarch64_none,entry_linkscript,hal_extern_split")
     if args.require_unified_lld_link:
         print(
-            "FAIL: unified ld.lld -T boot/link.ld single-image bare-metal link blocked by upstream stave-lang/stave Gaps U1,U2,U3",
+            "FAIL: unified ld.lld -T boot/link.ld single-image bare-metal link blocked by upstream stave-lang/stave bare-metal library, external entry, and linker-script limits",
             file=sys.stderr,
         )
         return 2

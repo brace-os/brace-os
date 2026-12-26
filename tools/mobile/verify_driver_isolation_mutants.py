@@ -621,7 +621,7 @@ def render_oracle_stv():
         "    if rc6 != 0i32 { io.eprint(f\"FAIL xhci_sdhci_ufs rc={rc6}\\n\"); return rc6; }",
         "    let rc7 = test_touch_and_input(dma_sl);",
         "    if rc7 != 0i32 { io.eprint(f\"FAIL touch_input rc={rc7}\\n\"); return rc7; }",
-        "    io.print(\"DRIVER_JAILBREAK_ORACLE_OK\\n\");",
+        "    io.print(\"DRIVER_ISOLATION_ORACLE_OK\\n\");",
         "    return 0i32;",
         "}",
         "",
@@ -824,11 +824,11 @@ def build_and_run_in_lima(archive_path, target, lima_vm):
         print(f"KILLED_GUARD: {gname}")
     if res.stderr:
         print(res.stderr, file=sys.stderr)
-    assert res.returncode == 0, f"driver jailbreak verification failed (exit={res.returncode})"
-    assert "DRIVER_JAILBREAK_ORACLE_OK" in res.stdout, "missing DRIVER_JAILBREAK_ORACLE_OK"
+    assert res.returncode == 0, f"driver isolation verification failed (exit={res.returncode})"
+    assert "DRIVER_ISOLATION_ORACLE_OK" in res.stdout, "missing DRIVER_ISOLATION_ORACLE_OK"
     killed = [line for line in res.stdout.splitlines() if line.startswith("KILLED_")] + [f"KILLED_GUARD: {g[0]}" for g in guard_muts]
     assert len(killed) == len(MUTANTS), f"expected {len(MUTANTS)} killed mutants, got {len(killed)}"
-    print(f"verify_driver_jailbreak_mutants: oracle=PASS mutants_killed={len(killed)}/{len(MUTANTS)}")
+    print(f"verify_driver_isolation_mutants: oracle=PASS mutants_killed={len(killed)}/{len(MUTANTS)}")
 
 
 def main():
