@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TRAP_FRAME_STV = ROOT / "kernel" / "hal" / "src" / "trap_frame.stv"
 SYSREG_STV = ROOT / "kernel" / "hal" / "src" / "sysreg.stv"
+HW_STATE_STV = ROOT / "kernel" / "hal" / "src" / "hw_state.stv"
 SLAB_STV = ROOT / "kernel" / "core" / "src" / "slab.stv"
 VMSA_STV = ROOT / "kernel" / "core" / "src" / "vmsa.stv"
 SCHED_STV = ROOT / "kernel" / "core" / "src" / "sched.stv"
@@ -835,6 +836,8 @@ class FakeHwState:
             ((3 << 14) | (0 << 11) | (0 << 7) | (7 << 3) | 0): (2 << 4),
             ((3 << 14) | (0 << 11) | (0 << 7) | (7 << 3) | 1): (1 << 20),
             ((3 << 14) | (0 << 11) | (1 << 7) | (0 << 3) | 2): (3 << 20),
+            ((3 << 14) | (3 << 11) | (4 << 7) | (4 << 3) | 0): 0,
+            ((3 << 14) | (3 << 11) | (4 << 7) | (4 << 3) | 1): 0,
         }
         self.tlbi_vae1is_calls = []
         self.tlbi_aside1is_calls = []
@@ -844,6 +847,9 @@ class FakeHwState:
         self.per_core_addr = 0
         self.clrbhb_calls = 0
         self.fp_sve_cleared = 0
+        self.dmb_ishst_calls = 0
+        self.dmb_ishld_calls = 0
+        self.wfi_calls = 0
         self.gic_acks = []
         self.gic_eois = []
         self.gic_dirs = []
@@ -858,6 +864,8 @@ class FakeHwState:
         self.sysregs[(3 << 14) | (0 << 11) | (0 << 7) | (7 << 3) | 0] = 2 << 4
         self.sysregs[(3 << 14) | (0 << 11) | (0 << 7) | (7 << 3) | 1] = 1 << 20
         self.sysregs[(3 << 14) | (0 << 11) | (1 << 7) | (0 << 3) | 2] = 3 << 20
+        self.sysregs[(3 << 14) | (3 << 11) | (4 << 7) | (4 << 3) | 0] = 0
+        self.sysregs[(3 << 14) | (3 << 11) | (4 << 7) | (4 << 3) | 1] = 0
         self.tlbi_vae1is_calls.clear()
         self.tlbi_aside1is_calls.clear()
         self.tlbi_vmalle1is_calls = 0
@@ -866,6 +874,9 @@ class FakeHwState:
         self.per_core_addr = 0
         self.clrbhb_calls = 0
         self.fp_sve_cleared = 0
+        self.dmb_ishst_calls = 0
+        self.dmb_ishld_calls = 0
+        self.wfi_calls = 0
         self.gic_acks.clear()
         self.gic_eois.clear()
         self.gic_dirs.clear()
@@ -957,6 +968,7 @@ class FakeHwState:
 
     def unbind_per_core_addr(self):
         self.per_core_addr = 0
+        self.sysregs[(3 << 14) | (0 << 11) | (13 << 7) | (0 << 3) | 4] = 0
         return True
 
     def enforce_sctlr_wxn_pan(self):
@@ -969,6 +981,7 @@ class FakeHwState:
         if addr == 0 or (addr & 7) != 0:
             return False
         self.per_core_addr = u64(addr)
+        self.sysregs[(3 << 14) | (0 << 11) | (13 << 7) | (0 << 3) | 4] = u64(addr)
         return True
 
     def read_per_core_addr(self):
@@ -1043,7 +1056,7 @@ class CompiledStvMod:
                 if isinstance(val, StvStruct):
                     t = val.get("__type__")
                     if t == "TrapKernelState":
-                        return 17000
+                        return 34500
                     if t == "McsScheduler":
                         return 11520
                     if t == "CSpace":
@@ -1053,7 +1066,9 @@ class CompiledStvMod:
                     if t == "SchedContext":
                         return 368
                     if t == "TrapRuntimeHdr":
-                        return 832
+                        return 896
+                    if t == "FpSimdBank":
+                        return 544
                     if t == "CapEntry":
                         return 40
                     if t == "FutexWaiter":
@@ -1121,6 +1136,22 @@ class CompiledStvMod:
                 hw.mem[u64(addr)] = u64(val)
 
             @staticmethod
+            def raw_read_once_u32(addr):
+                return u32(hw.mem.get(u64(addr), 0))
+
+            @staticmethod
+            def raw_write_once_u32(addr, val):
+                hw.mem[u64(addr)] = u32(val)
+
+            @staticmethod
+            def raw_read_once_u16(addr):
+                return u16(hw.mem.get(u64(addr), 0))
+
+            @staticmethod
+            def raw_write_once_u16(addr, val):
+                hw.mem[u64(addr)] = u16(val)
+
+            @staticmethod
             def raw_read_once_u8(addr):
                 return u8(hw.mem.get(u64(addr), 0))
 
@@ -1129,12 +1160,61 @@ class CompiledStvMod:
                 hw.mem[u64(addr)] = u8(val)
 
             @staticmethod
+            def raw_atomic_load_relaxed_u64(addr):
+                return hw.mem.get(u64(addr), 0)
+
+            @staticmethod
+            def raw_ldar_u64(addr):
+                return hw.mem.get(u64(addr), 0)
+
+            @staticmethod
+            def raw_stlr_u64(addr, val):
+                hw.mem[u64(addr)] = u64(val)
+
+            @staticmethod
+            def raw_stlr_u16(addr, val):
+                hw.mem[u64(addr)] = u16(val)
+
+            @staticmethod
+            def raw_lse_cas_acqrel_u64(addr, expected, desired):
+                k = u64(addr)
+                prev = hw.mem.get(k, 0)
+                if prev == u64(expected):
+                    hw.mem[k] = u64(desired)
+                return prev
+
+            @staticmethod
+            def raw_lse_swp_acqrel_u64(addr, val):
+                k = u64(addr)
+                prev = hw.mem.get(k, 0)
+                hw.mem[k] = u64(val)
+                return prev
+
+            @staticmethod
             def raw_mrs_sys(reg):
                 return hw.sysregs.get(u32(reg), 0)
 
             @staticmethod
             def raw_msr_sys(reg, val):
-                hw.sysregs[u32(reg)] = u64(val)
+                r = u32(reg)
+                v = u64(val)
+                hw.sysregs[r] = v
+                tpidr_el1_reg = (3 << 14) | (0 << 11) | (13 << 7) | (0 << 3) | 4
+                cpacr_reg = (3 << 14) | (0 << 11) | (1 << 7) | (0 << 3) | 2
+                ttbr0_reg = (3 << 14) | (0 << 11) | (2 << 7) | (0 << 3) | 0
+                if r == tpidr_el1_reg:
+                    hw.per_core_addr = v
+                elif r == cpacr_reg and (v & ((3 << 20) | (3 << 16))) == 0:
+                    hw.fp_sve_cleared += 1
+                elif r == ttbr0_reg:
+                    tpidr_el0_reg = (3 << 14) | (3 << 11) | (13 << 7) | (0 << 3) | 2
+                    tpidrro_el0_reg = (3 << 14) | (3 << 11) | (13 << 7) | (0 << 3) | 3
+                    hw.switch_calls.append((
+                        hw.sysregs.get(tpidr_el0_reg, 0),
+                        hw.sysregs.get(tpidrro_el0_reg, 0),
+                        v & 0x0000_FFFF_FFFF_F000,
+                        u16((v >> 48) & 0xFFFF),
+                    ))
 
             @staticmethod
             def raw_isb():
@@ -1149,8 +1229,17 @@ class CompiledStvMod:
                 return None
 
             @staticmethod
+            def raw_tlbi_vae1is(operand):
+                op = u64(operand)
+                hw.tlbi_vae1is_calls.append((u16((op >> 48) & 0xFFFF), u64((op & 0x0000_0FFF_FFFF_FFFF) << 12)))
+
+            @staticmethod
             def raw_tlbi_vmalle1is():
                 hw.tlbi_vmalle1is_calls += 1
+
+            @staticmethod
+            def raw_tlbi_aside1is(operand):
+                hw.tlbi_aside1is_calls.append(u16((u64(operand) >> 48) & 0xFFFF))
 
             @staticmethod
             def raw_set_pan(_val):
@@ -1541,8 +1630,25 @@ class CompiledStvMod:
 
 
 class FakeBarriers:
+    def __init__(self, hw):
+        self.hw = hw
+
+    def wfi(self):
+        self.hw.wfi_calls += 1
+        if self.hw.wfi_calls > 1000:
+            raise AssertionError("WFI loop guard triggered")
+        return None
+
     @staticmethod
-    def wfi():
+    def wfe():
+        return None
+
+    @staticmethod
+    def sev():
+        return None
+
+    @staticmethod
+    def sevl():
         return None
 
     @staticmethod
@@ -1558,8 +1664,63 @@ class FakeBarriers:
         return None
 
     @staticmethod
+    def csdb():
+        return None
+
+    @staticmethod
+    def compiler_fence():
+        return None
+
+    @staticmethod
+    def dmb_ish():
+        return None
+
+    def dmb_ishst(self):
+        self.hw.dmb_ishst_calls += 1
+
+    def dmb_ishld(self):
+        self.hw.dmb_ishld_calls += 1
+
+    @staticmethod
     def dsb_ish():
         return None
+
+    @staticmethod
+    def dsb_ishst():
+        return None
+
+    @staticmethod
+    def dsb_sy():
+        return None
+
+    @staticmethod
+    def dsb_osh():
+        return None
+
+    @staticmethod
+    def dsb_oshst():
+        return None
+
+    @staticmethod
+    def dc_cvau_range(_va, _len, _dline):
+        return None
+
+    @staticmethod
+    def ic_ivau_range(_va, _len, _iline):
+        return None
+
+    @staticmethod
+    def dc_cvac_range(_base, _len, _line):
+        return None
+
+    @staticmethod
+    def dc_civac_range(_base, _len, _line):
+        return None
+
+
+class FakeDmaRing:
+    MAX_ADDR_USIZE = 0xFFFF_FFFF_FFFF_FFFF
+    MAX_ADDR_U64 = 0xFFFF_FFFF_FFFF_FFFF
 
 
 class FakeMmio:
@@ -1622,6 +1783,7 @@ def load_kernel_system(overrides=None):
     sources = {
         "trap_frame": overrides.get("trap_frame", TRAP_FRAME_STV.read_text(encoding="utf-8")),
         "sysreg": overrides.get("sysreg", SYSREG_STV.read_text(encoding="utf-8")),
+        "hw_state": overrides.get("hw_state", HW_STATE_STV.read_text(encoding="utf-8")),
         "slab": overrides.get("slab", SLAB_STV.read_text(encoding="utf-8")),
         "vmsa": overrides.get("vmsa", VMSA_STV.read_text(encoding="utf-8")),
         "sched": overrides.get("sched", SCHED_STV.read_text(encoding="utf-8")),
@@ -1632,14 +1794,14 @@ def load_kernel_system(overrides=None):
     }
     hw = FakeHwState()
     shared = {
-        "barriers": FakeBarriers(),
-        "hw_state": hw,
+        "barriers": FakeBarriers(hw),
+        "dma_ring": FakeDmaRing(),
         "mmio": FakeMmio(),
         "gicv3": FakeGicv3Mod(GICV3_STV.read_text(encoding="utf-8"), hw),
         "smmuv3": object(),
     }
     sys_mods = {"hw": hw}
-    for name in ("trap_frame", "sysreg", "slab", "vmsa", "sched", "cap", "broker", "trap_dispatch", "entry"):
+    for name in ("trap_frame", "sysreg", "hw_state", "slab", "vmsa", "sched", "cap", "broker", "trap_dispatch", "entry"):
         mod = CompiledStvMod(sources[name], name, shared, hw)
         shared[name] = mod
         sys_mods[name] = mod
@@ -2118,8 +2280,268 @@ def test_golden_behaviors(m):
     assert 45 not in hw_bus.gic_eois and 45 not in hw_bus.gic_dirs
     hw_bus.fail_mask_spi = False
 
+    test_fp_neon_golden(m)
 
-def test_red_team_rejections(m):
+
+def test_fp_neon_golden(m):
+    tf_mod = m["trap_frame"]
+    sr_mod = m["sysreg"]
+    hw_mod = m["hw_state"]
+    slab = m["slab"]
+    vmsa = m["vmsa"]
+    td = m["trap_dispatch"]
+    entry = m["entry"]
+
+    assert td.TRAP_ARENA_PAGES == 10
+    assert td.ARENA_EXITS_OFF == 0x0400
+    assert td.ARENA_PIPES_OFF == 0x0600
+    assert td.ARENA_WAITERS_OFF == 0x0A00
+    assert td.ARENA_CSPACE_OFF == 0x1200
+    assert td.ARENA_TASKS_OFF == 0x2000
+    assert td.ARENA_FPSIMD_OFF == 0x5000
+    assert td.EC_FP_ASIMD == 0x07
+    assert td.EC_SVE == 0x19
+    assert hw_mod.FP_SIMD_REG_BYTES == 528
+    assert hw_mod.FP_SIMD_SLOT_BYTES == 544
+    assert hw_mod.FP_BANK_OFF_FPSR == 512
+    assert hw_mod.FP_BANK_OFF_FPCR == 520
+    assert hw_mod.FP_BANK_OFF_MIGRATED == 528
+    assert hw_mod.FP_BANK_OFF_GEN == 536
+
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert sr_mod.msr_sys_reg(sr_mod.CPACR_EL1, sr_mod.CPACR_FPEN_EL0_EL1)
+    assert sr_mod.is_cpacr_fp_enabled()
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert sr_mod.write_cpacr_enable_fp_asimd()
+    assert sr_mod.is_cpacr_fp_enabled()
+
+    assert sr_mod.write_fpcr_checked(0xFFFF_FFFF_FFFF_FFFF)
+    assert sr_mod.read_fpcr_checked().value == sr_mod.FPCR_ALLOWED_MASK
+    assert sr_mod.mrs_sys_reg(sr_mod.FPCR).value == sr_mod.FPCR_ALLOWED_MASK
+    assert sr_mod.write_fpsr_checked(0xFFFF_FFFF_FFFF_FFFF)
+    assert sr_mod.read_fpsr_checked().value == sr_mod.FPSR_ALLOWED_MASK
+    assert sr_mod.mrs_sys_reg(sr_mod.FPSR).value == sr_mod.FPSR_ALLOWED_MASK
+    assert hw_mod.zero_hw_fpsr_fpcr()
+    assert sr_mod.read_fpsr_checked().value == 0
+    assert sr_mod.read_fpcr_checked().value == 0
+
+    direct_bank_va = 0xFFFF_8000_4130_0000
+    assert hw_mod.fp_bank_init_migrated_checked(direct_bank_va)
+    m["hw"].write_u64(direct_bank_va + 0, 0x1122_3344_5566_7788)
+    m["hw"].write_u64(direct_bank_va + 504, 0x8877_6655_4433_2211)
+    assert hw_mod.fpsimd_claim_restore_bank(direct_bank_va, True)
+    assert m["hw"].read_u64(direct_bank_va + hw_mod.FP_BANK_OFF_MIGRATED) == 0
+    assert m["hw"].dmb_ishld_calls >= 1
+    assert sr_mod.write_fpsr_checked(0x0800_0004)
+    assert sr_mod.write_fpcr_checked(0x0080_0000)
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert hw_mod.fpsimd_release_flush_bank(direct_bank_va, True)
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert m["hw"].read_u64(direct_bank_va + hw_mod.FP_BANK_OFF_FPSR) == 0x0800_0004
+    assert m["hw"].read_u64(direct_bank_va + hw_mod.FP_BANK_OFF_FPCR) == 0x0080_0000
+    assert m["hw"].read_u64(direct_bank_va + hw_mod.FP_BANK_OFF_MIGRATED) == 1
+    assert m["hw"].read_u64(direct_bank_va + hw_mod.FP_BANK_OFF_GEN) == 2
+    assert m["hw"].dmb_ishst_calls >= 1
+    assert hw_mod.fpsimd_claim_restore_bank(direct_bank_va, True)
+    assert sr_mod.read_fpsr_checked().value == 0x0800_0004
+    assert sr_mod.read_fpcr_checked().value == 0x0080_0000
+    assert hw_mod.scrub_fpsimd_bank_checked(direct_bank_va)
+    assert m["hw"].read_u64(direct_bank_va + 0) == 0
+    assert m["hw"].read_u64(direct_bank_va + 504) == 0
+    assert m["hw"].read_u64(direct_bank_va + hw_mod.FP_BANK_OFF_FPSR) == 0
+    assert m["hw"].read_u64(direct_bank_va + hw_mod.FP_BANK_OFF_FPCR) == 0
+    assert m["hw"].read_u64(direct_bank_va + hw_mod.FP_BANK_OFF_MIGRATED) == 1
+
+    pool, asid_alloc, ks_fp, cfg0, cfg2, hw_fp = make_el0_env(m)
+    c1 = slab.phys_alloc_page(pool).value
+    s1 = slab.phys_alloc_page(pool).value
+    cfg1 = entry.prepare_el0_entry(
+        pool, asid_alloc, ks_fp.sched, 2, c1, s1, 0x0060_0000, 0x0060_2000, 1
+    ).value
+    ks_fp.sched.tasks[0].priority = 10
+    ks_fp.sched.tasks[0].elr_el1 = 0x0040_0100
+    ks_fp.sched.tasks[1].priority = 5
+    ks_fp.sched.tasks[1].elr_el1 = 0x0050_0100
+    ks_fp.sched.tasks[2].priority = 10
+    ks_fp.sched.tasks[2].elr_el1 = 0x0060_0100
+    ks_fp.sched.tasks[2].asid = cfg0.asid
+    ks_fp.sched.tasks[2].ttbr0_pa = cfg0.ttbr0_pa
+    ks_fp.sched.tasks[2].quantum_ticks = 1
+    ks_fp.sched.tasks[2].ticks_left = 1
+
+    per_core_fp_va = 0xFFFF_8000_4009_6000
+    arena_fp_va = 0xFFFF_8000_4126_0000
+    frame_fp_sp = 0xFFFF_8000_400A_6000
+    assert hw_fp.bind_per_core_addr(per_core_fp_va)
+    hw_fp.write_u64(per_core_fp_va + td.PER_CORE_TRAP_STATE_OFF, arena_fp_va)
+    arena_fp = td.trap_arena_from_base(arena_fp_va).value
+    assert arena_fp.fpsimd_va == arena_fp_va + 0x5000
+    assert arena_fp.exits_va == arena_fp_va + 0x0400
+    bank0_va = td.arena_fp_bank_va(arena_fp, 0).value
+    bank1_va = td.arena_fp_bank_va(arena_fp, 1).value
+    bank2_va = td.arena_fp_bank_va(arena_fp, 2).value
+    assert bank0_va == arena_fp_va + 0x5000
+    assert td.arena_fp_bank_va(arena_fp, 31).value == arena_fp_va + 0x5000 + (31 * 544)
+    assert td.arena_fp_bank_va(arena_fp, 32).tag == "None"
+
+    hdr_fp = td.trap_hdr_init(0x0800_0000, 0x080A_0000, 625000, 10_000_000, True)
+    assert tf_mod.store_kernel_flat(arena_fp.hdr_va, hdr_fp)
+    assert tf_mod.store_kernel_flat_elem(arena_fp.tasks_va, 0, ks_fp.sched.tasks[0])
+    assert tf_mod.store_kernel_flat_elem(arena_fp.tasks_va, 1, ks_fp.sched.tasks[1])
+    assert tf_mod.store_kernel_flat_elem(arena_fp.tasks_va, 2, ks_fp.sched.tasks[2])
+
+    tf_fp = tf_mod.TrapFrame.open(frame_fp_sp).value
+    snap_fp = tf_mod.blank_snapshot()
+    assert entry.prepare_el0_frame(cfg0, snap_fp)
+    snap_fp.elr_el1 = 0x0040_0100
+    snap_fp.tpidr_el0 = 0x1000_1000
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert not sr_mod.is_cpacr_fp_enabled()
+
+    snap_fp.esr_el1 = td.EC_FP_ASIMD << 26
+    assert tf_mod.TrapFrame.store_snapshot(tf_fp, snap_fp)
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_FP_ASIMD << 26)
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_FAR_EL1, 0)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_SYNC) == 0
+    assert hw_fp.read_u64(frame_fp_sp + tf_mod.TF_OFF_ELR_EL1) == 0x0040_0100
+    assert sr_mod.is_cpacr_fp_enabled()
+    hdr1 = tf_mod.load_kernel_flat(arena_fp.hdr_va, hdr_fp).value
+    assert hdr1.fp_banks_initialized
+    assert hdr1.fp_owner_valid
+    assert hdr1.fp_owner_slot == 0
+    assert hdr1.fp_owner_domain == 1
+    assert hdr1.fp_trap_count == 1
+    assert hdr1.fp_restore_count == 1
+    assert hdr1.fp_save_count == 0
+    assert hdr1.fp_pending_restore_va == bank0_va
+    assert hdr1.fp_pending_save_va == 0
+    assert not hdr1.fp_pending_zero_hw
+    assert hw_fp.read_u64(bank0_va + hw_mod.FP_BANK_OFF_MIGRATED) == 0
+    assert hw_fp.read_u64(bank2_va + hw_mod.FP_BANK_OFF_MIGRATED) == 1
+    t0_after_trap = tf_mod.load_kernel_flat_elem(arena_fp.tasks_va, 0, ks_fp.sched.tasks[0]).value
+    assert t0_after_trap.fp_dirty
+
+    assert sr_mod.write_fpsr_checked(0x0800_0010)
+    assert sr_mod.write_fpcr_checked(0x0040_0400)
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_SVC_A64 << 26)
+    hw_fp.write_u64(frame_fp_sp + 8 * 8, td.SYS_SCHED_YIELD)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_SYNC) == 0
+    hdr2 = tf_mod.load_kernel_flat(arena_fp.hdr_va, hdr_fp).value
+    assert hdr2.active_idx == 2
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert hdr2.fp_owner_valid and hdr2.fp_owner_slot == 0
+    assert hdr2.fp_save_count == 0
+    assert hw_fp.read_u64(bank0_va + hw_mod.FP_BANK_OFF_MIGRATED) == 0
+
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_SVC_A64 << 26)
+    hw_fp.write_u64(frame_fp_sp + 8 * 8, td.SYS_SCHED_YIELD)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_SYNC) == 0
+    hdr3 = tf_mod.load_kernel_flat(arena_fp.hdr_va, hdr_fp).value
+    assert hdr3.active_idx == 0
+    assert sr_mod.is_cpacr_fp_enabled()
+    assert sr_mod.read_fpsr_checked().value == 0x0800_0010
+    assert sr_mod.read_fpcr_checked().value == 0x0040_0400
+
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_SVC_A64 << 26)
+    hw_fp.write_u64(frame_fp_sp + 8 * 8, td.SYS_SCHED_YIELD)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_SYNC) == 0
+    assert not sr_mod.is_cpacr_fp_enabled()
+
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_ESR_EL1, (td.EC_FP_ASIMD << 26) | 0x01E0_0000)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_SYNC) == 0
+    assert hw_fp.read_u64(frame_fp_sp + tf_mod.TF_OFF_ELR_EL1) == 0x0060_0100
+    assert sr_mod.is_cpacr_fp_enabled()
+    hdr4 = tf_mod.load_kernel_flat(arena_fp.hdr_va, hdr_fp).value
+    assert hdr4.fp_owner_valid and hdr4.fp_owner_slot == 2
+    assert hdr4.fp_save_count == 1
+    assert hdr4.fp_restore_count == 2
+    assert hdr4.fp_pending_save_va == bank0_va
+    assert hdr4.fp_pending_restore_va == bank2_va
+    assert hw_fp.read_u64(bank0_va + hw_mod.FP_BANK_OFF_FPSR) == 0x0800_0010
+    assert hw_fp.read_u64(bank0_va + hw_mod.FP_BANK_OFF_FPCR) == 0x0040_0400
+    assert hw_fp.read_u64(bank0_va + hw_mod.FP_BANK_OFF_MIGRATED) == 1
+    assert hw_fp.read_u64(bank2_va + hw_mod.FP_BANK_OFF_MIGRATED) == 0
+    t0_evicted = tf_mod.load_kernel_flat_elem(arena_fp.tasks_va, 0, ks_fp.sched.tasks[0]).value
+    t2_claimed = tf_mod.load_kernel_flat_elem(arena_fp.tasks_va, 2, ks_fp.sched.tasks[2]).value
+    assert not t0_evicted.fp_dirty
+    assert t2_claimed.fp_dirty
+
+    assert sr_mod.write_fpsr_checked(0x0800_0002)
+    assert sr_mod.write_fpcr_checked(0x0080_0100)
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_SVC_A64 << 26)
+    hw_fp.write_u64(frame_fp_sp + 8 * 8, td.SYS_SCHED_YIELD)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_SYNC) == 0
+    assert not sr_mod.is_cpacr_fp_enabled()
+
+    t1_prio = tf_mod.load_kernel_flat_elem(arena_fp.tasks_va, 1, ks_fp.sched.tasks[1]).value
+    t1_prio.priority = 20
+    assert tf_mod.store_kernel_flat_elem(arena_fp.tasks_va, 1, t1_prio)
+    hw_fp.pending_irq_intids.append(td.INTID_NS_PHYS_TIMER)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_IRQ) == 0
+    hdr5 = tf_mod.load_kernel_flat(arena_fp.hdr_va, hdr_fp).value
+    assert hdr5.active_idx == 1
+    assert not hdr5.fp_owner_valid
+    assert hdr5.fp_pending_zero_hw
+    assert hdr5.fp_pending_save_va == bank2_va
+    assert hdr5.fp_save_count == 2
+    assert hw_fp.read_u64(bank2_va + hw_mod.FP_BANK_OFF_FPSR) == 0x0800_0002
+    assert hw_fp.read_u64(bank2_va + hw_mod.FP_BANK_OFF_FPCR) == 0x0080_0100
+    assert hw_fp.read_u64(bank2_va + hw_mod.FP_BANK_OFF_MIGRATED) == 1
+    t2_flushed = tf_mod.load_kernel_flat_elem(arena_fp.tasks_va, 2, ks_fp.sched.tasks[2]).value
+    assert not t2_flushed.fp_dirty
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert hw_fp.sysregs[sr_mod.FPSR] == 0
+    assert hw_fp.sysregs[sr_mod.FPCR] == 0
+
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_FP_ASIMD << 26)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_SYNC) == 0
+    assert sr_mod.is_cpacr_fp_enabled()
+    assert sr_mod.write_fpsr_checked(0x0800_0080)
+    assert sr_mod.write_fpcr_checked(0x0040_0200)
+    hw_fp.write_u64(bank1_va + 0, 0xDEAD_BEEF_CAFE_BABE)
+    hw_fp.write_u64(bank1_va + 504, 0xFEED_FACE_1234_5678)
+    hw_fp.write_u64(frame_fp_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_SVC_A64 << 26)
+    hw_fp.write_u64(frame_fp_sp + 8 * 8, td.SYS_LINUX_EXIT)
+    hw_fp.write_u64(frame_fp_sp + 0, 0)
+    assert td.el1_trap_dispatch(frame_fp_sp, td.VEC_EL0_A64_SYNC) == 0
+    hdr6 = tf_mod.load_kernel_flat(arena_fp.hdr_va, hdr_fp).value
+    assert hdr6.fp_scrub_count >= 1
+    assert hdr6.fp_pending_zero_hw
+    assert not hdr6.fp_owner_valid
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert hw_fp.sysregs[sr_mod.FPSR] == 0
+    assert hw_fp.sysregs[sr_mod.FPCR] == 0
+    assert hw_fp.read_u64(bank1_va + 0) == 0
+    assert hw_fp.read_u64(bank1_va + 504) == 0
+    assert hw_fp.read_u64(bank1_va + hw_mod.FP_BANK_OFF_FPSR) == 0
+    assert hw_fp.read_u64(bank1_va + hw_mod.FP_BANK_OFF_FPCR) == 0
+    assert hw_fp.read_u64(bank1_va + hw_mod.FP_BANK_OFF_MIGRATED) == 1
+    t1_killed = tf_mod.load_kernel_flat_elem(arena_fp.tasks_va, 1, ks_fp.sched.tasks[1]).value
+    assert t1_killed.killed and not t1_killed.fp_dirty
+
+    _ps, _as, ks_snap, cfg_s1, _cfg_s2, _hws = make_el0_env(m)
+    ks_snap.hw_mode = True
+    f_snap = tf_mod.blank_snapshot()
+    assert entry.prepare_el0_frame(cfg_s1, f_snap)
+    f_snap.esr_el1 = td.EC_FP_ASIMD << 26
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert td.trap_dispatch_snapshot(f_snap, td.VEC_EL0_A64_SYNC, ks_snap) == td.TrapOutcome.ReturnSameTask
+    assert ks_snap.fp_owner_valid and ks_snap.fp_owner_slot == 0
+    assert ks_snap.sched.tasks[0].fp_dirty
+    assert sr_mod.is_cpacr_fp_enabled()
+    ks_snap.fp_banks[0].q_regs[0] = 0xABCD_EF01_2345_6789
+    f_snap.esr_el1 = td.EC_SVC_A64 << 26
+    f_snap.gprs[8] = td.SYS_LINUX_EXIT
+    assert td.trap_dispatch_snapshot(f_snap, td.VEC_EL0_A64_SYNC, ks_snap) == td.TrapOutcome.KilledDomainSwitched
+    assert ks_snap.fp_banks[0].q_regs[0] == 0
+    assert ks_snap.fp_banks[0].migrated == 1
+    assert not ks_snap.sched.tasks[0].fp_dirty
+    assert not sr_mod.is_cpacr_fp_enabled()
+
+
+def test_adversarial_rejections(m):
     tf_mod = m["trap_frame"]
     sr_mod = m["sysreg"]
     slab = m["slab"]
@@ -2280,11 +2702,191 @@ def test_red_team_rejections(m):
     assert td.el1_trap_dispatch(frame_rt_sp, td.VEC_EL0_A64_IRQ) == 6
     assert _hw4.read_u64(frame_rt_sp + 256) == 0
 
+    test_fp_neon_adversarial(m)
+
+
+def test_fp_neon_adversarial(m):
+    tf_mod = m["trap_frame"]
+    sr_mod = m["sysreg"]
+    hw_mod = m["hw_state"]
+    sched_mod = m["sched"]
+    td = m["trap_dispatch"]
+    entry = m["entry"]
+
+    assert not sr_mod.msr_sys_reg(sr_mod.CPACR_EL1, 1 << 20)
+    assert not sr_mod.msr_sys_reg(sr_mod.CPACR_EL1, 2 << 20)
+    assert not sr_mod.msr_sys_reg(sr_mod.CPACR_EL1, 1 << 16)
+    assert not sr_mod.msr_sys_reg(sr_mod.CPACR_EL1, (3 << 20) | (1 << 16))
+    assert not sr_mod.msr_sys_reg(sr_mod.CPACR_EL1, (3 << 20) | (3 << 16))
+
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert sr_mod.read_fpcr_checked().tag == "None"
+    assert not sr_mod.write_fpcr_checked(0)
+    assert sr_mod.read_fpsr_checked().tag == "None"
+    assert not sr_mod.write_fpsr_checked(0)
+    assert sr_mod.mrs_sys_reg(sr_mod.FPCR).tag == "None"
+    assert sr_mod.mrs_sys_reg(sr_mod.FPSR).tag == "None"
+    assert not sr_mod.msr_sys_reg(sr_mod.FPCR, 0)
+    assert not sr_mod.msr_sys_reg(sr_mod.FPSR, 0)
+
+    cpacr_reg = (3 << 14) | (0 << 11) | (1 << 7) | (0 << 3) | 2
+    m["hw"].sysregs[cpacr_reg] = (3 << 20) | (1 << 16)
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert sr_mod.read_fpcr_checked().tag == "None"
+    assert not sr_mod.write_fpsr_checked(0)
+    assert sr_mod.write_cpacr_disable_fp_sve()
+
+    assert sr_mod.sanitize_fpcr(0xFFFF_FFFF_FFFF_FFFF) == sr_mod.FPCR_ALLOWED_MASK
+    assert sr_mod.sanitize_fpsr(0xFFFF_FFFF_FFFF_FFFF) == sr_mod.FPSR_ALLOWED_MASK
+
+    assert not hw_mod.is_valid_fp_bank_va(0)
+    assert not hw_mod.is_valid_fp_bank_va(0xFFFF_8000_4130_0008)
+    assert not hw_mod.is_valid_fp_bank_va(0x0000_0000_4130_0000)
+    assert not hw_mod.fpsimd_claim_restore_bank(0xFFFF_8000_4130_0008, False)
+    assert not hw_mod.scrub_fpsimd_bank_checked(0xFFFF_8000_4130_0008)
+    neg_bank_va = 0xFFFF_8000_4131_0000
+    assert hw_mod.fp_bank_init_migrated_checked(neg_bank_va)
+    assert hw_mod.fpsimd_claim_restore_bank(neg_bank_va, False)
+    assert not hw_mod.fpsimd_claim_restore_bank(neg_bank_va, False)
+
+    t_kill = sched_mod.sched_blank_context()
+    t_kill.fp_dirty = True
+    assert sched_mod.sched_task_kill(t_kill)
+    assert not t_kill.fp_dirty
+
+    assert td.is_valid_fp_asimd_iss(0)
+    assert td.is_valid_fp_asimd_iss(0x01E0_0000)
+    assert not td.is_valid_fp_asimd_iss(0x0010_0000)
+    assert not td.is_valid_fp_asimd_iss(1)
+
+    _p_sve, _a_sve, ks_sve, cfg_sve1, _cfg_sve2, hw_sve = make_el0_env(m)
+    per_core_sve = 0xFFFF_8000_4009_8000
+    arena_sve_va = 0xFFFF_8000_4128_0000
+    frame_sve_sp = 0xFFFF_8000_400A_8000
+    assert hw_sve.bind_per_core_addr(per_core_sve)
+    hw_sve.write_u64(per_core_sve + td.PER_CORE_TRAP_STATE_OFF, arena_sve_va)
+    arena_sve = td.trap_arena_from_base(arena_sve_va).value
+    hdr_sve = td.trap_hdr_init(0x0800_0000, 0x080A_0000, 625000, 10_000_000, True)
+    assert tf_mod.store_kernel_flat(arena_sve.hdr_va, hdr_sve)
+    assert tf_mod.store_kernel_flat_elem(arena_sve.tasks_va, 0, ks_sve.sched.tasks[0])
+    assert tf_mod.store_kernel_flat_elem(arena_sve.tasks_va, 1, ks_sve.sched.tasks[1])
+    tf_sve = tf_mod.TrapFrame.open(frame_sve_sp).value
+    snap_sve = tf_mod.blank_snapshot()
+    assert entry.prepare_el0_frame(cfg_sve1, snap_sve)
+    snap_sve.esr_el1 = td.EC_FP_ASIMD << 26
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert tf_mod.TrapFrame.store_snapshot(tf_sve, snap_sve)
+    hw_sve.write_u64(frame_sve_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_FP_ASIMD << 26)
+    hw_sve.write_u64(frame_sve_sp + tf_mod.TF_OFF_FAR_EL1, 0)
+    assert td.el1_trap_dispatch(frame_sve_sp, td.VEC_EL0_A64_SYNC) == 0
+    assert sr_mod.is_cpacr_fp_enabled()
+    assert sr_mod.write_fpsr_checked(0x0800_0008)
+    b0_sve = td.arena_fp_bank_va(arena_sve, 0).value
+    hw_sve.write_u64(b0_sve + 0, 0xCAFE_0000_DEAD_0000)
+
+    hw_sve.write_u64(frame_sve_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_SVE << 26)
+    assert td.el1_trap_dispatch(frame_sve_sp, td.VEC_EL0_A64_SYNC) == 0
+    hdr_after_sve = tf_mod.load_kernel_flat(arena_sve.hdr_va, hdr_sve).value
+    assert hdr_after_sve.last_fault_ec == td.EC_SVE
+    assert hdr_after_sve.last_killed_domain == 1
+    assert hdr_after_sve.active_idx == 1
+    assert not hdr_after_sve.fp_owner_valid
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert hw_sve.sysregs[sr_mod.FPSR] == 0
+    assert hw_sve.read_u64(b0_sve + 0) == 0
+    assert hw_sve.read_u64(b0_sve + hw_mod.FP_BANK_OFF_MIGRATED) == 1
+
+    _p_sn, _a_sn, ks_sn, cfg_sn1, _cfg_sn2, hw_sn = make_el0_env(m)
+    ks_sn.hw_mode = True
+    snap_sn = tf_mod.blank_snapshot()
+    assert entry.prepare_el0_frame(cfg_sn1, snap_sn)
+    snap_sn.esr_el1 = (td.EC_FP_ASIMD << 26) | 0x0010_0000
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert td.trap_dispatch_snapshot(snap_sn, td.VEC_EL0_A64_SYNC, ks_sn) == td.TrapOutcome.RejectedForgedContext
+    assert snap_sn.elr_el1 == 0
+    assert not sr_mod.is_cpacr_fp_enabled()
+
+    _p_sn2, _a_sn2, ks_sn2, cfg_sn2_1, _cfg_sn2_2, _hw_sn2 = make_el0_env(m)
+    ks_sn2.hw_mode = True
+    ks_sn2.fp_banks[0].migrated = 0
+    snap_sn2 = tf_mod.blank_snapshot()
+    assert entry.prepare_el0_frame(cfg_sn2_1, snap_sn2)
+    snap_sn2.esr_el1 = td.EC_FP_ASIMD << 26
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert td.trap_dispatch_snapshot(snap_sn2, td.VEC_EL0_A64_SYNC, ks_sn2) == td.TrapOutcome.RejectedForgedContext
+    assert snap_sn2.elr_el1 == 0
+    assert not sr_mod.is_cpacr_fp_enabled()
+
+    hdr_sve_nhw = td.trap_hdr_init(0x0800_0000, 0x080A_0000, 625000, 10_000_000, False)
+    hdr_sve_nhw.fp_banks_initialized = True
+    assert tf_mod.store_kernel_flat(arena_sve.hdr_va, hdr_sve_nhw)
+    assert tf_mod.store_kernel_flat_elem(arena_sve.tasks_va, 1, ks_sve.sched.tasks[1])
+    snap_iss_bad = tf_mod.blank_snapshot()
+    assert entry.prepare_el0_frame(_cfg_sve2, snap_iss_bad)
+    assert tf_mod.TrapFrame.store_snapshot(tf_sve, snap_iss_bad)
+    hw_sve.write_u64(frame_sve_sp + tf_mod.TF_OFF_ESR_EL1, (td.EC_FP_ASIMD << 26) | 0x0010_0000)
+    assert td.el1_trap_dispatch(frame_sve_sp, td.VEC_EL0_A64_SYNC) == 6
+    assert hw_sve.read_u64(frame_sve_sp + tf_mod.TF_OFF_ELR_EL1) == 0
+    assert not sr_mod.is_cpacr_fp_enabled()
+
+    _p_um, _a_um, ks_um, cfg_um1, _cfg_um2, hw_um = make_el0_env(m)
+    per_core_um = 0xFFFF_8000_4009_A000
+    arena_um_va = 0xFFFF_8000_412A_0000
+    frame_um_sp = 0xFFFF_8000_400A_A000
+    assert hw_um.bind_per_core_addr(per_core_um)
+    hw_um.write_u64(per_core_um + td.PER_CORE_TRAP_STATE_OFF, arena_um_va)
+    arena_um = td.trap_arena_from_base(arena_um_va).value
+    assert td.trap_arena_init_fpsimd_banks(arena_um)
+    hdr_um = td.trap_hdr_init(0x0800_0000, 0x080A_0000, 625000, 10_000_000, False)
+    hdr_um.fp_banks_initialized = True
+    assert tf_mod.store_kernel_flat(arena_um.hdr_va, hdr_um)
+    assert tf_mod.store_kernel_flat_elem(arena_um.tasks_va, 0, ks_um.sched.tasks[0])
+    b0_um = td.arena_fp_bank_va(arena_um, 0).value
+    hw_um.write_u64(b0_um + hw_mod.FP_BANK_OFF_MIGRATED, 0)
+    tf_um = tf_mod.TrapFrame.open(frame_um_sp).value
+    snap_um = tf_mod.blank_snapshot()
+    assert entry.prepare_el0_frame(cfg_um1, snap_um)
+    snap_um.esr_el1 = td.EC_FP_ASIMD << 26
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert tf_mod.TrapFrame.store_snapshot(tf_um, snap_um)
+    hw_um.write_u64(frame_um_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_FP_ASIMD << 26)
+    hw_um.write_u64(frame_um_sp + tf_mod.TF_OFF_FAR_EL1, 0)
+    assert td.el1_trap_dispatch(frame_um_sp, td.VEC_EL0_A64_SYNC) == 6
+    assert not sr_mod.is_cpacr_fp_enabled()
+    assert hw_um.read_u64(frame_um_sp + tf_mod.TF_OFF_ELR_EL1) == 0
+
+    _p_fg, _a_fg, ks_fg, cfg_fg1, _cfg_fg2, hw_fg = make_el0_env(m)
+    per_core_fg = 0xFFFF_8000_4009_C000
+    arena_fg_va = 0xFFFF_8000_412C_0000
+    frame_fg_sp = 0xFFFF_8000_400A_C000
+    assert hw_fg.bind_per_core_addr(per_core_fg)
+    hw_fg.write_u64(per_core_fg + td.PER_CORE_TRAP_STATE_OFF, arena_fg_va)
+    arena_fg = td.trap_arena_from_base(arena_fg_va).value
+    hdr_fg = td.trap_hdr_init(0x0800_0000, 0x080A_0000, 625000, 10_000_000, False)
+    assert tf_mod.store_kernel_flat(arena_fg.hdr_va, hdr_fg)
+    assert tf_mod.store_kernel_flat_elem(arena_fg.tasks_va, 0, ks_fg.sched.tasks[0])
+    tf_fg = tf_mod.TrapFrame.open(frame_fg_sp).value
+    snap_fg = tf_mod.blank_snapshot()
+    assert entry.prepare_el0_frame(cfg_fg1, snap_fg)
+    snap_fg.spsr_el1 = 0x3C5
+    snap_fg.esr_el1 = td.EC_FP_ASIMD << 26
+    assert sr_mod.write_cpacr_disable_fp_sve()
+    assert tf_mod.TrapFrame.store_snapshot(tf_fg, snap_fg)
+    hw_fg.write_u64(frame_fg_sp + tf_mod.TF_OFF_ESR_EL1, td.EC_FP_ASIMD << 26)
+    hw_fg.write_u64(frame_fg_sp + tf_mod.TF_OFF_FAR_EL1, 0)
+    assert td.el1_trap_dispatch(frame_fg_sp, td.VEC_EL0_A64_SYNC) == 6
+    assert hw_fg.read_u64(frame_fg_sp + tf_mod.TF_OFF_ELR_EL1) == 0
+    assert not sr_mod.is_cpacr_fp_enabled()
+    hdr_fg_after = tf_mod.load_kernel_flat(arena_fg.hdr_va, hdr_fg).value
+    assert hdr_fg_after.fp_trap_count == 0
+
 
 def assert_mutant_killed(mod_key, target, replacement, label):
     path_map = {
         "trap_frame": TRAP_FRAME_STV,
         "sysreg": SYSREG_STV,
+        "hw_state": HW_STATE_STV,
         "slab": SLAB_STV,
         "vmsa": VMSA_STV,
         "sched": SCHED_STV,
@@ -2300,7 +2902,7 @@ def assert_mutant_killed(mod_key, target, replacement, label):
     killed = False
     try:
         test_golden_behaviors(m)
-        test_red_team_rejections(m)
+        test_adversarial_rejections(m)
     except AssertionError:
         killed = True
     assert killed, f"SURVIVING MUTANT: {label}"
@@ -2482,6 +3084,108 @@ def run_mutants():
             "                Result.Err(_) => {}",
             "M29_discard_mask_spi_error_in_trap",
         ),
+        (
+            "sysreg",
+            "        if fpen != 0u64 && fpen != CPACR_FPEN_EL0_EL1 {\n            return false;\n        }",
+            "        if false {\n            return false;\n        }",
+            "M30_allow_cpacr_el1_only_fpen_01",
+        ),
+        (
+            "sysreg",
+            "        if (val & CPACR_ZEN_MASK) != 0u64 {\n            return false;\n        }",
+            "        if false {\n            return false;\n        }",
+            "M31_allow_cpacr_sve_zen_nonzero",
+        ),
+        (
+            "sysreg",
+            "    if (REG == FPCR || REG == FPSR) && !is_cpacr_fp_enabled() {\n        return Option.None;\n    }",
+            "    if false {\n        return Option.None;\n    }",
+            "M32_bypass_fpcr_fpsr_cpacr_gate",
+        ),
+        (
+            "sysreg",
+            "pub fn write_fpcr_checked(val: u64) -> bool {\n    if !is_cpacr_fp_enabled() {\n        return false;\n    }",
+            "pub fn write_fpcr_checked(val: u64) -> bool {\n    if false {\n        return false;\n    }",
+            "M33_bypass_write_fpcr_cpacr_gate",
+        ),
+        (
+            "sysreg",
+            "pub fn sanitize_fpcr(val: u64) -> u64 {\n    return val & FPCR_ALLOWED_MASK;\n}",
+            "pub fn sanitize_fpcr(val: u64) -> u64 {\n    return val;\n}",
+            "M34_drop_fpcr_res0_mask",
+        ),
+        (
+            "sysreg",
+            "pub fn sanitize_fpsr(val: u64) -> u64 {\n    return val & FPSR_ALLOWED_MASK;\n}",
+            "pub fn sanitize_fpsr(val: u64) -> u64 {\n    return val;\n}",
+            "M35_drop_fpsr_res0_mask",
+        ),
+        (
+            "hw_state",
+            "    let obs = unsafe(\"acquire load checking FpSimdBank migrated flag\") intrinsics.raw_ldar_u64(mig_addr);\n    if obs != 1u64 {\n        return false;\n    }\n    barriers.dmb_ishld();\n    let prev = unsafe(\"acqrel CAS claiming exclusive FpSimdBank ownership\") intrinsics.raw_lse_cas_acqrel_u64(mig_addr, 1u64, 0u64);\n    if prev != 1u64 {\n        return false;\n    }",
+            "    let _ = mig_addr;",
+            "M36_allow_unmigrated_bank_claim",
+        ),
+        (
+            "hw_state",
+            "        if !sysreg.is_cpacr_fp_enabled() {\n            if !sysreg.write_cpacr_enable_fp_asimd() {\n                return false;\n            }\n        }",
+            "        if false {\n            return false;\n        }",
+            "M37_skip_release_reenable_before_fpsr_read",
+        ),
+        (
+            "hw_state",
+            "pub fn scrub_fpsimd_bank_checked(bank_va: usize) -> bool {\n    if !is_valid_fp_bank_va(bank_va) {\n        return false;\n    }\n    if !scrub_raw_range_checked(bank_va, 0usize, FP_SIMD_REG_BYTES) {",
+            "pub fn scrub_fpsimd_bank_checked(bank_va: usize) -> bool {\n    if !is_valid_fp_bank_va(bank_va) {\n        return false;\n    }\n    if false {",
+            "M38_skip_fpsimd_bank_scrub_on_kill",
+        ),
+        (
+            "trap_dispatch",
+            "    if cross_domain {\n        if hdr.hw_mode {\n            let _ = hw_state.zero_hw_fpsr_fpcr();\n        }\n        hdr.fp_pending_zero_hw = true;",
+            "    if cross_domain {\n        if hdr.hw_mode {\n            let _ = from_domain;\n        }\n        hdr.fp_pending_zero_hw = true;",
+            "M39_skip_zero_hw_fpsr_fpcr_cross_domain",
+        ),
+        (
+            "trap_dispatch",
+            "    if cross_domain && hdr.fp_owner_valid {\n        let owner_slot = hdr.fp_owner_slot;",
+            "    if false && hdr.fp_owner_valid {\n        let owner_slot = hdr.fp_owner_slot;",
+            "M40_skip_cross_domain_owner_flush",
+        ),
+        (
+            "trap_dispatch",
+            "    } else if hw_mode {\n        if next_is_fp_owner {\n            let _ = sysreg.write_cpacr_enable_fp_asimd();\n        } else {\n            let _ = sysreg.write_cpacr_disable_fp_sve();\n        }\n    }",
+            "    } else if hw_mode {\n        if next_is_fp_owner {\n            let _ = sysreg.write_cpacr_enable_fp_asimd();\n        }\n    }",
+            "M41_skip_intra_domain_lazy_fp_disable",
+        ),
+        (
+            "trap_dispatch",
+            "pub fn is_valid_fp_asimd_iss(iss: u32) -> bool {\n    return (iss == 0u32) || (iss == 0x01E0_0000u32);\n}",
+            "pub fn is_valid_fp_asimd_iss(iss: u32) -> bool {\n    return true;\n}",
+            "M42_allow_forged_fp_asimd_iss",
+        ),
+        (
+            "trap_dispatch",
+            "        if ec == EC_SVE {\n            return kill_arena_domain_and_switch(frame, arena, hdr, EC_SVE);\n        }",
+            "        if ec == EC_SVE {\n            return TrapOutcome.ReturnSameTask;\n        }",
+            "M43_skip_ec_sve_domain_kill",
+        ),
+        (
+            "trap_dispatch",
+            "    hdr.fp_trap_count = hdr.fp_trap_count +% 1u64;\n    return TrapOutcome.ReturnSameTask;\n}",
+            "    hdr.fp_trap_count = hdr.fp_trap_count +% 1u64;\n    frame.elr_el1 = frame.elr_el1 +% 4u64;\n    return TrapOutcome.ReturnSameTask;\n}",
+            "M44_corrupt_elr_on_fp_asimd_retry",
+        ),
+        (
+            "sched",
+            "    t.killed = true;\n    t.runnable = false;\n    t.fp_dirty = false;",
+            "    t.killed = true;\n    t.runnable = false;",
+            "M45_skip_sched_task_kill_clear_fp_dirty",
+        ),
+        (
+            "trap_dispatch",
+            "    if owner_killed {\n        if hdr.hw_mode {\n            let _ = hw_state.zero_hw_fpsr_fpcr();\n            let _ = hw_state.clear_fp_sve_cross_domain();\n        }\n        hdr.fp_pending_zero_hw = true;",
+            "    if false {\n        if hdr.hw_mode {\n            let _ = hw_state.zero_hw_fpsr_fpcr();\n            let _ = hw_state.clear_fp_sve_cross_domain();\n        }\n        hdr.fp_pending_zero_hw = true;",
+            "M46_skip_owner_kill_hw_zero",
+        ),
     ]
     for mod_key, target, repl, label in mutants:
         assert_mutant_killed(mod_key, target, repl, label)
@@ -2492,9 +3196,10 @@ def main():
     check_hygiene_and_vectors_abi()
     clean = load_kernel_system()
     test_golden_behaviors(clean)
-    test_red_team_rejections(clean)
+    test_adversarial_rejections(clean)
+    assert clean["hw"].wfi_calls == 0
     killed = run_mutants()
-    print(f"verify_el0_trap_mutants: golden=PASS red_team=PASS mutants_killed={killed}/{killed} PASS")
+    print(f"verify_el0_trap_mutants: golden=PASS adversarial=PASS mutants_killed={killed}/{killed} PASS")
     return 0
 
 

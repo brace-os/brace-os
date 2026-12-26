@@ -128,7 +128,7 @@ private theorem stepKernOp_keep (s : WholeOsState) (c : CallerCtx) (op : WholeOs
     s'.serviceAlive = s.serviceAlive ∧ s'.lockState = s.lockState ∧
     s'.usbcDataAllowed = s.usbcDataAllowed ∧ s'.privateSpaceLocked = s.privateSpaceLocked ∧
     s'.privateSpaceDomain = s.privateSpaceDomain ∧ s'.leases = s.leases := by
-  dsimp only [stepKernOp]
+  dsimp only [stepKernOp, switchForegroundCleanFp]
   cases op <;> dsimp only <;>
     repeat (first | split | exact ⟨keepHw_refl s, keepPipe_refl s, keepCnsa_refl s,
       keepVault_refl s, keepTlsPkg_refl s, keepWeb_refl s, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
@@ -170,12 +170,12 @@ private theorem stepSysDexOp_keep (s : WholeOsState) (c : CallerCtx) (op : Whole
     (And.intro (rfl : s.privateSpaceLocked = s.privateSpaceLocked)
     (And.intro (rfl : s.privateSpaceDomain = s.privateSpaceDomain)
     (rfl : s.leases = s.leases)))))))))))))
-  cases op <;> dsimp only [stepSysDexOp]
+  cases op <;> dsimp only [stepSysDexOp, switchForegroundCleanFp]
   case dexVerifyTranslate pkgId _ _ =>
     cases s.pkgs pkgId <;> dsimp only
     · exact hr
     · split <;> exact hr
-  all_goals first | exact hr | (split <;> exact hr)
+  all_goals repeat (first | exact hr | split)
 
 private theorem stepBinderOp_keep (s : WholeOsState) (c : CallerCtx) (op : WholeOsOp) :
     let s' := (stepBinderOp s c op).2
@@ -217,7 +217,7 @@ private theorem stepPkgPermPlatOp_keep (s : WholeOsState) (c : CallerCtx) (op : 
     (And.intro (rfl : s.usbcDataAllowed = s.usbcDataAllowed)
     (And.intro (rfl : s.privateSpaceLocked = s.privateSpaceLocked)
     (rfl : s.privateSpaceDomain = s.privateSpaceDomain))))))))))
-  cases op <;> dsimp only [stepPkgPermPlatOp]
+  cases op <;> dsimp only [stepPkgPermPlatOp, switchForegroundCleanFp]
   case pkgLocalInstall pkgId _ _ _ _ _ =>
     cases s.pkgs pkgId <;> dsimp only <;> split <;> exact hr
   case permUseScoped _ =>
@@ -226,7 +226,7 @@ private theorem stepPkgPermPlatOp_keep (s : WholeOsState) (c : CallerCtx) (op : 
     cases s.origins originId <;> dsimp only
     · exact hr
     · split <;> exact hr
-  all_goals first | exact hr | (split <;> exact hr)
+  all_goals repeat (first | exact hr | split)
 
 private theorem stepPocketCapUiOp_keep (s : WholeOsState) (c : CallerCtx) (op : WholeOsOp) :
     let s' := (stepPocketCapUiOp s c op).2
@@ -241,10 +241,10 @@ private theorem stepPocketCapUiOp_keep (s : WholeOsState) (c : CallerCtx) (op : 
     (And.intro (rfl : s.slots = s.slots)
     (And.intro (rfl : s.privateSpaceDomain = s.privateSpaceDomain)
     (And.intro (rfl : s.leases = s.leases) (rfl : s.topSurfaceUnoccluded = s.topSurfaceUnoccluded)))))))))))
-  cases op <;> dsimp only [stepPocketCapUiOp]
+  cases op <;> dsimp only [stepPocketCapUiOp, switchForegroundCleanFp]
   case pocketSetPrivateSpaceLock locked =>
     split
-    · cases locked <;> exact hr
+    · cases locked <;> repeat (first | exact hr | split)
     · exact hr
   case capWebviewMapPage originId _ _ _ =>
     split <;> split <;> exact hr
@@ -254,7 +254,7 @@ private theorem stepPocketCapUiOp_keep (s : WholeOsState) (c : CallerCtx) (op : 
     · exact hr
     · exact hr
     · split <;> exact hr
-  all_goals first | exact hr | (split <;> exact hr)
+  all_goals repeat (first | exact hr | split)
 
 private theorem invHw_of_keep {a b : WholeOsState} (hk : keepHw a b) (h : invHwHardening a) : invHwHardening b := by
   rcases hk with ⟨h1, h2, h3⟩; rcases h with ⟨a1, a2, a3⟩; exact ⟨h1.trans a1, h2.trans a2, h3.trans a3⟩
@@ -309,7 +309,7 @@ theorem stepWholeOs_preserves_invHwHardening (s : WholeOsState) (caller : Caller
   have hhal : invHwHardening (stepHalOp s caller op).2 := by
     cases op <;> dsimp only [stepHalOp]
     case halEnforceSctlr _ _ _ => split <;> first | exact ⟨rfl, rfl, rfl⟩ | exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   cases op <;> simp only [stepWholeOs]
   all_goals first
     | exact hhal
@@ -351,7 +351,7 @@ theorem stepWholeOs_preserves_invPlatformBoot (s : WholeOsState) (caller : Calle
       cases s.origins oId <;> dsimp only
       · exact h
       · split <;> exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hhal : invPlatformBoot (stepHalOp s caller op).2 := by
     have k := stepHalOp_keep s caller op; exact invBoot_of_keep k.2.2.2.2.2.2.2.2 k.2.2.2.1.1 h
   have hkern : invPlatformBoot (stepKernOp s caller op).2 := by
@@ -390,7 +390,7 @@ theorem stepWholeOs_preserves_invMemWxAndMaxProt (s : WholeOsState) (caller : Ca
       split
       · exact updateFn_slots_invMemWx s slot _ h (h slot)
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hkern : invMemWxAndMaxProt (stepKernOp s caller op).2 := by
     cases op <;> dsimp only [stepKernOp]
     case kernAllocSlab slot _ _ =>
@@ -430,14 +430,14 @@ theorem stepWholeOs_preserves_invMemWxAndMaxProt (s : WholeOsState) (caller : Ca
       split
       · exact updateFn_slots_invMemWx s slot _ h ⟨rfl, rfl, prot_within_none ProtFlags.none⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hdrv : invMemWxAndMaxProt (stepDriverMobileOp s caller op).2 := by
     cases op <;> dsimp only [stepDriverMobileOp]
     case mobileSmmuGrant slot _ =>
       split
       · exact updateFn_slots_invMemWx s slot _ h (h slot)
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hlin : invMemWxAndMaxProt (stepLinuxOp s caller op).2 := by
     cases op <;> dsimp only [stepLinuxOp]
     case linuxMmap slot _ _ =>
@@ -489,7 +489,7 @@ theorem stepWholeOs_preserves_invMemWxAndMaxProt (s : WholeOsState) (caller : Ca
       split
       · exact updateFn_slots_invMemWx s dstSlot _ h (h dstSlot)
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsys : invMemWxAndMaxProt (stepSysDexOp s caller op).2 := by
     cases op <;> dsimp only [stepSysDexOp]
     case fsCowCommit slot _ =>
@@ -503,14 +503,14 @@ theorem stepWholeOs_preserves_invMemWxAndMaxProt (s : WholeOsState) (caller : Ca
         · rename_i hc; simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
           exact updateFn_slots_invMemWx s slot _ h ⟨hc.1.2, (h slot).2.1, hc.2⟩
         · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsec : invMemWxAndMaxProt (stepSecTlsOp s caller op).2 := by
     cases op <;> dsimp only [stepSecTlsOp]
     case secEmergencyWipe _ slot =>
       split
       · exact updateFn_slots_invMemWx s slot _ h ⟨rfl, rfl, prot_within_none ProtFlags.none⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   cases op <;> simp only [stepWholeOs]
   all_goals first
     | exact hhal | exact hkern | exact hdrv | exact hlin | exact hsys | exact hsec
@@ -537,7 +537,7 @@ theorem stepWholeOs_preserves_invZeroedFreeMemory (s : WholeOsState) (caller : C
       · rename_i hc; simp only [Bool.and_eq_true] at hc
         exact ⟨updateFn_slots_invZeroed s slot _ h.1 (fun hf => by simp_all), h.2⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hkern : invZeroedFreeMemory (stepKernOp s caller op).2 := by
     cases op <;> dsimp only [stepKernOp]
     case kernAllocSlab slot _ _ =>
@@ -580,7 +580,7 @@ theorem stepWholeOs_preserves_invZeroedFreeMemory (s : WholeOsState) (caller : C
       split
       · exact ⟨updateFn_slots_invZeroed s slot _ h.1 (fun _ => ⟨rfl, rfl⟩), h.2⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hdrv : invZeroedFreeMemory (stepDriverMobileOp s caller op).2 := by
     cases op <;> dsimp only [stepDriverMobileOp]
     case mobileSmmuGrant slot _ =>
@@ -588,7 +588,7 @@ theorem stepWholeOs_preserves_invZeroedFreeMemory (s : WholeOsState) (caller : C
       · rename_i hc; simp only [Bool.and_eq_true] at hc
         exact ⟨updateFn_slots_invZeroed s slot _ h.1 (fun hf => by simp_all), h.2⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hlin : invZeroedFreeMemory (stepLinuxOp s caller op).2 := by
     cases op <;> dsimp only [stepLinuxOp]
     case linuxMmap slot _ _ =>
@@ -634,7 +634,7 @@ theorem stepWholeOs_preserves_invZeroedFreeMemory (s : WholeOsState) (caller : C
       · rename_i hc; simp only [Bool.and_eq_true] at hc
         exact ⟨updateFn_slots_invZeroed s dstSlot _ h.1 (fun hf => by simp_all), fun hf => by simp_all⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsys : invZeroedFreeMemory (stepSysDexOp s caller op).2 := by
     cases op <;> dsimp only [stepSysDexOp]
     case fsCowCommit slot _ =>
@@ -649,14 +649,14 @@ theorem stepWholeOs_preserves_invZeroedFreeMemory (s : WholeOsState) (caller : C
         · rename_i hc; simp only [Bool.and_eq_true] at hc
           exact ⟨updateFn_slots_invZeroed s slot _ h.1 (fun hf => by simp_all), h.2⟩
         · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsec : invZeroedFreeMemory (stepSecTlsOp s caller op).2 := by
     cases op <;> dsimp only [stepSecTlsOp]
     case secEmergencyWipe _ slot =>
       split
       · exact ⟨updateFn_slots_invZeroed s slot _ h.1 (fun _ => ⟨rfl, rfl⟩), h.2⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hbind : invZeroedFreeMemory (stepBinderOp s caller op).2 := by
     have k := stepBinderOp_keep s caller op; exact invZeroed_of_keep k.2.2.2.2.2.2.2.2.2 k.2.1 h
   have hpkg : invZeroedFreeMemory (stepPkgPermPlatOp s caller op).2 := by
@@ -691,7 +691,7 @@ theorem stepWholeOs_preserves_invDmaSmmuIsolation (s : WholeOsState) (caller : C
       split
       · intro i hi; exact ⟨(h i hi).1, (h i hi).2.1, rfl⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hkern : invDmaSmmuIsolation (stepKernOp s caller op).2 := by
     cases op <;> dsimp only [stepKernOp]
     case kernAllocSlab slot _ _ =>
@@ -731,7 +731,7 @@ theorem stepWholeOs_preserves_invDmaSmmuIsolation (s : WholeOsState) (caller : C
       split
       · exact updateFn_slots_invDma s slot _ h (fun hf => by cases hf)
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hdrv : invDmaSmmuIsolation (stepDriverMobileOp s caller op).2 := by
     cases op <;> dsimp only [stepDriverMobileOp]
     case mobileSmmuGrant slot _ =>
@@ -739,7 +739,7 @@ theorem stepWholeOs_preserves_invDmaSmmuIsolation (s : WholeOsState) (caller : C
       · rename_i hc; simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
         exact updateFn_slots_invDma s slot _ h (fun _ => ⟨hc.1.1.1.2, hc.1.2, hc.2⟩)
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hlin : invDmaSmmuIsolation (stepLinuxOp s caller op).2 := by
     cases op <;> dsimp only [stepLinuxOp]
     case linuxMmap slot _ _ =>
@@ -767,7 +767,7 @@ theorem stepWholeOs_preserves_invDmaSmmuIsolation (s : WholeOsState) (caller : C
       split
       · exact updateFn_slots_invDma s dstSlot _ h (h dstSlot)
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsys : invDmaSmmuIsolation (stepSysDexOp s caller op).2 := by
     cases op <;> dsimp only [stepSysDexOp]
     case fsCowCommit slot _ =>
@@ -780,14 +780,14 @@ theorem stepWholeOs_preserves_invDmaSmmuIsolation (s : WholeOsState) (caller : C
       · split
         · exact updateFn_slots_invDma s slot _ h (h slot)
         · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsec : invDmaSmmuIsolation (stepSecTlsOp s caller op).2 := by
     cases op <;> dsimp only [stepSecTlsOp]
     case secEmergencyWipe _ slot =>
       split
       · exact updateFn_slots_invDma s slot _ h (fun hf => by cases hf)
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hbind : invDmaSmmuIsolation (stepBinderOp s caller op).2 := by
     have k := stepBinderOp_keep s caller op; exact invDma_of_keep k.2.2.2.2.2.2.2.2.2 k.1.2.2 h
   have hpkg : invDmaSmmuIsolation (stepPkgPermPlatOp s caller op).2 := by
@@ -832,7 +832,7 @@ theorem stepWholeOs_preserves_invBinderLiveness (s : WholeOsState) (caller : Cal
       · rename_i hc; simp only [Bool.and_eq_true] at hc
         exact invBinder_after_alloc_same s slot _ h hc.1.1.1.2
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hkern : invBinderLiveness (stepKernOp s caller op).2 := by
     cases op <;> dsimp only [stepKernOp]
     case kernAllocSlab slot _ _ => split <;> first | exact invBinder_after_clearSlot s slot _ h | exact h
@@ -860,7 +860,7 @@ theorem stepWholeOs_preserves_invBinderLiveness (s : WholeOsState) (caller : Cal
       · rename_i hc; simp only [Bool.and_eq_true] at hc
         exact invBinder_after_alloc_same s slot _ h hc.1.1.1.2
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hdrv : invBinderLiveness (stepDriverMobileOp s caller op).2 := by
     cases op <;> dsimp only [stepDriverMobileOp]
     case mobileSmmuGrant slot _ =>
@@ -868,7 +868,7 @@ theorem stepWholeOs_preserves_invBinderLiveness (s : WholeOsState) (caller : Cal
       · rename_i hc; simp only [Bool.and_eq_true] at hc
         exact invBinder_after_alloc_same s slot _ h hc.1.1.1.2
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hlin : invBinderLiveness (stepLinuxOp s caller op).2 := by
     cases op <;> dsimp only [stepLinuxOp]
     case linuxMmap slot _ _ => split <;> first | exact invBinder_after_clearSlot s slot _ h | exact h
@@ -907,7 +907,7 @@ theorem stepWholeOs_preserves_invBinderLiveness (s : WholeOsState) (caller : Cal
       · rename_i hc; simp only [Bool.and_eq_true] at hc
         exact invBinder_after_alloc_same s dstSlot _ h hc.1.1.1.2
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsys : invBinderLiveness (stepSysDexOp s caller op).2 := by
     cases op <;> dsimp only [stepSysDexOp]
     case fsCowCommit slot _ =>
@@ -922,7 +922,7 @@ theorem stepWholeOs_preserves_invBinderLiveness (s : WholeOsState) (caller : Cal
         · rename_i hc; simp only [Bool.and_eq_true] at hc
           exact invBinder_after_alloc_same s slot _ h hc.1.1.1.2
         · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hbind : invBinderLiveness (stepBinderOp s caller op).2 := by
     cases op <;> dsimp only [stepBinderOp]
     case binderSendParcel parcelId serviceId payloadSlot _ =>
@@ -962,7 +962,7 @@ theorem stepWholeOs_preserves_invBinderLiveness (s : WholeOsState) (caller : Cal
   have hsec : invBinderLiveness (stepSecTlsOp s caller op).2 := by
     cases op <;> dsimp only [stepSecTlsOp]
     case secEmergencyWipe _ slot => split <;> first | exact invBinder_after_clearSlot s slot _ h | exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hpkg : invBinderLiveness (stepPkgPermPlatOp s caller op).2 := by
     have k := stepPkgPermPlatOp_keep s caller op; exact invBinder_of_keep k.2.2.2.2.2.2.2.1 k.2.2.2.1 h
   have hpock : invBinderLiveness (stepPocketCapUiOp s caller op).2 := by
@@ -999,7 +999,7 @@ theorem stepWholeOs_preserves_invVaultKeystore (s : WholeOsState) (caller : Call
       split
       · intro k; exact ⟨fun _ => ⟨rfl, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   cases op <;> simp only [stepWholeOs]
   all_goals first
     | exact hsec
@@ -1032,7 +1032,7 @@ theorem stepWholeOs_preserves_invTlsAndPkg (s : WholeOsState) (caller : CallerCt
         · subst heq; simp only [updateFn_same] at ha ⊢; exact h.1 id ha
         · simp only [updateFn_other _ _ _ _ heq] at ha ⊢; exact h.1 id ha
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hpkg : invTlsAndPkg (stepPkgPermPlatOp s caller op).2 := by
     cases op <;> dsimp only [stepPkgPermPlatOp]
     case pkgLocalInstall pkgId _ _ _ _ _ =>
@@ -1057,7 +1057,7 @@ theorem stepWholeOs_preserves_invTlsAndPkg (s : WholeOsState) (caller : CallerCt
       cases s.origins oId <;> dsimp only
       · exact h
       · split <;> exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   cases op <;> simp only [stepWholeOs]
   all_goals first
     | exact hsec | exact hpkg
@@ -1078,6 +1078,16 @@ private theorem not_locked_target_ne {locked : Bool} {target ps : DomainId}
   · rw [hl] at hpf; cases hpf
   · exact hne
 
+private theorem switchForegroundCleanFp_fields (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).foregroundDomain = d ∧
+    (switchForegroundCleanFp s d).usbcDataAllowed = s.usbcDataAllowed ∧
+    (switchForegroundCleanFp s d).privateSpaceDomain = s.privateSpaceDomain ∧
+    (switchForegroundCleanFp s d).leases = s.leases ∧
+    (switchForegroundCleanFp s d).origins = s.origins ∧
+    (switchForegroundCleanFp s d).topSurfaceUnoccluded = s.topSurfaceUnoccluded ∧
+    (switchForegroundCleanFp s d).lockState = s.lockState := by
+  unfold switchForegroundCleanFp; split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 theorem stepWholeOs_preserves_invUiPrivacyAndPocket (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp)
     (h : invUiPrivacyAndPocket s) : invUiPrivacyAndPocket (stepWholeOs s caller op).2 := by
   have hkern : invUiPrivacyAndPocket (stepKernOp s caller op).2 := by
@@ -1085,21 +1095,23 @@ theorem stepWholeOs_preserves_invUiPrivacyAndPocket (s : WholeOsState) (caller :
     case kernContextSwitch _ =>
       split
       · rename_i hc; simp only [Bool.and_eq_true] at hc
-        exact ⟨h.1, not_locked_target_ne hc.2, h.2.2⟩
+        dsimp only [switchForegroundCleanFp]
+        split <;> exact ⟨h.1, not_locked_target_ne hc.2, h.2.2⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsys : invUiPrivacyAndPocket (stepSysDexOp s caller op).2 := by
     cases op <;> dsimp only [stepSysDexOp]
     case shellDispatch _ _ =>
       split
       · rename_i hc; simp only [Bool.and_eq_true] at hc
-        exact ⟨h.1, not_locked_target_ne hc.2, h.2.2⟩
+        dsimp only [switchForegroundCleanFp]
+        split <;> exact ⟨h.1, not_locked_target_ne hc.2, h.2.2⟩
       · exact h
     case dexVerifyTranslate pId _ _ =>
       cases s.pkgs pId <;> dsimp only
       · exact h
       · split <;> exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hsec : invUiPrivacyAndPocket (stepSecTlsOp s caller op).2 := by
     cases op <;> dsimp only [stepSecTlsOp]
     case secTransitionLock newState =>
@@ -1113,7 +1125,7 @@ theorem stepWholeOs_preserves_invUiPrivacyAndPocket (s : WholeOsState) (caller :
       split
       · exact ⟨(fun hu => by cases hu), h.2.1, h.2.2⟩
       · exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hpkg : invUiPrivacyAndPocket (stepPkgPermPlatOp s caller op).2 := by
     cases op <;> dsimp only [stepPkgPermPlatOp]
     case permGrantScoped leaseId _ _ _ =>
@@ -1147,13 +1159,14 @@ theorem stepWholeOs_preserves_invUiPrivacyAndPocket (s : WholeOsState) (caller :
     case platImeInput _ _ =>
       split
       · rename_i hc; simp only [Bool.and_eq_true] at hc
-        exact ⟨h.1, not_locked_target_ne hc.2, h.2.2⟩
+        dsimp only [switchForegroundCleanFp]
+        split <;> exact ⟨h.1, not_locked_target_ne hc.2, h.2.2⟩
       · exact h
     case platPasskeyAutofill oId _ =>
       cases s.origins oId <;> dsimp only
       · exact h
       · split <;> exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   have hpock : invUiPrivacyAndPocket (stepPocketCapUiOp s caller op).2 := by
     cases op <;> dsimp only [stepPocketCapUiOp]
     case pocketUsbcAttach requestData =>
@@ -1168,12 +1181,18 @@ theorem stepWholeOs_preserves_invUiPrivacyAndPocket (s : WholeOsState) (caller :
           · cases hbot
           · exact hl
       · exact h
-    case pocketSetPrivateSpaceLock locked =>
+    case pocketSetPrivateSpaceLock _ =>
       split
-      · cases locked
-        · exact ⟨h.1, (fun hf => by cases hf), h.2.2⟩
-        · refine ⟨h.1, ?_, h.2.2⟩
+      · split
+        · have hf := switchForegroundCleanFp_fields s
+            (if s.foregroundDomain == s.privateSpaceDomain then
+               if s.privateSpaceDomain == 0 then 1 else 0
+             else s.foregroundDomain)
+          refine ⟨fun hu => by simp only [hf.2.1, hf.2.2.2.2.2.2] at hu ⊢; exact h.1 hu, ?_,
+            fun id ha ho => by simp only [hf.2.2.2.1] at ha ho ⊢; exact h.2.2 id ha ho⟩
           intro _
+          dsimp only
+          rw [hf.1, hf.2.2.1]
           by_cases hfg : s.foregroundDomain = s.privateSpaceDomain
           · simp only [hfg, beq_self_eq_true, ↓reduceIte]
             by_cases hz : s.privateSpaceDomain = 0
@@ -1181,11 +1200,13 @@ theorem stepWholeOs_preserves_invUiPrivacyAndPocket (s : WholeOsState) (caller :
             · simp only [beq_iff_eq, hz, ↓reduceIte]; exact fun heq => hz heq.symm
           · simp only [beq_iff_eq, hfg, ↓reduceIte]
             exact hfg
+        · exact ⟨h.1, (fun hf => by cases hf), h.2.2⟩
       · exact h
     case uiCompositorTap _ _ =>
       split
       · rename_i hc; simp only [Bool.and_eq_true] at hc
-        exact ⟨h.1, not_locked_target_ne hc.2, h.2.2⟩
+        dsimp only [switchForegroundCleanFp]
+        split <;> exact ⟨h.1, not_locked_target_ne hc.2, h.2.2⟩
       · exact h
     case capWebviewMapPage _ _ _ _ =>
       split <;> split <;> exact h
@@ -1195,7 +1216,7 @@ theorem stepWholeOs_preserves_invUiPrivacyAndPocket (s : WholeOsState) (caller :
       · exact h
       · exact h
       · split <;> exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   cases op <;> simp only [stepWholeOs]
   all_goals first
     | exact hkern | exact hsys | exact hsec | exact hpkg | exact hpock
@@ -1222,9 +1243,15 @@ theorem stepWholeOs_preserves_invWebviewAndA11y (s : WholeOsState) (caller : Cal
         · subst heq; simp only [updateFn_same, Option.some.injEq] at ho; subst ho; rfl
         · simp only [updateFn_other _ _ _ _ heq] at ho; exact h.1 id o ho
       · exact h
-    case pocketSetPrivateSpaceLock locked =>
+    case pocketSetPrivateSpaceLock _ =>
       split
-      · cases locked <;> exact h
+      · split
+        · have hf := switchForegroundCleanFp_fields s
+            (if s.foregroundDomain == s.privateSpaceDomain then
+               if s.privateSpaceDomain == 0 then 1 else 0
+             else s.foregroundDomain)
+          exact ⟨fun id o ho => h.1 id o (hf.2.2.2.2.1 ▸ ho), hf.2.2.2.2.2.1.trans h.2⟩
+        · exact h
       · exact h
     case capWebviewCrossOrigin srcId dstId =>
       cases s.origins srcId <;> cases s.origins dstId <;> dsimp only
@@ -1232,7 +1259,7 @@ theorem stepWholeOs_preserves_invWebviewAndA11y (s : WholeOsState) (caller : Cal
       · exact h
       · exact h
       · split <;> exact h
-    all_goals first | exact h | (split <;> exact h)
+    all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
   cases op <;> simp only [stepWholeOs]
   all_goals first
     | exact hpock
@@ -1385,7 +1412,7 @@ theorem stepKernOp_preserves_invCapSafety (s : WholeOsState) (caller : CallerCtx
       simp only [hpnot, Bool.false_eq_true, ↓reduceIte]
       exact hp
     · exact h
-  all_goals first | exact h | (split <;> exact h)
+  all_goals ((try dsimp only [switchForegroundCleanFp]); repeat (first | exact h | split))
 
 theorem stepWholeOs_preserves_invCapSafety (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp)
     (h : invCapSafety s) : invCapSafety (stepWholeOs s caller op).2 := by
@@ -1401,6 +1428,243 @@ theorem stepWholeOs_preserves_invCapSafety (s : WholeOsState) (caller : CallerCt
     | exact invCap_of_keep (stepPkgPermPlatOp_keep s caller _).2.2.1 h
     | exact invCap_of_keep (stepPocketCapUiOp_keep s caller _).2.2.1 h
 
+private def keepFp (a b : WholeOsState) : Prop :=
+  b.cpacrFpen = a.cpacrFpen ∧ b.cpacrZen = a.cpacrZen ∧ b.fpOwnerValid = a.fpOwnerValid ∧
+  b.fpOwnerSlot = a.fpOwnerSlot ∧ b.fpOwnerDomain = a.fpOwnerDomain ∧ b.hwFpZeroed = a.hwFpZeroed ∧
+  b.hwFpSecretTag = a.hwFpSecretTag ∧ b.fpBanks = a.fpBanks ∧ b.foregroundDomain = a.foregroundDomain
+
+private theorem keepFp_refl (s : WholeOsState) : keepFp s s :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem invLazyFpNeon_of_keepFp {a b : WholeOsState} (hk : keepFp a b)
+    (h : invLazyFpNeon a) : invLazyFpNeon b := by
+  rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
+  rcases h with ⟨hz, hf, hown, hno, hwz, hob, hom, hbc⟩
+  refine ⟨h2 ▸ hz, h1 ▸ hf, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro hc; rw [h3, h5, h9]; exact hown (h1 ▸ hc)
+  · intro hnv; rw [h6, h7]; exact hno (h3 ▸ hnv)
+  · intro hzw; rw [h7]; exact hwz (h6 ▸ hzw)
+  · intro hv; rw [h8, h4, h5]; exact hob (h3 ▸ hv)
+  · intro i hor; rw [h8]; exact hom i (by rcases hor with hf | hne; exact Or.inl (h3 ▸ hf); exact Or.inr (h4 ▸ hne))
+  · intro i; rw [h8]; exact hbc i
+
+private theorem invLazyFpNeon_switchForegroundCleanFp_local (s : WholeOsState) (targetDomain : DomainId)
+    (h : invLazyFpNeon s) :
+    invLazyFpNeon (switchForegroundCleanFp s targetDomain) := by
+  rcases h with ⟨_, _, _, hnoOwn, hhwZ, hownBank, hotherMig, hbankClean⟩
+  unfold switchForegroundCleanFp
+  by_cases hcross : (s.fpOwnerValid && s.fpOwnerDomain != targetDomain) = true
+  · simp only [hcross, ↓reduceIte]
+    refine ⟨rfl, Or.inl rfl, (fun hc => by cases hc), (fun _ => ⟨rfl, rfl⟩), (fun _ => rfl),
+      (fun hv => by cases hv), ?_, ?_⟩
+    · intro i _
+      by_cases hi : i = s.fpOwnerSlot
+      · subst hi; simp [updateFn]
+      · simp only [updateFn, hi, ↓reduceIte]
+        exact hotherMig i (Or.inr hi)
+    · intro i
+      by_cases hi : i = s.fpOwnerSlot
+      · subst hi
+        simp only [updateFn, ↓reduceIte]
+        rcases hbankClean s.fpOwnerSlot with ⟨hc1, hc2, _⟩
+        exact ⟨hc1, hc2, fun hz => hhwZ hz⟩
+      · simp only [updateFn, hi, ↓reduceIte]
+        exact hbankClean i
+  · simp only [hcross, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨rfl, Or.inl rfl, (fun hc => by cases hc), hnoOwn, hhwZ, hownBank, hotherMig, hbankClean⟩
+
+private theorem stepHalOp_preserves_invLazyFpNeon (s : WholeOsState) (caller : CallerCtx)
+    (op : WholeOsOp) (h : invLazyFpNeon s) :
+    invLazyFpNeon (stepHalOp s caller op).2 := by
+  cases op
+  case halCpacrFpControl fpen zen fpcrClean fpsrClean =>
+    dsimp only [stepHalOp]
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne] at hc
+      rcases h with ⟨_, _, _, hnoOwn, hhwZ, hownBank, hotherMig, hbankClean⟩
+      refine ⟨rfl, hc.1.1.1.2, ?_, hnoOwn, hhwZ, hownBank, hotherMig, hbankClean⟩
+      intro hf3
+      rcases hc.2 with hne | ⟨hv, hd⟩
+      · exact absurd hf3 hne
+      · exact ⟨hv, hd⟩
+    · exact h
+  all_goals (dsimp only [stepHalOp]; repeat (first | exact h | (split <;> exact h)))
+
+private theorem stepKernOp_preserves_invLazyFpNeon (s : WholeOsState) (caller : CallerCtx)
+    (op : WholeOsOp) (h : invLazyFpNeon s) :
+    invLazyFpNeon (stepKernOp s caller op).2 := by
+  cases op
+  case kernContextSwitch targetDomain =>
+    dsimp only [stepKernOp]
+    split
+    · exact invLazyFpNeon_switchForegroundCleanFp_local s targetDomain h
+    · exact h
+  case kernResetDomain targetDomain slot =>
+    dsimp only [stepKernOp]
+    split
+    · rcases h with ⟨_, hfpen, hfpenOwn, hnoOwn, hhwZ, hownBank, hotherMig, hbankClean⟩
+      by_cases hclr : (s.fpOwnerValid && (s.fpOwnerDomain == targetDomain || s.fpOwnerSlot == slot)) = true
+      · simp only [hclr, ↓reduceIte]
+        refine ⟨rfl, Or.inl rfl, (fun hc => by cases hc), (fun _ => ⟨rfl, rfl⟩), (fun _ => rfl),
+          (fun hv => by cases hv), ?_, ?_⟩
+        · intro i _
+          by_cases his : i = slot
+          · subst his; simp [updateFn, emptyFpBankEntry]
+          · simp only [updateFn, his, ↓reduceIte]
+            by_cases hio : i = s.fpOwnerSlot
+            · subst hio; simp [emptyFpBankEntry]
+            · simp only [hio, ↓reduceIte]
+              exact hotherMig i (Or.inr hio)
+        · intro i
+          by_cases his : i = slot
+          · subst his; simp [updateFn, emptyFpBankEntry]
+          · simp only [updateFn, his, ↓reduceIte]
+            by_cases hio : i = s.fpOwnerSlot
+            · subst hio; simp [emptyFpBankEntry]
+            · simp only [hio, ↓reduceIte]
+              exact hbankClean i
+      · simp only [hclr, Bool.false_eq_true, ↓reduceIte]
+        have hne_slot : s.fpOwnerValid = true -> s.fpOwnerSlot ≠ slot := by
+          intro hv heq; simp [hv, heq] at hclr
+        refine ⟨rfl, hfpen, hfpenOwn, hnoOwn, hhwZ, ?_, ?_, ?_⟩
+        · intro hv; simp only [updateFn, hne_slot hv, ↓reduceIte]; exact hownBank hv
+        · intro i hi
+          by_cases his : i = slot
+          · subst his; simp [updateFn, emptyFpBankEntry]
+          · simp only [updateFn, his, ↓reduceIte]; exact hotherMig i hi
+        · intro i
+          by_cases his : i = slot
+          · subst his; simp [updateFn, emptyFpBankEntry]
+          · simp only [updateFn, his, ↓reduceIte]; exact hbankClean i
+    · exact h
+  case kernEl0FpTrap slot issValid newSecretTag =>
+    dsimp only [stepKernOp]
+    split
+    · rename_i hc
+      dsimp only
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+      rcases h with ⟨_, _, _, _, hhwZ, _, hotherMig, hbankClean⟩
+      refine ⟨rfl, Or.inr rfl, (fun _ => ⟨rfl, rfl⟩), (fun hf => by cases hf), ?_, ?_, ?_, ?_⟩
+      · intro hz; simp only [beq_iff_eq] at hz; exact hz
+      · intro _; simp [updateFn]
+      · intro i hi
+        rcases hi with hf | hne
+        · cases hf
+        · dsimp only at hne
+          simp only [updateFn, hne, ↓reduceIte]
+          by_cases hflush : (s.fpOwnerValid && s.fpOwnerSlot != slot) = true
+          · simp only [hflush, ↓reduceIte]
+            by_cases hio : i = s.fpOwnerSlot
+            · subst hio; simp [updateFn]
+            · simp only [updateFn, hio, ↓reduceIte]; exact hotherMig i (Or.inr hio)
+          · simp only [hflush, Bool.false_eq_true, ↓reduceIte]
+            have hnot_old : s.fpOwnerValid = false ∨ i ≠ s.fpOwnerSlot := by
+              cases hv : s.fpOwnerValid
+              · exact Or.inl rfl
+              · right; intro heq; subst heq; simp [hv] at hflush; exact hne hflush
+            exact hotherMig i hnot_old
+      · intro i
+        by_cases his : i = slot
+        · subst his; simp only [updateFn, ↓reduceIte, beq_iff_eq]; exact ⟨trivial, trivial, fun hz => hz⟩
+        · simp only [updateFn, his, ↓reduceIte]
+          by_cases hflush : (s.fpOwnerValid && s.fpOwnerSlot != slot) = true
+          · simp only [hflush, ↓reduceIte]
+            by_cases hio : i = s.fpOwnerSlot
+            · subst hio; simp only [updateFn, ↓reduceIte]; exact ⟨trivial, trivial, fun hz => hhwZ hz⟩
+            · simp only [updateFn, hio, ↓reduceIte]; exact hbankClean i
+          · simp only [hflush, Bool.false_eq_true, ↓reduceIte]; exact hbankClean i
+    · exact h
+  all_goals (dsimp only [stepKernOp]; repeat (first | exact h | (split <;> exact h)))
+
+private theorem stepOtherOp_preserves_invLazyFpNeon (s : WholeOsState) (caller : CallerCtx)
+    (op : WholeOsOp) (h : invLazyFpNeon s) :
+    invLazyFpNeon (stepWholeOs s caller op).2 := by
+  cases op <;> simp only [stepWholeOs]
+  · exact stepHalOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepHalOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepHalOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepHalOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepHalOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepHalOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepHalOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  · exact stepKernOp_preserves_invLazyFpNeon s caller _ h
+  case shellDispatch targetDomain _ =>
+    dsimp only [stepSysDexOp]
+    split
+    · exact invLazyFpNeon_switchForegroundCleanFp_local s targetDomain h
+    · exact h
+  case dexVerifyTranslate pkgId _ _ =>
+    dsimp only [stepSysDexOp]
+    cases s.pkgs pkgId <;> dsimp only
+    · exact h
+    · split <;> exact h
+  case binderReadParcel parcelId =>
+    dsimp only [stepBinderOp]
+    cases s.binderParcels parcelId <;> dsimp only
+    · exact h
+    · split <;> exact h
+  case pkgLocalInstall pkgId _ _ _ _ _ =>
+    dsimp only [stepPkgPermPlatOp]
+    cases s.pkgs pkgId <;> dsimp only <;> split <;> exact h
+  case platImeInput targetDomain _ =>
+    dsimp only [stepPkgPermPlatOp]
+    split
+    · exact invLazyFpNeon_switchForegroundCleanFp_local s targetDomain h
+    · exact h
+  case platPasskeyAutofill oId _ =>
+    dsimp only [stepPkgPermPlatOp]
+    cases s.origins oId <;> dsimp only
+    · exact h
+    · split <;> exact h
+  case pocketSetPrivateSpaceLock _ =>
+    dsimp only [stepPocketCapUiOp]
+    split
+    · split
+      · exact invLazyFpNeon_switchForegroundCleanFp_local s _ h
+      · exact h
+    · exact h
+  case uiCompositorTap targetDomain _ =>
+    dsimp only [stepPocketCapUiOp]
+    split
+    · exact invLazyFpNeon_switchForegroundCleanFp_local s targetDomain h
+    · exact h
+  case capWebviewMapPage _ _ _ _ =>
+    dsimp only [stepPocketCapUiOp]
+    split <;> split <;> exact h
+  case capWebviewCrossOrigin srcId dstId =>
+    dsimp only [stepPocketCapUiOp]
+    cases s.origins srcId <;> cases s.origins dstId <;> dsimp only
+    · exact h
+    · exact h
+    · exact h
+    · split <;> exact h
+  all_goals first
+    | (dsimp only [stepDriverMobileOp]; repeat (first | exact h | split))
+    | (dsimp only [stepLinuxOp]; repeat (first | exact h | split))
+    | (dsimp only [stepSysDexOp]; repeat (first | exact h | split))
+    | (dsimp only [stepBinderOp]; repeat (first | exact h | split))
+    | (dsimp only [stepSecTlsOp]; repeat (first | exact h | split))
+    | (dsimp only [stepPkgPermPlatOp]; repeat (first | exact h | split))
+    | (dsimp only [stepPocketCapUiOp]; repeat (first | exact h | split))
+
+theorem stepWholeOs_preserves_invLazyFpNeon (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp)
+    (h : invLazyFpNeon s) : invLazyFpNeon (stepWholeOs s caller op).2 :=
+  stepOtherOp_preserves_invLazyFpNeon s caller op h
+
 theorem stepWholeOs_preserves_security_inv (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp)
     (h : WholeOsSecurityInv s) : WholeOsSecurityInv (stepWholeOs s caller op).2 :=
   ⟨stepWholeOs_preserves_invHwHardening s caller op h.1,
@@ -1414,7 +1678,8 @@ theorem stepWholeOs_preserves_security_inv (s : WholeOsState) (caller : CallerCt
    stepWholeOs_preserves_invTlsAndPkg s caller op h.2.2.2.2.2.2.2.2.1,
    stepWholeOs_preserves_invPlatformBoot s caller op h.2.2.2.2.2.2.2.2.2.1,
    stepWholeOs_preserves_invUiPrivacyAndPocket s caller op h.2.2.2.2.2.2.2.2.2.2.1,
-   stepWholeOs_preserves_invWebviewAndA11y s caller op h.2.2.2.2.2.2.2.2.2.2.2⟩
+   stepWholeOs_preserves_invWebviewAndA11y s caller op h.2.2.2.2.2.2.2.2.2.2.2.1,
+   stepWholeOs_preserves_invLazyFpNeon s caller op h.2.2.2.2.2.2.2.2.2.2.2.2⟩
 
 theorem execTrace_preserves_security_inv (s : WholeOsState) (t : List (CallerCtx × WholeOsOp))
     (h : WholeOsSecurityInv s) : WholeOsSecurityInv (execTrace s t) := by
@@ -1879,7 +2144,7 @@ theorem chain3_unguarded_webview_wx_exploit :
     WholeOsSecurityInv sPre ∧ HasSecurityVulnerability sBad := by
   constructor
   · exact execTrace_preserves_security_inv bootInitState _ bootInitState_security_inv
-  · right; right; right; right; right; right; right; right; right; right; right
+  · right; right; right; right; right; right; right; right; right; right; right; left
     left
     refine ⟨101, { originId := 101, boundDomain := defaultUserDomain, wxClean := false, originSecret := 1337 }, ?_, rfl⟩
     simp [unguardedChain3WebviewMap]
@@ -1891,7 +2156,7 @@ theorem chain3_unguarded_occluded_tap_exploit :
     WholeOsSecurityInv sPre ∧ HasSecurityVulnerability sBad := by
   constructor
   · exact execTrace_preserves_security_inv bootInitState _ bootInitState_security_inv
-  · right; right; right; right; right; right; right; right; right; right; right
+  · right; right; right; right; right; right; right; right; right; right; right; left
     right
     rfl
 
@@ -1920,8 +2185,8 @@ theorem chain4_lock_private_space_evicts_foreground :
         (ctxKernel, .kernContextSwitch defaultPrivateSpaceDomain),
         (ctxKernel, .pocketSetPrivateSpaceLock true) ]
     s.privateSpaceLocked = true ∧ s.foregroundDomain ≠ s.privateSpaceDomain := by
-  simp [execTrace, stepWholeOs, stepPocketCapUiOp, stepKernOp, bootInitState,
-    ctxKernel, defaultPrivateSpaceDomain]
+  simp [execTrace, stepWholeOs, stepPocketCapUiOp, stepKernOp, switchForegroundCleanFp,
+    bootInitState, ctxKernel, defaultPrivateSpaceDomain]
 
 theorem chain4_locked_ps_blocks_context_switch (s : WholeOsState) (h : s.privateSpaceLocked = true) :
     (stepWholeOs s ctxKernel (.kernContextSwitch s.privateSpaceDomain)).1 = .denied :=
@@ -2380,6 +2645,80 @@ theorem all_six_unguarded_contrasts_reach_vulnerability :
    chain5_unguarded_free_inflight_dma_exploit.2,
    chain6_unguarded_wipe_no_zero_exploit.2⟩
 
+def chain7Trace : List (CallerCtx × WholeOsOp) :=
+  [ (ctxKernel, .kernAllocSlab 40 defaultUserDomain 111),
+    (ctxKernel, .kernContextSwitch defaultUserDomain),
+    (ctxKernel, .kernEl0FpTrap 40 true 9090),
+    (ctxHalInit, .halCpacrFpControl 3 0 true true),
+    (ctxKernel, .kernContextSwitch 3),
+    (ctxKernel, .kernResetDomain defaultUserDomain 40) ]
+
+theorem chain7_preserves_security_inv (s : WholeOsState) (h : WholeOsSecurityInv s) :
+    WholeOsSecurityInv (execTrace s chain7Trace) :=
+  execTrace_preserves_security_inv s chain7Trace h
+
+theorem chain7_boot_not_vulnerable :
+    ¬ HasSecurityVulnerability (execTrace bootInitState chain7Trace) :=
+  execTrace_from_boot_not_vulnerable chain7Trace
+
+theorem chain7_cross_domain_switch_clears_fp_and_zeros_hw :
+    let sSwitched := execTrace bootInitState
+      [ (ctxKernel, .kernAllocSlab 40 defaultUserDomain 111),
+        (ctxKernel, .kernContextSwitch defaultUserDomain),
+        (ctxKernel, .kernEl0FpTrap 40 true 9090),
+        (ctxKernel, .kernContextSwitch 3) ]
+    sSwitched.cpacrFpen = 0 ∧
+    sSwitched.cpacrZen = 0 ∧
+    sSwitched.fpOwnerValid = false ∧
+    sSwitched.hwFpZeroed = true ∧
+    sSwitched.hwFpSecretTag = 0 ∧
+    (sSwitched.fpBanks 40).migrated = true ∧
+    (sSwitched.fpBanks 40).secretTag = 9090 := by
+  simp [execTrace, stepWholeOs, stepKernOp, switchForegroundCleanFp,
+    bootInitState, ctxKernel, defaultUserDomain, defaultPrivateSpaceDomain,
+    emptyFpBankEntry, emptyMemSlot, updateFn]
+
+def unguardedChain7StaleFpOwner (s : WholeOsState) : WholeOsState :=
+  { s with foregroundDomain := 3, cpacrFpen := 3 }
+
+def unguardedChain7EnableSve (s : WholeOsState) : WholeOsState :=
+  { s with cpacrZen := 3 }
+
+theorem chain7_unguarded_stale_fp_exploit :
+    let sPre := execTrace bootInitState
+      [ (ctxKernel, .kernContextSwitch defaultUserDomain),
+        (ctxKernel, .kernEl0FpTrap 40 true 9090) ]
+    let sBad := unguardedChain7StaleFpOwner sPre
+    WholeOsSecurityInv sPre ∧ HasSecurityVulnerability sBad := by
+  constructor
+  · exact execTrace_preserves_security_inv bootInitState _ bootInitState_security_inv
+  · right; right; right; right; right; right; right; right; right; right; right; right
+    right; right; left
+    refine ⟨rfl, Or.inr ?_⟩
+    simp [unguardedChain7StaleFpOwner, execTrace, stepWholeOs, stepKernOp, switchForegroundCleanFp,
+      bootInitState, ctxKernel, defaultUserDomain, defaultPrivateSpaceDomain, emptyFpBankEntry]
+
+theorem chain7_unguarded_sve_enable_exploit :
+    let sPre := execTrace bootInitState [ (ctxHalInit, .halCpacrFpControl 0 0 true true) ]
+    let sBad := unguardedChain7EnableSve sPre
+    WholeOsSecurityInv sPre ∧ HasSecurityVulnerability sBad := by
+  constructor
+  · exact execTrace_preserves_security_inv bootInitState _ bootInitState_security_inv
+  · right; right; right; right; right; right; right; right; right; right; right; right
+    left
+    simp [unguardedChain7EnableSve]
+
+def allSevenChainsTrace : List (CallerCtx × WholeOsOp) :=
+  allSixChainsTrace ++ chain7Trace
+
+theorem all_seven_chains_trace_preserves_security_inv (s : WholeOsState) (h : WholeOsSecurityInv s) :
+    WholeOsSecurityInv (execTrace s allSevenChainsTrace) :=
+  execTrace_preserves_security_inv s allSevenChainsTrace h
+
+theorem all_seven_chains_boot_not_vulnerable :
+    ¬ HasSecurityVulnerability (execTrace bootInitState allSevenChainsTrace) :=
+  execTrace_from_boot_not_vulnerable allSevenChainsTrace
+
 theorem newly_guarded_ops_exploit_rejections :
     (stepWholeOs (execTrace bootInitState [ (ctxUser, .linuxMmap 10 ProtFlags.rw ProtFlags.rw) ])
       ctxUser (.linuxFork 10 11 3)).1 = .denied ∧
@@ -2388,10 +2727,15 @@ theorem newly_guarded_ops_exploit_rejections :
     (stepWholeOs bootInitState ctxUser (.pocketUsbcAttach false)).1 = .denied ∧
     (stepWholeOs bootInitState ctxUser (.pocketEmergencyCall true)).1 = .denied ∧
     (stepWholeOs bootInitState ctxUser (.pocketSetPrivateSpaceLock false)).1 = .denied ∧
-    (stepWholeOs bootInitState ctxUser (.platImeInput defaultUserDomain 55)).1 = .denied := by
-  simp [execTrace, stepWholeOs, stepLinuxOp, stepSecTlsOp, stepPkgPermPlatOp, stepPocketCapUiOp,
-    bootInitState, ctxUser, emptyMemSlot, emptyVaultSlot, ProtFlags.rw, ProtFlags.isWx, ProtFlags.within,
-    defaultUserDomain, defaultPrivateSpaceDomain]
+    (stepWholeOs bootInitState ctxUser (.platImeInput defaultUserDomain 55)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxUser (.halCpacrFpControl 0 0 true true)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxHalInit (.halCpacrFpControl 0 3 true true)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxHalInit (.halCpacrFpControl 1 0 true true)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxUser (.kernEl0FpTrap 40 true 9090)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxKernel (.kernEl0FpTrap 40 false 9090)).1 = .denied := by
+  simp [execTrace, stepWholeOs, stepHalOp, stepKernOp, stepLinuxOp, stepSecTlsOp, stepPkgPermPlatOp, stepPocketCapUiOp,
+    bootInitState, ctxUser, ctxHalInit, ctxKernel, emptyMemSlot, emptyVaultSlot, emptyFpBankEntry,
+    ProtFlags.rw, ProtFlags.isWx, ProtFlags.within, defaultUserDomain, defaultPrivateSpaceDomain]
 
 def scaledLinuxdWaylandSlirpTrace : List (CallerCtx × WholeOsOp) :=
   [ (ctxUser, .linuxMmap 60 ProtFlags.rw ProtFlags.rw),

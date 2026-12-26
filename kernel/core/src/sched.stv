@@ -104,6 +104,7 @@ pub fn sched_task_kill(t: &mut SchedContext) -> bool {
     }
     t.killed = true;
     t.runnable = false;
+    t.fp_dirty = false;
     t.remaining_ns = 0u64;
     t.elr_el1 = 0u64;
     t.spsr_el1 = 0u64;
@@ -333,6 +334,8 @@ pub fn rmode_switch_context(
         if sched.tasks[from_idx].fp_dirty {
             sched.tasks[from_idx].fp_dirty = false;
         }
+    } else if from_idx != to_idx {
+        let _ = hw_state.clear_fp_sve_cross_domain();
     }
     if !hw_state.switch_el0_tls_and_ttbr0(
         sched.tasks[to_idx].tpidr_el0,
@@ -343,4 +346,17 @@ pub fn rmode_switch_context(
         return;
     }
     sched.active_idx = to_idx;
+}
+
+pub fn sched_scrub_fpsimd_bank_obj(bank: &mut hw_state.FpSimdBank) {
+    let mut i: usize = 0usize;
+    while i < hw_state.FP_SIMD_Q_U64_COUNT {
+        bank.q_regs[i] = 0u64;
+        i = i + 1usize;
+    }
+    bank.fpsr = 0u64;
+    bank.fpcr = 0u64;
+    bank.migrated = 1u64;
+    let next_gen = if bank.generation == 0u64 then 1u64 else bank.generation +% 1u64;
+    bank.generation = if next_gen == 0u64 then 1u64 else next_gen;
 }

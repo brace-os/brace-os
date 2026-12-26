@@ -12,23 +12,26 @@ def maxAddr64 : BitVec 64 := 0xFFFFFFFFFFFFFFFF#64
 
 def trapFrameBytes : Nat := 304
 def trapGprCount : Nat := 31
-def trapArenaPages : Nat := 5
+def trapArenaPages : Nat := 10
 def trapPageBytes : Nat := 4096
 def trapArenaTotalBytes : Nat := trapArenaPages * trapPageBytes
 
 def arenaHdrOff : Nat := 0x0000
-def arenaExitsOff : Nat := 0x0200
-def arenaPipesOff : Nat := 0x0400
-def arenaWaitersOff : Nat := 0x0800
-def arenaCspaceOff : Nat := 0x1000
+def arenaExitsOff : Nat := 0x0400
+def arenaPipesOff : Nat := 0x0600
+def arenaWaitersOff : Nat := 0x0A00
+def arenaCspaceOff : Nat := 0x1200
 def arenaTasksOff : Nat := 0x2000
+def arenaFpsimdOff : Nat := 0x5000
 
 def vecEl1SpxSync : Nat := 4
 def vecEl1SpxIrq : Nat := 5
 def vecEl0A64Sync : Nat := 8
 def vecEl0A64Irq : Nat := 9
 
+def ecFpAsimd : Nat := 0x07
 def ecSvcA64 : Nat := 0x15
+def ecSve : Nat := 0x19
 def intidNsPhysTimer : Nat := 30
 def intidVirtTimer : Nat := 27
 
@@ -862,34 +865,39 @@ def trapArenaBaseValid (baseVa : Nat) : Bool :=
   (baseVa ≥ 0xFFFF800000000000) &&
   (baseVa ≤ 0xFFFFFFFFFFFFFFFF - trapArenaTotalBytes)
 
-def trapRuntimeHdrMaxBytes : Nat := 512
+def trapRuntimeHdrMaxBytes : Nat := 1024
 def trapExitsMaxBytes : Nat := 512
 def trapPipesMaxBytes : Nat := 1024
 def trapWaitersMaxBytes : Nat := 2048
-def trapCspaceMaxBytes : Nat := 4096
+def trapCspaceMaxBytes : Nat := 2560
 def trapTasksMaxBytes : Nat := 12288
+def trapFpsimdMaxBytes : Nat := 17408
 
 theorem trapArena_size_and_region_bounds :
-    trapArenaTotalBytes = 20480 ∧
+    trapArenaTotalBytes = 40960 ∧
     arenaHdrOff + trapRuntimeHdrMaxBytes ≤ arenaExitsOff ∧
     arenaExitsOff + trapExitsMaxBytes ≤ arenaPipesOff ∧
     arenaPipesOff + trapPipesMaxBytes ≤ arenaWaitersOff ∧
     arenaWaitersOff + trapWaitersMaxBytes ≤ arenaCspaceOff ∧
     arenaCspaceOff + trapCspaceMaxBytes ≤ arenaTasksOff ∧
-    arenaTasksOff + trapTasksMaxBytes ≤ trapArenaTotalBytes ∧
-    trapArenaTotalBytes ≤ 20480 := by
+    arenaTasksOff + trapTasksMaxBytes ≤ arenaFpsimdOff ∧
+    arenaFpsimdOff + trapFpsimdMaxBytes ≤ trapArenaTotalBytes ∧
+    trapArenaTotalBytes ≤ 40960 := by
   decide
 
 theorem trapArena_base_no_overflow (baseVa : Nat) (h : trapArenaBaseValid baseVa = true) :
     baseVa + trapArenaTotalBytes ≤ 0xFFFFFFFFFFFFFFFF ∧
     baseVa + arenaTasksOff + trapTasksMaxBytes ≤ baseVa + trapArenaTotalBytes ∧
+    baseVa + arenaFpsimdOff + trapFpsimdMaxBytes ≤ baseVa + trapArenaTotalBytes ∧
     baseVa % 4096 = 0 := by
   unfold trapArenaBaseValid at h
   simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at h
   rcases h with ⟨⟨⟨_, halign⟩, _⟩, hbound⟩
-  refine ⟨by omega, ?_, halign⟩
-  have htb : arenaTasksOff + trapTasksMaxBytes ≤ trapArenaTotalBytes := by decide
-  omega
+  refine ⟨by omega, ?_, ?_, halign⟩
+  · have htb : arenaTasksOff + trapTasksMaxBytes ≤ trapArenaTotalBytes := by decide
+    omega
+  · have hfb : arenaFpsimdOff + trapFpsimdMaxBytes ≤ trapArenaTotalBytes := by decide
+    omega
 
 theorem isValidFrameSp_bounds (frameSp : Nat) (h : isValidFrameSp frameSp = true) :
     frameSp ≠ 0 ∧
@@ -1131,5 +1139,896 @@ theorem handleSchedYieldAtomic_rejects_oob_idx (st : TrapDispatchState) (idx : N
   unfold handleSchedYieldAtomic
   have hnot : ¬(idx < st.schedTasksCount) := by omega
   simp [hnot]
+
+def cpacrFpenMask64 : BitVec 64 := 3#64 <<< 20
+def cpacrFpenEl0El1_64 : BitVec 64 := 3#64 <<< 20
+def cpacrZenMask64 : BitVec 64 := 3#64 <<< 16
+def fpcrAllowedMask64 : BitVec 64 := 0x07C89F00#64
+def fpsrAllowedMask64 : BitVec 64 := 0x0800009F#64
+
+def fpSimdQU64Count : Nat := 64
+def fpSimdRegBytes : Nat := 528
+def fpBankOffFpsr : Nat := 512
+def fpBankOffFpcr : Nat := 520
+def fpBankOffMigrated : Nat := 528
+def fpBankOffGen : Nat := 536
+def fpSimdSlotBytes : Nat := 544
+
+theorem fpSimdBank_layout_bounds :
+    fpSimdQU64Count * 8 = 512 ∧
+    fpBankOffFpsr = 512 ∧
+    fpBankOffFpcr = 520 ∧
+    fpSimdRegBytes = 528 ∧
+    fpBankOffMigrated = 528 ∧
+    fpBankOffGen = 536 ∧
+    fpSimdSlotBytes = 544 ∧
+    fpSimdSlotBytes % 16 = 0 ∧
+    32 * fpSimdSlotBytes = trapFpsimdMaxBytes := by
+  decide
+
+def isValidCpacrEl1Write (val : BitVec 64) : Bool :=
+  let fpen := val &&& cpacrFpenMask64
+  ((val &&& cpacrZenMask64) == 0#64) &&
+  ((fpen == 0#64) || (fpen == cpacrFpenEl0El1_64))
+
+def isCpacrFpEnabled (cpacr : BitVec 64) : Bool :=
+  ((cpacr &&& cpacrFpenMask64) == cpacrFpenEl0El1_64) &&
+  ((cpacr &&& cpacrZenMask64) == 0#64)
+
+def msrCpacrEl1Checked (_cur val : BitVec 64) : Option (BitVec 64) :=
+  if isValidCpacrEl1Write val then some val else none
+
+def sanitizeFpcr (val : BitVec 64) : BitVec 64 :=
+  val &&& fpcrAllowedMask64
+
+def sanitizeFpsr (val : BitVec 64) : BitVec 64 :=
+  val &&& fpsrAllowedMask64
+
+def readFpcrChecked (cpacr fpcr : BitVec 64) : Option (BitVec 64) :=
+  if isCpacrFpEnabled cpacr then some (sanitizeFpcr fpcr) else none
+
+def writeFpcrChecked (cpacr val : BitVec 64) : Option (BitVec 64) :=
+  if isCpacrFpEnabled cpacr then some (sanitizeFpcr val) else none
+
+def readFpsrChecked (cpacr fpsr : BitVec 64) : Option (BitVec 64) :=
+  if isCpacrFpEnabled cpacr then some (sanitizeFpsr fpsr) else none
+
+def writeFpsrChecked (cpacr val : BitVec 64) : Option (BitVec 64) :=
+  if isCpacrFpEnabled cpacr then some (sanitizeFpsr val) else none
+
+theorem isValidCpacrEl1Write_enforces_zen_zero_and_fpen_0_or_3 (val : BitVec 64)
+    (h : isValidCpacrEl1Write val = true) :
+    (val &&& cpacrZenMask64) = 0#64 ∧
+    ((val &&& cpacrFpenMask64) = 0#64 ∨ (val &&& cpacrFpenMask64) = cpacrFpenEl0El1_64) := by
+  unfold isValidCpacrEl1Write at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+  exact h
+
+theorem isValidCpacrEl1Write_rejects_fpen_01_10_and_zen_nonzero :
+    isValidCpacrEl1Write (1#64 <<< 20) = false ∧
+    isValidCpacrEl1Write (2#64 <<< 20) = false ∧
+    isValidCpacrEl1Write (1#64 <<< 16) = false ∧
+    isValidCpacrEl1Write (2#64 <<< 16) = false ∧
+    isValidCpacrEl1Write (3#64 <<< 16) = false ∧
+    isValidCpacrEl1Write ((3#64 <<< 20) ||| (3#64 <<< 16)) = false ∧
+    isValidCpacrEl1Write 0#64 = true ∧
+    isValidCpacrEl1Write cpacrFpenEl0El1_64 = true := by
+  decide
+
+theorem msrCpacrEl1Checked_rejects_el1_only_reserved_and_sve (cur : BitVec 64) :
+    msrCpacrEl1Checked cur (1#64 <<< 20) = none ∧
+    msrCpacrEl1Checked cur (2#64 <<< 20) = none ∧
+    msrCpacrEl1Checked cur (1#64 <<< 16) = none ∧
+    msrCpacrEl1Checked cur (3#64 <<< 16) = none := by
+  simp [msrCpacrEl1Checked]
+  decide
+
+theorem isValidCpacrEl1Write_arm64_sve_always_traps (s : Arm64.ArchState) (val : BitVec 64)
+    (hval : isValidCpacrEl1Write val = true)
+    (hreg : Arm64.readSysReg s Arm64.SysRegId.CPACR_EL1 = val)
+    (hel : s.pstate.el = .el0 ∨ s.pstate.el = .el1) :
+    ∃ f, (f.ec = .ecSve ∨ f.ec = .ecFpSimd) ∧ Arm64.sveTrap? s = some f := by
+  have hinv := isValidCpacrEl1Write_enforces_zen_zero_and_fpen_0_or_3 val hval
+  have hzen0 : Arm64.cpacrZen s = 0#2 := by
+    unfold Arm64.cpacrZen
+    rw [hreg]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have hc := congrArg (fun x => x.getLsbD (16 + i)) hinv.1
+    have hmask : (cpacrZenMask64 : BitVec 64).getLsbD (16 + i) = true := by
+      rcases (show i = 0 ∨ i = 1 by omega) with rfl | rfl <;> decide
+    simp only [BitVec.getLsbD_and, hmask, Bool.and_true, BitVec.getLsbD_zero] at hc
+    simp [hi, hc]
+  rcases hinv.2 with hf0 | hf3
+  · have hfpen0 : Arm64.cpacrFpen s = 0#2 := by
+      unfold Arm64.cpacrFpen
+      rw [hreg]
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      have hc := congrArg (fun x => x.getLsbD (20 + i)) hf0
+      have hmask : (cpacrFpenMask64 : BitVec 64).getLsbD (20 + i) = true := by
+        rcases (show i = 0 ∨ i = 1 by omega) with rfl | rfl <;> decide
+      simp only [BitVec.getLsbD_and, hmask, Bool.and_true, BitVec.getLsbD_zero] at hc
+      simp [hi, hc]
+    obtain ⟨f, hec, htr⟩ := Arm64.sveTrap_checks_fpen_before_zen s hfpen0 hzen0 hel
+    exact ⟨f, Or.inr hec, htr⟩
+  · have hfpen3 : Arm64.cpacrFpen s = 3#2 := by
+      unfold Arm64.cpacrFpen
+      rw [hreg]
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      have hc := congrArg (fun x => x.getLsbD (20 + i)) hf3
+      have hmask : (cpacrFpenMask64 : BitVec 64).getLsbD (20 + i) = true := by
+        rcases (show i = 0 ∨ i = 1 by omega) with rfl | rfl <;> decide
+      have hval3 : (cpacrFpenEl0El1_64 : BitVec 64).getLsbD (20 + i) = true := by
+        rcases (show i = 0 ∨ i = 1 by omega) with rfl | rfl <;> decide
+      simp only [BitVec.getLsbD_and, hmask, Bool.and_true, hval3] at hc
+      have h3 : (3#2 : BitVec 2).getLsbD i = true := by
+        rcases (show i = 0 ∨ i = 1 by omega) with rfl | rfl <;> decide
+      simp [hi, hc, h3]
+    obtain ⟨f, hec, htr⟩ := Arm64.zen_00_traps_sve s hfpen3 hzen0 hel
+    exact ⟨f, Or.inl hec, htr⟩
+
+theorem sanitizeFpcr_masks_res0 (val : BitVec 64) :
+    (sanitizeFpcr val &&& (~~~fpcrAllowedMask64)) = 0#64 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [sanitizeFpcr, hi]
+
+theorem sanitizeFpsr_masks_res0 (val : BitVec 64) :
+    (sanitizeFpsr val &&& (~~~fpsrAllowedMask64)) = 0#64 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [sanitizeFpsr, hi]
+
+theorem fpcr_fpsr_access_with_fpen_zero_denied (cpacr fpcr fpsr val : BitVec 64)
+    (hdis : (cpacr &&& cpacrFpenMask64) = 0#64) :
+    readFpcrChecked cpacr fpcr = none ∧
+    writeFpcrChecked cpacr val = none ∧
+    readFpsrChecked cpacr fpsr = none ∧
+    writeFpsrChecked cpacr val = none := by
+  have hne : isCpacrFpEnabled cpacr = false := by
+    unfold isCpacrFpEnabled
+    rw [hdis, show (0#64 == cpacrFpenEl0El1_64) = false by decide]
+    rfl
+  simp [readFpcrChecked, writeFpcrChecked, readFpsrChecked, writeFpsrChecked, hne]
+
+theorem fpcr_fpsr_checked_when_enabled (cpacr fpcr fpsr val : BitVec 64)
+    (hen : isCpacrFpEnabled cpacr = true) :
+    readFpcrChecked cpacr fpcr = some (sanitizeFpcr fpcr) ∧
+    writeFpcrChecked cpacr val = some (sanitizeFpcr val) ∧
+    readFpsrChecked cpacr fpsr = some (sanitizeFpsr fpsr) ∧
+    writeFpsrChecked cpacr val = some (sanitizeFpsr val) := by
+  simp [readFpcrChecked, writeFpcrChecked, readFpsrChecked, writeFpsrChecked, hen]
+
+def isValidFpAsimdIss (iss : BitVec 32) : Bool :=
+  (iss == 0#32) || (iss == 0x01E00000#32)
+
+structure FpSimdBankModel where
+  ownerSlot : Nat
+  domainId : Nat
+  qRegsZeroed : Bool
+  secretTag : Nat
+  fpsr : BitVec 64
+  fpcr : BitVec 64
+  migrated : Nat
+  generation : Nat
+deriving DecidableEq, Repr
+
+def emptyFpSimdBankModel (slot : Nat) : FpSimdBankModel :=
+  { ownerSlot := slot
+    domainId := 0
+    qRegsZeroed := true
+    secretTag := 0
+    fpsr := 0#64
+    fpcr := 0#64
+    migrated := 1
+    generation := 1 }
+
+structure LazyFpTask where
+  tid : Nat
+  domainId : Nat
+  asid : BitVec 16
+  ttbr0Pa : BitVec 64
+  elrEl1 : BitVec 64
+  spsrEl1 : BitVec 64
+  spEl0 : BitVec 64
+  tpidrEl0 : BitVec 64
+  runnable : Bool
+  killed : Bool
+  fpDirty : Bool
+  asidGeneration : BitVec 64 := 1#64
+  tpidrroEl0 : BitVec 64 := 0#64
+deriving DecidableEq, Repr
+
+def lazyFpTaskToEl0Ctx (t : LazyFpTask) : El0SchedCtx :=
+  { tid := t.tid
+    domainId := t.domainId
+    asid := t.asid
+    ttbr0Pa := t.ttbr0Pa
+    elrEl1 := t.elrEl1
+    spsrEl1 := t.spsrEl1
+    spEl0 := t.spEl0
+    tpidrEl0 := t.tpidrEl0
+    runnable := t.runnable
+    killed := t.killed
+    asidGeneration := t.asidGeneration
+    tpidrroEl0 := t.tpidrroEl0 }
+
+structure LazyFpKernelState where
+  activeIdx : Nat
+  tasks : Nat → LazyFpTask
+  banks : Nat → FpSimdBankModel
+  fpOwnerValid : Bool
+  fpOwnerSlot : Nat
+  fpOwnerDomain : Nat
+  cpacrEl1 : BitVec 64
+  hwQRegsZeroed : Bool
+  hwSecretTag : Nat
+  hwFpsr : BitVec 64
+  hwFpcr : BitVec 64
+  lastFaultEc : Nat
+
+def updateTaskFn (f : Nat → LazyFpTask) (k : Nat) (v : LazyFpTask) : Nat → LazyFpTask :=
+  fun i => if i = k then v else f i
+
+def updateBankFn (f : Nat → FpSimdBankModel) (k : Nat) (v : FpSimdBankModel) : Nat → FpSimdBankModel :=
+  fun i => if i = k then v else f i
+
+def scrubFpSimdBankModel (b : FpSimdBankModel) : FpSimdBankModel :=
+  { b with
+    qRegsZeroed := true
+    secretTag := 0
+    fpsr := 0#64
+    fpcr := 0#64
+    migrated := 1
+    generation := b.generation + 1 }
+
+def releaseFlushBank (st : LazyFpKernelState) (slot : Nat) : LazyFpKernelState :=
+  let b := st.banks slot
+  let b' := { b with
+    qRegsZeroed := st.hwQRegsZeroed
+    secretTag := st.hwSecretTag
+    fpsr := sanitizeFpsr st.hwFpsr
+    fpcr := sanitizeFpcr st.hwFpcr
+    migrated := 1
+    generation := b.generation + 1 }
+  { st with
+    banks := updateBankFn st.banks slot b'
+    cpacrEl1 := 0#64 }
+
+def claimRestoreBank (st : LazyFpKernelState) (slot : Nat) : Option LazyFpKernelState :=
+  let b := st.banks slot
+  if b.migrated != 1 then none
+  else
+    let b' := { b with migrated := 0 }
+    some { st with
+      banks := updateBankFn st.banks slot b'
+      cpacrEl1 := cpacrFpenEl0El1_64
+      hwQRegsZeroed := b.qRegsZeroed
+      hwSecretTag := b.secretTag
+      hwFpsr := sanitizeFpsr b.fpsr
+      hwFpcr := sanitizeFpcr b.fpcr }
+
+def lazyFpKillDomain (st : LazyFpKernelState) (dom : Nat) (slotCount : Nat) : LazyFpKernelState :=
+  if dom = 0 then st
+  else
+    let ownerKilled := st.fpOwnerValid && st.fpOwnerDomain == dom
+    let tasks' : Nat → LazyFpTask := fun i =>
+      let t := st.tasks i
+      if i < slotCount && t.domainId == dom then
+        { t with
+          killed := true
+          runnable := false
+          fpDirty := false
+          elrEl1 := 0#64
+          spsrEl1 := 0#64
+          spEl0 := 0#64
+          tpidrEl0 := 0#64
+          tpidrroEl0 := 0#64
+          ttbr0Pa := 0#64 }
+      else t
+    let banks' : Nat → FpSimdBankModel := fun i =>
+      let t := st.tasks i
+      if i < slotCount && t.domainId == dom then scrubFpSimdBankModel (st.banks i)
+      else st.banks i
+    if ownerKilled then
+      { st with
+        tasks := tasks'
+        banks := banks'
+        fpOwnerValid := false
+        fpOwnerSlot := 0
+        fpOwnerDomain := 0
+        cpacrEl1 := 0#64
+        hwQRegsZeroed := true
+        hwSecretTag := 0
+        hwFpsr := 0#64
+        hwFpcr := 0#64 }
+    else
+      { st with
+        tasks := tasks'
+        banks := banks' }
+
+def lazyFpHandleAsimdTrap (st : LazyFpKernelState) (f : El0TrapFrame)
+    (slotCount : Nat) : El0TrapOutcome × El0TrapFrame × LazyFpKernelState :=
+  let cur := st.activeIdx
+  let curTask := st.tasks cur
+  let ec := (BitVec.extractLsb' 26 6 f.esrEl1).toNat
+  let iss := BitVec.extractLsb' 0 25 f.esrEl1
+  if ec == ecSve then
+    let stKilled := lazyFpKillDomain { st with lastFaultEc := ecSve } curTask.domainId slotCount
+    (.noRunnableTasks, scrubTrapFrame f, stKilled)
+  else if ec != ecFpAsimd then
+    (.el1FaultHalted, f, { st with lastFaultEc := ec })
+  else if !(cur < slotCount) then
+    (.rejectedForgedContext, scrubTrapFrame f, { st with lastFaultEc := ecFpAsimd })
+  else if !sanitizeEl0FrameAndCtx f (lazyFpTaskToEl0Ctx curTask) then
+    let stKilled := lazyFpKillDomain { st with lastFaultEc := ecFpAsimd } curTask.domainId slotCount
+    (.rejectedForgedContext, scrubTrapFrame f, stKilled)
+  else if !isValidFpAsimdIss (BitVec.zeroExtend 32 iss) then
+    let stKilled := lazyFpKillDomain { st with lastFaultEc := ecFpAsimd } curTask.domainId slotCount
+    (.rejectedForgedContext, scrubTrapFrame f, stKilled)
+  else
+    let alreadyOwner := st.fpOwnerValid && st.fpOwnerSlot == cur && st.fpOwnerDomain == curTask.domainId
+    let stAfterEvict :=
+      if st.fpOwnerValid && st.fpOwnerSlot != cur then
+        let prev := st.fpOwnerSlot
+        let stFlushed := releaseFlushBank st prev
+        let prevTask := stFlushed.tasks prev
+        { stFlushed with
+          tasks := updateTaskFn stFlushed.tasks prev { prevTask with fpDirty := false }
+          fpOwnerValid := false
+          fpOwnerSlot := 0
+          fpOwnerDomain := 0 }
+      else st
+    let stAfterClaimOpt :=
+      if alreadyOwner then some { stAfterEvict with cpacrEl1 := cpacrFpenEl0El1_64 }
+      else claimRestoreBank stAfterEvict cur
+    match stAfterClaimOpt with
+    | none =>
+      let stKilled := lazyFpKillDomain { st with lastFaultEc := ecFpAsimd } curTask.domainId slotCount
+      (.rejectedForgedContext, scrubTrapFrame f, stKilled)
+    | some stClaimed =>
+      let curTask' := { (stClaimed.tasks cur) with fpDirty := true }
+      let stFinal := { stClaimed with
+        tasks := updateTaskFn stClaimed.tasks cur curTask'
+        fpOwnerValid := true
+        fpOwnerSlot := cur
+        fpOwnerDomain := curTask.domainId
+        cpacrEl1 := cpacrFpenEl0El1_64 }
+      (.returnSameTask, f, stFinal)
+
+def lazyFpSwitchTask (st : LazyFpKernelState) (f : El0TrapFrame)
+    (toIdx : Nat) (slotCount : Nat) : Option (El0TrapFrame × LazyFpKernelState) :=
+  if !(toIdx < slotCount) then none
+  else
+    let nextTask := st.tasks toIdx
+    if !schedIsValidEl0Ctx (lazyFpTaskToEl0Ctx nextTask) then none
+    else
+      match loadCtxIntoFrame f (lazyFpTaskToEl0Ctx nextTask) with
+      | none => none
+      | some f' =>
+        let fromTask := st.tasks st.activeIdx
+        let fromDomain := fromTask.domainId
+        let crossDomain := (fromDomain != 0 && fromDomain != nextTask.domainId) ||
+                           (st.fpOwnerValid && st.fpOwnerDomain != nextTask.domainId)
+        if crossDomain then
+          let stFlushed :=
+            if st.fpOwnerValid then
+              let ownerSlot := st.fpOwnerSlot
+              let s1 := releaseFlushBank st ownerSlot
+              let ownerTask := s1.tasks ownerSlot
+              { s1 with tasks := updateTaskFn s1.tasks ownerSlot { ownerTask with fpDirty := false } }
+            else st
+          let stZeroed := { stFlushed with
+            activeIdx := toIdx
+            fpOwnerValid := false
+            fpOwnerSlot := 0
+            fpOwnerDomain := 0
+            cpacrEl1 := 0#64
+            hwQRegsZeroed := true
+            hwSecretTag := 0
+            hwFpsr := 0#64
+            hwFpcr := 0#64 }
+          some (f', stZeroed)
+        else
+          let nextCpacr :=
+            if st.fpOwnerValid && st.fpOwnerSlot == toIdx && st.fpOwnerDomain == nextTask.domainId then
+              cpacrFpenEl0El1_64
+            else
+              0#64
+          some (f', { st with activeIdx := toIdx, cpacrEl1 := nextCpacr })
+
+def LazyFpStateInv (st : LazyFpKernelState) (slotCount : Nat) : Prop :=
+  isValidCpacrEl1Write st.cpacrEl1 = true ∧
+  (isCpacrFpEnabled st.cpacrEl1 = true →
+    st.fpOwnerValid = true ∧ st.fpOwnerDomain = (st.tasks st.activeIdx).domainId) ∧
+  (st.fpOwnerValid = false →
+    st.cpacrEl1 = 0#64 ∧
+    st.hwQRegsZeroed = true ∧
+    st.hwSecretTag = 0 ∧
+    st.hwFpsr = 0#64 ∧
+    st.hwFpcr = 0#64) ∧
+  (st.fpOwnerValid = true →
+    st.fpOwnerSlot < slotCount ∧
+    (st.tasks st.fpOwnerSlot).domainId = st.fpOwnerDomain ∧
+    (st.banks st.fpOwnerSlot).migrated = 0) ∧
+  (∀ i, i < slotCount →
+    (st.fpOwnerValid = false ∨ i ≠ st.fpOwnerSlot) →
+    (st.banks i).migrated = 1) ∧
+  (∀ i, i < slotCount →
+    (st.tasks i).killed = true →
+    (st.tasks i).fpDirty = false ∧
+    (st.banks i).qRegsZeroed = true ∧
+    (st.banks i).secretTag = 0 ∧
+    (st.banks i).fpsr = 0#64 ∧
+    (st.banks i).fpcr = 0#64 ∧
+    (st.banks i).migrated = 1)
+
+theorem ecFpAsimd_preserves_exact_elr_and_enables_fpen
+    (st : LazyFpKernelState) (f f' : El0TrapFrame) (st' : LazyFpKernelState)
+    (slotCount : Nat) (out : El0TrapOutcome)
+    (hstep : lazyFpHandleAsimdTrap st f slotCount = (out, f', st'))
+    (hout : out = .returnSameTask) :
+    f'.elrEl1 = f.elrEl1 ∧
+    f'.spsrEl1 = f.spsrEl1 ∧
+    f'.spEl0 = f.spEl0 ∧
+    st'.cpacrEl1 = cpacrFpenEl0El1_64 ∧
+    isCpacrFpEnabled st'.cpacrEl1 = true ∧
+    isValidCpacrEl1Write st'.cpacrEl1 = true ∧
+    st'.fpOwnerValid = true ∧
+    st'.fpOwnerSlot = st.activeIdx ∧
+    st'.fpOwnerDomain = (st.tasks st.activeIdx).domainId ∧
+    (st'.tasks st.activeIdx).fpDirty = true := by
+  unfold lazyFpHandleAsimdTrap at hstep
+  dsimp only at hstep
+  split at hstep
+  · rcases hstep with ⟨rfl, rfl, rfl⟩; cases hout
+  · split at hstep
+    · rcases hstep with ⟨rfl, rfl, rfl⟩; cases hout
+    · split at hstep
+      · rcases hstep with ⟨rfl, rfl, rfl⟩; cases hout
+      · split at hstep
+        · rcases hstep with ⟨rfl, rfl, rfl⟩; cases hout
+        · split at hstep
+          · rcases hstep with ⟨rfl, rfl, rfl⟩; cases hout
+          · split at hstep
+            · rcases hstep with ⟨rfl, rfl, rfl⟩; cases hout
+            · rcases hstep with ⟨_, rfl, rfl⟩
+              refine ⟨rfl, rfl, rfl, rfl, by simp [isCpacrFpEnabled]; decide,
+                by simp [isValidCpacrEl1Write]; decide, rfl, rfl, rfl, ?_⟩
+              simp [updateTaskFn]
+
+theorem ecSve_0x19_kills_domain_and_scrubs_fp
+    (st : LazyFpKernelState) (f : El0TrapFrame) (slotCount : Nat)
+    (hinv : LazyFpStateInv st slotCount)
+    (hownDom : st.fpOwnerValid = false ∨ st.fpOwnerDomain = (st.tasks st.activeIdx).domainId)
+    (hsve : (BitVec.extractLsb' 26 6 f.esrEl1).toNat = ecSve)
+    (hdom : (st.tasks st.activeIdx).domainId ≠ 0)
+    (hcur : st.activeIdx < slotCount) :
+    let (out, f', st') := lazyFpHandleAsimdTrap st f slotCount
+    out = .noRunnableTasks ∧
+    f' = scrubTrapFrame f ∧
+    st'.fpOwnerValid = false ∧
+    st'.cpacrEl1 = 0#64 ∧
+    st'.hwQRegsZeroed = true ∧
+    st'.hwSecretTag = 0 ∧
+    (st'.tasks st.activeIdx).killed = true ∧
+    (st'.tasks st.activeIdx).fpDirty = false ∧
+    (st'.banks st.activeIdx).qRegsZeroed = true ∧
+    (st'.banks st.activeIdx).secretTag = 0 ∧
+    (st'.banks st.activeIdx).migrated = 1 := by
+  have hec : ((BitVec.extractLsb' 26 6 f.esrEl1).toNat == ecSve) = true := beq_iff_eq.mpr hsve
+  unfold lazyFpHandleAsimdTrap
+  dsimp only
+  rw [hec]
+  simp only [↓reduceIte, lazyFpKillDomain, hdom]
+  rcases hownDom with hf | hsame
+  · obtain ⟨hcp, hq, hsec, _, _⟩ := hinv.2.2.1 hf
+    simp [hf, hcp, hq, hsec, hcur, scrubFpSimdBankModel]
+  · cases hv : st.fpOwnerValid
+    · obtain ⟨hcp, hq, hsec, _, _⟩ := hinv.2.2.1 hv
+      simp [hcp, hq, hsec, hcur, scrubFpSimdBankModel]
+    · simp [hsame, hcur, scrubFpSimdBankModel]
+
+theorem unmigrated_bank_claim_rejected_and_kills_domain
+    (st : LazyFpKernelState) (f : El0TrapFrame) (slotCount : Nat)
+    (hcur : st.activeIdx < slotCount)
+    (hec : (BitVec.extractLsb' 26 6 f.esrEl1).toNat = ecFpAsimd)
+    (hsan : sanitizeEl0FrameAndCtx f (lazyFpTaskToEl0Ctx (st.tasks st.activeIdx)) = true)
+    (hiss : isValidFpAsimdIss (BitVec.zeroExtend 32 (BitVec.extractLsb' 0 25 f.esrEl1)) = true)
+    (hnotSame : !(st.fpOwnerValid && st.fpOwnerSlot == st.activeIdx &&
+                  st.fpOwnerDomain == (st.tasks st.activeIdx).domainId) = true)
+    (hunmig : (st.banks st.activeIdx).migrated ≠ 1)
+    (hother : ∀ i, i ≠ st.activeIdx → (st.banks st.activeIdx).migrated ≠ 1) :
+    let (out, f', st') := lazyFpHandleAsimdTrap st f slotCount
+    out = .rejectedForgedContext ∧
+    f' = scrubTrapFrame f ∧
+    (st'.tasks st.activeIdx).killed = true ∧
+    (st'.tasks st.activeIdx).fpDirty = false ∧
+    (st'.banks st.activeIdx).qRegsZeroed = true ∧
+    (st'.banks st.activeIdx).secretTag = 0 ∧
+    (st'.banks st.activeIdx).migrated = 1 := by
+  have _ := hother
+  have hdom : (st.tasks st.activeIdx).domainId ≠ 0 := by
+    unfold sanitizeEl0FrameAndCtx lazyFpTaskToEl0Ctx at hsan
+    simp only [Bool.and_eq_true, bne_iff_ne] at hsan
+    exact hsan.1.1.1.1.1.2
+  have hne_sve : (ecFpAsimd == ecSve) = false := by decide
+  have hec_eq : (BitVec.extractLsb' 26 6 f.esrEl1).toNat == ecFpAsimd := beq_iff_eq.mpr hec
+  have halr : (st.fpOwnerValid && st.fpOwnerSlot == st.activeIdx &&
+      st.fpOwnerDomain == (st.tasks st.activeIdx).domainId) = false := by
+    cases h : (st.fpOwnerValid && st.fpOwnerSlot == st.activeIdx &&
+      st.fpOwnerDomain == (st.tasks st.activeIdx).domainId) <;> simp_all
+  have hclaim_none : ∀ s1 : LazyFpKernelState,
+      (s1.banks st.activeIdx).migrated = (st.banks st.activeIdx).migrated →
+      claimRestoreBank s1 st.activeIdx = none := by
+    intro s1 hm
+    unfold claimRestoreBank
+    have hbne : ((s1.banks st.activeIdx).migrated != 1) = true := bne_iff_ne.mpr (by rw [hm]; exact hunmig)
+    simp [hbne]
+  have hevict_eq : (if st.fpOwnerValid && st.fpOwnerSlot != st.activeIdx then
+      let prev := st.fpOwnerSlot
+      let stFlushed := releaseFlushBank st prev
+      let prevTask := stFlushed.tasks prev
+      { stFlushed with
+        tasks := updateTaskFn stFlushed.tasks prev { prevTask with fpDirty := false }
+        fpOwnerValid := false
+        fpOwnerSlot := 0
+        fpOwnerDomain := 0 }
+    else st).banks st.activeIdx = st.banks st.activeIdx := by
+    split
+    · rename_i hdiff
+      simp only [Bool.and_eq_true, bne_iff_ne] at hdiff
+      simp [releaseFlushBank, updateBankFn, Ne.symm hdiff.2]
+    · rfl
+  have hclaim_eq : (if (st.fpOwnerValid && st.fpOwnerSlot == st.activeIdx &&
+      st.fpOwnerDomain == (st.tasks st.activeIdx).domainId) = true then
+      some { (if st.fpOwnerValid && st.fpOwnerSlot != st.activeIdx then
+        let prev := st.fpOwnerSlot
+        let stFlushed := releaseFlushBank st prev
+        let prevTask := stFlushed.tasks prev
+        { stFlushed with
+          tasks := updateTaskFn stFlushed.tasks prev { prevTask with fpDirty := false }
+          fpOwnerValid := false
+          fpOwnerSlot := 0
+          fpOwnerDomain := 0 }
+      else st) with cpacrEl1 := cpacrFpenEl0El1_64 }
+    else claimRestoreBank (if st.fpOwnerValid && st.fpOwnerSlot != st.activeIdx then
+      let prev := st.fpOwnerSlot
+      let stFlushed := releaseFlushBank st prev
+      let prevTask := stFlushed.tasks prev
+      { stFlushed with
+        tasks := updateTaskFn stFlushed.tasks prev { prevTask with fpDirty := false }
+        fpOwnerValid := false
+        fpOwnerSlot := 0
+        fpOwnerDomain := 0 }
+    else st) st.activeIdx) = none := by
+    rw [halr]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    exact hclaim_none _ (congrArg FpSimdBankModel.migrated hevict_eq)
+  unfold lazyFpHandleAsimdTrap
+  dsimp only
+  simp only [hec, hne_sve, Bool.false_eq_true, ↓reduceIte, Bool.not_true,
+    hcur, hsan, hiss, hclaim_eq]
+  simp only [lazyFpKillDomain, hdom, ↓reduceIte]
+  cases (st.fpOwnerValid && st.fpOwnerDomain == (st.tasks st.activeIdx).domainId) <;>
+    simp [hcur, scrubFpSimdBankModel]
+
+theorem forged_el0_frame_on_fp_asimd_rejected
+    (st : LazyFpKernelState) (f : El0TrapFrame) (slotCount : Nat)
+    (hcur : st.activeIdx < slotCount)
+    (hec : (BitVec.extractLsb' 26 6 f.esrEl1).toNat = ecFpAsimd)
+    (hbad : isValidEl0Spsr f.spsrEl1 = false ∨ isValidEl0Elr f.elrEl1 = false ∨ isValidEl0Sp f.spEl0 = false) :
+    let (out, f', st') := lazyFpHandleAsimdTrap st f slotCount
+    out = .rejectedForgedContext ∧
+    f' = scrubTrapFrame f ∧
+    ((st.tasks st.activeIdx).domainId ≠ 0 →
+      (st'.tasks st.activeIdx).killed = true ∧
+      (st'.tasks st.activeIdx).fpDirty = false ∧
+      (st'.banks st.activeIdx).qRegsZeroed = true ∧
+      (st'.banks st.activeIdx).migrated = 1) := by
+  have hsan : sanitizeEl0FrameAndCtx f (lazyFpTaskToEl0Ctx (st.tasks st.activeIdx)) = false := by
+    unfold sanitizeEl0FrameAndCtx
+    rcases hbad with hb | hb | hb <;> simp [hb]
+  have hne_sve : (ecFpAsimd == ecSve) = false := by decide
+  unfold lazyFpHandleAsimdTrap
+  dsimp only
+  simp only [hec, hne_sve, Bool.false_eq_true, ↓reduceIte, hcur, hsan]
+  refine ⟨rfl, rfl, ?_⟩
+  intro hdom
+  simp only [lazyFpKillDomain, hdom, ↓reduceIte]
+  cases (st.fpOwnerValid && st.fpOwnerDomain == (st.tasks st.activeIdx).domainId) <;>
+    simp [hcur, scrubFpSimdBankModel]
+
+theorem invalid_iss_on_fp_asimd_rejected
+    (st : LazyFpKernelState) (f : El0TrapFrame) (slotCount : Nat)
+    (hcur : st.activeIdx < slotCount)
+    (hec : (BitVec.extractLsb' 26 6 f.esrEl1).toNat = ecFpAsimd)
+    (hsan : sanitizeEl0FrameAndCtx f (lazyFpTaskToEl0Ctx (st.tasks st.activeIdx)) = true)
+    (hbadIss : isValidFpAsimdIss (BitVec.zeroExtend 32 (BitVec.extractLsb' 0 25 f.esrEl1)) = false) :
+    let (out, f', st') := lazyFpHandleAsimdTrap st f slotCount
+    out = .rejectedForgedContext ∧
+    f' = scrubTrapFrame f ∧
+    (st'.tasks st.activeIdx).killed = true ∧
+    (st'.tasks st.activeIdx).fpDirty = false ∧
+    (st'.banks st.activeIdx).qRegsZeroed = true ∧
+    (st'.banks st.activeIdx).migrated = 1 := by
+  have hdom : (st.tasks st.activeIdx).domainId ≠ 0 := by
+    unfold sanitizeEl0FrameAndCtx lazyFpTaskToEl0Ctx at hsan
+    simp only [Bool.and_eq_true, bne_iff_ne] at hsan
+    exact hsan.1.1.1.1.1.2
+  have hne_sve : (ecFpAsimd == ecSve) = false := by decide
+  unfold lazyFpHandleAsimdTrap
+  dsimp only
+  simp only [hec, hne_sve, Bool.false_eq_true, ↓reduceIte, Bool.not_true,
+    hcur, hsan, hbadIss]
+  simp only [lazyFpKillDomain, hdom, ↓reduceIte]
+  cases (st.fpOwnerValid && st.fpOwnerDomain == (st.tasks st.activeIdx).domainId) <;>
+    simp [hcur, scrubFpSimdBankModel]
+
+theorem lazyFpSwitchTask_cross_domain_flushes_and_zeros_hw
+    (st : LazyFpKernelState) (f f' : El0TrapFrame) (st' : LazyFpKernelState)
+    (toIdx slotCount : Nat)
+    (hsw : lazyFpSwitchTask st f toIdx slotCount = some (f', st'))
+    (hcross : (((st.tasks st.activeIdx).domainId != 0 &&
+                (st.tasks st.activeIdx).domainId != (st.tasks toIdx).domainId) ||
+               (st.fpOwnerValid && st.fpOwnerDomain != (st.tasks toIdx).domainId)) = true) :
+    st'.activeIdx = toIdx ∧
+    st'.fpOwnerValid = false ∧
+    st'.cpacrEl1 = 0#64 ∧
+    isCpacrFpEnabled st'.cpacrEl1 = false ∧
+    st'.hwQRegsZeroed = true ∧
+    st'.hwSecretTag = 0 ∧
+    st'.hwFpsr = 0#64 ∧
+    st'.hwFpcr = 0#64 ∧
+    (st.fpOwnerValid = true →
+      (st'.banks st.fpOwnerSlot).migrated = 1 ∧
+      (st'.banks st.fpOwnerSlot).secretTag = st.hwSecretTag ∧
+      (st'.banks st.fpOwnerSlot).qRegsZeroed = st.hwQRegsZeroed ∧
+      (st'.tasks st.fpOwnerSlot).fpDirty = false) := by
+  unfold lazyFpSwitchTask at hsw
+  dsimp only at hsw
+  split at hsw
+  · cases hsw
+  · split at hsw
+    · cases hsw
+    · cases hl : loadCtxIntoFrame f (lazyFpTaskToEl0Ctx (st.tasks toIdx)) with
+      | none => simp [hl] at hsw
+      | some fLoaded =>
+        simp only [hl, Option.some.injEq, Prod.mk.injEq] at hsw
+        rcases hsw with ⟨rfl, rfl⟩
+        refine ⟨rfl, rfl, rfl, by simp [isCpacrFpEnabled]; decide, rfl, rfl, rfl, rfl, ?_⟩
+        intro hown
+        simp [hown, releaseFlushBank, updateBankFn, updateTaskFn]
+
+theorem lazyFpSwitchTask_intra_domain_preserves_owner_and_gates_cpacr
+    (st : LazyFpKernelState) (f f' : El0TrapFrame) (st' : LazyFpKernelState)
+    (toIdx slotCount : Nat)
+    (hsw : lazyFpSwitchTask st f toIdx slotCount = some (f', st'))
+    (hsameDom : (((st.tasks st.activeIdx).domainId != 0 &&
+                  (st.tasks st.activeIdx).domainId != (st.tasks toIdx).domainId) ||
+                 (st.fpOwnerValid && st.fpOwnerDomain != (st.tasks toIdx).domainId)) = false) :
+    st'.activeIdx = toIdx ∧
+    st'.fpOwnerValid = st.fpOwnerValid ∧
+    st'.fpOwnerSlot = st.fpOwnerSlot ∧
+    st'.fpOwnerDomain = st.fpOwnerDomain ∧
+    st'.banks = st.banks ∧
+    (toIdx ≠ st.fpOwnerSlot → st'.cpacrEl1 = 0#64 ∧ isCpacrFpEnabled st'.cpacrEl1 = false) ∧
+    (st.fpOwnerValid = true → toIdx = st.fpOwnerSlot → st.fpOwnerDomain = (st.tasks toIdx).domainId →
+      st'.cpacrEl1 = cpacrFpenEl0El1_64 ∧ isCpacrFpEnabled st'.cpacrEl1 = true) := by
+  unfold lazyFpSwitchTask at hsw
+  dsimp only at hsw
+  split at hsw
+  · cases hsw
+  · split at hsw
+    · cases hsw
+    · cases hl : loadCtxIntoFrame f (lazyFpTaskToEl0Ctx (st.tasks toIdx)) with
+      | none => simp [hl] at hsw
+      | some fLoaded =>
+        simp only [hl, hsameDom, Bool.false_eq_true, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hsw
+        rcases hsw with ⟨rfl, rfl⟩
+        refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
+        · intro hne
+          have hb : (st.fpOwnerSlot == toIdx) = false := beq_eq_false_iff_ne.mpr hne.symm
+          simp [hb]
+          decide
+        · intro hv heq hdom
+          subst heq
+          simp [hv, hdom]
+          decide
+
+theorem lazyFp_cross_domain_noninterference
+    (stA stA' : LazyFpKernelState) (fA fB : El0TrapFrame)
+    (toIdxB slotCount : Nat)
+    (domA domB secretA : Nat)
+    (hdomNe : domA ≠ domB) (_hdomANz : domA ≠ 0) (hdomBNz : domB ≠ 0)
+    (hownA : stA.fpOwnerValid = true ∧ stA.fpOwnerDomain = domA ∧
+             (stA.tasks stA.activeIdx).domainId = domA ∧ stA.hwSecretTag = secretA)
+    (hnextB : toIdxB < slotCount ∧ (stA.tasks toIdxB).domainId = domB ∧
+              stA.fpOwnerSlot ≠ toIdxB ∧ (stA.banks toIdxB).qRegsZeroed = true ∧
+              (stA.banks toIdxB).secretTag = 0 ∧ (stA.banks toIdxB).migrated = 1)
+    (hsw : lazyFpSwitchTask stA fA toIdxB slotCount = some (fB, stA')) :
+    stA'.fpOwnerValid = false ∧
+    stA'.cpacrEl1 = 0#64 ∧
+    stA'.hwQRegsZeroed = true ∧
+    stA'.hwSecretTag = 0 ∧
+    stA'.hwFpsr = 0#64 ∧
+    stA'.hwFpcr = 0#64 ∧
+    (stA'.banks toIdxB).qRegsZeroed = true ∧
+    (stA'.banks toIdxB).secretTag = 0 ∧
+    (stA'.banks stA.fpOwnerSlot).migrated = 1 ∧
+    (stA'.banks stA.fpOwnerSlot).secretTag = secretA := by
+  have _ := hdomBNz
+  have hcross : (((stA.tasks stA.activeIdx).domainId != 0 &&
+                  (stA.tasks stA.activeIdx).domainId != (stA.tasks toIdxB).domainId) ||
+                 (stA.fpOwnerValid && stA.fpOwnerDomain != (stA.tasks toIdxB).domainId)) = true := by
+    simp [hownA.1, hownA.2.1, hnextB.2.1, hdomNe]
+  have hres := lazyFpSwitchTask_cross_domain_flushes_and_zeros_hw stA fA fB stA' toIdxB slotCount hsw hcross
+  have hfl := hres.2.2.2.2.2.2.2.2 hownA.1
+  unfold lazyFpSwitchTask at hsw
+  dsimp only at hsw
+  split at hsw
+  · cases hsw
+  · split at hsw
+    · cases hsw
+    · cases hl : loadCtxIntoFrame fA (lazyFpTaskToEl0Ctx (stA.tasks toIdxB)) with
+      | none => simp [hl] at hsw
+      | some fLoaded =>
+        simp only [hl] at hsw
+        split at hsw
+        · simp only [Option.some.injEq, Prod.mk.injEq] at hsw
+          rcases hsw with ⟨rfl, rfl⟩
+          refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_, hfl.1, ?_⟩
+          · simp [hownA.1, releaseFlushBank, updateBankFn, Ne.symm hnextB.2.2.1, hnextB.2.2.2.1]
+          · simp [hownA.1, releaseFlushBank, updateBankFn, Ne.symm hnextB.2.2.1, hnextB.2.2.2.2.1]
+          · rw [← hownA.2.2.2]; exact hfl.2.1
+        · rename_i hnc
+          exact absurd hownA.1 hnc
+
+theorem lazyFpKillDomain_scrubs_all_domain_banks_and_zeros_hw
+    (st : LazyFpKernelState) (dom slotCount : Nat)
+    (hdom : dom ≠ 0) :
+    let st' := lazyFpKillDomain st dom slotCount
+    (∀ i, i < slotCount → (st.tasks i).domainId = dom →
+      (st'.tasks i).killed = true ∧
+      (st'.tasks i).runnable = false ∧
+      (st'.tasks i).fpDirty = false ∧
+      (st'.banks i).qRegsZeroed = true ∧
+      (st'.banks i).secretTag = 0 ∧
+      (st'.banks i).fpsr = 0#64 ∧
+      (st'.banks i).fpcr = 0#64 ∧
+      (st'.banks i).migrated = 1) ∧
+    (st.fpOwnerValid = true → st.fpOwnerDomain = dom →
+      st'.fpOwnerValid = false ∧
+      st'.cpacrEl1 = 0#64 ∧
+      st'.hwQRegsZeroed = true ∧
+      st'.hwSecretTag = 0 ∧
+      st'.hwFpsr = 0#64 ∧
+      st'.hwFpcr = 0#64) := by
+  dsimp only
+  constructor
+  · intro i hi htd
+    unfold lazyFpKillDomain
+    simp only [hdom, ↓reduceIte]
+    split <;> simp [hi, htd, scrubFpSimdBankModel]
+  · intro hv hd
+    unfold lazyFpKillDomain
+    simp [hdom, hv, hd]
+
+structure SmpBankMigrateState where
+  fpBankVal : Nat
+  migrated : Nat
+  p0CpacrFpen : Nat
+  p1CpacrFpen : Nat
+  p0DmbIshstDone : Bool
+  p0Released : Bool
+  p1ObservedMigrated : Option Nat
+  p1DmbIshldDone : Bool
+  p1CasWon : Bool
+  p1ObservedBank : Option Nat
+deriving DecidableEq, Repr
+
+def smpInitMigrateState : SmpBankMigrateState :=
+  { fpBankVal := 0
+    migrated := 0
+    p0CpacrFpen := 3
+    p1CpacrFpen := 0
+    p0DmbIshstDone := false
+    p0Released := false
+    p1ObservedMigrated := none
+    p1DmbIshldDone := false
+    p1CasWon := false
+    p1ObservedBank := none }
+
+def smpP0FlushWriteBank (s : SmpBankMigrateState) (val : Nat) : SmpBankMigrateState :=
+  if s.p0CpacrFpen == 3 && !s.p0Released then
+    { s with fpBankVal := val }
+  else s
+
+def smpP0DmbIshstAndDisableCpacr (s : SmpBankMigrateState) : SmpBankMigrateState :=
+  if s.p0CpacrFpen == 3 && !s.p0Released then
+    { s with p0DmbIshstDone := true, p0CpacrFpen := 0 }
+  else s
+
+def smpP0StlrMigrated (s : SmpBankMigrateState) : Option SmpBankMigrateState :=
+  if s.p0DmbIshstDone && s.p0CpacrFpen == 0 && !s.p0Released then
+    some { s with migrated := 1, p0Released := true }
+  else none
+
+def smpP1LdarMigrated (s : SmpBankMigrateState) : SmpBankMigrateState :=
+  { s with p1ObservedMigrated := some s.migrated }
+
+def smpP1DmbIshldAndCas (s : SmpBankMigrateState) : Bool × SmpBankMigrateState :=
+  if s.p1ObservedMigrated == some 1 && s.migrated == 1 then
+    (true, { s with migrated := 0, p1DmbIshldDone := true, p1CasWon := true })
+  else
+    (false, { s with p1DmbIshldDone := true, p1CasWon := false })
+
+def smpP1EnableCpacrAndLoadBank (s : SmpBankMigrateState) : Option SmpBankMigrateState :=
+  if s.p1CasWon && s.p1DmbIshldDone then
+    some { s with p1CpacrFpen := 3, p1ObservedBank := some s.fpBankVal }
+  else none
+
+def smpCasClaimExclusive (migratedBefore : Nat) (core1Attempts core2Attempts : Bool) :
+    Nat × Bool × Bool :=
+  if core1Attempts && migratedBefore == 1 then
+    (0, true, false)
+  else if core2Attempts && migratedBefore == 1 then
+    (0, false, true)
+  else
+    (migratedBefore, false, false)
+
+theorem smp_cas_exclusive_ownership (migratedBefore : Nat) (c1 c2 : Bool) :
+    let (migratedAfter, won1, won2) := smpCasClaimExclusive migratedBefore c1 c2
+    ¬ (won1 = true ∧ won2 = true) ∧
+    ((won1 = true ∨ won2 = true) → migratedBefore = 1 ∧ migratedAfter = 0) ∧
+    (migratedBefore ≠ 1 → won1 = false ∧ won2 = false ∧ migratedAfter = migratedBefore) := by
+  unfold smpCasClaimExclusive
+  cases c1 <;> cases c2 <;> by_cases hm : migratedBefore = 1 <;> simp [hm]
+
+theorem smp_release_requires_dmb_and_fpen_zero (s s' : SmpBankMigrateState)
+    (h : smpP0StlrMigrated s = some s') :
+    s.p0DmbIshstDone = true ∧
+    s.p0CpacrFpen = 0 ∧
+    s'.migrated = 1 ∧
+    s'.p0Released = true ∧
+    s'.p0CpacrFpen = 0 := by
+  unfold smpP0StlrMigrated at h
+  split at h
+  · rename_i hc
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hc
+    cases h
+    exact ⟨hc.1.1, hc.1.2, rfl, rfl, hc.1.2⟩
+  · cases h
+
+theorem litmus_12_lazy_fp_cross_core_migrate_forbidden (val : Nat) (hval : val = 1) :
+    let s1 := smpP0FlushWriteBank smpInitMigrateState val
+    let s2 := smpP0DmbIshstAndDisableCpacr s1
+    match smpP0StlrMigrated s2 with
+    | none => False
+    | some s3 =>
+      let s4 := smpP1LdarMigrated s3
+      let (won, s5) := smpP1DmbIshldAndCas s4
+      match smpP1EnableCpacrAndLoadBank s5 with
+      | none => False
+      | some s6 =>
+        won = true ∧
+        s6.p1ObservedMigrated = some 1 ∧
+        s6.p1ObservedBank = some 1 ∧
+        ¬ (s6.p1ObservedMigrated = some 1 ∧ s6.p1ObservedBank = some 0) ∧
+        ¬ (s6.p0CpacrFpen = 3 ∧ s6.p1CpacrFpen = 3) := by
+  subst hval
+  simp [smpInitMigrateState, smpP0FlushWriteBank, smpP0DmbIshstAndDisableCpacr,
+    smpP0StlrMigrated, smpP1LdarMigrated, smpP1DmbIshldAndCas, smpP1EnableCpacrAndLoadBank]
+
+theorem litmus_12_unreleased_p1_cannot_claim (s : SmpBankMigrateState)
+    (hunrel : s.migrated = 0) :
+    let s1 := smpP1LdarMigrated s
+    let (won, s2) := smpP1DmbIshldAndCas s1
+    won = false ∧
+    s1.p1ObservedMigrated = some 0 ∧
+    smpP1EnableCpacrAndLoadBank s2 = none := by
+  simp [smpP1LdarMigrated, smpP1DmbIshldAndCas, smpP1EnableCpacrAndLoadBank, hunrel]
 
 end BraceKernel

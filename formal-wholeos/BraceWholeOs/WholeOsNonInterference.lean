@@ -194,6 +194,33 @@ theorem pipeObsEquiv_trans (obs : DomainId) (s1 s2 s3 : WholeOsState)
   have h' : s2.pipeBufOwner = obs := ho1.symm.trans h
   exact ⟨(hs1 h).1.trans (hs2 h').1, (hs1 h).2.trans (hs2 h').2⟩
 
+def fpBankObsEquiv (obs : DomainId) (a b : FpBankEntry) : Prop :=
+  a.owner = b.owner ∧
+  a.migrated = b.migrated ∧
+  a.fpcrRes0Clean = b.fpcrRes0Clean ∧
+  a.fpsrRes0Clean = b.fpsrRes0Clean ∧
+  (a.owner = obs -> a.zeroed = b.zeroed ∧ a.secretTag = b.secretTag)
+
+theorem fpBankObsEquiv_refl (obs : DomainId) (a : FpBankEntry) : fpBankObsEquiv obs a a :=
+  ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl⟩⟩
+
+theorem fpBankObsEquiv_symm (obs : DomainId) (a b : FpBankEntry)
+    (h : fpBankObsEquiv obs a b) : fpBankObsEquiv obs b a := by
+  rcases h with ⟨ho, hm, hfpcr, hfpsr, hsec⟩
+  refine ⟨ho.symm, hm.symm, hfpcr.symm, hfpsr.symm, ?_⟩
+  intro hb
+  have ha : a.owner = obs := ho.trans hb
+  exact ⟨(hsec ha).1.symm, (hsec ha).2.symm⟩
+
+theorem fpBankObsEquiv_trans (obs : DomainId) (a b c : FpBankEntry)
+    (h1 : fpBankObsEquiv obs a b) (h2 : fpBankObsEquiv obs b c) : fpBankObsEquiv obs a c := by
+  rcases h1 with ⟨ho1, hm1, hc1, hs1, hsec1⟩
+  rcases h2 with ⟨ho2, hm2, hc2, hs2, hsec2⟩
+  refine ⟨ho1.trans ho2, hm1.trans hm2, hc1.trans hc2, hs1.trans hs2, ?_⟩
+  intro ha
+  have hb : b.owner = obs := ho1.symm.trans ha
+  exact ⟨(hsec1 ha).1.trans (hsec2 hb).1, (hsec1 ha).2.trans (hsec2 hb).2⟩
+
 structure obsEquiv (obs : DomainId) (s1 s2 : WholeOsState) : Prop where
   claimedBoardMask : s1.claimedBoardMask = s2.claimedBoardMask
   sctlrWxn : s1.sctlrWxn = s2.sctlrWxn
@@ -226,6 +253,14 @@ structure obsEquiv (obs : DomainId) (s1 s2 : WholeOsState) : Prop where
   spentOAuthNonces : s1.spentOAuthNonces = s2.spentOAuthNonces
   auditCounter : s1.auditCounter = s2.auditCounter
   observerLog : s1.observerLog obs = s2.observerLog obs
+  cpacrFpen : s1.cpacrFpen = s2.cpacrFpen
+  cpacrZen : s1.cpacrZen = s2.cpacrZen
+  fpOwnerValid : s1.fpOwnerValid = s2.fpOwnerValid
+  fpOwnerSlot : s1.fpOwnerSlot = s2.fpOwnerSlot
+  fpOwnerDomain : s1.fpOwnerDomain = s2.fpOwnerDomain
+  hwFp : (s1.fpOwnerValid = true ∧ s1.fpOwnerDomain = obs) ->
+    s1.hwFpZeroed = s2.hwFpZeroed ∧ s1.hwFpSecretTag = s2.hwFpSecretTag
+  fpBanks : ∀ i, fpBankObsEquiv obs (s1.fpBanks i) (s2.fpBanks i)
 
 theorem obsEquiv_refl (obs : DomainId) (s : WholeOsState) : obsEquiv obs s s where
   claimedBoardMask := rfl
@@ -259,6 +294,13 @@ theorem obsEquiv_refl (obs : DomainId) (s : WholeOsState) : obsEquiv obs s s whe
   spentOAuthNonces := rfl
   auditCounter := rfl
   observerLog := rfl
+  cpacrFpen := rfl
+  cpacrZen := rfl
+  fpOwnerValid := rfl
+  fpOwnerSlot := rfl
+  fpOwnerDomain := rfl
+  hwFp := fun _ => ⟨rfl, rfl⟩
+  fpBanks := fun i => fpBankObsEquiv_refl obs (s.fpBanks i)
 
 theorem obsEquiv_symm (obs : DomainId) (s1 s2 : WholeOsState)
     (h : obsEquiv obs s1 s2) : obsEquiv obs s2 s1 where
@@ -293,6 +335,15 @@ theorem obsEquiv_symm (obs : DomainId) (s1 s2 : WholeOsState)
   spentOAuthNonces := h.spentOAuthNonces.symm
   auditCounter := h.auditCounter.symm
   observerLog := h.observerLog.symm
+  cpacrFpen := h.cpacrFpen.symm
+  cpacrZen := h.cpacrZen.symm
+  fpOwnerValid := h.fpOwnerValid.symm
+  fpOwnerSlot := h.fpOwnerSlot.symm
+  fpOwnerDomain := h.fpOwnerDomain.symm
+  hwFp := fun ⟨hv, hd⟩ =>
+    let r := h.hwFp ⟨h.fpOwnerValid.symm ▸ hv, h.fpOwnerDomain.symm ▸ hd⟩
+    ⟨r.1.symm, r.2.symm⟩
+  fpBanks := fun i => fpBankObsEquiv_symm obs _ _ (h.fpBanks i)
 
 theorem obsEquiv_trans (obs : DomainId) (s1 s2 s3 : WholeOsState)
     (h1 : obsEquiv obs s1 s2) (h2 : obsEquiv obs s2 s3) : obsEquiv obs s1 s3 where
@@ -327,6 +378,49 @@ theorem obsEquiv_trans (obs : DomainId) (s1 s2 s3 : WholeOsState)
   spentOAuthNonces := h1.spentOAuthNonces.trans h2.spentOAuthNonces
   auditCounter := h1.auditCounter.trans h2.auditCounter
   observerLog := h1.observerLog.trans h2.observerLog
+  cpacrFpen := h1.cpacrFpen.trans h2.cpacrFpen
+  cpacrZen := h1.cpacrZen.trans h2.cpacrZen
+  fpOwnerValid := h1.fpOwnerValid.trans h2.fpOwnerValid
+  fpOwnerSlot := h1.fpOwnerSlot.trans h2.fpOwnerSlot
+  fpOwnerDomain := h1.fpOwnerDomain.trans h2.fpOwnerDomain
+  hwFp := fun ⟨hv, hd⟩ =>
+    let r1 := h1.hwFp ⟨hv, hd⟩
+    let r2 := h2.hwFp ⟨h1.fpOwnerValid ▸ hv, h1.fpOwnerDomain ▸ hd⟩
+    ⟨r1.1.trans r2.1, r1.2.trans r2.2⟩
+  fpBanks := fun i => fpBankObsEquiv_trans obs _ _ _ (h1.fpBanks i) (h2.fpBanks i)
+
+theorem obsEquiv_switchForegroundCleanFp (obs : DomainId) (s1 s2 : WholeOsState)
+    (target : DomainId) (heq : obsEquiv obs s1 s2) :
+    obsEquiv obs (switchForegroundCleanFp s1 target) (switchForegroundCleanFp s2 target) := by
+  unfold switchForegroundCleanFp
+  have hcond : (s1.fpOwnerValid && s1.fpOwnerDomain != target) =
+               (s2.fpOwnerValid && s2.fpOwnerDomain != target) := by
+    rw [heq.fpOwnerValid, heq.fpOwnerDomain]
+  rw [hcond]
+  split
+  · rename_i hc
+    simp only [Bool.and_eq_true, bne_iff_ne] at hc
+    have h1 : s1.fpOwnerValid = true := heq.fpOwnerValid ▸ hc.1
+    refine { heq with
+      foregroundDomain := rfl
+      cpacrFpen := rfl
+      cpacrZen := rfl
+      fpOwnerValid := rfl
+      fpOwnerSlot := rfl
+      fpOwnerDomain := rfl
+      hwFp := fun _ => ⟨rfl, rfl⟩
+      fpBanks := fun i => ?_ }
+    rw [heq.fpOwnerSlot]
+    by_cases hi : i = s2.fpOwnerSlot
+    · subst hi
+      simp only [updateFn, ↓reduceIte, fpBankObsEquiv]
+      rcases heq.fpBanks s2.fpOwnerSlot with ⟨_, _, hfc, hfs, _⟩
+      refine ⟨heq.fpOwnerDomain, trivial, hfc, hfs, ?_⟩
+      intro hobs
+      exact heq.hwFp ⟨h1, hobs⟩
+    · simp only [updateFn, hi, ↓reduceIte]
+      exact heq.fpBanks i
+  · exact { heq with foregroundDomain := rfl, cpacrFpen := rfl, cpacrZen := rfl }
 
 def slotIntegrityEquiv (vic : DomainId) (a b : MemSlot) : Prop :=
   ((a.allocated = true ∧ a.owner = vic) ∨ (b.allocated = true ∧ b.owner = vic)) -> a = b
@@ -495,6 +589,67 @@ theorem tlsIntegrityEquiv_trans (vic : DomainId) (a b c : TlsSession)
     have hb : b.authenticated = true ∧ b.ownerDomain = vic := hbc.symm ▸ hc
     exact (h1 (Or.inr hb)).trans hbc
 
+def fpBankIntegrityEquiv (vic : DomainId) (a b : FpBankEntry) : Prop :=
+  ((a.zeroed = false ∧ a.owner = vic) ∨ (b.zeroed = false ∧ b.owner = vic)) -> a = b
+
+theorem fpBankIntegrityEquiv_refl (vic : DomainId) (a : FpBankEntry) :
+    fpBankIntegrityEquiv vic a a := fun _ => rfl
+
+theorem fpBankIntegrityEquiv_symm (vic : DomainId) (a b : FpBankEntry)
+    (h : fpBankIntegrityEquiv vic a b) : fpBankIntegrityEquiv vic b a :=
+  fun hor => (h hor.symm).symm
+
+theorem fpBankIntegrityEquiv_trans (vic : DomainId) (a b c : FpBankEntry)
+    (h1 : fpBankIntegrityEquiv vic a b) (h2 : fpBankIntegrityEquiv vic b c) :
+    fpBankIntegrityEquiv vic a c := by
+  intro hor
+  rcases hor with ha | hc
+  · have hab := h1 (Or.inl ha)
+    have hb : b.zeroed = false ∧ b.owner = vic := hab ▸ ha
+    exact hab.trans (h2 (Or.inl hb))
+  · have hbc := h2 (Or.inr hc)
+    have hb : b.zeroed = false ∧ b.owner = vic := hbc.symm ▸ hc
+    exact (h1 (Or.inr hb)).trans hbc
+
+def hwFpIntegrityEquiv (vic : DomainId) (s1 s2 : WholeOsState) : Prop :=
+  ((s1.fpOwnerValid = true ∧ s1.fpOwnerDomain = vic) ∨
+    (s2.fpOwnerValid = true ∧ s2.fpOwnerDomain = vic)) ->
+    s1.fpOwnerValid = s2.fpOwnerValid ∧ s1.fpOwnerSlot = s2.fpOwnerSlot ∧
+    s1.fpOwnerDomain = s2.fpOwnerDomain ∧ s1.hwFpZeroed = s2.hwFpZeroed ∧
+    s1.hwFpSecretTag = s2.hwFpSecretTag ∧
+    s1.cpacrFpen = s2.cpacrFpen ∧ s1.cpacrZen = s2.cpacrZen
+
+theorem hwFpIntegrityEquiv_refl (vic : DomainId) (s : WholeOsState) :
+    hwFpIntegrityEquiv vic s s :=
+  fun _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem hwFpIntegrityEquiv_symm (vic : DomainId) (s1 s2 : WholeOsState)
+    (h : hwFpIntegrityEquiv vic s1 s2) : hwFpIntegrityEquiv vic s2 s1 := by
+  intro hor
+  have eqs := h hor.symm
+  exact ⟨eqs.1.symm, eqs.2.1.symm, eqs.2.2.1.symm, eqs.2.2.2.1.symm,
+    eqs.2.2.2.2.1.symm, eqs.2.2.2.2.2.1.symm, eqs.2.2.2.2.2.2.symm⟩
+
+theorem hwFpIntegrityEquiv_trans (vic : DomainId) (s1 s2 s3 : WholeOsState)
+    (h1 : hwFpIntegrityEquiv vic s1 s2) (h2 : hwFpIntegrityEquiv vic s2 s3) :
+    hwFpIntegrityEquiv vic s1 s3 := by
+  intro hor
+  rcases hor with ha | hc
+  · have e1 := h1 (Or.inl ha)
+    have hb : s2.fpOwnerValid = true ∧ s2.fpOwnerDomain = vic :=
+      ⟨e1.1.symm.trans ha.1, e1.2.2.1.symm.trans ha.2⟩
+    have e2 := h2 (Or.inl hb)
+    exact ⟨e1.1.trans e2.1, e1.2.1.trans e2.2.1, e1.2.2.1.trans e2.2.2.1,
+      e1.2.2.2.1.trans e2.2.2.2.1, e1.2.2.2.2.1.trans e2.2.2.2.2.1,
+      e1.2.2.2.2.2.1.trans e2.2.2.2.2.2.1, e1.2.2.2.2.2.2.trans e2.2.2.2.2.2.2⟩
+  · have e2 := h2 (Or.inr hc)
+    have hb : s2.fpOwnerValid = true ∧ s2.fpOwnerDomain = vic :=
+      ⟨e2.1.trans hc.1, e2.2.2.1.trans hc.2⟩
+    have e1 := h1 (Or.inr hb)
+    exact ⟨e1.1.trans e2.1, e1.2.1.trans e2.2.1, e1.2.2.1.trans e2.2.2.1,
+      e1.2.2.2.1.trans e2.2.2.2.1, e1.2.2.2.2.1.trans e2.2.2.2.2.1,
+      e1.2.2.2.2.2.1.trans e2.2.2.2.2.2.1, e1.2.2.2.2.2.2.trans e2.2.2.2.2.2.2⟩
+
 structure integrityEquiv (vic : DomainId) (s1 s2 : WholeOsState) : Prop where
   slots : ∀ i, slotIntegrityEquiv vic (s1.slots i) (s2.slots i)
   caps : ∀ i, capIntegrityEquiv vic (s1.caps i) (s2.caps i)
@@ -504,6 +659,8 @@ structure integrityEquiv (vic : DomainId) (s1 s2 : WholeOsState) : Prop where
   leases : ∀ i, leaseIntegrityEquiv vic (s1.leases i) (s2.leases i)
   origins : ∀ i, originIntegrityEquiv vic (s1.origins i) (s2.origins i)
   pipe : pipeIntegrityEquiv vic s1 s2
+  fpBanks : ∀ i, fpBankIntegrityEquiv vic (s1.fpBanks i) (s2.fpBanks i)
+  hwFp : hwFpIntegrityEquiv vic s1 s2
   observerLog : s1.observerLog vic = s2.observerLog vic
 
 theorem integrityEquiv_refl (vic : DomainId) (s : WholeOsState) :
@@ -516,6 +673,8 @@ theorem integrityEquiv_refl (vic : DomainId) (s : WholeOsState) :
   leases := fun i => leaseIntegrityEquiv_refl vic (s.leases i)
   origins := fun i => originIntegrityEquiv_refl vic (s.origins i)
   pipe := pipeIntegrityEquiv_refl vic s
+  fpBanks := fun i => fpBankIntegrityEquiv_refl vic (s.fpBanks i)
+  hwFp := hwFpIntegrityEquiv_refl vic s
   observerLog := rfl
 
 theorem integrityEquiv_symm (vic : DomainId) (s1 s2 : WholeOsState)
@@ -528,6 +687,8 @@ theorem integrityEquiv_symm (vic : DomainId) (s1 s2 : WholeOsState)
   leases := fun i => leaseIntegrityEquiv_symm vic _ _ (h.leases i)
   origins := fun i => originIntegrityEquiv_symm vic _ _ (h.origins i)
   pipe := pipeIntegrityEquiv_symm vic _ _ h.pipe
+  fpBanks := fun i => fpBankIntegrityEquiv_symm vic _ _ (h.fpBanks i)
+  hwFp := hwFpIntegrityEquiv_symm vic _ _ h.hwFp
   observerLog := h.observerLog.symm
 
 theorem integrityEquiv_trans (vic : DomainId) (s1 s2 s3 : WholeOsState)
@@ -541,6 +702,8 @@ theorem integrityEquiv_trans (vic : DomainId) (s1 s2 s3 : WholeOsState)
   leases := fun i => leaseIntegrityEquiv_trans vic _ _ _ (h1.leases i) (h2.leases i)
   origins := fun i => originIntegrityEquiv_trans vic _ _ _ (h1.origins i) (h2.origins i)
   pipe := pipeIntegrityEquiv_trans vic _ _ _ h1.pipe h2.pipe
+  fpBanks := fun i => fpBankIntegrityEquiv_trans vic _ _ _ (h1.fpBanks i) (h2.fpBanks i)
+  hwFp := hwFpIntegrityEquiv_trans vic _ _ _ h1.hwFp h2.hwFp
   observerLog := h1.observerLog.trans h2.observerLog
 
 theorem obsEquiv_updateSlotFn (obs : DomainId) (f1 f2 : Nat -> MemSlot) (slot : Nat)
@@ -1451,8 +1614,7 @@ theorem stepPkgPermPlatOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
       simp only [heq.topSurfaceUnoccluded, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
-    · exact ⟨fun _ => rfl, { heq with
-        foregroundDomain := rfl
+    · exact ⟨fun _ => rfl, { obsEquiv_switchForegroundCleanFp obs s1 s2 targetDomain heq with
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
     · exact ⟨fun _ => rfl, heq⟩
   | platPasskeyAutofill originId targetDomain =>
@@ -1531,10 +1693,16 @@ theorem stepPocketCapUiOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
       · exact ⟨fun _ => rfl, { heq with
           privateSpaceLocked := rfl
           auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-      · exact ⟨fun _ => rfl, { heq with
+      · have hfg : (if s1.foregroundDomain == s1.privateSpaceDomain then
+            if s1.privateSpaceDomain == 0 then 1 else 0
+          else s1.foregroundDomain) =
+          (if s2.foregroundDomain == s2.privateSpaceDomain then
+            if s2.privateSpaceDomain == 0 then 1 else 0
+          else s2.foregroundDomain) := by
+          simp only [heq.foregroundDomain, heq.privateSpaceDomain]
+        rw [← hfg]
+        exact ⟨fun _ => rfl, { obsEquiv_switchForegroundCleanFp obs s1 s2 _ heq with
           privateSpaceLocked := rfl
-          foregroundDomain := by
-            simp [heq.foregroundDomain, heq.privateSpaceDomain]
           auditCounter := congrArg (· + 1) heq.auditCounter }⟩
     · exact ⟨fun _ => rfl, heq⟩
   | appCrossDomainIntent targetDomain dataTag =>
@@ -1648,8 +1816,7 @@ theorem stepPocketCapUiOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
       simp only [heq.topSurfaceUnoccluded, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
-    · exact ⟨fun _ => rfl, { heq with
-        foregroundDomain := rfl
+    · exact ⟨fun _ => rfl, { obsEquiv_switchForegroundCleanFp obs s1 s2 targetDomain heq with
         dwellMs := rfl
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
     · exact ⟨fun _ => rfl, heq⟩
@@ -1687,6 +1854,8 @@ theorem stepWholeOs_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
   · exact stepHalOp_noninterference obs s1 s2 ctx _ hauth heq
   · exact stepHalOp_noninterference obs s1 s2 ctx _ hauth heq
   · exact stepHalOp_noninterference obs s1 s2 ctx _ hauth heq
+  · exact stepHalOp_noninterference obs s1 s2 ctx _ hauth heq
+  · exact stepKernOp_noninterference obs s1 s2 ctx _ hauth heq
   · exact stepKernOp_noninterference obs s1 s2 ctx _ hauth heq
   · exact stepKernOp_noninterference obs s1 s2 ctx _ hauth heq
   · exact stepKernOp_noninterference obs s1 s2 ctx _ hauth heq
@@ -2308,6 +2477,8 @@ theorem stepWholeOs_integrity_confinement (att vic : DomainId) (s : WholeOsState
   · exact stepHalOp_integrity_confinement att vic s ctx _ hauth
   · exact stepHalOp_integrity_confinement att vic s ctx _ hauth
   · exact stepHalOp_integrity_confinement att vic s ctx _ hauth
+  · exact stepHalOp_integrity_confinement att vic s ctx _ hauth
+  · exact stepKernOp_integrity_confinement att vic s ctx _ hauth
   · exact stepKernOp_integrity_confinement att vic s ctx _ hauth
   · exact stepKernOp_integrity_confinement att vic s ctx _ hauth
   · exact stepKernOp_integrity_confinement att vic s ctx _ hauth
@@ -2384,12 +2555,36 @@ theorem execTrace_integrity_confinement (att vic : DomainId) (s : WholeOsState)
         (stepWholeOs_integrity_confinement att vic s ctx op hhd)
         (ih _ htl)
 
+private theorem switchForegroundCleanFp_observerLog (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).observerLog = s.observerLog := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_tlsSessions (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).tlsSessions = s.tlsSessions := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_pkgs (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).pkgs = s.pkgs := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_privateSpaceDomain (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).privateSpaceDomain = s.privateSpaceDomain := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_topSurfaceUnoccluded (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).topSurfaceUnoccluded = s.topSurfaceUnoccluded := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_a11yAttested (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).a11yAttested = s.a11yAttested := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
 theorem stepWholeOs_observerLog_confined (vic : DomainId) (s : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp) (hne : ctx.domain ≠ vic) :
     (stepWholeOs s ctx op).2.observerLog vic = s.observerLog vic := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_observerLog]
   all_goals repeat (first | rfl | (split <;> try simp [updateFn, hne.symm]))
 
 theorem stepWholeOs_kernRevokeCapSubtree_integrity (vic : DomainId) (s : WholeOsState)
@@ -2462,12 +2657,60 @@ theorem bitvec_le_trans (a b c : BitVec 64)
     _ = (a &&& b) := by rw [h2]
     _ = a := h1
 
+private theorem switchForegroundCleanFp_bootRollbackCounter (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).bootRollbackCounter = s.bootRollbackCounter := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_lockState (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).lockState = s.lockState := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_vaultSlots (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).vaultSlots = s.vaultSlots := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_spentOAuthNonces (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).spentOAuthNonces = s.spentOAuthNonces := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_claimedBoardMask (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).claimedBoardMask = s.claimedBoardMask := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_sctlrWxn (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).sctlrWxn = s.sctlrWxn := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_sctlrSpanZero (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).sctlrSpanZero = s.sctlrSpanZero := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_smmuBypassDisabled (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).smmuBypassDisabled = s.smmuBypassDisabled := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_cnsa2Only (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).cnsa2Only = s.cnsa2Only := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_activeClassicalCrypto (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).activeClassicalCrypto = s.activeClassicalCrypto := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_nextGen (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).nextGen = s.nextGen := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
+private theorem switchForegroundCleanFp_serviceAlive (s : WholeOsState) (d : DomainId) :
+    (switchForegroundCleanFp s d).serviceAlive = s.serviceAlive := by
+  unfold switchForegroundCleanFp; split <;> rfl
+
 theorem stepWholeOs_bootRollbackCounter_monotone (s : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp) :
     s.bootRollbackCounter ≤ (stepWholeOs s ctx op).2.bootRollbackCounter := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_bootRollbackCounter]
   all_goals repeat (first | exact Nat.le_refl _ | (split <;> try exact Nat.le_refl _))
   all_goals simp_all
 
@@ -2487,7 +2730,7 @@ theorem stepWholeOs_emergencyWiped_absorbing (s : WholeOsState)
     (stepWholeOs s ctx op).2.lockState = .emergencyWiped := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_lockState]
   all_goals repeat (first | exact hw | rfl | (split <;> try exact hw))
   all_goals simp_all
 
@@ -2541,7 +2784,7 @@ theorem stepWholeOs_vaultSlots_cases (s : WholeOsState) (ctx : CallerCtx) (op : 
     left
     simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
       stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-      stepPocketCapUiOp]
+      stepPocketCapUiOp, switchForegroundCleanFp_vaultSlots]
     repeat (first | rfl | (split <;> try rfl))
 
 theorem stepWholeOs_vaultNonce_monotone_not_wiped (s : WholeOsState)
@@ -2694,7 +2937,7 @@ theorem stepWholeOs_spentOAuthNonce_permanent (s : WholeOsState)
   | _ =>
     simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
       stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-      stepPocketCapUiOp]
+      stepPocketCapUiOp, switchForegroundCleanFp_spentOAuthNonces]
     all_goals repeat (first | exact hs | (split <;> simp_all))
 
 theorem spentOAuthNonce_permanent_trace (s : WholeOsState)
@@ -2720,7 +2963,7 @@ theorem stepWholeOs_claimedBoardMask_monotone (s : WholeOsState)
   | _ =>
     simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
       stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-      stepPocketCapUiOp]
+      stepPocketCapUiOp, switchForegroundCleanFp_claimedBoardMask]
     repeat (first | exact BitVec.and_self | (split <;> try exact BitVec.and_self))
 
 theorem claimedBoardMask_monotone_trace (s : WholeOsState)
@@ -2741,7 +2984,7 @@ theorem stepWholeOs_sctlrWxn_monotone (s : WholeOsState)
     (stepWholeOs s ctx op).2.sctlrWxn = true := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_sctlrWxn]
   all_goals repeat (first | exact h | rfl | (split <;> simp_all))
 
 theorem sctlrWxn_monotone_trace (s : WholeOsState)
@@ -2758,7 +3001,7 @@ theorem stepWholeOs_sctlrSpanZero_monotone (s : WholeOsState)
     (stepWholeOs s ctx op).2.sctlrSpanZero = true := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_sctlrSpanZero]
   all_goals repeat (first | exact h | rfl | (split <;> simp_all))
 
 theorem sctlrSpanZero_monotone_trace (s : WholeOsState)
@@ -2789,7 +3032,7 @@ theorem stepWholeOs_smmu_bypass_disabled_monotone (s : WholeOsState)
     (stepWholeOs s ctx op).2.smmuBypassDisabled = true := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_smmuBypassDisabled]
   all_goals repeat (first | exact h | rfl | (split <;> simp_all))
 
 theorem smmu_bypass_disabled_monotone_trace (s : WholeOsState)
@@ -2806,7 +3049,7 @@ theorem stepWholeOs_cnsa2Only_preserved (s : WholeOsState)
     (stepWholeOs s ctx op).2.cnsa2Only = s.cnsa2Only := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_cnsa2Only]
   all_goals repeat (first | rfl | (split <;> simp_all))
 
 theorem cnsa2_only_monotone_trace (s : WholeOsState)
@@ -2826,7 +3069,7 @@ theorem stepWholeOs_activeClassicalCrypto_preserved (s : WholeOsState)
     (stepWholeOs s ctx op).2.activeClassicalCrypto = s.activeClassicalCrypto := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_activeClassicalCrypto]
   all_goals repeat (first | rfl | (split <;> simp_all))
 
 theorem activeClassicalCrypto_monotone_trace (s : WholeOsState)
@@ -2846,7 +3089,7 @@ theorem stepWholeOs_nextGen_monotone (s : WholeOsState)
     s.nextGen ≤ (stepWholeOs s ctx op).2.nextGen := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_nextGen]
   all_goals repeat (first | exact Nat.le_refl _ | exact Nat.le_succ _ | (split <;> try exact Nat.le_refl _))
 
 theorem nextGen_monotone_trace (s : WholeOsState)
@@ -2892,7 +3135,7 @@ theorem stepWholeOs_serviceAlive_dead_permanent (s : WholeOsState)
   | _ =>
     simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
       stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-      stepPocketCapUiOp]
+      stepPocketCapUiOp, switchForegroundCleanFp_serviceAlive]
     all_goals repeat (first | exact h | (split <;> simp_all))
 
 theorem serviceAlive_dead_permanent_trace (s : WholeOsState)
@@ -2934,7 +3177,7 @@ theorem stepWholeOs_tlsEpoch_monotone (s : WholeOsState)
   | _ =>
     simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
       stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-      stepPocketCapUiOp]
+      stepPocketCapUiOp, switchForegroundCleanFp_tlsSessions]
     repeat (first | exact Nat.le_refl _ | (split <;> try exact Nat.le_refl _))
 
 theorem tlsEpoch_monotone_trace (s : WholeOsState)
@@ -2981,7 +3224,7 @@ theorem stepWholeOs_pkgVersion_monotone (s : WholeOsState)
   | _ =>
     simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
       stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-      stepPocketCapUiOp]
+      stepPocketCapUiOp, switchForegroundCleanFp_pkgs]
     repeat (first
       | exact ⟨old, h, Nat.le_refl _, Nat.le_refl _⟩
       | (split <;> try exact ⟨old, h, Nat.le_refl _, Nat.le_refl _⟩))
@@ -3006,7 +3249,7 @@ theorem stepWholeOs_privateSpaceDomain_preserved (s : WholeOsState)
     (stepWholeOs s ctx op).2.privateSpaceDomain = s.privateSpaceDomain := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_privateSpaceDomain]
   all_goals repeat (first | rfl | (split <;> simp_all))
 
 theorem privateSpaceDomain_preserved_trace (s : WholeOsState)
@@ -3024,7 +3267,7 @@ theorem stepWholeOs_topSurfaceUnoccluded_preserved (s : WholeOsState)
     (stepWholeOs s ctx op).2.topSurfaceUnoccluded = s.topSurfaceUnoccluded := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_topSurfaceUnoccluded]
   all_goals repeat (first | rfl | (split <;> simp_all))
 
 theorem topSurfaceUnoccluded_preserved_trace (s : WholeOsState)
@@ -3042,7 +3285,7 @@ theorem stepWholeOs_a11yAttested_preserved (s : WholeOsState)
     (stepWholeOs s ctx op).2.a11yAttested = s.a11yAttested := by
   cases op <;> simp only [stepWholeOs, stepHalOp, stepKernOp, stepDriverMobileOp,
     stepLinuxOp, stepSysDexOp, stepBinderOp, stepSecTlsOp, stepPkgPermPlatOp,
-    stepPocketCapUiOp]
+    stepPocketCapUiOp, switchForegroundCleanFp_a11yAttested]
   all_goals repeat (first | rfl | (split <;> simp_all))
 
 theorem a11yAttested_preserved_trace (s : WholeOsState)
@@ -3314,5 +3557,53 @@ theorem obsEquiv_nontrivial_witness :
 theorem unprivilegedAuthorized_inhabited (obs : DomainId) :
     ∃ ctx op, unprivilegedAuthorized obs ctx op :=
   ⟨unprivCtx obs, .pureReadObserver 0, rfl, rfl, trivial⟩
+
+theorem victim_fpBank_obsEquiv (obs : DomainId) (s : WholeOsState)
+    (bankIdx : Nat) (newZeroed : Bool) (newTag : Nat)
+    (hown : (s.fpBanks bankIdx).owner ≠ obs) :
+    obsEquiv obs s
+      { s with fpBanks := updateFn s.fpBanks bankIdx { s.fpBanks bankIdx with zeroed := newZeroed, secretTag := newTag } } := by
+  refine { obsEquiv_refl obs s with fpBanks := ?_ }
+  intro i
+  by_cases h : i = bankIdx
+  · subst h
+    simp [updateFn, fpBankObsEquiv, hown]
+  · simp [updateFn, h, fpBankObsEquiv_refl]
+
+theorem victim_fpBank_isolated_trace (obs : DomainId) (s : WholeOsState)
+    (bankIdx : Nat) (newZeroed : Bool) (newTag : Nat)
+    (t : List (CallerCtx × WholeOsOp)) (ctx : CallerCtx) (op : WholeOsOp)
+    (hown : (s.fpBanks bankIdx).owner ≠ obs)
+    (hobs : ctx.domain = obs)
+    (ht : ∀ p ∈ t, unprivilegedAuthorized obs p.1 p.2)
+    (hop : unprivilegedAuthorized obs ctx op) :
+    let s' := { s with fpBanks := updateFn s.fpBanks bankIdx { s.fpBanks bankIdx with zeroed := newZeroed, secretTag := newTag } }
+    (stepWholeOs (execTrace s t) ctx op).1 = (stepWholeOs (execTrace s' t) ctx op).1 ∧
+    obsEquiv obs (execTrace s t) (execTrace s' t) := by
+  have heq := victim_fpBank_obsEquiv obs s bankIdx newZeroed newTag hown
+  exact ⟨execTrace_noninterference_outcome obs s _ t ctx op ht hop hobs heq,
+         execTrace_noninterference obs s _ t ht heq⟩
+
+theorem victim_hwFp_obsEquiv (obs : DomainId) (s : WholeOsState)
+    (newZeroed : Bool) (newHwTag : Nat)
+    (hown : s.fpOwnerValid = true ∧ s.fpOwnerDomain ≠ obs) :
+    obsEquiv obs s
+      { s with hwFpZeroed := newZeroed, hwFpSecretTag := newHwTag } :=
+  { obsEquiv_refl obs s with
+    hwFp := fun ⟨_, hd⟩ => absurd hd hown.2 }
+
+theorem victim_hwFp_isolated_trace (obs : DomainId) (s : WholeOsState)
+    (newZeroed : Bool) (newHwTag : Nat)
+    (t : List (CallerCtx × WholeOsOp)) (ctx : CallerCtx) (op : WholeOsOp)
+    (hown : s.fpOwnerValid = true ∧ s.fpOwnerDomain ≠ obs)
+    (hobs : ctx.domain = obs)
+    (ht : ∀ p ∈ t, unprivilegedAuthorized obs p.1 p.2)
+    (hop : unprivilegedAuthorized obs ctx op) :
+    let s' := { s with hwFpZeroed := newZeroed, hwFpSecretTag := newHwTag }
+    (stepWholeOs (execTrace s t) ctx op).1 = (stepWholeOs (execTrace s' t) ctx op).1 ∧
+    obsEquiv obs (execTrace s t) (execTrace s' t) := by
+  have heq := victim_hwFp_obsEquiv obs s newZeroed newHwTag hown
+  exact ⟨execTrace_noninterference_outcome obs s _ t ctx op ht hop hobs heq,
+         execTrace_noninterference obs s _ t ht heq⟩
 
 end BraceWholeOs

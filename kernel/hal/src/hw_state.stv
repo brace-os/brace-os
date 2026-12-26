@@ -265,6 +265,177 @@ pub fn clear_fp_sve_cross_domain() -> bool {
     return sysreg.write_cpacr_disable_fp_sve();
 }
 
+pub const FP_SIMD_Q_U64_COUNT: usize = 64usize;
+pub const FP_SIMD_REG_BYTES: usize = 528usize;
+pub const FP_BANK_OFF_FPSR: usize = 512usize;
+pub const FP_BANK_OFF_FPCR: usize = 520usize;
+pub const FP_BANK_OFF_MIGRATED: usize = 528usize;
+pub const FP_BANK_OFF_GEN: usize = 536usize;
+pub const FP_SIMD_SLOT_BYTES: usize = 544usize;
+
+pub struct FpSimdBank {
+    pub q_regs: [u64; 64],
+    pub fpsr: u64,
+    pub fpcr: u64,
+    pub migrated: u64,
+    pub generation: u64,
+}
+
+impl Copy for FpSimdBank {}
+
+pub fn fp_simd_bank_empty() -> FpSimdBank {
+    return FpSimdBank.{
+        q_regs: [0u64; 64],
+        fpsr: 0u64,
+        fpcr: 0u64,
+        migrated: 1u64,
+        generation: 1u64,
+    };
+}
+
+pub fn is_valid_fp_bank_va(bank_va: usize) -> bool {
+    if bank_va == 0usize || (bank_va & 15usize) != 0usize {
+        return false;
+    }
+    if bank_va < 0xFFFF_8000_0000_0000usize {
+        return false;
+    }
+    if bank_va > dma_ring.MAX_ADDR_USIZE - FP_SIMD_SLOT_BYTES {
+        return false;
+    }
+    return true;
+}
+
+pub fn fp_bank_init_migrated_checked(bank_va: usize) -> bool {
+    if !is_valid_fp_bank_va(bank_va) {
+        return false;
+    }
+    if !scrub_raw_range_checked(bank_va, 0usize, FP_SIMD_REG_BYTES) {
+        return false;
+    }
+    unsafe("initialized validated FpSimdBank generation and release-migrated flag") {
+        intrinsics.raw_write_once_u64((bank_va + FP_BANK_OFF_GEN) as *mut u64, 1u64);
+        intrinsics.raw_stlr_u64(bank_va + FP_BANK_OFF_MIGRATED, 1u64);
+    }
+    return true;
+}
+
+pub fn fpsimd_release_flush_bank(bank_va: usize, hw_mode: bool) -> bool {
+    if !is_valid_fp_bank_va(bank_va) {
+        return false;
+    }
+    if hw_mode {
+        if !sysreg.is_cpacr_fp_enabled() {
+            if !sysreg.write_cpacr_enable_fp_asimd() {
+                return false;
+            }
+        }
+        let fpsr_opt = sysreg.read_fpsr_checked();
+        let fpcr_opt = sysreg.read_fpcr_checked();
+        match fpsr_opt {
+            Option.Some(fpsr_val) => {
+                unsafe("writing validated FPSR to aligned FpSimdBank slot") {
+                    intrinsics.raw_write_once_u64((bank_va + FP_BANK_OFF_FPSR) as *mut u64, fpsr_val);
+                }
+            }
+            Option.None => {
+                return false;
+            }
+        }
+        match fpcr_opt {
+            Option.Some(fpcr_val) => {
+                unsafe("writing validated FPCR to aligned FpSimdBank slot") {
+                    intrinsics.raw_write_once_u64((bank_va + FP_BANK_OFF_FPCR) as *mut u64, fpcr_val);
+                }
+            }
+            Option.None => {
+                return false;
+            }
+        }
+    }
+    let gen_addr = bank_va + FP_BANK_OFF_GEN;
+    let cur_gen = unsafe("reading aligned FpSimdBank generation") intrinsics.raw_read_once_u64(gen_addr as *const u64);
+    let next_gen = if cur_gen == 0u64 then 1u64 else cur_gen +% 1u64;
+    let final_gen = if next_gen == 0u64 then 1u64 else next_gen;
+    unsafe("updating aligned FpSimdBank generation") {
+        intrinsics.raw_write_once_u64(gen_addr as *mut u64, final_gen);
+    }
+    barriers.dmb_ishst();
+    if hw_mode {
+        if !sysreg.write_cpacr_disable_fp_sve() {
+            return false;
+        }
+    }
+    unsafe("releasing FpSimdBank ownership via store-release") {
+        intrinsics.raw_stlr_u64(bank_va + FP_BANK_OFF_MIGRATED, 1u64);
+    }
+    return true;
+}
+
+pub fn fpsimd_claim_restore_bank(bank_va: usize, hw_mode: bool) -> bool {
+    if !is_valid_fp_bank_va(bank_va) {
+        return false;
+    }
+    let mig_addr = bank_va + FP_BANK_OFF_MIGRATED;
+    let obs = unsafe("acquire load checking FpSimdBank migrated flag") intrinsics.raw_ldar_u64(mig_addr);
+    if obs != 1u64 {
+        return false;
+    }
+    barriers.dmb_ishld();
+    let prev = unsafe("acqrel CAS claiming exclusive FpSimdBank ownership") intrinsics.raw_lse_cas_acqrel_u64(mig_addr, 1u64, 0u64);
+    if prev != 1u64 {
+        return false;
+    }
+    if hw_mode {
+        if !sysreg.write_cpacr_enable_fp_asimd() {
+            return false;
+        }
+        let fpsr_raw = unsafe("reading aligned FpSimdBank FPSR") intrinsics.raw_read_once_u64((bank_va + FP_BANK_OFF_FPSR) as *const u64);
+        let fpcr_raw = unsafe("reading aligned FpSimdBank FPCR") intrinsics.raw_read_once_u64((bank_va + FP_BANK_OFF_FPCR) as *const u64);
+        if !sysreg.write_fpsr_checked(fpsr_raw) {
+            return false;
+        }
+        if !sysreg.write_fpcr_checked(fpcr_raw) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn zero_hw_fpsr_fpcr() -> bool {
+    if !sysreg.write_cpacr_enable_fp_asimd() {
+        return false;
+    }
+    if !sysreg.write_fpsr_checked(0u64) {
+        return false;
+    }
+    if !sysreg.write_fpcr_checked(0u64) {
+        return false;
+    }
+    return true;
+}
+
+pub fn scrub_fpsimd_bank_checked(bank_va: usize) -> bool {
+    if !is_valid_fp_bank_va(bank_va) {
+        return false;
+    }
+    if !scrub_raw_range_checked(bank_va, 0usize, FP_SIMD_REG_BYTES) {
+        return false;
+    }
+    let gen_addr = bank_va + FP_BANK_OFF_GEN;
+    let cur_gen = unsafe("reading aligned FpSimdBank generation during scrub") intrinsics.raw_read_once_u64(gen_addr as *const u64);
+    let next_gen = if cur_gen == 0u64 then 1u64 else cur_gen +% 1u64;
+    let final_gen = if next_gen == 0u64 then 1u64 else next_gen;
+    unsafe("updating aligned FpSimdBank generation during scrub") {
+        intrinsics.raw_write_once_u64(gen_addr as *mut u64, final_gen);
+    }
+    barriers.dmb_ishst();
+    unsafe("marking scrubbed FpSimdBank as migrated via store-release") {
+        intrinsics.raw_stlr_u64(bank_va + FP_BANK_OFF_MIGRATED, 1u64);
+    }
+    return true;
+}
+
 pub fn enforce_sctlr_wxn_pan() {
     let sctlr = sysreg.read_sctlr_el1();
     let hardened = (sctlr | sysreg.SCTLR_WXN | sysreg.SCTLR_M | sysreg.SCTLR_C | sysreg.SCTLR_I) & ~sysreg.SCTLR_SPAN;
