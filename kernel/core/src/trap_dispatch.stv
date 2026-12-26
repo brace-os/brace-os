@@ -14,8 +14,10 @@ pub const VEC_EL1_SPX_IRQ: usize = 5usize;
 pub const VEC_EL0_A64_SYNC: usize = 8usize;
 pub const VEC_EL0_A64_IRQ: usize = 9usize;
 
+pub const EC_FP_ASIMD: u32 = 0x07u32;
 pub const EC_BTI: u32 = 0x0Du32;
 pub const EC_SVC_A64: u32 = 0x15u32;
+pub const EC_SVE: u32 = 0x19u32;
 pub const EC_FPAC: u32 = 0x1Cu32;
 pub const EC_IABT_LOWER: u32 = 0x20u32;
 pub const EC_PC_ALIGN: u32 = 0x22u32;
@@ -44,12 +46,13 @@ pub const ERR_INVAL: u64 = 0xFFFF_FFFF_FFFF_FFEAu64;
 pub const ERR_NOSYS: u64 = 0xFFFF_FFFF_FFFF_FFDAu64;
 
 pub const PER_CORE_TRAP_STATE_OFF: usize = 32usize;
-pub const TRAP_ARENA_PAGES: usize = 5usize;
-pub const ARENA_EXITS_OFF: usize = 0x0200usize;
-pub const ARENA_PIPES_OFF: usize = 0x0400usize;
-pub const ARENA_WAITERS_OFF: usize = 0x0800usize;
-pub const ARENA_CSPACE_OFF: usize = 0x1000usize;
+pub const TRAP_ARENA_PAGES: usize = 10usize;
+pub const ARENA_EXITS_OFF: usize = 0x0400usize;
+pub const ARENA_PIPES_OFF: usize = 0x0600usize;
+pub const ARENA_WAITERS_OFF: usize = 0x0A00usize;
+pub const ARENA_CSPACE_OFF: usize = 0x1200usize;
 pub const ARENA_TASKS_OFF: usize = 0x2000usize;
+pub const ARENA_FPSIMD_OFF: usize = 0x5000usize;
 
 pub enum TrapOutcome {
     ReturnSameTask,
@@ -71,6 +74,7 @@ pub struct TrapArena {
     pub waiters_va: usize,
     pub exits_va: usize,
     pub pipes_va: usize,
+    pub fpsimd_va: usize,
 }
 
 impl Copy for TrapArena {}
@@ -106,6 +110,17 @@ pub struct TrapRuntimeHdr {
     pub last_ipc_tag: u64,
     pub ipc_tags: [u64; 64],
     pub ipc_tag_valid: [bool; 64],
+    pub fp_banks_initialized: bool,
+    pub fp_owner_valid: bool,
+    pub fp_owner_slot: usize,
+    pub fp_owner_domain: u32,
+    pub fp_pending_save_va: usize,
+    pub fp_pending_restore_va: usize,
+    pub fp_pending_zero_hw: bool,
+    pub fp_trap_count: u64,
+    pub fp_save_count: u64,
+    pub fp_restore_count: u64,
+    pub fp_scrub_count: u64,
 }
 
 impl Copy for TrapRuntimeHdr {}
@@ -140,6 +155,18 @@ pub struct TrapKernelState {
     pub last_ipc_tag: u64,
     pub ipc_tags: [u64; 64],
     pub ipc_tag_valid: [bool; 64],
+    pub fp_banks_initialized: bool,
+    pub fp_owner_valid: bool,
+    pub fp_owner_slot: usize,
+    pub fp_owner_domain: u32,
+    pub fp_pending_save_va: usize,
+    pub fp_pending_restore_va: usize,
+    pub fp_pending_zero_hw: bool,
+    pub fp_trap_count: u64,
+    pub fp_save_count: u64,
+    pub fp_restore_count: u64,
+    pub fp_scrub_count: u64,
+    pub fp_banks: [hw_state.FpSimdBank; 32],
 }
 
 pub fn trap_hdr_init(
@@ -180,6 +207,17 @@ pub fn trap_hdr_init(
         last_ipc_tag: 0u64,
         ipc_tags: [0u64; 64],
         ipc_tag_valid: [false; 64],
+        fp_banks_initialized: false,
+        fp_owner_valid: false,
+        fp_owner_slot: 0usize,
+        fp_owner_domain: 0u32,
+        fp_pending_save_va: 0usize,
+        fp_pending_restore_va: 0usize,
+        fp_pending_zero_hw: false,
+        fp_trap_count: 0u64,
+        fp_save_count: 0u64,
+        fp_restore_count: 0u64,
+        fp_scrub_count: 0u64,
     };
 }
 
@@ -201,7 +239,41 @@ pub fn trap_arena_from_base(arena_base_va: usize) -> Option<TrapArena> {
         waiters_va: arena_base_va + ARENA_WAITERS_OFF,
         exits_va: arena_base_va + ARENA_EXITS_OFF,
         pipes_va: arena_base_va + ARENA_PIPES_OFF,
+        fpsimd_va: arena_base_va + ARENA_FPSIMD_OFF,
     });
+}
+
+pub fn arena_fp_bank_va(arena: &TrapArena, slot: usize) -> Option<usize> {
+    if slot >= sched.MAX_THREADS {
+        return Option.None;
+    }
+    let span = sched.MAX_THREADS * hw_state.FP_SIMD_SLOT_BYTES;
+    if arena.fpsimd_va == 0usize || arena.fpsimd_va > trap_frame.TRAP_MAX_ADDR - span {
+        return Option.None;
+    }
+    let bank_va = arena.fpsimd_va + (slot * hw_state.FP_SIMD_SLOT_BYTES);
+    if !hw_state.is_valid_fp_bank_va(bank_va) {
+        return Option.None;
+    }
+    return Option.Some(bank_va);
+}
+
+pub fn trap_arena_init_fpsimd_banks(arena: &TrapArena) -> bool {
+    let mut i: usize = 0usize;
+    while i < sched.MAX_THREADS {
+        let Option.Some(bank_va) = arena_fp_bank_va(arena, i) else {
+            return false;
+        };
+        if !hw_state.fp_bank_init_migrated_checked(bank_va) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn is_valid_fp_asimd_iss(iss: u32) -> bool {
+    return (iss == 0u32) || (iss == 0x01E0_0000u32);
 }
 
 pub fn bind_trap_arena_base(per_core: *mut slab.PerCoreState, arena_base_va: usize) -> bool {
@@ -252,6 +324,18 @@ pub fn trap_state_init(
         last_ipc_tag: 0u64,
         ipc_tags: [0u64; 64],
         ipc_tag_valid: [false; 64],
+        fp_banks_initialized: true,
+        fp_owner_valid: false,
+        fp_owner_slot: 0usize,
+        fp_owner_domain: 0u32,
+        fp_pending_save_va: 0usize,
+        fp_pending_restore_va: 0usize,
+        fp_pending_zero_hw: false,
+        fp_trap_count: 0u64,
+        fp_save_count: 0u64,
+        fp_restore_count: 0u64,
+        fp_scrub_count: 0u64,
+        fp_banks: [hw_state.fp_simd_bank_empty(); 32],
     };
 }
 
@@ -301,6 +385,8 @@ pub fn sanitize_el0_return_frame(frame: &trap_frame.TrapFrameSnapshot, state: &T
 fn switch_ctx_into_frame(
     frame: &mut trap_frame.TrapFrameSnapshot,
     from_domain: u32,
+    fp_owner_diff_domain: bool,
+    next_is_fp_owner: bool,
     next_ctx: &sched.SchedContext,
     hw_mode: bool,
     use_hw_clrbhb: bool,
@@ -308,9 +394,16 @@ fn switch_ctx_into_frame(
     if !sched.sched_load_trap_frame(next_ctx, frame) {
         return false;
     }
-    if from_domain != 0u32 && from_domain != next_ctx.domain_id && hw_mode {
+    let cross_domain = (from_domain != 0u32 && from_domain != next_ctx.domain_id) || fp_owner_diff_domain;
+    if cross_domain && hw_mode {
         sched.clear_bhb(use_hw_clrbhb);
         let _ = hw_state.clear_fp_sve_cross_domain();
+    } else if hw_mode {
+        if next_is_fp_owner {
+            let _ = sysreg.write_cpacr_enable_fp_asimd();
+        } else {
+            let _ = sysreg.write_cpacr_disable_fp_sve();
+        }
     }
     if hw_mode {
         if !hw_state.switch_el0_tls_and_ttbr0(
@@ -319,6 +412,61 @@ fn switch_ctx_into_frame(
             next_ctx.ttbr0_pa,
             next_ctx.asid,
         ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn fpsimd_release_flush_state_bank(state: &mut TrapKernelState, slot: usize) -> bool {
+    if slot >= sched.MAX_THREADS {
+        return false;
+    }
+    if state.hw_mode {
+        if !sysreg.is_cpacr_fp_enabled() {
+            if !sysreg.write_cpacr_enable_fp_asimd() {
+                return false;
+            }
+        }
+        let Option.Some(fpsr_val) = sysreg.read_fpsr_checked() else {
+            return false;
+        };
+        let Option.Some(fpcr_val) = sysreg.read_fpcr_checked() else {
+            return false;
+        };
+        state.fp_banks[slot].fpsr = fpsr_val;
+        state.fp_banks[slot].fpcr = fpcr_val;
+    }
+    let cur_gen = state.fp_banks[slot].generation;
+    let next_gen = if cur_gen == 0u64 then 1u64 else cur_gen +% 1u64;
+    state.fp_banks[slot].generation = if next_gen == 0u64 then 1u64 else next_gen;
+    barriers.dmb_ishst();
+    if state.hw_mode {
+        if !sysreg.write_cpacr_disable_fp_sve() {
+            return false;
+        }
+    }
+    state.fp_banks[slot].migrated = 1u64;
+    return true;
+}
+
+fn fpsimd_claim_restore_state_bank(state: &mut TrapKernelState, slot: usize) -> bool {
+    if slot >= sched.MAX_THREADS {
+        return false;
+    }
+    if state.fp_banks[slot].migrated != 1u64 {
+        return false;
+    }
+    barriers.dmb_ishld();
+    state.fp_banks[slot].migrated = 0u64;
+    if state.hw_mode {
+        if !sysreg.write_cpacr_enable_fp_asimd() {
+            return false;
+        }
+        if !sysreg.write_fpsr_checked(state.fp_banks[slot].fpsr) {
+            return false;
+        }
+        if !sysreg.write_fpcr_checked(state.fp_banks[slot].fpcr) {
             return false;
         }
     }
@@ -335,15 +483,52 @@ pub fn switch_to_task_in_place(
     if to_idx >= sched.MAX_THREADS {
         return false;
     }
+    let next_ctx = state.sched.tasks[to_idx];
+    if !sched.sched_is_valid_el0_ctx(&next_ctx) {
+        return false;
+    }
     let mut from_domain: u32 = 0u32;
     if from_idx < sched.MAX_THREADS {
         from_domain = state.sched.tasks[from_idx].domain_id;
-        if save_outgoing && !state.sched.tasks[from_idx].killed {
-            sched.sched_save_trap_frame(&mut state.sched.tasks[from_idx], frame);
-        }
     }
-    let next_ctx = state.sched.tasks[to_idx];
-    if !switch_ctx_into_frame(frame, from_domain, &next_ctx, state.hw_mode, state.sched.use_hw_clrbhb) {
+    let fp_owner_diff_domain = state.fp_owner_valid && state.fp_owner_domain != next_ctx.domain_id;
+    let cross_domain = (from_domain != 0u32 && from_domain != next_ctx.domain_id) || fp_owner_diff_domain;
+    if cross_domain && state.fp_owner_valid && state.fp_owner_slot >= sched.MAX_THREADS {
+        return false;
+    }
+    if from_idx < sched.MAX_THREADS && save_outgoing && !state.sched.tasks[from_idx].killed {
+        sched.sched_save_trap_frame(&mut state.sched.tasks[from_idx], frame);
+    }
+    if cross_domain && state.fp_owner_valid {
+        let owner_slot = state.fp_owner_slot;
+        if !fpsimd_release_flush_state_bank(state, owner_slot) {
+            return false;
+        }
+        state.fp_save_count = state.fp_save_count +% 1u64;
+        state.sched.tasks[owner_slot].fp_dirty = false;
+    }
+    if cross_domain {
+        if state.hw_mode {
+            let _ = hw_state.zero_hw_fpsr_fpcr();
+        }
+        state.fp_pending_zero_hw = true;
+        state.fp_owner_valid = false;
+        state.fp_owner_slot = 0usize;
+        state.fp_owner_domain = 0u32;
+    }
+    let next_is_fp_owner = !cross_domain
+        && state.fp_owner_valid
+        && state.fp_owner_slot == to_idx
+        && state.fp_owner_domain == next_ctx.domain_id;
+    if !switch_ctx_into_frame(
+        frame,
+        from_domain,
+        fp_owner_diff_domain,
+        next_is_fp_owner,
+        &next_ctx,
+        state.hw_mode,
+        state.sched.use_hw_clrbhb,
+    ) {
         return false;
     }
     state.sched.active_idx = to_idx;
@@ -417,11 +602,12 @@ fn arena_reap_domain_waiters_and_exits(arena: &TrapArena, domain_id: u32) {
     }
 }
 
-fn arena_kill_domain(arena: &TrapArena, domain_id: u32, hw_mode: bool) -> u32 {
+fn arena_kill_domain(arena: &TrapArena, hdr: &mut TrapRuntimeHdr, domain_id: u32) -> u32 {
     if domain_id == 0u32 {
         return 0u32;
     }
     let mut killed_count: u32 = 0u32;
+    let mut owner_killed: bool = hdr.fp_owner_valid && hdr.fp_owner_domain == domain_id;
     let mut i: usize = 0usize;
     while i < sched.MAX_THREADS {
         let Option.Some(mut t) = arena_load_task(arena, i) else {
@@ -433,12 +619,33 @@ fn arena_kill_domain(arena: &TrapArena, domain_id: u32, hw_mode: bool) -> u32 {
             if sched.sched_task_kill(&mut t) {
                 let _ = arena_store_task(arena, i, &t);
                 killed_count = killed_count +% 1u32;
-                if hw_mode && asid != 0u16 {
+                match arena_fp_bank_va(arena, i) {
+                    Option.Some(bank_va) => {
+                        if hw_state.scrub_fpsimd_bank_checked(bank_va) {
+                            hdr.fp_scrub_count = hdr.fp_scrub_count +% 1u64;
+                        }
+                    }
+                    Option.None => {}
+                }
+                if hdr.fp_owner_valid && hdr.fp_owner_slot == i {
+                    owner_killed = true;
+                }
+                if hdr.hw_mode && asid != 0u16 {
                     hw_state.tlbi_aside1is_single(asid);
                 }
             }
         }
         i = i + 1usize;
+    }
+    if owner_killed {
+        if hdr.hw_mode {
+            let _ = hw_state.zero_hw_fpsr_fpcr();
+            let _ = hw_state.clear_fp_sve_cross_domain();
+        }
+        hdr.fp_pending_zero_hw = true;
+        hdr.fp_owner_valid = false;
+        hdr.fp_owner_slot = 0usize;
+        hdr.fp_owner_domain = 0u32;
     }
     arena_reap_domain_waiters_and_exits(arena, domain_id);
     return killed_count;
@@ -544,18 +751,74 @@ fn arena_switch_to_task(
     let Option.Some(next_ctx) = arena_load_task(arena, to_idx) else {
         return false;
     };
+    if !sched.sched_is_valid_el0_ctx(&next_ctx) {
+        return false;
+    }
     let mut from_domain: u32 = 0u32;
     if from_idx < sched.MAX_THREADS {
+        let Option.Some(from_ctx_peek) = arena_load_task(arena, from_idx) else {
+            return false;
+        };
+        from_domain = from_ctx_peek.domain_id;
+    }
+    let fp_owner_diff_domain = hdr.fp_owner_valid && hdr.fp_owner_domain != next_ctx.domain_id;
+    let cross_domain = (from_domain != 0u32 && from_domain != next_ctx.domain_id) || fp_owner_diff_domain;
+    if cross_domain && hdr.fp_owner_valid {
+        let Option.Some(_) = arena_fp_bank_va(arena, hdr.fp_owner_slot) else {
+            return false;
+        };
+    }
+    if from_idx < sched.MAX_THREADS && save_outgoing {
         let Option.Some(mut from_ctx) = arena_load_task(arena, from_idx) else {
             return false;
         };
-        from_domain = from_ctx.domain_id;
-        if save_outgoing && !from_ctx.killed {
+        if !from_ctx.killed {
             sched.sched_save_trap_frame(&mut from_ctx, frame);
             let _ = arena_store_task(arena, from_idx, &from_ctx);
         }
     }
-    if !switch_ctx_into_frame(frame, from_domain, &next_ctx, hdr.hw_mode, hdr.use_hw_clrbhb) {
+    if cross_domain && hdr.fp_owner_valid {
+        let owner_slot = hdr.fp_owner_slot;
+        let Option.Some(owner_va) = arena_fp_bank_va(arena, owner_slot) else {
+            return false;
+        };
+        if !hw_state.fpsimd_release_flush_bank(owner_va, hdr.hw_mode) {
+            return false;
+        }
+        hdr.fp_pending_save_va = owner_va;
+        hdr.fp_save_count = hdr.fp_save_count +% 1u64;
+        match arena_load_task(arena, owner_slot) {
+            Option.Some(mut owner_ctx) => {
+                if owner_ctx.fp_dirty {
+                    owner_ctx.fp_dirty = false;
+                    let _ = arena_store_task(arena, owner_slot, &owner_ctx);
+                }
+            }
+            Option.None => {}
+        }
+    }
+    if cross_domain {
+        if hdr.hw_mode {
+            let _ = hw_state.zero_hw_fpsr_fpcr();
+        }
+        hdr.fp_pending_zero_hw = true;
+        hdr.fp_owner_valid = false;
+        hdr.fp_owner_slot = 0usize;
+        hdr.fp_owner_domain = 0u32;
+    }
+    let next_is_fp_owner = !cross_domain
+        && hdr.fp_owner_valid
+        && hdr.fp_owner_slot == to_idx
+        && hdr.fp_owner_domain == next_ctx.domain_id;
+    if !switch_ctx_into_frame(
+        frame,
+        from_domain,
+        fp_owner_diff_domain,
+        next_is_fp_owner,
+        &next_ctx,
+        hdr.hw_mode,
+        hdr.use_hw_clrbhb,
+    ) {
         return false;
     }
     hdr.active_idx = to_idx;
@@ -726,7 +989,7 @@ fn reject_forged_arena_ctx(
     match arena_load_task(arena, cur) {
         Option.Some(cur_ctx) => {
             if cur_ctx.domain_id != 0u32 {
-                let _ = arena_kill_domain(arena, cur_ctx.domain_id, hdr.hw_mode);
+                let _ = arena_kill_domain(arena, hdr, cur_ctx.domain_id);
                 hdr.last_killed_domain = cur_ctx.domain_id;
                 hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
             }
@@ -956,7 +1219,7 @@ fn handle_arena_svc(
     if nr == SYS_LINUX_EXIT || nr == SYS_LINUX_EXIT_GROUP {
         arena_record_exit(arena, cur_ctx.id, cur_ctx.domain_id, a0 as% i32);
         frame.gprs[0] = 0u64;
-        let _ = arena_kill_domain(arena, cur_ctx.domain_id, hdr.hw_mode);
+        let _ = arena_kill_domain(arena, hdr, cur_ctx.domain_id);
         hdr.last_fault_ec = EC_SVC_A64;
         hdr.last_killed_domain = cur_ctx.domain_id;
         hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
@@ -983,12 +1246,121 @@ fn handle_arena_svc(
     return TrapOutcome.ReturnSameTask;
 }
 
+fn handle_arena_fp_asimd(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    arena: &TrapArena,
+    hdr: &mut TrapRuntimeHdr,
+    iss: u32,
+) -> TrapOutcome {
+    let cur = hdr.active_idx;
+    let Option.Some(mut cur_ctx) = arena_load_task(arena, cur) else {
+        scrub_frame_regs(frame);
+        return TrapOutcome.RejectedForgedContext;
+    };
+    if !sanitize_el0_frame_and_ctx(frame, &cur_ctx) {
+        return reject_forged_arena_ctx(frame, arena, hdr, EC_FP_ASIMD);
+    }
+    if !is_valid_fp_asimd_iss(iss) {
+        return reject_forged_arena_ctx(frame, arena, hdr, EC_FP_ASIMD);
+    }
+    let already_owner = hdr.fp_owner_valid
+        && hdr.fp_owner_slot == cur
+        && hdr.fp_owner_domain == cur_ctx.domain_id;
+    if hdr.fp_owner_valid && hdr.fp_owner_slot != cur {
+        let prev_slot = hdr.fp_owner_slot;
+        let Option.Some(prev_va) = arena_fp_bank_va(arena, prev_slot) else {
+            return reject_forged_arena_ctx(frame, arena, hdr, EC_FP_ASIMD);
+        };
+        if !hw_state.fpsimd_release_flush_bank(prev_va, hdr.hw_mode) {
+            return reject_forged_arena_ctx(frame, arena, hdr, EC_FP_ASIMD);
+        }
+        hdr.fp_pending_save_va = prev_va;
+        hdr.fp_save_count = hdr.fp_save_count +% 1u64;
+        match arena_load_task(arena, prev_slot) {
+            Option.Some(mut prev_ctx) => {
+                if !prev_ctx.killed && prev_ctx.fp_dirty {
+                    prev_ctx.fp_dirty = false;
+                    let _ = arena_store_task(arena, prev_slot, &prev_ctx);
+                }
+            }
+            Option.None => {}
+        }
+        hdr.fp_owner_valid = false;
+        hdr.fp_owner_slot = 0usize;
+        hdr.fp_owner_domain = 0u32;
+    }
+    if !already_owner {
+        let Option.Some(cur_va) = arena_fp_bank_va(arena, cur) else {
+            return reject_forged_arena_ctx(frame, arena, hdr, EC_FP_ASIMD);
+        };
+        if !hw_state.fpsimd_claim_restore_bank(cur_va, hdr.hw_mode) {
+            return reject_forged_arena_ctx(frame, arena, hdr, EC_FP_ASIMD);
+        }
+        hdr.fp_pending_restore_va = cur_va;
+        hdr.fp_restore_count = hdr.fp_restore_count +% 1u64;
+    }
+    if hdr.hw_mode {
+        if !sysreg.write_cpacr_enable_fp_asimd() {
+            return reject_forged_arena_ctx(frame, arena, hdr, EC_FP_ASIMD);
+        }
+    }
+    hdr.fp_owner_valid = true;
+    hdr.fp_owner_slot = cur;
+    hdr.fp_owner_domain = cur_ctx.domain_id;
+    cur_ctx.fp_dirty = true;
+    let _ = arena_store_task(arena, cur, &cur_ctx);
+    hdr.fp_trap_count = hdr.fp_trap_count +% 1u64;
+    return TrapOutcome.ReturnSameTask;
+}
+
+fn kill_arena_domain_and_switch(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    arena: &TrapArena,
+    hdr: &mut TrapRuntimeHdr,
+    fault_ec: u32,
+) -> TrapOutcome {
+    hdr.last_fault_ec = fault_ec;
+    hdr.last_fault_far = frame.far_el1;
+    let cur = hdr.active_idx;
+    match arena_load_task(arena, cur) {
+        Option.Some(cur_ctx) => {
+            if cur_ctx.domain_id != 0u32 {
+                let _ = arena_kill_domain(arena, hdr, cur_ctx.domain_id);
+                hdr.last_killed_domain = cur_ctx.domain_id;
+                hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
+            }
+        }
+        Option.None => {}
+    }
+    match arena_pick_next(arena, hdr, false) {
+        Option.Some(next_idx) => {
+            if arena_switch_to_task(frame, arena, hdr, cur, next_idx, false) {
+                return enforce_sanitized_arena_outcome(TrapOutcome.KilledDomainSwitched, frame, arena, hdr, fault_ec);
+            }
+        }
+        Option.None => {}
+    }
+    scrub_frame_regs(frame);
+    return TrapOutcome.NoRunnableTasks;
+}
+
 pub fn trap_dispatch_arena(
     frame: &mut trap_frame.TrapFrameSnapshot,
     vec_slot: usize,
     arena: &TrapArena,
     hdr: &mut TrapRuntimeHdr,
 ) -> TrapOutcome {
+    hdr.fp_pending_save_va = 0usize;
+    hdr.fp_pending_restore_va = 0usize;
+    hdr.fp_pending_zero_hw = false;
+    if !hdr.fp_banks_initialized {
+        if !trap_arena_init_fpsimd_banks(arena) {
+            scrub_frame_regs(frame);
+            return TrapOutcome.El1FaultHalted;
+        }
+        hdr.fp_banks_initialized = true;
+    }
+
     let ec = ((frame.esr_el1 >> 26) & 0x3Fu64) as% u32;
     let iss = (frame.esr_el1 & 0x01FF_FFFFu64) as% u32;
 
@@ -997,29 +1369,14 @@ pub fn trap_dispatch_arena(
             let res = handle_arena_svc(frame, arena, hdr, iss);
             return enforce_sanitized_arena_outcome(res, frame, arena, hdr, ec);
         }
-        hdr.last_fault_ec = ec;
-        hdr.last_fault_far = frame.far_el1;
-        let cur = hdr.active_idx;
-        match arena_load_task(arena, cur) {
-            Option.Some(cur_ctx) => {
-                if cur_ctx.domain_id != 0u32 {
-                    let _ = arena_kill_domain(arena, cur_ctx.domain_id, hdr.hw_mode);
-                    hdr.last_killed_domain = cur_ctx.domain_id;
-                    hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
-                }
-            }
-            Option.None => {}
+        if ec == EC_FP_ASIMD {
+            let res = handle_arena_fp_asimd(frame, arena, hdr, iss);
+            return enforce_sanitized_arena_outcome(res, frame, arena, hdr, ec);
         }
-        match arena_pick_next(arena, hdr, false) {
-            Option.Some(next_idx) => {
-                if arena_switch_to_task(frame, arena, hdr, cur, next_idx, false) {
-                    return enforce_sanitized_arena_outcome(TrapOutcome.KilledDomainSwitched, frame, arena, hdr, ec);
-                }
-            }
-            Option.None => {}
+        if ec == EC_SVE {
+            return kill_arena_domain_and_switch(frame, arena, hdr, EC_SVE);
         }
-        scrub_frame_regs(frame);
-        return TrapOutcome.NoRunnableTasks;
+        return kill_arena_domain_and_switch(frame, arena, hdr, ec);
     }
 
     if vec_slot == VEC_EL1_SPX_IRQ || vec_slot == VEC_EL0_A64_IRQ {
@@ -1085,29 +1442,7 @@ pub fn trap_dispatch_arena(
     }
 
     if vec_slot >= 8usize && vec_slot < 16usize {
-        hdr.last_fault_ec = ec;
-        hdr.last_fault_far = frame.far_el1;
-        let cur = hdr.active_idx;
-        match arena_load_task(arena, cur) {
-            Option.Some(cur_ctx) => {
-                if cur_ctx.domain_id != 0u32 {
-                    let _ = arena_kill_domain(arena, cur_ctx.domain_id, hdr.hw_mode);
-                    hdr.last_killed_domain = cur_ctx.domain_id;
-                    hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
-                }
-            }
-            Option.None => {}
-        }
-        match arena_pick_next(arena, hdr, false) {
-            Option.Some(next_idx) => {
-                if arena_switch_to_task(frame, arena, hdr, cur, next_idx, false) {
-                    return enforce_sanitized_arena_outcome(TrapOutcome.KilledDomainSwitched, frame, arena, hdr, ec);
-                }
-            }
-            Option.None => {}
-        }
-        scrub_frame_regs(frame);
-        return TrapOutcome.NoRunnableTasks;
+        return kill_arena_domain_and_switch(frame, arena, hdr, ec);
     }
 
     if vec_slot == VEC_EL1_SPX_SYNC && ec == EC_SVC_A64 && (iss & 0xFFFFu32) == 0x42u32 {
@@ -1132,8 +1467,30 @@ fn kill_active_el0_domain_only(
         let dom = state.sched.tasks[cur].domain_id;
         let asid = state.sched.tasks[cur].asid;
         if dom != 0u32 {
+            let mut owner_killed: bool = state.fp_owner_valid && state.fp_owner_domain == dom;
+            let mut i: usize = 0usize;
+            while i < sched.MAX_THREADS {
+                if state.sched.tasks[i].domain_id == dom && !state.sched.tasks[i].killed {
+                    sched.sched_scrub_fpsimd_bank_obj(&mut state.fp_banks[i]);
+                    state.fp_scrub_count = state.fp_scrub_count +% 1u64;
+                    if state.fp_owner_valid && state.fp_owner_slot == i {
+                        owner_killed = true;
+                    }
+                }
+                i = i + 1usize;
+            }
             let _ = sched.sched_kill_domain(&mut state.sched, dom);
             let _ = broker.broker_reap_domain(&mut state.broker, dom);
+            if owner_killed {
+                if state.hw_mode {
+                    let _ = hw_state.zero_hw_fpsr_fpcr();
+                    let _ = hw_state.clear_fp_sve_cross_domain();
+                }
+                state.fp_pending_zero_hw = true;
+                state.fp_owner_valid = false;
+                state.fp_owner_slot = 0usize;
+                state.fp_owner_domain = 0u32;
+            }
             if state.hw_mode && asid != 0u16 {
                 hw_state.tlbi_aside1is_single(asid);
             }
@@ -1413,17 +1770,85 @@ fn enforce_sanitized_outcome(
     return res;
 }
 
+fn handle_el0_fp_asimd(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    state: &mut TrapKernelState,
+    iss: u32,
+) -> TrapOutcome {
+    if !sanitize_el0_return_frame(frame, state) {
+        return reject_forged_context(frame, state, EC_FP_ASIMD);
+    }
+    if !is_valid_fp_asimd_iss(iss) {
+        return reject_forged_context(frame, state, EC_FP_ASIMD);
+    }
+    let cur = state.sched.active_idx;
+    let cur_domain = state.sched.tasks[cur].domain_id;
+    let already_owner = state.fp_owner_valid
+        && state.fp_owner_slot == cur
+        && state.fp_owner_domain == cur_domain;
+    if state.fp_owner_valid && state.fp_owner_slot != cur {
+        let prev_slot = state.fp_owner_slot;
+        if !fpsimd_release_flush_state_bank(state, prev_slot) {
+            return reject_forged_context(frame, state, EC_FP_ASIMD);
+        }
+        state.fp_save_count = state.fp_save_count +% 1u64;
+        if !state.sched.tasks[prev_slot].killed && state.sched.tasks[prev_slot].fp_dirty {
+            state.sched.tasks[prev_slot].fp_dirty = false;
+        }
+        state.fp_owner_valid = false;
+        state.fp_owner_slot = 0usize;
+        state.fp_owner_domain = 0u32;
+    }
+    if !already_owner {
+        if !fpsimd_claim_restore_state_bank(state, cur) {
+            return reject_forged_context(frame, state, EC_FP_ASIMD);
+        }
+        state.fp_restore_count = state.fp_restore_count +% 1u64;
+    }
+    if state.hw_mode {
+        if !sysreg.write_cpacr_enable_fp_asimd() {
+            return reject_forged_context(frame, state, EC_FP_ASIMD);
+        }
+    }
+    state.fp_owner_valid = true;
+    state.fp_owner_slot = cur;
+    state.fp_owner_domain = cur_domain;
+    state.sched.tasks[cur].fp_dirty = true;
+    state.fp_trap_count = state.fp_trap_count +% 1u64;
+    return TrapOutcome.ReturnSameTask;
+}
+
 pub fn trap_dispatch_snapshot(
     frame: &mut trap_frame.TrapFrameSnapshot,
     vec_slot: usize,
     state: &mut TrapKernelState,
 ) -> TrapOutcome {
+    state.fp_pending_save_va = 0usize;
+    state.fp_pending_restore_va = 0usize;
+    state.fp_pending_zero_hw = false;
+    if !state.fp_banks_initialized {
+        let mut i: usize = 0usize;
+        while i < sched.MAX_THREADS {
+            state.fp_banks[i] = hw_state.fp_simd_bank_empty();
+            i = i + 1usize;
+        }
+        state.fp_banks_initialized = true;
+    }
+
     let ec = ((frame.esr_el1 >> 26) & 0x3Fu64) as% u32;
     let iss = (frame.esr_el1 & 0x01FF_FFFFu64) as% u32;
 
     if vec_slot == VEC_EL0_A64_SYNC {
         if ec == EC_SVC_A64 {
             let res = handle_el0_svc(frame, state, iss);
+            return enforce_sanitized_outcome(res, frame, state);
+        }
+        if ec == EC_FP_ASIMD {
+            let res = handle_el0_fp_asimd(frame, state, iss);
+            return enforce_sanitized_outcome(res, frame, state);
+        }
+        if ec == EC_SVE {
+            let res = kill_active_el0_domain_and_switch(frame, state, EC_SVE);
             return enforce_sanitized_outcome(res, frame, state);
         }
         let res = kill_active_el0_domain_and_switch(frame, state, ec);

@@ -280,6 +280,23 @@ inductive WholeOsOutcome where
   | okWithValue (v : Nat)
   deriving DecidableEq, Repr
 
+structure FpBankEntry where
+  owner : DomainId
+  zeroed : Bool
+  secretTag : Nat
+  migrated : Bool
+  fpcrRes0Clean : Bool
+  fpsrRes0Clean : Bool
+  deriving DecidableEq, Repr
+
+def emptyFpBankEntry : FpBankEntry :=
+  { owner := kernelDomain
+    zeroed := true
+    secretTag := 0
+    migrated := true
+    fpcrRes0Clean := true
+    fpsrRes0Clean := true }
+
 structure WholeOsState where
   claimedBoardMask : BitVec 64
   sctlrWxn : Bool
@@ -316,6 +333,34 @@ structure WholeOsState where
   spentOAuthNonces : Nat -> Bool
   auditCounter : Nat
   observerLog : DomainId -> Nat
+  cpacrFpen : Nat := 0
+  cpacrZen : Nat := 0
+  fpOwnerValid : Bool := false
+  fpOwnerSlot : Nat := 0
+  fpOwnerDomain : DomainId := kernelDomain
+  hwFpZeroed : Bool := true
+  hwFpSecretTag : Nat := 0
+  fpBanks : Nat -> FpBankEntry := fun _ => emptyFpBankEntry
+
+def switchForegroundCleanFp (s : WholeOsState) (targetDomain : DomainId) : WholeOsState :=
+  if s.fpOwnerValid && s.fpOwnerDomain != targetDomain then
+    let b := s.fpBanks s.fpOwnerSlot
+    let b' := { b with owner := s.fpOwnerDomain, zeroed := s.hwFpZeroed, secretTag := s.hwFpSecretTag, migrated := true }
+    { s with
+      foregroundDomain := targetDomain
+      cpacrFpen := 0
+      cpacrZen := 0
+      fpOwnerValid := false
+      fpOwnerSlot := 0
+      fpOwnerDomain := kernelDomain
+      hwFpZeroed := true
+      hwFpSecretTag := 0
+      fpBanks := updateFn s.fpBanks s.fpOwnerSlot b' }
+  else
+    { s with
+      foregroundDomain := targetDomain
+      cpacrFpen := 0
+      cpacrZen := 0 }
 
 def clearParcelsForService (ps : Nat -> Option BinderParcel) (svc : Nat) :
     Nat -> Option BinderParcel :=
@@ -428,6 +473,7 @@ inductive WholeOsOp where
   | halDmaIo (slot streamId epoch : Nat)
   | halCacheMaint (slot : Nat)
   | halEnforceSctlr (wxn spanZero smmuBypassOff : Bool)
+  | halCpacrFpControl (fpen zen : Nat) (fpcrClean fpsrClean : Bool)
   | kernAllocSlab (slot : Nat) (owner : DomainId) (secretTag : Nat)
   | kernFreeSlab (slot : Nat)
   | kernReallocSlab (slot : Nat) (newOwner : DomainId) (newSecretTag : Nat)
@@ -441,6 +487,7 @@ inductive WholeOsOp where
   | kernDmaComplete (slot streamId epoch : Nat)
   | kernContextSwitch (targetDomain : DomainId)
   | kernResetDomain (targetDomain : DomainId) (slot : Nat)
+  | kernEl0FpTrap (slot : Nat) (issValid : Bool) (newSecretTag : Nat)
   | driverMmioIo (mask : BitVec 64)
   | driverDmaRingStep (slot streamId epoch : Nat)
   | mobileSmmuGrant (slot streamId : Nat)
@@ -519,6 +566,12 @@ def stepHalOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
   | .halEnforceSctlr wxn spanZero smmuBypassOff =>
     if (caller.isHalInit || caller.isKernel) && wxn && spanZero && smmuBypassOff then
       (.ok, { s with sctlrWxn := true, sctlrSpanZero := true, smmuBypassDisabled := true, auditCounter := s.auditCounter + 1 })
+    else (.denied, s)
+  | .halCpacrFpControl fpen zen fpcrClean fpsrClean =>
+    if (caller.isHalInit || caller.isKernel) && (zen == 0) && (fpen == 0 || fpen == 3) &&
+       fpcrClean && fpsrClean &&
+       (fpen != 3 || (s.fpOwnerValid && s.fpOwnerDomain == s.foregroundDomain)) then
+      (.ok, { s with cpacrFpen := fpen, cpacrZen := 0, auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | _ => (.denied, s)
 
@@ -637,12 +690,65 @@ def stepKernOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     else (.denied, s)
   | .kernContextSwitch targetDomain =>
     if caller.isKernel && !(s.privateSpaceLocked && targetDomain == s.privateSpaceDomain) then
-      (.ok, { s with foregroundDomain := targetDomain, auditCounter := s.auditCounter + 1 })
+      let s' := switchForegroundCleanFp s targetDomain
+      (.ok, { s' with auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .kernResetDomain targetDomain slot =>
     let ms := s.slots slot
     if caller.isKernel && ms.owner == targetDomain && !ms.inFlightDma then
-      (.ok, { s with slots := updateFn s.slots slot emptyMemSlot, binderParcels := clearParcelsForSlot s.binderParcels slot, auditCounter := s.auditCounter + 1 })
+      let ownerCleared := s.fpOwnerValid && (s.fpOwnerDomain == targetDomain || s.fpOwnerSlot == slot)
+      let banks1 := if ownerCleared then updateFn s.fpBanks s.fpOwnerSlot emptyFpBankEntry else s.fpBanks
+      let banks2 := updateFn banks1 slot emptyFpBankEntry
+      (.ok, {
+        s with
+        slots := updateFn s.slots slot emptyMemSlot
+        binderParcels := clearParcelsForSlot s.binderParcels slot
+        cpacrFpen := if ownerCleared then 0 else s.cpacrFpen
+        cpacrZen := 0
+        fpOwnerValid := if ownerCleared then false else s.fpOwnerValid
+        fpOwnerSlot := if ownerCleared then 0 else s.fpOwnerSlot
+        fpOwnerDomain := if ownerCleared then kernelDomain else s.fpOwnerDomain
+        hwFpZeroed := if ownerCleared then true else s.hwFpZeroed
+        hwFpSecretTag := if ownerCleared then 0 else s.hwFpSecretTag
+        fpBanks := banks2
+        auditCounter := s.auditCounter + 1
+      })
+    else (.denied, s)
+  | .kernEl0FpTrap slot issValid newSecretTag =>
+    let sameOwner := s.fpOwnerValid && s.fpOwnerSlot == slot && s.fpOwnerDomain == s.foregroundDomain
+    let bankOk := sameOwner || (s.fpBanks slot).migrated
+    if caller.isKernel && issValid && bankOk then
+      let banksAfterFlush :=
+        if s.fpOwnerValid && s.fpOwnerSlot != slot then
+          updateFn s.fpBanks s.fpOwnerSlot {
+            owner := s.fpOwnerDomain
+            zeroed := s.hwFpZeroed
+            secretTag := s.hwFpSecretTag
+            migrated := true
+            fpcrRes0Clean := true
+            fpsrRes0Clean := true
+          }
+        else s.fpBanks
+      let newBank : FpBankEntry := {
+        owner := s.foregroundDomain
+        zeroed := newSecretTag == 0
+        secretTag := newSecretTag
+        migrated := false
+        fpcrRes0Clean := true
+        fpsrRes0Clean := true
+      }
+      (.ok, {
+        s with
+        cpacrFpen := 3
+        cpacrZen := 0
+        fpOwnerValid := true
+        fpOwnerSlot := slot
+        fpOwnerDomain := s.foregroundDomain
+        hwFpZeroed := newSecretTag == 0
+        hwFpSecretTag := newSecretTag
+        fpBanks := updateFn banksAfterFlush slot newBank
+        auditCounter := s.auditCounter + 1
+      })
     else (.denied, s)
   | _ => (.denied, s)
 
@@ -788,7 +894,8 @@ def stepSysDexOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     else (.denied, s)
   | .shellDispatch targetDomain cmdId =>
     if caller.isKernel && !(s.privateSpaceLocked && targetDomain == s.privateSpaceDomain) then
-      (.okWithValue cmdId, { s with foregroundDomain := targetDomain, auditCounter := s.auditCounter + 1 })
+      let s' := switchForegroundCleanFp s targetDomain
+      (.okWithValue cmdId, { s' with auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .dexVerifyTranslate pkgId slot prot =>
     match s.pkgs pkgId with
@@ -987,7 +1094,8 @@ def stepPkgPermPlatOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     else (.denied, s)
   | .platImeInput targetDomain inputTag =>
     if (caller.isKernel || caller.isUserGesture) && s.topSurfaceUnoccluded && !(s.privateSpaceLocked && targetDomain == s.privateSpaceDomain) then
-      (.okWithValue inputTag, { s with foregroundDomain := targetDomain, auditCounter := s.auditCounter + 1 })
+      let s' := switchForegroundCleanFp s targetDomain
+      (.okWithValue inputTag, { s' with auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .platPasskeyAutofill originId targetDomain =>
     match s.origins originId with
@@ -1022,7 +1130,8 @@ def stepPocketCapUiOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
           if s.foregroundDomain == s.privateSpaceDomain then
             if s.privateSpaceDomain == 0 then 1 else 0
           else s.foregroundDomain
-        (.ok, { s with privateSpaceLocked := true, foregroundDomain := newFg, auditCounter := s.auditCounter + 1 })
+        let s' := switchForegroundCleanFp s newFg
+        (.ok, { s' with privateSpaceLocked := true, auditCounter := s.auditCounter + 1 })
       else
         (.ok, { s with privateSpaceLocked := false, auditCounter := s.auditCounter + 1 })
     else (.denied, s)
@@ -1064,7 +1173,8 @@ def stepPocketCapUiOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
   | .uiCompositorTap targetDomain elapsedMs =>
     if s.topSurfaceUnoccluded && elapsedMs >= 250 && caller.isUserGesture &&
        !(s.privateSpaceLocked && targetDomain == s.privateSpaceDomain) then
-      (.ok, { s with foregroundDomain := targetDomain, dwellMs := elapsedMs, auditCounter := s.auditCounter + 1 })
+      let s' := switchForegroundCleanFp s targetDomain
+      (.ok, { s' with dwellMs := elapsedMs, auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .pureReadObserver slot =>
     let ms := s.slots slot
@@ -1077,13 +1187,14 @@ def stepWholeOs (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     WholeOsOutcome × WholeOsState :=
   match op with
   | .halClaimBoardMmio _ | .halSubregionMmio _ _ | .halClaimDmaRegion _ _
-  | .halDmaIo _ _ _ | .halCacheMaint _ | .halEnforceSctlr _ _ _ =>
+  | .halDmaIo _ _ _ | .halCacheMaint _ | .halEnforceSctlr _ _ _
+  | .halCpacrFpControl _ _ _ _ =>
     stepHalOp s caller op
   | .kernAllocSlab _ _ _ | .kernFreeSlab _ | .kernReallocSlab _ _ _
   | .kernDrainRemoteSlab _ _ | .kernMintCap _ _ _ _ _ | .kernDeriveCap _ _ _ _
   | .kernRevokeCapSubtree _ _ | .kernMapPte _ _ | .kernBreakPte _
   | .kernDmaSubmit _ _ | .kernDmaComplete _ _ _ | .kernContextSwitch _
-  | .kernResetDomain _ _ =>
+  | .kernResetDomain _ _ | .kernEl0FpTrap _ _ _ =>
     stepKernOp s caller op
   | .driverMmioIo _ | .driverDmaRingStep _ _ _ | .mobileSmmuGrant _ _
   | .mobileDmaTransfer _ _ _ =>
@@ -1150,7 +1261,15 @@ def bootInitState : WholeOsState :=
     origins := fun _ => none
     spentOAuthNonces := fun _ => false
     auditCounter := 0
-    observerLog := fun _ => 0 }
+    observerLog := fun _ => 0
+    cpacrFpen := 0
+    cpacrZen := 0
+    fpOwnerValid := false
+    fpOwnerSlot := 0
+    fpOwnerDomain := kernelDomain
+    hwFpZeroed := true
+    hwFpSecretTag := 0
+    fpBanks := fun _ => emptyFpBankEntry }
 
 def invHwHardening (s : WholeOsState) : Prop :=
   s.sctlrWxn = true ∧ s.sctlrSpanZero = true ∧ s.smmuBypassDisabled = true
@@ -1219,6 +1338,22 @@ def invWebviewAndA11y (s : WholeOsState) : Prop :=
   (∀ id o, s.origins id = some o -> o.wxClean = true) ∧
   s.topSurfaceUnoccluded = true
 
+def invLazyFpNeon (s : WholeOsState) : Prop :=
+  s.cpacrZen = 0 ∧
+  (s.cpacrFpen = 0 ∨ s.cpacrFpen = 3) ∧
+  (s.cpacrFpen = 3 -> s.fpOwnerValid = true ∧ s.fpOwnerDomain = s.foregroundDomain) ∧
+  (s.fpOwnerValid = false ->
+    s.hwFpZeroed = true ∧ s.hwFpSecretTag = 0) ∧
+  (s.hwFpZeroed = true -> s.hwFpSecretTag = 0) ∧
+  (s.fpOwnerValid = true ->
+    (s.fpBanks s.fpOwnerSlot).owner = s.fpOwnerDomain ∧
+    (s.fpBanks s.fpOwnerSlot).migrated = false) ∧
+  (∀ i, (s.fpOwnerValid = false ∨ i ≠ s.fpOwnerSlot) ->
+    (s.fpBanks i).migrated = true) ∧
+  (∀ i, (s.fpBanks i).fpcrRes0Clean = true ∧
+    (s.fpBanks i).fpsrRes0Clean = true ∧
+    ((s.fpBanks i).zeroed = true -> (s.fpBanks i).secretTag = 0))
+
 def WholeOsSecurityInv (s : WholeOsState) : Prop :=
   invHwHardening s ∧
   invMemWxAndMaxProt s ∧
@@ -1231,7 +1366,8 @@ def WholeOsSecurityInv (s : WholeOsState) : Prop :=
   invTlsAndPkg s ∧
   invPlatformBoot s ∧
   invUiPrivacyAndPocket s ∧
-  invWebviewAndA11y s
+  invWebviewAndA11y s ∧
+  invLazyFpNeon s
 
 def vulnHwBypass (s : WholeOsState) : Prop :=
   s.sctlrWxn = false ∨ s.sctlrSpanZero = false ∨ s.smmuBypassDisabled = false
@@ -1300,6 +1436,21 @@ def vulnWebviewOrA11yBypass (s : WholeOsState) : Prop :=
   (∃ id o, s.origins id = some o ∧ o.wxClean = false) ∨
   s.topSurfaceUnoccluded = false
 
+def vulnLazyFpLeak (s : WholeOsState) : Prop :=
+  s.cpacrZen ≠ 0 ∨
+  (s.cpacrFpen ≠ 0 ∧ s.cpacrFpen ≠ 3) ∨
+  (s.cpacrFpen = 3 ∧ (s.fpOwnerValid = false ∨ s.fpOwnerDomain ≠ s.foregroundDomain)) ∨
+  (s.fpOwnerValid = false ∧ (s.hwFpZeroed = false ∨ s.hwFpSecretTag ≠ 0)) ∨
+  (s.hwFpZeroed = true ∧ s.hwFpSecretTag ≠ 0) ∨
+  (s.fpOwnerValid = true ∧
+    ((s.fpBanks s.fpOwnerSlot).owner ≠ s.fpOwnerDomain ∨
+     (s.fpBanks s.fpOwnerSlot).migrated = true)) ∨
+  (∃ i, (s.fpOwnerValid = false ∨ i ≠ s.fpOwnerSlot) ∧
+    (s.fpBanks i).migrated = false) ∨
+  (∃ i, (s.fpBanks i).fpcrRes0Clean = false ∨
+    (s.fpBanks i).fpsrRes0Clean = false ∨
+    ((s.fpBanks i).zeroed = true ∧ (s.fpBanks i).secretTag ≠ 0))
+
 def HasSecurityVulnerability (s : WholeOsState) : Prop :=
   vulnHwBypass s ∨
   vulnWxOrMaxProt s ∨
@@ -1312,7 +1463,8 @@ def HasSecurityVulnerability (s : WholeOsState) : Prop :=
   vulnTlsOrPkgBypass s ∨
   vulnBootRollback s ∨
   vulnUiPrivacyLeak s ∨
-  vulnWebviewOrA11yBypass s
+  vulnWebviewOrA11yBypass s ∨
+  vulnLazyFpLeak s
 
 theorem bootInitState_invHwHardening : invHwHardening bootInitState := by
   simp [invHwHardening, bootInitState]
@@ -1372,6 +1524,10 @@ theorem bootInitState_invWebviewAndA11y : invWebviewAndA11y bootInitState := by
   · intro id o h; simp [bootInitState] at h
   · simp [bootInitState]
 
+theorem bootInitState_invLazyFpNeon : invLazyFpNeon bootInitState := by
+  refine ⟨rfl, Or.inl rfl, (fun h => by cases h), (fun _ => ⟨rfl, rfl⟩), (fun _ => rfl),
+    (fun h => by simp [bootInitState] at h), (fun _ _ => rfl), (fun _ => ⟨rfl, rfl, fun _ => rfl⟩)⟩
+
 theorem bootInitState_security_inv : WholeOsSecurityInv bootInitState :=
   ⟨bootInitState_invHwHardening,
    bootInitState_invMemWxAndMaxProt,
@@ -1384,7 +1540,8 @@ theorem bootInitState_security_inv : WholeOsSecurityInv bootInitState :=
    bootInitState_invTlsAndPkg,
    bootInitState_invPlatformBoot,
    bootInitState_invUiPrivacyAndPocket,
-   bootInitState_invWebviewAndA11y⟩
+   bootInitState_invWebviewAndA11y,
+   bootInitState_invLazyFpNeon⟩
 
 theorem invHwHardening_excludes_vulnHwBypass (s : WholeOsState)
     (h : invHwHardening s) : ¬ vulnHwBypass s := by
@@ -1509,11 +1666,43 @@ theorem invWebviewAndA11y_excludes_vulnWebviewOrA11yBypass (s : WholeOsState)
     rw [hw] at vw; cases vw
   · rw [h.2] at vt; cases vt
 
+theorem invLazyFpNeon_excludes_vulnLazyFpLeak (s : WholeOsState)
+    (h : invLazyFpNeon s) : ¬ vulnLazyFpLeak s := by
+  intro hv
+  rcases h with ⟨hzen, hfpen, hfpenOwn, hnoOwn, hhwZ, hownBank, hotherMig, hbankClean⟩
+  rcases hv with v1 | v2 | v3 | v4 | v5 | v6 | v7 | v8
+  · exact v1 hzen
+  · rcases hfpen with h0 | h3
+    · exact v2.1 h0
+    · exact v2.2 h3
+  · rcases hfpenOwn v3.1 with ⟨hov, hod⟩
+    rcases v3.2 with hvf | hdn
+    · rw [hov] at hvf; cases hvf
+    · exact hdn hod
+  · rcases hnoOwn v4.1 with ⟨hz, hs⟩
+    rcases v4.2 with hzf | hsnz
+    · rw [hz] at hzf; cases hzf
+    · exact hsnz hs
+  · exact v5.2 (hhwZ v5.1)
+  · rcases hownBank v6.1 with ⟨ho, hm⟩
+    rcases v6.2 with hne | hmt
+    · exact hne ho
+    · rw [hm] at hmt; cases hmt
+  · rcases v7 with ⟨i, hi, hm⟩
+    rw [hotherMig i hi] at hm
+    cases hm
+  · rcases v8 with ⟨i, hi⟩
+    rcases hbankClean i with ⟨hc1, hc2, hz⟩
+    rcases hi with h1 | h2 | ⟨hz1, hs1⟩
+    · rw [hc1] at h1; cases h1
+    · rw [hc2] at h2; cases h2
+    · exact hs1 (hz hz1)
+
 theorem security_inv_excludes_vulnerability (s : WholeOsState)
     (h : WholeOsSecurityInv s) : ¬ HasSecurityVulnerability s := by
   intro hv
-  rcases h with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩
-  rcases hv with v1 | v2 | v3 | v4 | v5 | v6 | v7 | v8 | v9 | v10 | v11 | v12
+  rcases h with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩
+  rcases hv with v1 | v2 | v3 | v4 | v5 | v6 | v7 | v8 | v9 | v10 | v11 | v12 | v13
   · exact invHwHardening_excludes_vulnHwBypass s h1 v1
   · exact invMemWxAndMaxProt_excludes_vulnWxOrMaxProt s h2 v2
   · exact invZeroedFreeMemory_excludes_vulnUnzeroedFreeMemory s h3 v3
@@ -1526,6 +1715,7 @@ theorem security_inv_excludes_vulnerability (s : WholeOsState)
   · exact invPlatformBoot_excludes_vulnBootRollback s h10 v10
   · exact invUiPrivacyAndPocket_excludes_vulnUiPrivacyLeak s h11 v11
   · exact invWebviewAndA11y_excludes_vulnWebviewOrA11yBypass s h12 v12
+  · exact invLazyFpNeon_excludes_vulnLazyFpLeak s h13 v13
 
 theorem bootInitState_not_vulnerable : ¬ HasSecurityVulnerability bootInitState :=
   security_inv_excludes_vulnerability bootInitState bootInitState_security_inv
@@ -1633,6 +1823,8 @@ theorem stepWholeOs_denied_unchanged (s : WholeOsState) (caller : CallerCtx) (op
   · exact stepHalOp_denied_unchanged s caller _ h
   · exact stepHalOp_denied_unchanged s caller _ h
   · exact stepHalOp_denied_unchanged s caller _ h
+  · exact stepHalOp_denied_unchanged s caller _ h
+  · exact stepKernOp_denied_unchanged s caller _ h
   · exact stepKernOp_denied_unchanged s caller _ h
   · exact stepKernOp_denied_unchanged s caller _ h
   · exact stepKernOp_denied_unchanged s caller _ h
@@ -1995,5 +2187,49 @@ theorem capOAuthCallback_cross_domain_denied (s : WholeOsState) (caller : Caller
     (hk : caller.isKernel = false) (hd : caller.domain ≠ target) :
     (stepWholeOs s caller (.capOAuthCallback nonce target)).1 = .denied := by
   simp [stepWholeOs, stepPocketCapUiOp, hk, hd]
+
+theorem halCpacrFpControl_zen_nonzero_denied (s : WholeOsState) (caller : CallerCtx)
+    (fpen zen : Nat) (fpcrClean fpsrClean : Bool) (hzen : zen ≠ 0) :
+    (stepWholeOs s caller (.halCpacrFpControl fpen zen fpcrClean fpsrClean)).1 = .denied := by
+  simp [stepWholeOs, stepHalOp, hzen]
+
+theorem halCpacrFpControl_fpen_01_10_denied (s : WholeOsState) (caller : CallerCtx)
+    (fpen zen : Nat) (fpcrClean fpsrClean : Bool) (h0 : fpen ≠ 0) (h3 : fpen ≠ 3) :
+    (stepWholeOs s caller (.halCpacrFpControl fpen zen fpcrClean fpsrClean)).1 = .denied := by
+  simp [stepWholeOs, stepHalOp, h0, h3]
+
+theorem halCpacrFpControl_dirty_res0_denied (s : WholeOsState) (caller : CallerCtx)
+    (fpen zen : Nat) :
+    (stepWholeOs s caller (.halCpacrFpControl fpen zen false true)).1 = .denied ∧
+    (stepWholeOs s caller (.halCpacrFpControl fpen zen true false)).1 = .denied := by
+  constructor <;> simp [stepWholeOs, stepHalOp]
+
+theorem halCpacrFpControl_no_owner_enable_denied (s : WholeOsState) (caller : CallerCtx)
+    (hno : s.fpOwnerValid = false) :
+    (stepWholeOs s caller (.halCpacrFpControl 3 0 true true)).1 = .denied := by
+  simp [stepWholeOs, stepHalOp, hno]
+
+theorem halCpacrFpControl_unpriv_denied (s : WholeOsState) (caller : CallerCtx)
+    (fpen zen : Nat) (fpcrClean fpsrClean : Bool)
+    (hk : caller.isKernel = false) (hh : caller.isHalInit = false) :
+    (stepWholeOs s caller (.halCpacrFpControl fpen zen fpcrClean fpsrClean)).1 = .denied := by
+  simp [stepWholeOs, stepHalOp, hk, hh]
+
+theorem kernEl0FpTrap_bad_iss_denied (s : WholeOsState) (caller : CallerCtx)
+    (slot tag : Nat) :
+    (stepWholeOs s caller (.kernEl0FpTrap slot false tag)).1 = .denied := by
+  simp [stepWholeOs, stepKernOp]
+
+theorem kernEl0FpTrap_unmigrated_denied (s : WholeOsState) (caller : CallerCtx)
+    (slot tag : Nat)
+    (hnotSame : s.fpOwnerValid = false ∨ s.fpOwnerSlot ≠ slot ∨ s.fpOwnerDomain ≠ s.foregroundDomain)
+    (hunmig : (s.fpBanks slot).migrated = false) :
+    (stepWholeOs s caller (.kernEl0FpTrap slot true tag)).1 = .denied := by
+  rcases hnotSame with h | h | h <;> simp [stepWholeOs, stepKernOp, h, hunmig]
+
+theorem kernEl0FpTrap_unpriv_denied (s : WholeOsState) (caller : CallerCtx)
+    (slot : Nat) (iss : Bool) (tag : Nat) (hk : caller.isKernel = false) :
+    (stepWholeOs s caller (.kernEl0FpTrap slot iss tag)).1 = .denied := by
+  simp [stepWholeOs, stepKernOp, hk]
 
 end BraceWholeOs

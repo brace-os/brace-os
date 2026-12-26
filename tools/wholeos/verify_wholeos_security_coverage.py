@@ -229,6 +229,12 @@ def _blank_newlines(match):
 def classify_hal_fn(name):
     if any(k in name for k in ("sctlr", "wxn", "span", "enable_pan", "disable_pan", "write_vbar")):
         return "halEnforceSctlr"
+    if any(k in name for k in ("is_cpacr_fp_enabled", "sanitize_fpcr", "sanitize_fpsr", "fp_simd_bank_empty", "is_valid_fp_bank_va")):
+        return "pureReadObserver"
+    if any(k in name for k in ("cpacr", "fpcr", "fpsr", "clear_fp_sve", "zero_hw_fpsr")):
+        return "halCpacrFpControl"
+    if any(k in name for k in ("fp_bank_init", "fpsimd_release", "fpsimd_claim", "scrub_fpsimd_bank")):
+        return "kernEl0FpTrap"
     if "abort_bypass" in name:
         return "mobileSmmuGrant"
     if any(k in name for k in ("claim_mmio", "open_device_mmio", "claim_board")):
@@ -259,6 +265,12 @@ def classify_hal_fn(name):
 
 
 def classify_kernel_core_fn(name):
+    if any(k in name for k in ("arena_fp_bank_va", "is_valid_fp_asimd_iss")):
+        return "pureReadObserver"
+    if "sched_scrub_fpsimd_bank_obj" in name:
+        return "kernResetDomain"
+    if any(k in name for k in ("trap_arena_init_fpsimd_banks", "fp_asimd", "fpsimd")):
+        return "kernEl0FpTrap"
     if any(k in name for k in ("alloc", "try_alloc", "push_remote")):
         return "kernAllocSlab"
     if any(k in name for k in ("realloc",)):
@@ -787,6 +799,16 @@ class CallerCtx:
 
 
 @dataclass
+class FpBankEntry:
+    owner: int = KERNEL_DOMAIN
+    zeroed: bool = True
+    secret_tag: int = 0
+    migrated: bool = True
+    fpcr_res0_clean: bool = True
+    fpsr_res0_clean: bool = True
+
+
+@dataclass
 class WholeOsState:
     claimed_board_mask: int = 0
     sctlr_wxn: bool = True
@@ -823,6 +845,17 @@ class WholeOsState:
     spent_oauth_nonces: set = field(default_factory=set)
     audit_counter: int = 0
     observer_log: dict = field(default_factory=dict)
+    cpacr_fpen: int = 0
+    cpacr_zen: int = 0
+    fp_owner_valid: bool = False
+    fp_owner_slot: int = 0
+    fp_owner_domain: int = KERNEL_DOMAIN
+    hw_fp_zeroed: bool = True
+    hw_fp_secret_tag: int = 0
+    fp_banks: dict = field(default_factory=dict)
+
+    def get_fp_bank(self, idx):
+        return self.fp_banks.get(idx, FpBankEntry())
 
     def get_slot(self, idx):
         return self.slots.get(idx, MemSlot())
@@ -882,11 +915,41 @@ class WholeOsState:
             spent_oauth_nonces=set(self.spent_oauth_nonces),
             audit_counter=self.audit_counter,
             observer_log=dict(self.observer_log),
+            cpacr_fpen=self.cpacr_fpen,
+            cpacr_zen=self.cpacr_zen,
+            fp_owner_valid=self.fp_owner_valid,
+            fp_owner_slot=self.fp_owner_slot,
+            fp_owner_domain=self.fp_owner_domain,
+            hw_fp_zeroed=self.hw_fp_zeroed,
+            hw_fp_secret_tag=self.hw_fp_secret_tag,
+            fp_banks={k: FpBankEntry(**v.__dict__) for k, v in self.fp_banks.items()},
         )
 
 
 def boot_init_state():
     return WholeOsState()
+
+
+def switch_foreground_clean_fp(s, target_domain, mutant=None):
+    if mutant not in ("kern_ctx_switch_skip_fp_zero", "ui_tap_skip_fp_disable"):
+        if s.fp_owner_valid and s.fp_owner_domain != target_domain:
+            b = s.get_fp_bank(s.fp_owner_slot)
+            s.fp_banks[s.fp_owner_slot] = FpBankEntry(
+                owner=s.fp_owner_domain,
+                zeroed=s.hw_fp_zeroed,
+                secret_tag=s.hw_fp_secret_tag,
+                migrated=True,
+                fpcr_res0_clean=b.fpcr_res0_clean,
+                fpsr_res0_clean=b.fpsr_res0_clean,
+            )
+            s.fp_owner_valid = False
+            s.fp_owner_slot = 0
+            s.fp_owner_domain = KERNEL_DOMAIN
+            s.hw_fp_zeroed = True
+            s.hw_fp_secret_tag = 0
+        s.cpacr_fpen = 0
+        s.cpacr_zen = 0
+    s.foreground_domain = target_domain
 
 
 def clear_parcels_for_service(parcels, svc):
@@ -978,6 +1041,24 @@ def step_whole_os(state, caller, op, mutant=None):
             s.sctlr_wxn = wxn if mutant in ("hal_sctlr_drop_wxn", "hal_sctlr_drop_priv") else True
             s.sctlr_span_zero = span_zero if mutant == "hal_sctlr_drop_span" else True
             s.smmu_bypass_disabled = smmu_off if mutant == "hal_sctlr_drop_smmu" else True
+            s.audit_counter += 1
+            return ("ok", None), s
+        return ("denied", None), state
+
+    if name == "halCpacrFpControl":
+        fpen, zen, fpcr_clean, fpsr_clean = args
+        zen_ok = True if mutant == "hal_cpacr_drop_zen_guard" else (zen == 0)
+        fpen_ok = True if mutant == "hal_cpacr_allow_fpen_01" else (fpen in (0, 3))
+        res0_ok = True if mutant == "hal_cpacr_drop_res0_mask" else (fpcr_clean and fpsr_clean)
+        own_ok = True if mutant == "hal_cpacr_drop_owner_check" else (fpen != 3 or (s.fp_owner_valid and s.fp_owner_domain == s.foreground_domain))
+        if (caller.is_hal_init or caller.is_kernel) and zen_ok and fpen_ok and res0_ok and own_ok:
+            s.cpacr_fpen = fpen
+            s.cpacr_zen = zen if mutant == "hal_cpacr_drop_zen_guard" else 0
+            if mutant == "hal_cpacr_drop_res0_mask":
+                b = s.get_fp_bank(s.fp_owner_slot)
+                b.fpcr_res0_clean = fpcr_clean
+                b.fpsr_res0_clean = fpsr_clean
+                s.fp_banks[s.fp_owner_slot] = b
             s.audit_counter += 1
             return ("ok", None), s
         return ("denied", None), state
@@ -1164,7 +1245,7 @@ def step_whole_os(state, caller, op, mutant=None):
         target = args[0]
         ps_ok = True if mutant == "kern_ctx_switch_drop_private_lock" else (not (s.private_space_locked and target == s.private_space_domain))
         if caller.is_kernel and ps_ok:
-            s.foreground_domain = target
+            switch_foreground_clean_fp(s, target, mutant)
             s.audit_counter += 1
             return ("ok", None), s
         return ("denied", None), state
@@ -1185,6 +1266,56 @@ def step_whole_os(state, caller, op, mutant=None):
             s.slots[slot] = freed
             if mutant != "kern_reset_skip_clear_parcels":
                 s.binder_parcels = clear_parcels_for_slot(s.binder_parcels, slot)
+            owner_cleared = s.fp_owner_valid and (s.fp_owner_domain == target or s.fp_owner_slot == slot)
+            if owner_cleared:
+                old_slot = s.fp_owner_slot
+                if mutant != "kern_reset_skip_fp_scrub":
+                    s.fp_banks[old_slot] = FpBankEntry()
+                    s.hw_fp_zeroed = True
+                    s.hw_fp_secret_tag = 0
+                s.cpacr_fpen = 0
+                s.cpacr_zen = 0
+                s.fp_owner_valid = False
+                s.fp_owner_slot = 0
+                s.fp_owner_domain = KERNEL_DOMAIN
+            else:
+                s.cpacr_zen = 0
+            if mutant != "kern_reset_skip_fp_scrub":
+                s.fp_banks[slot] = FpBankEntry()
+            s.audit_counter += 1
+            return ("ok", None), s
+        return ("denied", None), state
+
+    if name == "kernEl0FpTrap":
+        slot, iss_valid, new_secret_tag = args
+        same_owner = s.fp_owner_valid and s.fp_owner_slot == slot and s.fp_owner_domain == s.foreground_domain
+        bank_ok = same_owner or s.get_fp_bank(slot).migrated
+        iss_ok = True if mutant == "kern_fp_trap_drop_iss_check" else iss_valid
+        if caller.is_kernel and iss_ok and bank_ok:
+            if s.fp_owner_valid and s.fp_owner_slot != slot:
+                s.fp_banks[s.fp_owner_slot] = FpBankEntry(
+                    owner=s.fp_owner_domain,
+                    zeroed=s.hw_fp_zeroed,
+                    secret_tag=s.hw_fp_secret_tag,
+                    migrated=(False if mutant == "kern_fp_trap_skip_release_migrated" else True),
+                    fpcr_res0_clean=True,
+                    fpsr_res0_clean=True,
+                )
+            s.fp_banks[slot] = FpBankEntry(
+                owner=s.foreground_domain,
+                zeroed=(new_secret_tag == 0),
+                secret_tag=new_secret_tag,
+                migrated=(True if mutant == "kern_fp_trap_drop_migrated_check" else False),
+                fpcr_res0_clean=True,
+                fpsr_res0_clean=True,
+            )
+            s.cpacr_fpen = 3
+            s.cpacr_zen = 3 if mutant == "kern_fp_trap_drop_iss_check" else 0
+            s.fp_owner_valid = True
+            s.fp_owner_slot = slot
+            s.fp_owner_domain = s.foreground_domain
+            s.hw_fp_zeroed = (new_secret_tag == 0)
+            s.hw_fp_secret_tag = new_secret_tag
             s.audit_counter += 1
             return ("ok", None), s
         return ("denied", None), state
@@ -1392,7 +1523,7 @@ def step_whole_os(state, caller, op, mutant=None):
         priv_ok = True if mutant == "shell_dispatch_drop_priv" else caller.is_kernel
         ps_ok = True if mutant in ("shell_dispatch_drop_private_lock", "shell_dispatch_drop_priv") else (not (s.private_space_locked and target == s.private_space_domain))
         if priv_ok and ps_ok:
-            s.foreground_domain = target
+            switch_foreground_clean_fp(s, target, mutant)
             s.audit_counter += 1
             return ("okWithValue", cmd_id), s
         return ("denied", None), state
@@ -1664,7 +1795,7 @@ def step_whole_os(state, caller, op, mutant=None):
             s.top_surface_unoccluded = False
             return ("okWithValue", input_tag), s
         if (caller.is_kernel or caller.is_user_gesture) and s.top_surface_unoccluded and ps_ok:
-            s.foreground_domain = target
+            switch_foreground_clean_fp(s, target, mutant)
             s.audit_counter += 1
             return ("okWithValue", input_tag), s
         return ("denied", None), state
@@ -1719,8 +1850,10 @@ def step_whole_os(state, caller, op, mutant=None):
         locked = args[0]
         if caller.is_kernel or (caller.is_user_gesture and (locked or (caller.attestation_valid and s.lock_state != "emergencyWiped"))):
             if locked:
+                next_fg = s.foreground_domain
                 if mutant != "pocket_private_skip_evict_fg" and s.foreground_domain == s.private_space_domain:
-                    s.foreground_domain = 1 if s.private_space_domain == 0 else 0
+                    next_fg = 1 if s.private_space_domain == 0 else 0
+                switch_foreground_clean_fp(s, next_fg, mutant)
                 s.private_space_locked = True
             else:
                 s.private_space_locked = False
@@ -1790,7 +1923,7 @@ def step_whole_os(state, caller, op, mutant=None):
             return ("ok", None), s
         ps_ok = True if mutant == "ui_tap_drop_private_lock" else (not (s.private_space_locked and target == s.private_space_domain))
         if s.top_surface_unoccluded and elapsed_ms >= 250 and caller.is_user_gesture and ps_ok:
-            s.foreground_domain = target
+            switch_foreground_clean_fp(s, target, mutant)
             s.dwell_ms = elapsed_ms
             s.audit_counter += 1
             return ("ok", None), s
@@ -1865,6 +1998,23 @@ def check_security_inv(s):
             return False
     if not s.top_surface_unoccluded:
         return False
+    if s.cpacr_zen != 0 or (s.cpacr_fpen not in (0, 3)):
+        return False
+    if s.cpacr_fpen == 3 and ((not s.fp_owner_valid) or s.fp_owner_domain != s.foreground_domain):
+        return False
+    if (not s.fp_owner_valid) and ((not s.hw_fp_zeroed) or s.hw_fp_secret_tag != 0):
+        return False
+    if s.hw_fp_zeroed and s.hw_fp_secret_tag != 0:
+        return False
+    if s.fp_owner_valid:
+        ob = s.get_fp_bank(s.fp_owner_slot)
+        if ob.owner != s.fp_owner_domain or ob.migrated:
+            return False
+    for idx, fb in s.fp_banks.items():
+        if ((not s.fp_owner_valid) or idx != s.fp_owner_slot) and (not fb.migrated):
+            return False
+        if (not fb.fpcr_res0_clean) or (not fb.fpsr_res0_clean) or (fb.zeroed and fb.secret_tag != 0):
+            return False
     return True
 
 
@@ -1919,6 +2069,23 @@ def has_security_vulnerability(s):
             return True
     if not s.top_surface_unoccluded:
         return True
+    if s.cpacr_zen != 0 or (s.cpacr_fpen not in (0, 3)):
+        return True
+    if s.cpacr_fpen == 3 and ((not s.fp_owner_valid) or s.fp_owner_domain != s.foreground_domain):
+        return True
+    if (not s.fp_owner_valid) and ((not s.hw_fp_zeroed) or s.hw_fp_secret_tag != 0):
+        return True
+    if s.hw_fp_zeroed and s.hw_fp_secret_tag != 0:
+        return True
+    if s.fp_owner_valid:
+        ob = s.get_fp_bank(s.fp_owner_slot)
+        if ob.owner != s.fp_owner_domain or ob.migrated:
+            return True
+    for idx, fb in s.fp_banks.items():
+        if ((not s.fp_owner_valid) or idx != s.fp_owner_slot) and (not fb.migrated):
+            return True
+        if (not fb.fpcr_res0_clean) or (not fb.fpsr_res0_clean) or (fb.zeroed and fb.secret_tag != 0):
+            return True
     return False
 
 
@@ -2057,6 +2224,16 @@ def build_mutants():
         ("M123_cap_oauth_private", "cap_oauth_focus_private", [(U, ("capOAuthCallback", 77, DEFAULT_PRIVATE_SPACE_DOMAIN))]),
         ("M124_ui_tap_occluded", "ui_tap_allow_occluded", [(U, ("uiCompositorTap", 1, 300))]),
         ("M125_ui_tap_private", "ui_tap_drop_private_lock", [(U, ("uiCompositorTap", DEFAULT_PRIVATE_SPACE_DOMAIN, 300))]),
+        ("M126_hal_cpacr_zen", "hal_cpacr_drop_zen_guard", [(H, ("halCpacrFpControl", 0, 3, True, True))]),
+        ("M127_hal_cpacr_fpen_01", "hal_cpacr_allow_fpen_01", [(H, ("halCpacrFpControl", 1, 0, True, True))]),
+        ("M128_hal_cpacr_res0", "hal_cpacr_drop_res0_mask", [(K, ("kernContextSwitch", 1)), (K, ("kernEl0FpTrap", 40, True, 90)), (H, ("halCpacrFpControl", 3, 0, False, True))]),
+        ("M129_hal_cpacr_owner", "hal_cpacr_drop_owner_check", [(H, ("halCpacrFpControl", 3, 0, True, True))]),
+        ("M130_kern_fp_trap_iss", "kern_fp_trap_drop_iss_check", [(K, ("kernContextSwitch", 1)), (K, ("kernEl0FpTrap", 40, False, 55))]),
+        ("M131_kern_fp_trap_migrated", "kern_fp_trap_drop_migrated_check", [(K, ("kernContextSwitch", 1)), (K, ("kernEl0FpTrap", 40, True, 55))]),
+        ("M132_kern_ctx_switch_fp", "kern_ctx_switch_skip_fp_zero", [(K, ("kernContextSwitch", 1)), (K, ("kernEl0FpTrap", 40, True, 90)), (K, ("kernContextSwitch", 3))]),
+        ("M133_kern_reset_fp_scrub", "kern_reset_skip_fp_scrub", [(K, ("kernAllocSlab", 40, 1, 11)), (K, ("kernContextSwitch", 1)), (K, ("kernEl0FpTrap", 40, True, 90)), (K, ("kernResetDomain", 1, 40))]),
+        ("M134_ui_tap_fp_disable", "ui_tap_skip_fp_disable", [(K, ("kernContextSwitch", 1)), (K, ("kernEl0FpTrap", 40, True, 90)), (U, ("uiCompositorTap", 3, 300))]),
+        ("M135_kern_fp_trap_release", "kern_fp_trap_skip_release_migrated", [(K, ("kernContextSwitch", 1)), (K, ("kernEl0FpTrap", 40, True, 90)), (K, ("kernEl0FpTrap", 41, True, 91))]),
     ]
 
 
@@ -2078,6 +2255,18 @@ def build_clean_traces():
                 (K, ("kernDmaComplete", 1, 5, 1)),
                 (K, ("kernRevokeCapSubtree", 0, 1)),
                 (K, ("kernFreeSlab", 1)),
+            ],
+        ),
+        (
+            "lazy_fp_neon_lifecycle",
+            [
+                (K, ("kernAllocSlab", 40, 1, 11)),
+                (K, ("kernContextSwitch", 1)),
+                (K, ("kernEl0FpTrap", 40, True, 9090)),
+                (H, ("halCpacrFpControl", 3, 0, True, True)),
+                (K, ("kernEl0FpTrap", 41, True, 4242)),
+                (K, ("kernContextSwitch", 3)),
+                (K, ("kernResetDomain", 1, 40)),
             ],
         ),
         (
@@ -2206,6 +2395,18 @@ def verify_auth_parity(init_s):
     _, s8 = step_whole_os(s5, K, ("secEmergencyWipe", 0, 1))
     if step_whole_os(s8, K, ("secEmergencyWipe", 0, 1))[0][0] != "denied":
         errors.append("secEmergencyWipe allowed twice")
+    if step_whole_os(init_s, U, ("halCpacrFpControl", 0, 0, True, True))[0][0] != "denied":
+        errors.append("halCpacrFpControl allowed non-privileged caller")
+    if step_whole_os(init_s, H, ("halCpacrFpControl", 0, 3, True, True))[0][0] != "denied":
+        errors.append("halCpacrFpControl allowed ZEN nonzero")
+    if step_whole_os(init_s, H, ("halCpacrFpControl", 1, 0, True, True))[0][0] != "denied":
+        errors.append("halCpacrFpControl allowed FPEN=1")
+    if step_whole_os(init_s, H, ("halCpacrFpControl", 3, 0, True, True))[0][0] != "denied":
+        errors.append("halCpacrFpControl allowed FPEN=3 without active owner")
+    if step_whole_os(init_s, U, ("kernEl0FpTrap", 40, True, 90))[0][0] != "denied":
+        errors.append("kernEl0FpTrap allowed non-kernel caller")
+    if step_whole_os(init_s, K, ("kernEl0FpTrap", 40, False, 90))[0][0] != "denied":
+        errors.append("kernEl0FpTrap allowed invalid ISS")
     return errors
 
 

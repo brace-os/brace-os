@@ -101,7 +101,12 @@ pub const DAIF_A: u32 = 4u32;
 pub const TCR_EPD0_BIT: u64 = 1u64 << 7;
 pub const TCR_AS_16BIT: u64 = 1u64 << 36;
 pub const CPACR_FPEN_MASK: u64 = 3u64 << 20;
+pub const CPACR_FPEN_EL0_EL1: u64 = 3u64 << 20;
 pub const CPACR_ZEN_MASK: u64 = 3u64 << 16;
+pub const FPCR: u32 = (3u32 << 14) | (3u32 << 11) | (4u32 << 7) | (4u32 << 3) | 0u32;
+pub const FPSR: u32 = (3u32 << 14) | (3u32 << 11) | (4u32 << 7) | (4u32 << 3) | 1u32;
+pub const FPCR_ALLOWED_MASK: u64 = 0x07C8_9F00u64;
+pub const FPSR_ALLOWED_MASK: u64 = 0x0800_009Fu64;
 pub const MAIR_KERNEL_STD: u64 = 0x44FFu64;
 pub const DAIF_D: u32 = 8u32;
 
@@ -347,11 +352,16 @@ pub fn is_allowed_mrs_reg(reg: u32) -> bool {
         || reg == MPIDR_EL1
         || reg == CTR_EL0
         || reg == ID_AA64MMFR0_EL1
-        || reg == ID_AA64MMFR1_EL1;
+        || reg == ID_AA64MMFR1_EL1
+        || reg == FPCR
+        || reg == FPSR;
 }
 
 pub fn mrs_sys_reg<const REG: u32>() -> Option<u64> {
     if !is_allowed_mrs_reg(REG) {
+        return Option.None;
+    }
+    if (REG == FPCR || REG == FPSR) && !is_cpacr_fp_enabled() {
         return Option.None;
     }
     let val = unsafe("validated allowlisted sysreg read") intrinsics.raw_mrs_sys::<{ REG }>();
@@ -453,10 +463,14 @@ pub fn msr_sys_reg<const REG: u32>(val: u64) -> bool {
         return true;
     }
     if REG == CPACR_EL1 {
-        if (val & (CPACR_FPEN_MASK | CPACR_ZEN_MASK)) != 0u64 {
+        let fpen = val & CPACR_FPEN_MASK;
+        if (val & CPACR_ZEN_MASK) != 0u64 {
             return false;
         }
-        unsafe("validated CPACR_EL1 FP/SVE trap write") {
+        if fpen != 0u64 && fpen != CPACR_FPEN_EL0_EL1 {
+            return false;
+        }
+        unsafe("validated CPACR_EL1 FP/SVE control write") {
             intrinsics.raw_msr_sys::<{ REG }>(val);
             intrinsics.raw_isb();
         }
@@ -531,6 +545,65 @@ pub fn write_cpacr_disable_fp_sve() -> bool {
     let cur = read_cpacr_el1();
     let next = cur & ~(CPACR_FPEN_MASK | CPACR_ZEN_MASK);
     return msr_sys_reg::<{ CPACR_EL1 }>(next);
+}
+
+pub fn is_cpacr_fp_enabled() -> bool {
+    let val = read_cpacr_el1();
+    return (val & CPACR_FPEN_MASK) == CPACR_FPEN_EL0_EL1 && (val & CPACR_ZEN_MASK) == 0u64;
+}
+
+pub fn write_cpacr_enable_fp_asimd() -> bool {
+    let cur = read_cpacr_el1();
+    let next = (cur & ~CPACR_ZEN_MASK) | CPACR_FPEN_EL0_EL1;
+    return msr_sys_reg::<{ CPACR_EL1 }>(next);
+}
+
+pub fn sanitize_fpcr(val: u64) -> u64 {
+    return val & FPCR_ALLOWED_MASK;
+}
+
+pub fn sanitize_fpsr(val: u64) -> u64 {
+    return val & FPSR_ALLOWED_MASK;
+}
+
+pub fn read_fpcr_checked() -> Option<u64> {
+    if !is_cpacr_fp_enabled() {
+        return Option.None;
+    }
+    let val = unsafe("CPACR_EL1.FPEN verified enabled before reading FPCR") intrinsics.raw_mrs_sys::<{ FPCR }>();
+    return Option.Some(sanitize_fpcr(val));
+}
+
+pub fn write_fpcr_checked(val: u64) -> bool {
+    if !is_cpacr_fp_enabled() {
+        return false;
+    }
+    let clean = sanitize_fpcr(val);
+    unsafe("CPACR_EL1.FPEN verified enabled before writing sanitized FPCR") {
+        intrinsics.raw_msr_sys::<{ FPCR }>(clean);
+        intrinsics.raw_isb();
+    }
+    return true;
+}
+
+pub fn read_fpsr_checked() -> Option<u64> {
+    if !is_cpacr_fp_enabled() {
+        return Option.None;
+    }
+    let val = unsafe("CPACR_EL1.FPEN verified enabled before reading FPSR") intrinsics.raw_mrs_sys::<{ FPSR }>();
+    return Option.Some(sanitize_fpsr(val));
+}
+
+pub fn write_fpsr_checked(val: u64) -> bool {
+    if !is_cpacr_fp_enabled() {
+        return false;
+    }
+    let clean = sanitize_fpsr(val);
+    unsafe("CPACR_EL1.FPEN verified enabled before writing sanitized FPSR") {
+        intrinsics.raw_msr_sys::<{ FPSR }>(clean);
+        intrinsics.raw_isb();
+    }
+    return true;
 }
 
 pub fn write_elr_el1_el0(val: u64) -> bool {

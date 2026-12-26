@@ -268,7 +268,7 @@ def bootLinkedChunk_1 : List (BitVec 32) := [
   0xd2807922#32, 0xd51e4002#32, 0xd5033fdf#32, 0xd69f03e0#32, 0xd2808622#32, 0xd51e1102#32, 0xd2810002#32, 0xf2a60a02#32
 ]
 def bootLinkedChunk_2 : List (BitVec 32) := [
-  0xd5181002#32, 0xd503201f#32, 0x1013fbc2#32, 0xd51c4102#32, 0x100004a2#32, 0xd51e4022#32, 0xd28078a2#32, 0xd51e4002#32,
+  0xd5181002#32, 0xd503201f#32, 0x10147bc2#32, 0xd51c4102#32, 0x100004a2#32, 0xd51e4022#32, 0xd28078a2#32, 0xd51e4002#32,
   0xd5033fdf#32, 0xd69f03e0#32, 0xd2b00002#32, 0xd51c1102#32, 0xd51c117f#32, 0xd51c113f#32, 0xd2800062#32, 0xd51ce102#32
 ]
 def bootLinkedChunk_3 : List (BitVec 32) := [
@@ -276,12 +276,12 @@ def bootLinkedChunk_3 : List (BitVec 32) := [
   0xb40000a2#32, 0xd53cc9a2#32, 0xb2400042#32, 0xb27d0042#32, 0xd51cc9a2#32, 0xd2810002#32, 0xf2a60a02#32, 0xd5181002#32
 ]
 def bootLinkedChunk_4 : List (BitVec 32) := [
-  0xd503201f#32, 0x1013f7e2#32, 0xd51c4102#32, 0x100000c2#32, 0xd51c4022#32, 0xd28078a2#32, 0xd51c4002#32, 0xd5033fdf#32,
+  0xd503201f#32, 0x101477e2#32, 0xd51c4102#32, 0x100000c2#32, 0xd51c4022#32, 0xd28078a2#32, 0xd51c4002#32, 0xd5033fdf#32,
   0xd69f03e0#32, 0xd5034fdf#32, 0xd5380702#32, 0xd35c7c43#32, 0xf100047f#32, 0x540019e8#32, 0xd5381042#32, 0xd2a06663#32
 ]
 def bootLinkedChunk_5 : List (BitVec 32) := [
-  0x8a230042#32, 0xd5181042#32, 0xd5033fdf#32, 0xd503201f#32, 0x1013f582#32, 0x9100005f#32, 0xd503201f#32, 0x1002f52a#32,
-  0xd503201f#32, 0x100af4eb#32, 0xeb0b015f#32, 0x54000062#32, 0xa8817d5f#32, 0x17fffffd#32, 0xd503201f#32, 0x1002f42a#32
+  0x8a230042#32, 0xd5181042#32, 0xd5033fdf#32, 0xd503201f#32, 0x10147582#32, 0x9100005f#32, 0xd503201f#32, 0x1003752a#32,
+  0xd503201f#32, 0x100b74eb#32, 0xeb0b015f#32, 0x54000062#32, 0xa8817d5f#32, 0x17fffffd#32, 0xd503201f#32, 0x1003742a#32
 ]
 def bootLinkedChunk_6 : List (BitVec 32) := [
   0x9140054b#32, 0x9140094c#32, 0x91400d4d#32, 0x9140114e#32, 0x9140154f#32, 0x91401950#32, 0xb2400562#32, 0xf9000142#32,
@@ -296,11 +296,11 @@ def bootLinkedChunk_8 : List (BitVec 32) := [
   0xf90001e2#32, 0xd2a80403#32, 0xd280e024#32, 0xf2e00c04#32, 0xd2800025#32, 0xaa040066#32, 0xf82579e6#32, 0x91480063#32
 ]
 def bootLinkedChunk_9 : List (BitVec 32) := [
-  0x910004a5#32, 0xf10800bf#32, 0x54ffff63#32, 0xd503201f#32, 0x10ffed95#32, 0xd503201f#32, 0x1001ed56#32, 0xd503201f#32,
-  0x1001ed17#32, 0xd503201f#32, 0x10026cd8#32, 0xd503201f#32, 0x10026c99#32, 0xd503201f#32, 0x101f6c5a#32
+  0x910004a5#32, 0xf10800bf#32, 0x54ffff63#32, 0xd503201f#32, 0x10ffed95#32, 0xd503201f#32, 0x10026d56#32, 0xd503201f#32,
+  0x10026d17#32, 0xd503201f#32, 0x1002ecd8#32, 0xd503201f#32, 0x1002ec99#32, 0xd503201f#32, 0x101fec5a#32
 ]
 def bootLinkedChunk_10 : List (BitVec 32) := [
-  0xd503201f#32, 0x1002ec07#32, 0xd503201f#32, 0x100aebc8#32, 0xd503201f#32, 0x100b6b89#32, 0xd503201f#32, 0x1017eb51#32,
+  0xd503201f#32, 0x10036c07#32, 0xd503201f#32, 0x100b6bc8#32, 0xd503201f#32, 0x100beb89#32, 0xd503201f#32, 0x10186b51#32,
   0xd503201f#32, 0x1000eb12#32, 0xd280f07b#32, 0xf2e0081b#32, 0xd280f07c#32, 0xf2e00c1c#32, 0xd280e07d#32, 0xf2e00c1d#32,
   0xd355fea3#32
 ]
@@ -330,7 +330,7 @@ def bootLinkedChunk_16 : List (BitVec 32) := [
 ]
 def bootLinkedChunk_17 : List (BitVec 32) := [
   0xd518d082#32, 0x580002a2#32, 0x580002c3#32, 0xeb03005f#32, 0x54000062#32, 0xa8817c5f#32, 0x17fffffd#32, 0x58000262#32,
-  0x9100005f#32, 0xaa1303e0#32, 0xaa1403e1#32, 0x94000cf3#32, 0xd503207f#32, 0x17ffffff#32
+  0x9100005f#32, 0xaa1303e0#32, 0xaa1403e1#32, 0x94000f13#32, 0xd503207f#32, 0x17ffffff#32
 ]
 
 def vecSlotTmpl_0 : List (BitVec 32) := [
@@ -528,24 +528,24 @@ def vectorRelocs : List BootRelocEntry := [
 
 def selftestBootLayout : BootSymbolLayout := {
   textBoot := 0xffff800040080000#64
-  stackTop := 0xffff8000400a8000#64
-  ptPoolStart := 0xffff800040086000#64
-  ptPoolEnd := 0xffff800040096000#64
+  stackTop := 0xffff8000400a9000#64
+  ptPoolStart := 0xffff800040087000#64
+  ptPoolEnd := 0xffff800040097000#64
   rxStart := 0xffff800040080000#64
-  rxEnd := 0xffff800040084000#64
-  roStart := 0xffff800040084000#64
-  roEnd := 0xffff800040085000#64
-  rwStart := 0xffff800040085000#64
-  rwEnd := 0xffff8000400bf000#64
-  stackGuard := 0xffff800040097000#64
-  secStackGuard1 := 0xffff8000400b0000#64
+  rxEnd := 0xffff800040085000#64
+  roStart := 0xffff800040085000#64
+  roEnd := 0xffff800040086000#64
+  rwStart := 0xffff800040086000#64
+  rwEnd := 0xffff8000400c0000#64
+  stackGuard := 0xffff800040098000#64
+  secStackGuard1 := 0xffff8000400b1000#64
   el0CodeStart := 0xffff800040082000#64
-  kernelEntry := 0xffff800040083838#64
+  kernelEntry := 0xffff8000400840b8#64
   vectorsBase := 0xffff800040080800#64
-  percpu0Base := 0xffff800040096000#64
-  percpu0End := 0xffff800040097000#64
-  bssStart := 0xffff800040085010#64
-  bssEnd := 0xffff800040085050#64
+  percpu0Base := 0xffff800040097000#64
+  percpu0End := 0xffff800040098000#64
+  bssStart := 0xffff800040086010#64
+  bssEnd := 0xffff8000400864b0#64
   el1TrapDispatch := 0xffff8000400831c4#64
 }
 
