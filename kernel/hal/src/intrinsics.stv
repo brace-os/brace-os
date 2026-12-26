@@ -437,12 +437,564 @@ pub fn raw_spec_index_mask_u64(idx: u64, cap_pow2_mask: u64) -> u64 {
 }
 
 pub unsafe("caller ensures privileged read of valid sysreg") fn raw_mrs_sys<const REG: u32>() -> u64 {
-    return unsafe("forwarded mrs_sys obligation") mrs_sys_reg(REG);
+    let mut out: u64 = 0u64;
+    unsafe("forwarded mrs_sys obligation") {
+        match REG {
+            0xc080u32 => {
+                out = mrs_sys_reg(0xc080u32);
+            }
+            0xe080u32 => {
+                out = mrs_sys_reg(0xe080u32);
+            }
+            0xc082u32 => {
+                out = mrs_sys_reg(0xc082u32);
+            }
+            0xe088u32 => {
+                out = mrs_sys_reg(0xe088u32);
+            }
+            0xc100u32 => {
+                out = mrs_sys_reg(0xc100u32);
+            }
+            0xc101u32 => {
+                out = mrs_sys_reg(0xc101u32);
+            }
+            0xc102u32 => {
+                out = mrs_sys_reg(0xc102u32);
+            }
+            0xe100u32 => {
+                out = mrs_sys_reg(0xe100u32);
+            }
+            0xe101u32 => {
+                out = mrs_sys_reg(0xe101u32);
+            }
+            0xe102u32 => {
+                out = mrs_sys_reg(0xe102u32);
+            }
+            0xe108u32 => {
+                out = mrs_sys_reg(0xe108u32);
+            }
+            0xe10au32 => {
+                out = mrs_sys_reg(0xe10au32);
+            }
+            0xc288u32 => {
+                out = mrs_sys_reg(0xc288u32);
+            }
+            0xc289u32 => {
+                out = mrs_sys_reg(0xc289u32);
+            }
+            0xc290u32 => {
+                out = mrs_sys_reg(0xc290u32);
+            }
+            0xe290u32 => {
+                out = mrs_sys_reg(0xe290u32);
+            }
+            0xc300u32 => {
+                out = mrs_sys_reg(0xc300u32);
+            }
+            0xe300u32 => {
+                out = mrs_sys_reg(0xe300u32);
+            }
+            0xc510u32 => {
+                out = mrs_sys_reg(0xc510u32);
+            }
+            0xe510u32 => {
+                out = mrs_sys_reg(0xe510u32);
+            }
+            0xc600u32 => {
+                out = mrs_sys_reg(0xc600u32);
+            }
+            0xe600u32 => {
+                out = mrs_sys_reg(0xe600u32);
+            }
+            0xc681u32 => {
+                out = mrs_sys_reg(0xc681u32);
+            }
+            0xde82u32 => {
+                out = mrs_sys_reg(0xde82u32);
+            }
+            0xde83u32 => {
+                out = mrs_sys_reg(0xde83u32);
+            }
+            0xc684u32 => {
+                out = mrs_sys_reg(0xc684u32);
+            }
+            0xc200u32 => {
+                out = mrs_sys_reg(0xc200u32);
+            }
+            0xc201u32 => {
+                out = mrs_sys_reg(0xc201u32);
+            }
+            0xe200u32 => {
+                out = mrs_sys_reg(0xe200u32);
+            }
+            0xe201u32 => {
+                out = mrs_sys_reg(0xe201u32);
+            }
+            0xc208u32 => {
+                out = mrs_sys_reg(0xc208u32);
+            }
+            0xe208u32 => {
+                out = mrs_sys_reg(0xe208u32);
+            }
+            0xc212u32 => {
+                out = mrs_sys_reg(0xc212u32);
+            }
+            0xdf00u32 => {
+                out = mrs_sys_reg(0xdf00u32);
+            }
+            0xdf01u32 => {
+                out = mrs_sys_reg(0xdf01u32);
+            }
+            0xdf02u32 => {
+                out = mrs_sys_reg(0xdf02u32);
+            }
+            0xe703u32 => {
+                out = mrs_sys_reg(0xe703u32);
+            }
+            0xc708u32 => {
+                out = mrs_sys_reg(0xc708u32);
+            }
+            0xe708u32 => {
+                out = mrs_sys_reg(0xe708u32);
+            }
+            0xdf10u32 => {
+                out = mrs_sys_reg(0xdf10u32);
+            }
+            0xdf11u32 => {
+                out = mrs_sys_reg(0xdf11u32);
+            }
+            0xdf12u32 => {
+                out = mrs_sys_reg(0xdf12u32);
+            }
+            0xdf18u32 => {
+                out = mrs_sys_reg(0xdf18u32);
+            }
+            0xdf19u32 => {
+                out = mrs_sys_reg(0xdf19u32);
+            }
+            0xdf1au32 => {
+                out = mrs_sys_reg(0xdf1au32);
+            }
+            0xdce0u32 => {
+                out = mrs_sys_reg(0xdce0u32);
+            }
+            0xdce1u32 => {
+                out = mrs_sys_reg(0xdce1u32);
+            }
+            0xdce8u32 => {
+                out = mrs_sys_reg(0xdce8u32);
+            }
+            0xdcf0u32 => {
+                out = mrs_sys_reg(0xdcf0u32);
+            }
+            0xdf60u32 => {
+                out = mrs_sys_reg(0xdf60u32);
+            }
+            0xc230u32 => {
+                out = mrs_sys_reg(0xc230u32);
+            }
+            0xc640u32 => {
+                out = mrs_sys_reg(0xc640u32);
+            }
+            0xc641u32 => {
+                out = mrs_sys_reg(0xc641u32);
+            }
+            0xc643u32 => {
+                out = mrs_sys_reg(0xc643u32);
+            }
+            0xc659u32 => {
+                out = mrs_sys_reg(0xc659u32);
+            }
+            0xc65bu32 => {
+                out = mrs_sys_reg(0xc65bu32);
+            }
+            0xc65du32 => {
+                out = mrs_sys_reg(0xc65du32);
+            }
+            0xc660u32 => {
+                out = mrs_sys_reg(0xc660u32);
+            }
+            0xc661u32 => {
+                out = mrs_sys_reg(0xc661u32);
+            }
+            0xc663u32 => {
+                out = mrs_sys_reg(0xc663u32);
+            }
+            0xc664u32 => {
+                out = mrs_sys_reg(0xc664u32);
+            }
+            0xc665u32 => {
+                out = mrs_sys_reg(0xc665u32);
+            }
+            0xc666u32 => {
+                out = mrs_sys_reg(0xc666u32);
+            }
+            0xc667u32 => {
+                out = mrs_sys_reg(0xc667u32);
+            }
+            0xe64du32 => {
+                out = mrs_sys_reg(0xe64du32);
+            }
+            0xc000u32 => {
+                out = mrs_sys_reg(0xc000u32);
+            }
+            0xc005u32 => {
+                out = mrs_sys_reg(0xc005u32);
+            }
+            0xd801u32 => {
+                out = mrs_sys_reg(0xd801u32);
+            }
+            0xc800u32 => {
+                out = mrs_sys_reg(0xc800u32);
+            }
+            0xc801u32 => {
+                out = mrs_sys_reg(0xc801u32);
+            }
+            0xd000u32 => {
+                out = mrs_sys_reg(0xd000u32);
+            }
+            0xc020u32 => {
+                out = mrs_sys_reg(0xc020u32);
+            }
+            0xc021u32 => {
+                out = mrs_sys_reg(0xc021u32);
+            }
+            0xc028u32 => {
+                out = mrs_sys_reg(0xc028u32);
+            }
+            0xc030u32 => {
+                out = mrs_sys_reg(0xc030u32);
+            }
+            0xc031u32 => {
+                out = mrs_sys_reg(0xc031u32);
+            }
+            0xc032u32 => {
+                out = mrs_sys_reg(0xc032u32);
+            }
+            0xc038u32 => {
+                out = mrs_sys_reg(0xc038u32);
+            }
+            0xc039u32 => {
+                out = mrs_sys_reg(0xc039u32);
+            }
+            0xc03au32 => {
+                out = mrs_sys_reg(0xc03au32);
+            }
+            0xc108u32 => {
+                out = mrs_sys_reg(0xc108u32);
+            }
+            0xc109u32 => {
+                out = mrs_sys_reg(0xc109u32);
+            }
+            0xc10au32 => {
+                out = mrs_sys_reg(0xc10au32);
+            }
+            0xc10bu32 => {
+                out = mrs_sys_reg(0xc10bu32);
+            }
+            0xc110u32 => {
+                out = mrs_sys_reg(0xc110u32);
+            }
+            0xc111u32 => {
+                out = mrs_sys_reg(0xc111u32);
+            }
+            0xc112u32 => {
+                out = mrs_sys_reg(0xc112u32);
+            }
+            0xc113u32 => {
+                out = mrs_sys_reg(0xc113u32);
+            }
+            0xc118u32 => {
+                out = mrs_sys_reg(0xc118u32);
+            }
+            0xc119u32 => {
+                out = mrs_sys_reg(0xc119u32);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
+    }
+    return out;
 }
 
 pub unsafe("caller ensures privileged write preserving EL1 invariants") fn raw_msr_sys<const REG: u32>(val: u64) {
     unsafe("forwarded msr_sys obligation") {
-        msr_sys_reg(REG, val);
+        match REG {
+            0xc080u32 => {
+                msr_sys_reg(0xc080u32, val);
+            }
+            0xe080u32 => {
+                msr_sys_reg(0xe080u32, val);
+            }
+            0xc082u32 => {
+                msr_sys_reg(0xc082u32, val);
+            }
+            0xe088u32 => {
+                msr_sys_reg(0xe088u32, val);
+            }
+            0xc100u32 => {
+                msr_sys_reg(0xc100u32, val);
+            }
+            0xc101u32 => {
+                msr_sys_reg(0xc101u32, val);
+            }
+            0xc102u32 => {
+                msr_sys_reg(0xc102u32, val);
+            }
+            0xe100u32 => {
+                msr_sys_reg(0xe100u32, val);
+            }
+            0xe101u32 => {
+                msr_sys_reg(0xe101u32, val);
+            }
+            0xe102u32 => {
+                msr_sys_reg(0xe102u32, val);
+            }
+            0xe108u32 => {
+                msr_sys_reg(0xe108u32, val);
+            }
+            0xe10au32 => {
+                msr_sys_reg(0xe10au32, val);
+            }
+            0xc288u32 => {
+                msr_sys_reg(0xc288u32, val);
+            }
+            0xc289u32 => {
+                msr_sys_reg(0xc289u32, val);
+            }
+            0xc290u32 => {
+                msr_sys_reg(0xc290u32, val);
+            }
+            0xe290u32 => {
+                msr_sys_reg(0xe290u32, val);
+            }
+            0xc300u32 => {
+                msr_sys_reg(0xc300u32, val);
+            }
+            0xe300u32 => {
+                msr_sys_reg(0xe300u32, val);
+            }
+            0xc510u32 => {
+                msr_sys_reg(0xc510u32, val);
+            }
+            0xe510u32 => {
+                msr_sys_reg(0xe510u32, val);
+            }
+            0xc600u32 => {
+                msr_sys_reg(0xc600u32, val);
+            }
+            0xe600u32 => {
+                msr_sys_reg(0xe600u32, val);
+            }
+            0xc681u32 => {
+                msr_sys_reg(0xc681u32, val);
+            }
+            0xde82u32 => {
+                msr_sys_reg(0xde82u32, val);
+            }
+            0xde83u32 => {
+                msr_sys_reg(0xde83u32, val);
+            }
+            0xc684u32 => {
+                msr_sys_reg(0xc684u32, val);
+            }
+            0xc200u32 => {
+                msr_sys_reg(0xc200u32, val);
+            }
+            0xc201u32 => {
+                msr_sys_reg(0xc201u32, val);
+            }
+            0xe200u32 => {
+                msr_sys_reg(0xe200u32, val);
+            }
+            0xe201u32 => {
+                msr_sys_reg(0xe201u32, val);
+            }
+            0xc208u32 => {
+                msr_sys_reg(0xc208u32, val);
+            }
+            0xe208u32 => {
+                msr_sys_reg(0xe208u32, val);
+            }
+            0xc212u32 => {
+                msr_sys_reg(0xc212u32, val);
+            }
+            0xdf00u32 => {
+                msr_sys_reg(0xdf00u32, val);
+            }
+            0xdf01u32 => {
+                msr_sys_reg(0xdf01u32, val);
+            }
+            0xdf02u32 => {
+                msr_sys_reg(0xdf02u32, val);
+            }
+            0xe703u32 => {
+                msr_sys_reg(0xe703u32, val);
+            }
+            0xc708u32 => {
+                msr_sys_reg(0xc708u32, val);
+            }
+            0xe708u32 => {
+                msr_sys_reg(0xe708u32, val);
+            }
+            0xdf10u32 => {
+                msr_sys_reg(0xdf10u32, val);
+            }
+            0xdf11u32 => {
+                msr_sys_reg(0xdf11u32, val);
+            }
+            0xdf12u32 => {
+                msr_sys_reg(0xdf12u32, val);
+            }
+            0xdf18u32 => {
+                msr_sys_reg(0xdf18u32, val);
+            }
+            0xdf19u32 => {
+                msr_sys_reg(0xdf19u32, val);
+            }
+            0xdf1au32 => {
+                msr_sys_reg(0xdf1au32, val);
+            }
+            0xdce0u32 => {
+                msr_sys_reg(0xdce0u32, val);
+            }
+            0xdce1u32 => {
+                msr_sys_reg(0xdce1u32, val);
+            }
+            0xdce8u32 => {
+                msr_sys_reg(0xdce8u32, val);
+            }
+            0xdcf0u32 => {
+                msr_sys_reg(0xdcf0u32, val);
+            }
+            0xdf60u32 => {
+                msr_sys_reg(0xdf60u32, val);
+            }
+            0xc230u32 => {
+                msr_sys_reg(0xc230u32, val);
+            }
+            0xc640u32 => {
+                msr_sys_reg(0xc640u32, val);
+            }
+            0xc641u32 => {
+                msr_sys_reg(0xc641u32, val);
+            }
+            0xc643u32 => {
+                msr_sys_reg(0xc643u32, val);
+            }
+            0xc659u32 => {
+                msr_sys_reg(0xc659u32, val);
+            }
+            0xc65bu32 => {
+                msr_sys_reg(0xc65bu32, val);
+            }
+            0xc65du32 => {
+                msr_sys_reg(0xc65du32, val);
+            }
+            0xc660u32 => {
+                msr_sys_reg(0xc660u32, val);
+            }
+            0xc661u32 => {
+                msr_sys_reg(0xc661u32, val);
+            }
+            0xc663u32 => {
+                msr_sys_reg(0xc663u32, val);
+            }
+            0xc664u32 => {
+                msr_sys_reg(0xc664u32, val);
+            }
+            0xc665u32 => {
+                msr_sys_reg(0xc665u32, val);
+            }
+            0xc666u32 => {
+                msr_sys_reg(0xc666u32, val);
+            }
+            0xc667u32 => {
+                msr_sys_reg(0xc667u32, val);
+            }
+            0xe64du32 => {
+                msr_sys_reg(0xe64du32, val);
+            }
+            0xc000u32 => {
+                msr_sys_reg(0xc000u32, val);
+            }
+            0xc005u32 => {
+                msr_sys_reg(0xc005u32, val);
+            }
+            0xd801u32 => {
+                msr_sys_reg(0xd801u32, val);
+            }
+            0xc800u32 => {
+                msr_sys_reg(0xc800u32, val);
+            }
+            0xc801u32 => {
+                msr_sys_reg(0xc801u32, val);
+            }
+            0xd000u32 => {
+                msr_sys_reg(0xd000u32, val);
+            }
+            0xc020u32 => {
+                msr_sys_reg(0xc020u32, val);
+            }
+            0xc021u32 => {
+                msr_sys_reg(0xc021u32, val);
+            }
+            0xc028u32 => {
+                msr_sys_reg(0xc028u32, val);
+            }
+            0xc030u32 => {
+                msr_sys_reg(0xc030u32, val);
+            }
+            0xc031u32 => {
+                msr_sys_reg(0xc031u32, val);
+            }
+            0xc032u32 => {
+                msr_sys_reg(0xc032u32, val);
+            }
+            0xc038u32 => {
+                msr_sys_reg(0xc038u32, val);
+            }
+            0xc039u32 => {
+                msr_sys_reg(0xc039u32, val);
+            }
+            0xc03au32 => {
+                msr_sys_reg(0xc03au32, val);
+            }
+            0xc108u32 => {
+                msr_sys_reg(0xc108u32, val);
+            }
+            0xc109u32 => {
+                msr_sys_reg(0xc109u32, val);
+            }
+            0xc10au32 => {
+                msr_sys_reg(0xc10au32, val);
+            }
+            0xc10bu32 => {
+                msr_sys_reg(0xc10bu32, val);
+            }
+            0xc110u32 => {
+                msr_sys_reg(0xc110u32, val);
+            }
+            0xc111u32 => {
+                msr_sys_reg(0xc111u32, val);
+            }
+            0xc112u32 => {
+                msr_sys_reg(0xc112u32, val);
+            }
+            0xc113u32 => {
+                msr_sys_reg(0xc113u32, val);
+            }
+            0xc118u32 => {
+                msr_sys_reg(0xc118u32, val);
+            }
+            0xc119u32 => {
+                msr_sys_reg(0xc119u32, val);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
     }
 }
 
@@ -452,25 +1004,149 @@ pub fn raw_daif_get() -> u64 {
 
 pub unsafe("caller ensures mask matches intended interrupt masking") fn raw_daif_set<const MASK: u32>() {
     unsafe("forwarded daif_set obligation") {
-        daif_set_mask(MASK);
+        match MASK {
+            0u32 => {
+                daif_set_mask(0u32);
+            }
+            1u32 => {
+                daif_set_mask(1u32);
+            }
+            2u32 => {
+                daif_set_mask(2u32);
+            }
+            3u32 => {
+                daif_set_mask(3u32);
+            }
+            4u32 => {
+                daif_set_mask(4u32);
+            }
+            5u32 => {
+                daif_set_mask(5u32);
+            }
+            6u32 => {
+                daif_set_mask(6u32);
+            }
+            7u32 => {
+                daif_set_mask(7u32);
+            }
+            8u32 => {
+                daif_set_mask(8u32);
+            }
+            9u32 => {
+                daif_set_mask(9u32);
+            }
+            10u32 => {
+                daif_set_mask(10u32);
+            }
+            11u32 => {
+                daif_set_mask(11u32);
+            }
+            12u32 => {
+                daif_set_mask(12u32);
+            }
+            13u32 => {
+                daif_set_mask(13u32);
+            }
+            14u32 => {
+                daif_set_mask(14u32);
+            }
+            15u32 => {
+                daif_set_mask(15u32);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
     }
 }
 
 pub unsafe("caller ensures interrupts are safe to unmask") fn raw_daif_clr<const MASK: u32>() {
     unsafe("forwarded daif_clr obligation") {
-        daif_clr_mask(MASK);
+        match MASK {
+            0u32 => {
+                daif_clr_mask(0u32);
+            }
+            1u32 => {
+                daif_clr_mask(1u32);
+            }
+            2u32 => {
+                daif_clr_mask(2u32);
+            }
+            3u32 => {
+                daif_clr_mask(3u32);
+            }
+            4u32 => {
+                daif_clr_mask(4u32);
+            }
+            5u32 => {
+                daif_clr_mask(5u32);
+            }
+            6u32 => {
+                daif_clr_mask(6u32);
+            }
+            7u32 => {
+                daif_clr_mask(7u32);
+            }
+            8u32 => {
+                daif_clr_mask(8u32);
+            }
+            9u32 => {
+                daif_clr_mask(9u32);
+            }
+            10u32 => {
+                daif_clr_mask(10u32);
+            }
+            11u32 => {
+                daif_clr_mask(11u32);
+            }
+            12u32 => {
+                daif_clr_mask(12u32);
+            }
+            13u32 => {
+                daif_clr_mask(13u32);
+            }
+            14u32 => {
+                daif_clr_mask(14u32);
+            }
+            15u32 => {
+                daif_clr_mask(15u32);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
     }
 }
 
 pub unsafe("caller ensures PAN transition preserves isolation") fn raw_set_pan<const B: u32>() {
     unsafe("forwarded set_pan obligation") {
-        set_pan_val(B);
+        match B {
+            0u32 => {
+                set_pan_val(0u32);
+            }
+            1u32 => {
+                set_pan_val(1u32);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
     }
 }
 
 pub unsafe("caller ensures active stack pointer is valid") fn raw_set_spsel<const B: u32>() {
     unsafe("forwarded set_spsel obligation") {
-        set_spsel_val(B);
+        match B {
+            0u32 => {
+                set_spsel_val(0u32);
+            }
+            1u32 => {
+                set_spsel_val(1u32);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
     }
 }
 
@@ -584,25 +1260,80 @@ pub unsafe("caller ensures valid ELR_EL1 and SPSR_EL1 frame") fn raw_eret() {
 
 pub unsafe("caller ensures valid svc immediate ABI") fn raw_svc<const IMM: u16>() {
     unsafe("forwarded svc obligation") {
-        svc_imm(IMM);
+        match IMM {
+            0u16 => {
+                svc_imm(0u16);
+            }
+            1u16 => {
+                svc_imm(1u16);
+            }
+            0x80u16 => {
+                svc_imm(0x80u16);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
     }
 }
 
 pub unsafe("caller ensures valid hvc hypervisor call ABI") fn raw_hvc<const IMM: u16>() {
     unsafe("forwarded hvc obligation") {
-        hvc_imm(IMM);
+        match IMM {
+            0u16 => {
+                hvc_imm(0u16);
+            }
+            1u16 => {
+                hvc_imm(1u16);
+            }
+            0x80u16 => {
+                hvc_imm(0x80u16);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
     }
 }
 
 pub unsafe("caller ensures valid smc monitor call ABI") fn raw_smc<const IMM: u16>() {
     unsafe("forwarded smc obligation") {
-        smc_imm(IMM);
+        match IMM {
+            0u16 => {
+                smc_imm(0u16);
+            }
+            1u16 => {
+                smc_imm(1u16);
+            }
+            0x80u16 => {
+                smc_imm(0x80u16);
+            }
+            _ => {
+                brk_imm(0u16);
+            }
+        }
     }
 }
 
 pub fn raw_brk<const IMM: u16>() {
     unsafe("intentional trap via brk") {
-        brk_imm(IMM);
+        match IMM {
+            0u16 => {
+                brk_imm(0u16);
+            }
+            1u16 => {
+                brk_imm(1u16);
+            }
+            2u16 => {
+                brk_imm(2u16);
+            }
+            3u16 => {
+                brk_imm(3u16);
+            }
+            _ => {
+                brk_imm(0xffffu16);
+            }
+        }
     }
 }
 

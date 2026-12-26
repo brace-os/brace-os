@@ -3,6 +3,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import tomllib
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
@@ -606,7 +607,11 @@ def run_mutants(vec):
 
 
 def run_native_stave_harness_lima():
-    arch = os.path.expanduser("~/.cache/brace-os/stave/v0.1.0-alpha.3/stave-0.1.0-alpha.3-aarch64-linux.tar.xz")
+    with open(os.path.join(REPO_ROOT, "stave-toolchain.toml"), "rb") as fh:
+        tc_data = tomllib.load(fh)
+    tag = tc_data["toolchain"]["tag"]
+    asset = tc_data["archives"]["aarch64_linux"]["asset"]
+    arch = os.path.expanduser(f"~/.cache/brace-os/stave/{tag}/{asset}")
     if not os.path.isfile(arch):
         raise RuntimeError(f"missing pinned stave archive at {arch}")
     harness_toml = (

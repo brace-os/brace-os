@@ -7,6 +7,7 @@ import shlex
 import struct
 import subprocess
 import sys
+import tomllib
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,8 +42,11 @@ def load_ebnf_validator():
 
 
 def find_cached_stave_archive():
-    cache_dir = Path.home() / ".cache" / "brace-os" / "stave" / "v0.1.0-alpha.3"
-    cand = cache_dir / "stave-0.1.0-alpha.3-aarch64-linux.tar.xz"
+    with open(ROOT / "stave-toolchain.toml", "rb") as fh:
+        data = tomllib.load(fh)
+    tag = data["toolchain"]["tag"]
+    asset = data["archives"]["aarch64_linux"]["asset"]
+    cand = Path.home() / ".cache" / "brace-os" / "stave" / tag / asset
     if cand.is_file():
         return str(cand)
     return None
@@ -1248,7 +1252,7 @@ def main(argv):
             if args.require_stave:
                 print("FAIL: pinned stave archive not found", file=sys.stderr)
                 return 1
-            print("stave_e2e: skipped (cached v0.1.0-alpha.3 archive not present)")
+            print("stave_e2e: skipped (cached pinned stave archive not present)")
         else:
             vec = build_test_vectors()
             ok, msg = run_lima_e2e_and_mutants(arch, vec)
