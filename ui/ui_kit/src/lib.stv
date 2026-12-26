@@ -83,40 +83,40 @@ pub fn ui_kit_abi_version() -> u32 {
 
 pub fn brace_night_tokens() -> BraceSemanticTokens {
     let tt = layout_theme.DynamicThemeTokens.{
-        bg_lum: 47u32,
-        surface_lum: 97u32,
-        accent_lum: 3630u32,
-        on_bg_ink_lum: 9085u32,
-        on_surface_ink_lum: 9085u32,
-        on_accent_ink_lum: 55u32,
+        bg_lum: 341u32,
+        surface_lum: 544u32,
+        accent_lum: 3401u32,
+        on_bg_ink_lum: 8610u32,
+        on_surface_ink_lum: 8610u32,
+        on_accent_ink_lum: 129u32,
     };
     return BraceSemanticTokens.{
         theme_id: BraceThemeId.Night,
-        base_100: gfx2d.rgb(11u8, 15u8, 23u8),
-        base_200: gfx2d.rgb(19u8, 25u8, 38u8),
-        base_300: gfx2d.rgb(28u8, 36u8, 54u8),
-        base_elevated: gfx2d.rgb(36u8, 47u8, 70u8),
-        base_border: gfx2d.rgb(110u8, 128u8, 152u8),
-        base_border_subtle: gfx2d.rgb(51u8, 65u8, 85u8),
-        base_highlight: gfx2d.rgba(148u8, 163u8, 184u8, 41u8),
-        base_content: gfx2d.rgb(241u8, 245u8, 249u8),
-        base_content_muted: gfx2d.rgb(148u8, 163u8, 184u8),
-        primary: gfx2d.rgb(96u8, 165u8, 250u8),
-        primary_content: gfx2d.rgb(7u8, 17u8, 32u8),
-        secondary: gfx2d.rgb(129u8, 140u8, 248u8),
-        secondary_content: gfx2d.rgb(11u8, 16u8, 38u8),
-        accent: gfx2d.rgb(34u8, 211u8, 238u8),
-        accent_content: gfx2d.rgb(6u8, 24u8, 31u8),
-        neutral: gfx2d.rgb(42u8, 53u8, 77u8),
-        neutral_content: gfx2d.rgb(241u8, 245u8, 249u8),
-        info: gfx2d.rgb(56u8, 189u8, 248u8),
-        info_content: gfx2d.rgb(6u8, 25u8, 38u8),
-        success: gfx2d.rgb(16u8, 185u8, 129u8),
-        success_content: gfx2d.rgb(4u8, 26u8, 18u8),
-        warning: gfx2d.rgb(245u8, 158u8, 11u8),
-        warning_content: gfx2d.rgb(30u8, 19u8, 2u8),
-        error: gfx2d.rgb(244u8, 63u8, 94u8),
-        error_content: gfx2d.rgb(31u8, 5u8, 11u8),
+        base_100: gfx2d.rgb(46u8, 52u8, 64u8),
+        base_200: gfx2d.rgb(53u8, 60u8, 74u8),
+        base_300: gfx2d.rgb(59u8, 66u8, 82u8),
+        base_elevated: gfx2d.rgb(67u8, 76u8, 94u8),
+        base_border: gfx2d.rgb(148u8, 164u8, 186u8),
+        base_border_subtle: gfx2d.rgb(76u8, 86u8, 106u8),
+        base_highlight: gfx2d.rgba(216u8, 222u8, 233u8, 44u8),
+        base_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        base_content_muted: gfx2d.rgb(200u8, 208u8, 222u8),
+        primary: gfx2d.rgb(129u8, 161u8, 193u8),
+        primary_content: gfx2d.rgb(26u8, 30u8, 38u8),
+        secondary: gfx2d.rgb(182u8, 145u8, 176u8),
+        secondary_content: gfx2d.rgb(26u8, 24u8, 30u8),
+        accent: gfx2d.rgb(136u8, 192u8, 208u8),
+        accent_content: gfx2d.rgb(22u8, 30u8, 36u8),
+        neutral: gfx2d.rgb(67u8, 76u8, 94u8),
+        neutral_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        info: gfx2d.rgb(143u8, 188u8, 187u8),
+        info_content: gfx2d.rgb(22u8, 31u8, 32u8),
+        success: gfx2d.rgb(163u8, 190u8, 140u8),
+        success_content: gfx2d.rgb(24u8, 30u8, 21u8),
+        warning: gfx2d.rgb(235u8, 203u8, 139u8),
+        warning_content: gfx2d.rgb(34u8, 28u8, 17u8),
+        error: gfx2d.rgb(218u8, 130u8, 138u8),
+        error_content: gfx2d.rgb(28u8, 16u8, 19u8),
         radius_selector_dp: 16i32,
         radius_field_dp: 12i32,
         radius_box_dp: 20i32,
@@ -128,40 +128,40 @@ pub fn brace_night_tokens() -> BraceSemanticTokens {
 
 pub fn brace_daylight_tokens() -> BraceSemanticTokens {
     let tt = layout_theme.DynamicThemeTokens.{
-        bg_lum: 9536u32,
-        surface_lum: 10000u32,
-        accent_lum: 1067u32,
-        on_bg_ink_lum: 88u32,
-        on_surface_ink_lum: 88u32,
-        on_accent_ink_lum: 10000u32,
+        bg_lum: 8610u32,
+        surface_lum: 8123u32,
+        accent_lum: 1166u32,
+        on_bg_ink_lum: 341u32,
+        on_surface_ink_lum: 341u32,
+        on_accent_ink_lum: 8610u32,
     };
     return BraceSemanticTokens.{
         theme_id: BraceThemeId.Daylight,
-        base_100: gfx2d.rgb(248u8, 250u8, 252u8),
-        base_200: gfx2d.rgb(255u8, 255u8, 255u8),
-        base_300: gfx2d.rgb(226u8, 232u8, 240u8),
-        base_elevated: gfx2d.rgb(255u8, 255u8, 255u8),
-        base_border: gfx2d.rgb(100u8, 116u8, 139u8),
-        base_border_subtle: gfx2d.rgb(203u8, 213u8, 225u8),
+        base_100: gfx2d.rgb(236u8, 239u8, 244u8),
+        base_200: gfx2d.rgb(229u8, 233u8, 240u8),
+        base_300: gfx2d.rgb(216u8, 222u8, 233u8),
+        base_elevated: gfx2d.rgb(244u8, 246u8, 250u8),
+        base_border: gfx2d.rgb(92u8, 104u8, 128u8),
+        base_border_subtle: gfx2d.rgb(180u8, 190u8, 206u8),
         base_highlight: gfx2d.rgba(255u8, 255u8, 255u8, 217u8),
-        base_content: gfx2d.rgb(15u8, 23u8, 42u8),
-        base_content_muted: gfx2d.rgb(71u8, 85u8, 105u8),
-        primary: gfx2d.rgb(29u8, 78u8, 216u8),
-        primary_content: gfx2d.rgb(255u8, 255u8, 255u8),
-        secondary: gfx2d.rgb(67u8, 56u8, 202u8),
-        secondary_content: gfx2d.rgb(255u8, 255u8, 255u8),
-        accent: gfx2d.rgb(14u8, 116u8, 144u8),
-        accent_content: gfx2d.rgb(255u8, 255u8, 255u8),
-        neutral: gfx2d.rgb(30u8, 41u8, 59u8),
-        neutral_content: gfx2d.rgb(248u8, 250u8, 252u8),
-        info: gfx2d.rgb(3u8, 105u8, 161u8),
-        info_content: gfx2d.rgb(255u8, 255u8, 255u8),
-        success: gfx2d.rgb(4u8, 120u8, 87u8),
-        success_content: gfx2d.rgb(255u8, 255u8, 255u8),
-        warning: gfx2d.rgb(180u8, 83u8, 9u8),
-        warning_content: gfx2d.rgb(255u8, 255u8, 255u8),
-        error: gfx2d.rgb(190u8, 18u8, 60u8),
-        error_content: gfx2d.rgb(255u8, 255u8, 255u8),
+        base_content: gfx2d.rgb(46u8, 52u8, 64u8),
+        base_content_muted: gfx2d.rgb(76u8, 86u8, 106u8),
+        primary: gfx2d.rgb(64u8, 98u8, 138u8),
+        primary_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        secondary: gfx2d.rgb(106u8, 78u8, 104u8),
+        secondary_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        accent: gfx2d.rgb(46u8, 108u8, 126u8),
+        accent_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        neutral: gfx2d.rgb(59u8, 66u8, 82u8),
+        neutral_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        info: gfx2d.rgb(48u8, 108u8, 107u8),
+        info_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        success: gfx2d.rgb(66u8, 106u8, 58u8),
+        success_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        warning: gfx2d.rgb(132u8, 92u8, 28u8),
+        warning_content: gfx2d.rgb(236u8, 239u8, 244u8),
+        error: gfx2d.rgb(154u8, 62u8, 72u8),
+        error_content: gfx2d.rgb(236u8, 239u8, 244u8),
         radius_selector_dp: 16i32,
         radius_field_dp: 12i32,
         radius_box_dp: 20i32,
@@ -491,7 +491,7 @@ pub fn draw_kit_card(
     if elevation > 0u8 {
         gfx2d.draw_specular_top_edge(fb, surf, r, rad, tok.base_highlight);
     }
-    let rim_col = if is_daylight(tok) then gfx2d.with_alpha(tok.base_border_subtle, 210u8) else gfx2d.rgba(148u8, 163u8, 184u8, 52u8);
+    let rim_col = if is_daylight(tok) then gfx2d.with_alpha(tok.base_border_subtle, 210u8) else gfx2d.rgba(216u8, 222u8, 233u8, 48u8);
     gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), rim_col);
 }
 
@@ -588,7 +588,7 @@ pub fn draw_kit_toggle(
     let cx = if enabled then (r.x +| r.w) -| inset -| kr else r.x +| inset +| kr;
     let cy = r.y +| (r.h / 2i32);
     gfx2d.fill_circle_aa(fb, surf, cx, cy +| stroke_w, kr, gfx2d.rgba(0u8, 0u8, 0u8, 72u8));
-    gfx2d.fill_circle_aa(fb, surf, cx, cy, kr, gfx2d.rgb(248u8, 250u8, 252u8));
+    gfx2d.fill_circle_aa(fb, surf, cx, cy, kr, gfx2d.rgb(236u8, 239u8, 244u8));
 }
 
 pub fn draw_kit_squircle_app_icon(
@@ -628,7 +628,7 @@ pub fn draw_kit_list_row(
     gfx2d.fill_linear_gradient_v(fb, surf, chip_r, chip_top, chip_bot, c_rad);
     gfx2d.draw_specular_top_edge(fb, surf, chip_r, c_rad, gfx2d.rgba(255u8, 255u8, 255u8, 90u8));
     let ic_sz = dp_min_px(surf, 18i32, 10i32);
-    icons.draw_icon(fb, surf, icon, gfx2d.rect_i32(chip_r.x +| ((chip_d -| ic_sz) / 2i32), chip_r.y +| ((chip_d -| ic_sz) / 2i32), ic_sz, ic_sz), gfx2d.rgb(248u8, 250u8, 252u8), gfx2d.rgb(226u8, 232u8, 240u8));
+    icons.draw_icon(fb, surf, icon, gfx2d.rect_i32(chip_r.x +| ((chip_d -| ic_sz) / 2i32), chip_r.y +| ((chip_d -| ic_sz) / 2i32), ic_sz, ic_sz), gfx2d.rgb(236u8, 239u8, 244u8), gfx2d.rgb(216u8, 222u8, 233u8));
 
     let ctrl_w = if locked_immutable then dp_min_px(surf, 82i32, 52i32) else dp_min_px(surf, 48i32, 32i32);
     let ctrl_h = if locked_immutable then dp_min_px(surf, 22i32, 16i32) else dp_min_px(surf, 28i32, 18i32);
@@ -663,7 +663,7 @@ pub fn draw_kit_segmented_pills(
 ) -> gfx2d.RectI32 {
     let rad = r.h / 2i32;
     gfx2d.fill_rrect_aa(fb, surf, r, rad, tok.base_200);
-    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), gfx2d.rgba(148u8, 163u8, 184u8, 64u8));
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), gfx2d.rgba(216u8, 222u8, 233u8, 56u8));
     let pad = dp_min_px(surf, 4i32, 2i32);
     let inner_w = if r.w > pad *| 2i32 then r.w -| (pad *| 2i32) else 0i32;
     let half_w = inner_w / 2i32;
@@ -733,7 +733,7 @@ pub fn draw_kit_omnibox(
     let rad = r.h / 2i32;
     gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 1u8);
     gfx2d.fill_rrect_aa(fb, surf, r, rad, tok.base_200);
-    let rim = if secure_badge then gfx2d.with_alpha(tok.primary, 130u8) else gfx2d.rgba(148u8, 163u8, 184u8, 72u8);
+    let rim = if secure_badge then gfx2d.with_alpha(tok.primary, 130u8) else gfx2d.rgba(216u8, 222u8, 233u8, 64u8);
     gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), rim);
     let pad = dp_min_px(surf, 14i32, 5i32);
     let ic_sz = dp_min_px(surf, 16i32, 10i32);

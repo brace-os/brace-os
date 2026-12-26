@@ -37,12 +37,12 @@ pub fn default_dark_glass_palette() -> UiPalette {
     return UiPalette.{
         bg_top: tok.base_100,
         bg_mid: tok.base_200,
-        bg_bot: gfx2d.rgb(7u8, 10u8, 16u8),
-        glow_primary: gfx2d.rgba(96u8, 165u8, 250u8, 34u8),
-        glow_secondary: gfx2d.rgba(16u8, 185u8, 129u8, 24u8),
-        glass_fill: gfx2d.with_alpha(tok.base_200, 238u8),
-        glass_elevated: gfx2d.with_alpha(tok.base_300, 244u8),
-        glass_border: gfx2d.rgba(148u8, 163u8, 184u8, 56u8),
+        bg_bot: gfx2d.rgb(36u8, 41u8, 51u8),
+        glow_primary: gfx2d.rgba(94u8, 129u8, 172u8, 34u8),
+        glow_secondary: gfx2d.rgba(129u8, 161u8, 193u8, 24u8),
+        glass_fill: gfx2d.with_alpha(tok.base_300, 238u8),
+        glass_elevated: gfx2d.with_alpha(tok.base_elevated, 244u8),
+        glass_border: gfx2d.rgba(216u8, 222u8, 233u8, 48u8),
         ink_primary: tok.base_content,
         ink_secondary: tok.base_content_muted,
         accent_blue: tok.primary,
@@ -61,11 +61,11 @@ pub fn default_daylight_palette() -> UiPalette {
         bg_top: tok.base_100,
         bg_mid: tok.base_200,
         bg_bot: tok.base_300,
-        glow_primary: gfx2d.rgba(29u8, 78u8, 216u8, 18u8),
-        glow_secondary: gfx2d.rgba(14u8, 116u8, 144u8, 14u8),
+        glow_primary: gfx2d.rgba(94u8, 129u8, 172u8, 20u8),
+        glow_secondary: gfx2d.rgba(136u8, 192u8, 208u8, 16u8),
         glass_fill: gfx2d.with_alpha(tok.base_200, 246u8),
         glass_elevated: gfx2d.with_alpha(tok.base_elevated, 252u8),
-        glass_border: gfx2d.rgba(100u8, 116u8, 139u8, 96u8),
+        glass_border: gfx2d.rgba(180u8, 190u8, 206u8, 140u8),
         ink_primary: tok.base_content,
         ink_secondary: tok.base_content_muted,
         accent_blue: tok.primary,
@@ -299,23 +299,23 @@ pub fn draw_quick_tile_pill(
     if danger_latched {
         let tok = tokens_for_palette(pal);
         gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 3u8);
-        gfx2d.fill_linear_gradient_v(fb, surf, r, gfx2d.rgb(92u8, 20u8, 38u8), gfx2d.rgb(44u8, 14u8, 26u8), rad);
+        gfx2d.fill_linear_gradient_v(fb, surf, r, gfx2d.rgb(122u8, 54u8, 62u8), gfx2d.rgb(74u8, 36u8, 44u8), rad);
         gfx2d.draw_specular_top_edge(fb, surf, r, rad, gfx2d.with_alpha(tok.error, 140u8));
         gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(tok.error, 210u8));
         chip_bg = tok.error;
-        ic_col = gfx2d.rgb(255u8, 245u8, 247u8);
-        title_col = gfx2d.rgb(248u8, 250u8, 252u8);
-        sub_col = gfx2d.rgb(253u8, 164u8, 175u8);
+        ic_col = gfx2d.rgb(236u8, 239u8, 244u8);
+        title_col = gfx2d.rgb(236u8, 239u8, 244u8);
+        sub_col = gfx2d.rgb(232u8, 186u8, 190u8);
     } else if active {
         let tok = tokens_for_palette(pal);
         gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 2u8);
-        gfx2d.fill_linear_gradient_v(fb, surf, r, tok.primary, gfx2d.rgb(37u8, 99u8, 235u8), rad);
-        gfx2d.draw_specular_top_edge(fb, surf, r, rad, gfx2d.rgba(255u8, 255u8, 255u8, 120u8));
-        gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.rgba(191u8, 219u8, 254u8, 140u8));
-        chip_bg = gfx2d.rgba(255u8, 255u8, 255u8, 52u8);
-        ic_col = tok.primary_content;
-        title_col = tok.primary_content;
-        sub_col = gfx2d.rgba(7u8, 17u8, 32u8, 210u8);
+        gfx2d.fill_linear_gradient_v(fb, surf, r, tok.primary, gfx2d.rgb(94u8, 129u8, 172u8), rad);
+        gfx2d.draw_specular_top_edge(fb, surf, r, rad, gfx2d.rgba(236u8, 239u8, 244u8, 112u8));
+        gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.rgba(216u8, 222u8, 233u8, 136u8));
+        chip_bg = gfx2d.rgba(236u8, 239u8, 244u8, 48u8);
+        ic_col = gfx2d.rgb(236u8, 239u8, 244u8);
+        title_col = gfx2d.rgb(236u8, 239u8, 244u8);
+        sub_col = gfx2d.rgba(229u8, 233u8, 240u8, 224u8);
     } else {
         draw_frosted_card(fb, surf, pal, r, 20i32, false);
     }
@@ -356,7 +356,7 @@ pub fn draw_app_launcher_tile(
     let sq_y = r.y +| dp_min(surf, 4i32, 2i32);
     let sq_r = gfx2d.rect_i32(sq_x, sq_y, sq, sq);
     gfx2d.draw_soft_shadow_rrect(fb, surf, sq_r, dp_min(surf, 16i32, 4i32), 2u8);
-    icons.draw_squircle_app_icon(fb, surf, icon, sq_r, bg_top, bg_bot, gfx2d.rgb(248u8, 250u8, 252u8), badge_count);
+    icons.draw_squircle_app_icon(fb, surf, icon, sq_r, bg_top, bg_bot, gfx2d.rgb(236u8, 239u8, 244u8), badge_count);
 
     let lbl_y = sq_y +| sq +| dp_min(surf, 6i32, 2i32);
     let lbl_h = dp_min(surf, 16i32, 10i32);
@@ -497,7 +497,7 @@ pub fn draw_permission_dwell_sheet(
 ) {
     let sw = surf_dim_i32(surf.width);
     let sh = surf_dim_i32(surf.height);
-    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, 0i32, sw, sh), 0i32, gfx2d.rgba(4u8, 8u8, 16u8, 168u8));
+    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, 0i32, sw, sh), 0i32, gfx2d.rgba(28u8, 33u8, 42u8, 172u8));
 
     let ready = unoccluded && dwell_ms >= 250u32;
     let margin = dp_min(surf, 12i32, 4i32);
@@ -1150,7 +1150,7 @@ fn draw_osk_key_cap(
     let rad = clamp_radius(r, dp_min(surf, 10i32, 3i32));
     let top_c = if accent then tok.primary else tok.base_elevated;
     let bot_c = if accent then gfx2d.lerp_color(tok.primary, tok.base_100, 220u32) else tok.base_300;
-    let border = if accent then gfx2d.with_alpha(tok.accent, 180u8) else gfx2d.rgba(148u8, 163u8, 184u8, 62u8);
+    let border = if accent then gfx2d.with_alpha(tok.accent, 180u8) else gfx2d.rgba(216u8, 222u8, 233u8, 58u8);
     gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 1u8);
     gfx2d.fill_linear_gradient_v(fb, surf, r, top_c, bot_c, rad);
     gfx2d.draw_specular_top_edge(fb, surf, r, rad, tok.base_highlight);
@@ -1173,7 +1173,7 @@ fn draw_osk_action_cap(
     let rad = clamp_radius(r, dp_min(surf, 10i32, 3i32));
     let top_c = if active then tok.primary else tok.base_300;
     let bot_c = if active then gfx2d.lerp_color(tok.primary, tok.base_100, 220u32) else tok.base_200;
-    let border = if active then gfx2d.with_alpha(tok.accent, 180u8) else gfx2d.rgba(148u8, 163u8, 184u8, 56u8);
+    let border = if active then gfx2d.with_alpha(tok.accent, 180u8) else gfx2d.rgba(216u8, 222u8, 233u8, 52u8);
     gfx2d.fill_linear_gradient_v(fb, surf, r, top_c, bot_c, rad);
     gfx2d.draw_specular_top_edge(fb, surf, r, rad, if active then gfx2d.rgba(255u8, 255u8, 255u8, 110u8) else tok.base_highlight);
     gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), border);
