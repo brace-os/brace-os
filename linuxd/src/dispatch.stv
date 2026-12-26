@@ -2193,7 +2193,9 @@ pub fn dispatch_syscall(ctx: &mut LinuxdContext, sc: SyscallArgs) -> isize {
             return -nr.EINVAL;
         }
         return 0isize;
-    } else if n == nr.NR_RSEQ || n == nr.NR_USERFAULTFD || n == nr.NR_IO_URING_SETUP || n == nr.NR_IO_URING_ENTER || n == nr.NR_IO_URING_REGISTER || n == nr.NR_LANDLOCK_CREATE_RULESET || n == nr.NR_LANDLOCK_ADD_RULE || n == nr.NR_LANDLOCK_RESTRICT_SELF {
+    } else if n == nr.NR_CHROOT {
+        return -nr.EPERM;
+    } else if n == nr.NR_RSEQ || n == nr.NR_USERFAULTFD || n == nr.NR_IO_URING_SETUP || n == nr.NR_IO_URING_ENTER || n == nr.NR_IO_URING_REGISTER || n == nr.NR_LANDLOCK_CREATE_RULESET || n == nr.NR_LANDLOCK_ADD_RULE || n == nr.NR_LANDLOCK_RESTRICT_SELF || n == nr.NR_STATFS || n == nr.NR_SETITIMER || n == nr.NR_SCHED_SETSCHEDULER || n == nr.NR_SCHED_GETSCHEDULER || n == nr.NR_SETPRIORITY || n == nr.NR_GETPRIORITY || n == nr.NR_SHMGET || n == nr.NR_SHMCTL || n == nr.NR_SHMAT || n == nr.NR_SHMDT || n == nr.NR_MLOCK {
         return -nr.ENOSYS;
     } else if n == nr.NR_CLONE3 {
         if sc.a1 != 0usize && sc.a1 < 64usize {

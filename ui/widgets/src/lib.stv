@@ -679,3 +679,666 @@ pub fn draw_permission_dwell_sheet(
         let _ = draw_pill_button(fb, surf, pal, allow_r, "HOLD 250ms...", false, false);
     }
 }
+
+pub const Z_OSK_OVERLAY: u32 = 400u32;
+pub const OSK_INPUT_MAX_BYTES: usize = 128usize;
+
+pub enum OskLayer {
+    Lower,
+    Upper,
+    UrlSymbols,
+}
+
+impl Copy for OskLayer {}
+
+pub struct OskKeyOutput {
+    pub ascii_byte: u8,
+    pub linux_keycode: u32,
+    pub is_submit: bool,
+    pub is_backspace: bool,
+    pub is_dismiss: bool,
+}
+
+impl Copy for OskKeyOutput {}
+
+pub struct OskInputBuffer {
+    pub bytes: [u8; 128],
+    pub len: usize,
+}
+
+impl Copy for OskInputBuffer {}
+
+impl OskInputBuffer {
+    pub fn new() -> OskInputBuffer {
+        return OskInputBuffer.{
+            bytes: [0u8; 128],
+            len: 0usize,
+        };
+    }
+
+    pub fn push_key(&mut self, byte: u8) -> bool {
+        if self.len >= OSK_INPUT_MAX_BYTES {
+            self.len = OSK_INPUT_MAX_BYTES;
+            return false;
+        }
+        self.bytes[self.len] = byte;
+        self.len = self.len + 1usize;
+        return true;
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        if self.len == 0usize {
+            return false;
+        }
+        let next = if self.len > OSK_INPUT_MAX_BYTES then OSK_INPUT_MAX_BYTES - 1usize else self.len - 1usize;
+        self.bytes[next] = 0u8;
+        self.len = next;
+        return true;
+    }
+
+    pub fn clear(&mut self) {
+        self.bytes = [0u8; 128];
+        self.len = 0usize;
+    }
+}
+
+pub struct OskState {
+    pub visible: bool,
+    pub layer: OskLayer,
+    pub input: OskInputBuffer,
+    pub last_key: OskKeyOutput,
+    pub has_last_key: bool,
+}
+
+impl Copy for OskState {}
+
+pub fn osk_zero_key_output() -> OskKeyOutput {
+    return OskKeyOutput.{
+        ascii_byte: 0u8,
+        linux_keycode: 0u32,
+        is_submit: false,
+        is_backspace: false,
+        is_dismiss: false,
+    };
+}
+
+pub fn osk_state_new() -> OskState {
+    return OskState.{
+        visible: false,
+        layer: OskLayer.Lower,
+        input: OskInputBuffer.new(),
+        last_key: osk_zero_key_output(),
+        has_last_key: false,
+    };
+}
+
+pub fn osk_effective_visible(state: &OskState, show_permission_sheet: bool) -> bool {
+    if show_permission_sheet {
+        return false;
+    }
+    return state.visible;
+}
+
+pub fn osk_top_hud_bottom_px(surf: &gfx2d.SurfaceSpec) -> i32 {
+    return dp_min(*surf, 10i32, 4i32) +| dp_min(*surf, 32i32, 22i32);
+}
+
+pub fn osk_panel_rect(surf: &gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let sw = surf_dim_i32(surf.width);
+    let sh = surf_dim_i32(surf.height);
+    let margin = dp_min(*surf, 6i32, 2i32);
+    let gesture_reserve = dp_min(*surf, 20i32, 10i32);
+    let raw_h = (((sh as i64) * 34i64) / 100i64) as% i32;
+    let half_sh = sh / 2i32;
+    let max_by_sh = sh -| gesture_reserve -| half_sh;
+    let panel_h = if raw_h < max_by_sh then raw_h else if max_by_sh > 0i32 then max_by_sh else 0i32;
+    let panel_y = sh -| gesture_reserve -| panel_h;
+    let panel_w = sw -| (margin *| 2i32);
+    return gfx2d.rect_i32(
+        margin,
+        panel_y,
+        if panel_w > 0i32 then panel_w else 0i32,
+        panel_h,
+    );
+}
+
+fn osk_band_rect(panel: gfx2d.RectI32, pad: i32, row_gap: i32, band_idx: i32) -> gfx2d.RectI32 {
+    let inner_x = panel.x +| pad;
+    let inner_w = panel.w -| (pad *| 2i32);
+    let inner_y = panel.y +| pad;
+    let total_h = panel.h -| (pad *| 2i32) -| (row_gap *| 4i32);
+    if inner_w <= 0i32 || total_h <= 0i32 {
+        return gfx2d.rect_i32(inner_x, inner_y, 0i32, 0i32);
+    }
+    let bar_h = (((total_h as i64) * 16i64) / 100i64) as% i32;
+    let key_h = (total_h -| bar_h) / 4i32;
+    if band_idx <= 0i32 {
+        return gfx2d.rect_i32(inner_x, inner_y, inner_w, bar_h);
+    }
+    let k_idx = if band_idx > 4i32 then 4i32 else band_idx;
+    let y = inner_y +| bar_h +| row_gap +| ((k_idx -| 1i32) *| (key_h +| row_gap));
+    return gfx2d.rect_i32(inner_x, y, inner_w, key_h);
+}
+
+fn osk_span_rect(band: gfx2d.RectI32, key_gap: i32, start_pct: i32, end_pct: i32, trim_right: bool) -> gfx2d.RectI32 {
+    let x0 = band.x +| ((((band.w as i64) * (start_pct as i64)) / 100i64) as% i32);
+    let x1 = band.x +| ((((band.w as i64) * (end_pct as i64)) / 100i64) as% i32);
+    let raw_w = x1 -| x0;
+    let w = if trim_right then raw_w -| key_gap else raw_w;
+    return gfx2d.rect_i32(x0, band.y, if w > 0i32 then w else 0i32, band.h);
+}
+
+fn osk_equal_key_rect(band: gfx2d.RectI32, key_gap: i32, idx: i32, count: i32) -> gfx2d.RectI32 {
+    if count <= 0i32 {
+        return gfx2d.rect_i32(band.x, band.y, 0i32, 0i32);
+    }
+    let x0 = band.x +| ((((band.w as i64) * (idx as i64)) / (count as i64)) as% i32);
+    let x1 = band.x +| ((((band.w as i64) * ((idx +| 1i32) as i64)) / (count as i64)) as% i32);
+    let raw_w = x1 -| x0;
+    let trim = if idx +| 1i32 < count then key_gap else 0i32;
+    let w = raw_w -| trim;
+    return gfx2d.rect_i32(x0, band.y, if w > 0i32 then w else 0i32, band.h);
+}
+
+fn osk_row2_key_rect(band: gfx2d.RectI32, key_gap: i32, idx: i32) -> gfx2d.RectI32 {
+    if idx == 0i32 {
+        return osk_span_rect(band, key_gap, 0i32, 15i32, true);
+    }
+    if idx >= 8i32 {
+        return osk_span_rect(band, key_gap, 85i32, 100i32, false);
+    }
+    let s = 15i32 +| ((idx -| 1i32) *| 10i32);
+    return osk_span_rect(band, key_gap, s, s +| 10i32, true);
+}
+
+fn osk_row3_key_rect(band: gfx2d.RectI32, key_gap: i32, idx: i32) -> gfx2d.RectI32 {
+    if idx == 0i32 {
+        return osk_span_rect(band, key_gap, 0i32, 20i32, true);
+    }
+    if idx == 1i32 {
+        return osk_span_rect(band, key_gap, 20i32, 76i32, true);
+    }
+    return osk_span_rect(band, key_gap, 76i32, 100i32, false);
+}
+
+fn osk_topbar_dismiss_rect(band: gfx2d.RectI32, key_gap: i32) -> gfx2d.RectI32 {
+    let _ = key_gap;
+    return osk_span_rect(band, 0i32, 82i32, 100i32, false);
+}
+
+fn osk_topbar_input_rect(band: gfx2d.RectI32, key_gap: i32) -> gfx2d.RectI32 {
+    return osk_span_rect(band, key_gap, 0i32, 82i32, true);
+}
+
+pub fn osk_linux_keycode_for_ascii(ch: u8) -> u32 {
+    let lower = if ch >= 65u8 && ch <= 90u8 then ch + 32u8 else ch;
+    match lower {
+        113u8 => { return 16u32; }
+        119u8 => { return 17u32; }
+        101u8 => { return 18u32; }
+        114u8 => { return 19u32; }
+        116u8 => { return 20u32; }
+        121u8 => { return 21u32; }
+        117u8 => { return 22u32; }
+        105u8 => { return 23u32; }
+        111u8 => { return 24u32; }
+        112u8 => { return 25u32; }
+        97u8 => { return 30u32; }
+        115u8 => { return 31u32; }
+        100u8 => { return 32u32; }
+        102u8 => { return 33u32; }
+        103u8 => { return 34u32; }
+        104u8 => { return 35u32; }
+        106u8 => { return 36u32; }
+        107u8 => { return 37u32; }
+        108u8 => { return 38u32; }
+        122u8 => { return 44u32; }
+        120u8 => { return 45u32; }
+        99u8 => { return 46u32; }
+        118u8 => { return 47u32; }
+        98u8 => { return 48u32; }
+        110u8 => { return 49u32; }
+        109u8 => { return 50u32; }
+        49u8 => { return 2u32; }
+        50u8 => { return 3u32; }
+        51u8 => { return 4u32; }
+        52u8 => { return 5u32; }
+        53u8 => { return 6u32; }
+        54u8 => { return 7u32; }
+        55u8 => { return 8u32; }
+        56u8 => { return 9u32; }
+        57u8 => { return 10u32; }
+        48u8 => { return 11u32; }
+        45u8 => { return 12u32; }
+        95u8 => { return 12u32; }
+        61u8 => { return 13u32; }
+        43u8 => { return 13u32; }
+        58u8 => { return 39u32; }
+        59u8 => { return 39u32; }
+        44u8 => { return 51u32; }
+        46u8 => { return 52u32; }
+        47u8 => { return 53u32; }
+        63u8 => { return 53u32; }
+        38u8 => { return 8u32; }
+        64u8 => { return 3u32; }
+        35u8 => { return 4u32; }
+        37u8 => { return 6u32; }
+        126u8 => { return 41u32; }
+        33u8 => { return 2u32; }
+        32u8 => { return 57u32; }
+        10u8 => { return 28u32; }
+        8u8 => { return 14u32; }
+        _ => { return 0u32; }
+    }
+}
+
+fn osk_row0_char(layer: OskLayer, col: i32) -> u8 {
+    match layer {
+        OskLayer.UrlSymbols => {
+            match col {
+                0i32 => { return 49u8; }
+                1i32 => { return 50u8; }
+                2i32 => { return 51u8; }
+                3i32 => { return 52u8; }
+                4i32 => { return 53u8; }
+                5i32 => { return 54u8; }
+                6i32 => { return 55u8; }
+                7i32 => { return 56u8; }
+                8i32 => { return 57u8; }
+                _ => { return 48u8; }
+            }
+        }
+        OskLayer.Upper => {
+            match col {
+                0i32 => { return 81u8; }
+                1i32 => { return 87u8; }
+                2i32 => { return 69u8; }
+                3i32 => { return 82u8; }
+                4i32 => { return 84u8; }
+                5i32 => { return 89u8; }
+                6i32 => { return 85u8; }
+                7i32 => { return 73u8; }
+                8i32 => { return 79u8; }
+                _ => { return 80u8; }
+            }
+        }
+        OskLayer.Lower => {
+            match col {
+                0i32 => { return 113u8; }
+                1i32 => { return 119u8; }
+                2i32 => { return 101u8; }
+                3i32 => { return 114u8; }
+                4i32 => { return 116u8; }
+                5i32 => { return 121u8; }
+                6i32 => { return 117u8; }
+                7i32 => { return 105u8; }
+                8i32 => { return 111u8; }
+                _ => { return 112u8; }
+            }
+        }
+    }
+}
+
+fn osk_row1_char(layer: OskLayer, col: i32) -> u8 {
+    match layer {
+        OskLayer.UrlSymbols => {
+            match col {
+                0i32 => { return 47u8; }
+                1i32 => { return 58u8; }
+                2i32 => { return 46u8; }
+                3i32 => { return 45u8; }
+                4i32 => { return 95u8; }
+                5i32 => { return 63u8; }
+                6i32 => { return 61u8; }
+                7i32 => { return 38u8; }
+                _ => { return 64u8; }
+            }
+        }
+        OskLayer.Upper => {
+            match col {
+                0i32 => { return 65u8; }
+                1i32 => { return 83u8; }
+                2i32 => { return 68u8; }
+                3i32 => { return 70u8; }
+                4i32 => { return 71u8; }
+                5i32 => { return 72u8; }
+                6i32 => { return 74u8; }
+                7i32 => { return 75u8; }
+                _ => { return 76u8; }
+            }
+        }
+        OskLayer.Lower => {
+            match col {
+                0i32 => { return 97u8; }
+                1i32 => { return 115u8; }
+                2i32 => { return 100u8; }
+                3i32 => { return 102u8; }
+                4i32 => { return 103u8; }
+                5i32 => { return 104u8; }
+                6i32 => { return 106u8; }
+                7i32 => { return 107u8; }
+                _ => { return 108u8; }
+            }
+        }
+    }
+}
+
+fn osk_row2_char(layer: OskLayer, col: i32) -> u8 {
+    match layer {
+        OskLayer.UrlSymbols => {
+            match col {
+                0i32 => { return 43u8; }
+                1i32 => { return 35u8; }
+                2i32 => { return 37u8; }
+                3i32 => { return 126u8; }
+                4i32 => { return 33u8; }
+                5i32 => { return 59u8; }
+                _ => { return 44u8; }
+            }
+        }
+        OskLayer.Upper => {
+            match col {
+                0i32 => { return 90u8; }
+                1i32 => { return 88u8; }
+                2i32 => { return 67u8; }
+                3i32 => { return 86u8; }
+                4i32 => { return 66u8; }
+                5i32 => { return 78u8; }
+                _ => { return 77u8; }
+            }
+        }
+        OskLayer.Lower => {
+            match col {
+                0i32 => { return 122u8; }
+                1i32 => { return 120u8; }
+                2i32 => { return 99u8; }
+                3i32 => { return 118u8; }
+                4i32 => { return 98u8; }
+                5i32 => { return 110u8; }
+                _ => { return 109u8; }
+            }
+        }
+    }
+}
+
+fn osk_make_char_output(ch: u8) -> OskKeyOutput {
+    return OskKeyOutput.{
+        ascii_byte: ch,
+        linux_keycode: osk_linux_keycode_for_ascii(ch),
+        is_submit: false,
+        is_backspace: false,
+        is_dismiss: false,
+    };
+}
+
+fn osk_record_key(state: &mut OskState, out: OskKeyOutput) -> Option<OskKeyOutput> {
+    state.last_key = out;
+    state.has_last_key = true;
+    return Option.Some(out);
+}
+
+pub fn osk_handle_tap(
+    state: &mut OskState,
+    surf: &gfx2d.SurfaceSpec,
+    x_px: i32,
+    y_px: i32,
+) -> Option<OskKeyOutput> {
+    if !state.visible {
+        return Option.None;
+    }
+    let panel = osk_panel_rect(surf);
+    if !gfx2d.rect_contains_pt(panel, x_px, y_px) {
+        return Option.None;
+    }
+    let pad = dp_min(*surf, 6i32, 3i32);
+    let row_gap = dp_min(*surf, 5i32, 2i32);
+    let key_gap = dp_min(*surf, 4i32, 2i32);
+
+    let b0 = osk_band_rect(panel, pad, row_gap, 0i32);
+    if gfx2d.rect_contains_pt(osk_topbar_dismiss_rect(b0, key_gap), x_px, y_px) {
+        state.visible = false;
+        let out = OskKeyOutput.{
+            ascii_byte: 0u8,
+            linux_keycode: 1u32,
+            is_submit: false,
+            is_backspace: false,
+            is_dismiss: true,
+        };
+        return osk_record_key(state, out);
+    }
+
+    let b1 = osk_band_rect(panel, pad, row_gap, 1i32);
+    let mut c0: i32 = 0i32;
+    while c0 < 10i32 {
+        if gfx2d.rect_contains_pt(osk_equal_key_rect(b1, key_gap, c0, 10i32), x_px, y_px) {
+            let ch = osk_row0_char(state.layer, c0);
+            let _ = state.input.push_key(ch);
+            return osk_record_key(state, osk_make_char_output(ch));
+        }
+        c0 = c0 +| 1i32;
+    }
+
+    let b2 = osk_band_rect(panel, pad, row_gap, 2i32);
+    let mut c1: i32 = 0i32;
+    while c1 < 9i32 {
+        if gfx2d.rect_contains_pt(osk_equal_key_rect(b2, key_gap, c1, 9i32), x_px, y_px) {
+            let ch = osk_row1_char(state.layer, c1);
+            let _ = state.input.push_key(ch);
+            return osk_record_key(state, osk_make_char_output(ch));
+        }
+        c1 = c1 +| 1i32;
+    }
+
+    let b3 = osk_band_rect(panel, pad, row_gap, 3i32);
+    if gfx2d.rect_contains_pt(osk_row2_key_rect(b3, key_gap, 0i32), x_px, y_px) {
+        match state.layer {
+            OskLayer.Lower => { state.layer = OskLayer.Upper; }
+            OskLayer.Upper => { state.layer = OskLayer.Lower; }
+            OskLayer.UrlSymbols => { state.layer = OskLayer.Upper; }
+        }
+        let out = OskKeyOutput.{
+            ascii_byte: 0u8,
+            linux_keycode: 42u32,
+            is_submit: false,
+            is_backspace: false,
+            is_dismiss: false,
+        };
+        return osk_record_key(state, out);
+    }
+    let mut c2: i32 = 0i32;
+    while c2 < 7i32 {
+        if gfx2d.rect_contains_pt(osk_row2_key_rect(b3, key_gap, c2 +| 1i32), x_px, y_px) {
+            let ch = osk_row2_char(state.layer, c2);
+            let _ = state.input.push_key(ch);
+            return osk_record_key(state, osk_make_char_output(ch));
+        }
+        c2 = c2 +| 1i32;
+    }
+    if gfx2d.rect_contains_pt(osk_row2_key_rect(b3, key_gap, 8i32), x_px, y_px) {
+        let _ = state.input.backspace();
+        let out = OskKeyOutput.{
+            ascii_byte: 8u8,
+            linux_keycode: 14u32,
+            is_submit: false,
+            is_backspace: true,
+            is_dismiss: false,
+        };
+        return osk_record_key(state, out);
+    }
+
+    let b4 = osk_band_rect(panel, pad, row_gap, 4i32);
+    if gfx2d.rect_contains_pt(osk_row3_key_rect(b4, key_gap, 0i32), x_px, y_px) {
+        match state.layer {
+            OskLayer.UrlSymbols => { state.layer = OskLayer.Lower; }
+            _ => { state.layer = OskLayer.UrlSymbols; }
+        }
+        let out = OskKeyOutput.{
+            ascii_byte: 0u8,
+            linux_keycode: 0u32,
+            is_submit: false,
+            is_backspace: false,
+            is_dismiss: false,
+        };
+        return osk_record_key(state, out);
+    }
+    if gfx2d.rect_contains_pt(osk_row3_key_rect(b4, key_gap, 1i32), x_px, y_px) {
+        let _ = state.input.push_key(32u8);
+        return osk_record_key(state, osk_make_char_output(32u8));
+    }
+    if gfx2d.rect_contains_pt(osk_row3_key_rect(b4, key_gap, 2i32), x_px, y_px) {
+        let out = OskKeyOutput.{
+            ascii_byte: 10u8,
+            linux_keycode: 28u32,
+            is_submit: true,
+            is_backspace: false,
+            is_dismiss: false,
+        };
+        return osk_record_key(state, out);
+    }
+    return Option.None;
+}
+
+fn draw_osk_key_cap(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: &UiPalette,
+    r: gfx2d.RectI32,
+    ch: u8,
+    accent: bool,
+) {
+    let rad = clamp_radius(r, dp_min(surf, 8i32, 3i32));
+    let fill = if accent then pal.accent_blue else pal.glass_elevated;
+    let border = if accent then gfx2d.with_alpha(pal.accent_cyan, 160u8) else pal.glass_border;
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, fill);
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), border);
+    let ink = if accent then pal.on_accent_ink else pal.ink_primary;
+    let st = typography.style_for_role(surf, typography.FontRole.Headline, ink);
+    let buf: [u8; 1] = [ch];
+    draw_bytes_centered(fb, surf, r, &buf, 1usize, st);
+}
+
+fn draw_osk_action_cap(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: &UiPalette,
+    r: gfx2d.RectI32,
+    label: &str,
+    active: bool,
+) {
+    let rad = clamp_radius(r, dp_min(surf, 8i32, 3i32));
+    let fill = if active then pal.accent_blue else gfx2d.rgba(46u8, 52u8, 64u8, 236u8);
+    let border = if active then gfx2d.with_alpha(pal.accent_cyan, 180u8) else pal.glass_border;
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, fill);
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), border);
+    let ink = if active then pal.on_accent_ink else pal.ink_secondary;
+    let st = typography.style_for_role(surf, typography.FontRole.LabelBold, ink);
+    let _ = typography.draw_text_aligned(fb, surf, r, label, st, typography.TextAlign.Center);
+}
+
+fn draw_osk_input_preview(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    pal: &UiPalette,
+    r: gfx2d.RectI32,
+    input: &OskInputBuffer,
+) {
+    let rad = clamp_radius(r, dp_min(surf, 10i32, 4i32));
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.rgba(36u8, 41u8, 51u8, 240u8));
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(pal.accent_cyan, 110u8));
+    let pad_x = dp_min(surf, 10i32, 4i32);
+    let inner_w = r.w -| (pad_x *| 2i32);
+    if inner_w <= 0i32 {
+        return;
+    }
+    let lim = if input.len > OSK_INPUT_MAX_BYTES then OSK_INPUT_MAX_BYTES else input.len;
+    if lim == 0usize {
+        let st_ph = typography.style_for_role(surf, typography.FontRole.BodyMedium, gfx2d.with_alpha(pal.ink_secondary, 150u8));
+        let txt_r = gfx2d.rect_i32(r.x +| pad_x, r.y, inner_w, r.h);
+        let _ = typography.draw_text_aligned(fb, surf, txt_r, "URL or text...", st_ph, typography.TextAlign.Left);
+        return;
+    }
+    let st = typography.style_for_role(surf, typography.FontRole.BodyMedium, pal.ink_primary);
+    let mut start = lim;
+    let mut used_w: i32 = 0i32;
+    while start > 0usize {
+        let adv = typography.glyph_advance_px(input.bytes[start - 1usize], st);
+        if used_w +| adv > inner_w {
+            break;
+        }
+        used_w = used_w +| adv;
+        start = start - 1usize;
+    }
+    let mut cx = r.x +| pad_x;
+    let cy = r.y +| ((r.h -| st.size_px) / 2i32);
+    let mut i = start;
+    while i < lim {
+        let ch = input.bytes[i];
+        let adv = typography.glyph_advance_px(ch, st);
+        let _ = typography.draw_glyph_sdf(fb, surf, cx, cy, ch, st);
+        cx = cx +| adv;
+        i = i + 1usize;
+    }
+}
+
+pub fn draw_osk_overlay(
+    surf: &gfx2d.SurfaceSpec,
+    fb: &mut [u32],
+    state: &OskState,
+    palette: &UiPalette,
+) {
+    if !state.visible {
+        return;
+    }
+    let panel = osk_panel_rect(surf);
+    if panel.w <= 0i32 || panel.h <= 0i32 {
+        return;
+    }
+    let s = *surf;
+    let p = *palette;
+    draw_frosted_card(fb, s, p, panel, 18i32, true);
+    let pad = dp_min(s, 6i32, 3i32);
+    let row_gap = dp_min(s, 5i32, 2i32);
+    let key_gap = dp_min(s, 4i32, 2i32);
+
+    let b0 = osk_band_rect(panel, pad, row_gap, 0i32);
+    draw_osk_input_preview(fb, s, palette, osk_topbar_input_rect(b0, key_gap), &state.input);
+    draw_osk_action_cap(fb, s, palette, osk_topbar_dismiss_rect(b0, key_gap), "Hide", false);
+
+    let b1 = osk_band_rect(panel, pad, row_gap, 1i32);
+    let mut c0: i32 = 0i32;
+    while c0 < 10i32 {
+        draw_osk_key_cap(fb, s, palette, osk_equal_key_rect(b1, key_gap, c0, 10i32), osk_row0_char(state.layer, c0), false);
+        c0 = c0 +| 1i32;
+    }
+
+    let b2 = osk_band_rect(panel, pad, row_gap, 2i32);
+    let mut c1: i32 = 0i32;
+    while c1 < 9i32 {
+        draw_osk_key_cap(fb, s, palette, osk_equal_key_rect(b2, key_gap, c1, 9i32), osk_row1_char(state.layer, c1), false);
+        c1 = c1 +| 1i32;
+    }
+
+    let b3 = osk_band_rect(panel, pad, row_gap, 3i32);
+    let mut shift_active = false;
+    match state.layer {
+        OskLayer.Upper => { shift_active = true; }
+        _ => { shift_active = false; }
+    }
+    draw_osk_action_cap(fb, s, palette, osk_row2_key_rect(b3, key_gap, 0i32), "Shift", shift_active);
+    let mut c2: i32 = 0i32;
+    while c2 < 7i32 {
+        draw_osk_key_cap(fb, s, palette, osk_row2_key_rect(b3, key_gap, c2 +| 1i32), osk_row2_char(state.layer, c2), false);
+        c2 = c2 +| 1i32;
+    }
+    draw_osk_action_cap(fb, s, palette, osk_row2_key_rect(b3, key_gap, 8i32), "Del", false);
+
+    let b4 = osk_band_rect(panel, pad, row_gap, 4i32);
+    let mut sym_active = false;
+    match state.layer {
+        OskLayer.UrlSymbols => { sym_active = true; }
+        _ => { sym_active = false; }
+    }
+    draw_osk_action_cap(fb, s, palette, osk_row3_key_rect(b4, key_gap, 0i32), if sym_active then "ABC" else "Sym", sym_active);
+    draw_osk_action_cap(fb, s, palette, osk_row3_key_rect(b4, key_gap, 1i32), "Space", false);
+    draw_osk_action_cap(fb, s, palette, osk_row3_key_rect(b4, key_gap, 2i32), "Enter", true);
+}

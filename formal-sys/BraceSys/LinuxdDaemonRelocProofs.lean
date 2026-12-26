@@ -1291,4 +1291,69 @@ theorem pipeScmRef_symmetry_and_non_premature_close (st : PipeScmRefState)
   simp only [↓reduceIte, hq]
   omega
 
+def maxGuestPages : Nat := 262144
+def maxMappedPages : Nat := 262144
+def guestPoolWords : Nat := 4096
+def guestPoolPageBytes : Nat := 4096
+def memfdArenaLimit : Nat := 0x40000000
+def memfdRegionMaxBytes : Nat := 0x10000000
+def maxVfsHandles : Nat := 1024
+def maxMemfdRegions : Nat := 256
+def maxUnixSocks : Nat := 128
+def maxPipes : Nat := 64
+def maxEpolls : Nat := 32
+
+def guestPoolWordIdx (idx : Nat) : Nat := idx / 64
+def guestPoolBitIdx (idx : Nat) : Nat := idx % 64
+def guestPoolSeedWords (count : Nat) : Nat := (count + 63) / 64
+
+def guestPoolContains (seeded : Bool) (basePa totalPages pa : Nat) : Bool :=
+  seeded && (pa % guestPoolPageBytes == 0) && (pa ≥ basePa) && ((pa - basePa) / guestPoolPageBytes < totalPages)
+
+theorem guestPool_1gib_layout_exact :
+    guestPoolWords * 64 = maxGuestPages ∧
+    maxGuestPages * guestPoolPageBytes = 0x40000000 ∧
+    guestPoolWords * 8 = 32768 ∧
+    maxMappedPages = maxGuestPages := by
+  decide
+
+theorem linuxd_scaled_limits_exact :
+    memfdArenaLimit = 0x40000000 ∧
+    memfdRegionMaxBytes = 0x10000000 ∧
+    memfdRegionMaxBytes * 4 = memfdArenaLimit ∧
+    maxVfsHandles = 1024 ∧
+    maxMemfdRegions = 256 ∧
+    maxUnixSocks = 128 ∧
+    maxPipes = 64 ∧
+    maxEpolls = 32 ∧
+    maxUnixSocks < 255 := by
+  decide
+
+theorem guestPool_word_idx_in_bounds (idx : Nat) (h : idx < maxGuestPages) :
+    guestPoolWordIdx idx < guestPoolWords ∧ guestPoolBitIdx idx < 64 := by
+  unfold guestPoolWordIdx guestPoolBitIdx maxGuestPages guestPoolWords at *
+  omega
+
+theorem guestPool_seed_words_covers_all (count : Nat) (hpos : 0 < count) (hle : count ≤ maxGuestPages) :
+    count ≤ guestPoolSeedWords count * 64 ∧
+    1 ≤ guestPoolSeedWords count ∧
+    guestPoolSeedWords count ≤ guestPoolWords := by
+  unfold guestPoolSeedWords maxGuestPages guestPoolWords at *
+  omega
+
+theorem guestPoolContains_implies_in_range (seeded : Bool) (basePa totalPages pa : Nat)
+    (htot : totalPages ≤ maxGuestPages)
+    (h : guestPoolContains seeded basePa totalPages pa = true) :
+    seeded = true ∧
+    basePa ≤ pa ∧
+    pa % guestPoolPageBytes = 0 ∧
+    guestPoolWordIdx ((pa - basePa) / guestPoolPageBytes) < guestPoolWords ∧
+    pa < basePa + maxGuestPages * guestPoolPageBytes := by
+  unfold guestPoolContains guestPoolWordIdx guestPoolPageBytes maxGuestPages guestPoolWords at *
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨hs, ha⟩, hge⟩, hidx⟩
+  refine ⟨hs, hge, ha, ?_, ?_⟩
+  · omega
+  · omega
+
 end BraceSys

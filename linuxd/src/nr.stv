@@ -141,6 +141,19 @@ pub const NR_RSEQ: usize = 293;
 pub const NR_FACCESSAT2: usize = 439;
 pub const NR_EPOLL_PWAIT2: usize = 441;
 
+pub const NR_STATFS: usize = 43;
+pub const NR_CHROOT: usize = 51;
+pub const NR_SETITIMER: usize = 103;
+pub const NR_SCHED_SETSCHEDULER: usize = 119;
+pub const NR_SCHED_GETSCHEDULER: usize = 120;
+pub const NR_SETPRIORITY: usize = 140;
+pub const NR_GETPRIORITY: usize = 141;
+pub const NR_SHMGET: usize = 194;
+pub const NR_SHMCTL: usize = 195;
+pub const NR_SHMAT: usize = 196;
+pub const NR_SHMDT: usize = 197;
+pub const NR_MLOCK: usize = 228;
+
 pub const TIER1_SYSCALL_COUNT: usize = 124;
 
 pub const EPERM: isize = 1;

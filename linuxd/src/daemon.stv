@@ -29,19 +29,20 @@ import virtio_net;
 import vma_fork;
 
 pub const MAX_PROCS: usize = 32usize;
-pub const MAX_VFS_HANDLES: usize = 256usize;
+pub const MAX_VFS_HANDLES: usize = 1024usize;
 pub const MAX_INET_SOCKS: usize = 64usize;
-pub const MAX_MAPPED_PAGES: usize = 4096usize;
-pub const MAX_GUEST_PAGES: usize = 4096usize;
-pub const MAX_MEMFD_REGIONS: usize = 64usize;
-pub const MEMFD_ARENA_LIMIT: usize = 0x2000_0000usize;
-pub const MEMFD_REGION_MAX_BYTES: usize = 0x0400_0000usize;
-pub const MAX_UNIX_SOCKS: usize = 32usize;
+pub const MAX_MAPPED_PAGES: usize = 262144usize;
+pub const MAX_GUEST_PAGES: usize = 262144usize;
+pub const GUEST_POOL_WORDS: usize = 4096usize;
+pub const MAX_MEMFD_REGIONS: usize = 256usize;
+pub const MEMFD_ARENA_LIMIT: usize = 0x4000_0000usize;
+pub const MEMFD_REGION_MAX_BYTES: usize = 0x1000_0000usize;
+pub const MAX_UNIX_SOCKS: usize = 128usize;
 pub const MAX_EVENTFDS: usize = 32usize;
 pub const MAX_TIMERFDS: usize = 16usize;
 pub const MAX_INOTIFYS: usize = 16usize;
-pub const MAX_PIPES: usize = 16usize;
-pub const MAX_EPOLLS: usize = 4usize;
+pub const MAX_PIPES: usize = 64usize;
+pub const MAX_EPOLLS: usize = 32usize;
 pub const DEFAULT_BRK_BASE: u64 = 0x0000_0000_0100_0000u64;
 
 pub const FD_EXT_NONE: u8 = 0u8;
@@ -60,7 +61,7 @@ pub struct GuestPagePool {
     pub total_pages: usize,
     pub free_count: usize,
     pub alloc_count: u64,
-    pub allocated_bits: [u64; 64],
+    pub allocated_bits: [u64; 4096],
     pub seeded: bool,
 }
 
@@ -73,7 +74,7 @@ pub fn guest_pool_empty() -> GuestPagePool {
         total_pages: 0usize,
         free_count: 0usize,
         alloc_count: 0u64,
-        allocated_bits: [0u64; 64],
+        allocated_bits: [0u64; 4096],
         seeded: false,
     };
 }
@@ -84,7 +85,7 @@ pub fn guest_pool_init_in_place(pool: &mut GuestPagePool) {
     pool.total_pages = 0usize;
     pool.free_count = 0usize;
     pool.alloc_count = 0u64;
-    for i in 0usize..64usize {
+    for i in 0usize..GUEST_POOL_WORDS {
         pool.allocated_bits[i] = 0u64;
     }
     pool.seeded = false;
@@ -106,7 +107,8 @@ pub fn guest_pool_seed(pool: &mut GuestPagePool, base_pa: usize, count: usize) -
     pool.total_pages = count;
     pool.free_count = count;
     pool.alloc_count = 0u64;
-    for i in 0usize..64usize {
+    let words = (count + 63usize) >> 6usize;
+    for i in 0usize..words {
         pool.allocated_bits[i] = 0u64;
     }
     pool.seeded = true;
@@ -131,25 +133,46 @@ pub fn guest_pool_bind_va(pool: &mut GuestPagePool, va_base: usize) -> bool {
     return true;
 }
 
+pub fn guest_pool_contains(pool: &GuestPagePool, pa: usize) -> bool {
+    if !pool.seeded || (pa & 0xFFFusize) != 0usize || pa < pool.base_pa {
+        return false;
+    }
+    let off = pa - pool.base_pa;
+    let idx = off >> 12;
+    return idx < pool.total_pages;
+}
+
 pub fn guest_pool_alloc_page(pool: &mut GuestPagePool) -> Option<usize> {
     if !pool.seeded || pool.va_base == 0usize || pool.free_count == 0usize {
         return Option.None;
     }
-    let mut idx: usize = 0usize;
-    while idx < pool.total_pages {
-        let word = idx >> 6;
-        let bit = 1u64 << ((idx & 63usize) as u64);
-        if (pool.allocated_bits[word] & bit) == 0u64 {
-            let off = idx * slab.PAGE_BYTES;
-            if !hw_state.scrub_raw_range_checked(pool.va_base + off, 0usize, slab.PAGE_BYTES) {
-                return Option.None;
+    let words = (pool.total_pages + 63usize) >> 6usize;
+    let mut word: usize = 0usize;
+    while word < words && word < GUEST_POOL_WORDS {
+        let cur = pool.allocated_bits[word];
+        if cur != 0xFFFF_FFFF_FFFF_FFFFu64 {
+            let base_idx = word << 6usize;
+            let mut b: usize = 0usize;
+            while b < 64usize {
+                let idx = base_idx + b;
+                if idx >= pool.total_pages {
+                    break;
+                }
+                let bit = 1u64 << (b as u64);
+                if (cur & bit) == 0u64 {
+                    let off = idx * slab.PAGE_BYTES;
+                    if !hw_state.scrub_raw_range_checked(pool.va_base + off, 0usize, slab.PAGE_BYTES) {
+                        return Option.None;
+                    }
+                    pool.allocated_bits[word] = cur | bit;
+                    pool.free_count = pool.free_count - 1usize;
+                    pool.alloc_count = pool.alloc_count +% 1u64;
+                    return Option.Some(pool.base_pa + off);
+                }
+                b = b + 1usize;
             }
-            pool.allocated_bits[word] = pool.allocated_bits[word] | bit;
-            pool.free_count = pool.free_count - 1usize;
-            pool.alloc_count = pool.alloc_count +% 1u64;
-            return Option.Some(pool.base_pa + off);
         }
-        idx = idx + 1usize;
+        word = word + 1usize;
     }
     return Option.None;
 }
@@ -164,6 +187,9 @@ pub fn guest_pool_free_page(pool: &mut GuestPagePool, pa: usize) -> bool {
         return false;
     }
     let word = idx >> 6;
+    if word >= GUEST_POOL_WORDS {
+        return false;
+    }
     let bit = 1u64 << ((idx & 63usize) as u64);
     if (pool.allocated_bits[word] & bit) == 0u64 {
         return false;
@@ -309,7 +335,7 @@ pub struct LinuxdRuntime {
     pub guest_pool: GuestPagePool,
     pub ram_align_off: usize,
     pub asid_alloc: vmsa.AsidAllocator,
-    pub mapped_pages: [MappedPageEntry; 4096],
+    pub mapped_pages: [MappedPageEntry; 262144],
     pub hw_mode: bool,
     pub sched: sched.McsScheduler,
     pub broker: broker.BraceBroker,
@@ -330,7 +356,7 @@ pub struct LinuxdRuntime {
     pub blk_total_sectors: u64,
     pub blk_sector_reads: u64,
     pub blk_sector_writes: u64,
-    pub vfs_handles: [VfsOpenHandle; 256],
+    pub vfs_handles: [VfsOpenHandle; 1024],
     pub fd_ofd_ids: [u64; 512],
     pub fd_obj_idx: [u16; 512],
     pub fd_nonblock: [bool; 512],
@@ -342,24 +368,24 @@ pub struct LinuxdRuntime {
     pub fd_rights: [u32; 512],
     pub fd_ext_kind: [u8; 512],
     pub fd_ext_off: [u64; 512],
-    pub unix_socks: [socket_pty.UnixSockEnd; 32],
-    pub unix_peer_idx: [u8; 32],
+    pub unix_socks: [socket_pty.UnixSockEnd; 128],
+    pub unix_peer_idx: [u8; 128],
     pub inet_socks: [InetSockSlot; 64],
     pub next_ephemeral_port: u16,
     pub net_tx_frames: u64,
     pub net_rx_frames: u64,
     pub shell_ws: brace_shell.ShellWorkspace,
     pub wl_srv: wl_shm.WlShmServerState,
-    pub memfd_regions: [MemfdRegionSlot; 64],
+    pub memfd_regions: [MemfdRegionSlot; 256],
     pub next_memfd_arena_off: usize,
     pub uart_tx_bytes: u64,
     pub eventfds: [epoll_pipe.EventFd; 32],
     pub timerfds: [epoll_pipe.TimerFd; 16],
     pub inotifys: [epoll_pipe.InotifyInstance; 16],
-    pub pipes: [epoll_pipe.PipeRing; 16],
-    pub pipe_active: [bool; 16],
-    pub epolls: [epoll_pipe.EpollInstance; 4],
-    pub epoll_active: [bool; 4],
+    pub pipes: [epoll_pipe.PipeRing; 64],
+    pub pipe_active: [bool; 64],
+    pub epolls: [epoll_pipe.EpollInstance; 32],
+    pub epoll_active: [bool; 32],
     pub csprng: csprng.CsprngState,
     pub slirp: slirp_net.SlirpNetState,
     pub now_ns: u64,
@@ -667,7 +693,7 @@ pub fn dispatch_runtime_new(screen_w: u32, screen_h: u32, hw_mode: bool) -> Linu
         guest_pool: guest_pool_empty(),
         ram_align_off: 0usize,
         asid_alloc: vmsa.asid_alloc_init(),
-        mapped_pages: [empty_mapped_page(); 4096],
+        mapped_pages: [empty_mapped_page(); 262144],
         hw_mode: hw_mode,
         sched: sched.mcs_init(),
         broker: broker.broker_new(),
@@ -688,7 +714,7 @@ pub fn dispatch_runtime_new(screen_w: u32, screen_h: u32, hw_mode: bool) -> Linu
         blk_total_sectors: 0u64,
         blk_sector_reads: 0u64,
         blk_sector_writes: 0u64,
-        vfs_handles: [empty_vfs_handle(); 256],
+        vfs_handles: [empty_vfs_handle(); 1024],
         fd_ofd_ids: [0u64; 512],
         fd_obj_idx: [0u16; 512],
         fd_nonblock: [false; 512],
@@ -733,29 +759,153 @@ pub fn dispatch_runtime_new(screen_w: u32, screen_h: u32, hw_mode: bool) -> Linu
             socket_pty.empty_unix_sock(),
             socket_pty.empty_unix_sock(),
             socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
+            socket_pty.empty_unix_sock(),
         ],
-        unix_peer_idx: [0xFFu8; 32],
+        unix_peer_idx: [0xFFu8; 128],
         inet_socks: [empty_inet_sock(); 64],
         next_ephemeral_port: DEFAULT_EPHEMERAL_PORT,
         net_tx_frames: 0u64,
         net_rx_frames: 0u64,
         shell_ws: ws,
         wl_srv: wl,
-        memfd_regions: [empty_memfd_region(); 64],
+        memfd_regions: [empty_memfd_region(); 256],
         next_memfd_arena_off: 0usize,
         uart_tx_bytes: 0u64,
         eventfds: [empty_eventfd_rt(); 32],
         timerfds: [empty_timerfd_rt(); 16],
         inotifys: [epoll_pipe.empty_inotify_instance(); 16],
-        pipes: [epoll_pipe.pipe_init(0u64, 0u64); 16],
-        pipe_active: [false; 16],
+        pipes: [epoll_pipe.pipe_init(0u64, 0u64); 64],
+        pipe_active: [false; 64],
         epolls: [
             epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
             epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
             epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
             epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
+            epoll_pipe.EpollInstance.{ id: 0u64, cloexec: false, entries: [epoll_pipe.empty_interest(); 64] },
         ],
-        epoll_active: [false; 4],
+        epoll_active: [false; 32],
         csprng: rng,
         slirp: slirp,
         now_ns: 1_000_000u64,
@@ -2602,6 +2752,7 @@ fn map_vfs_err_to_errno(e: cap_vfs.VfsError) -> isize {
         cap_vfs.VfsError.NoSpace => -nr.ENOMEM,
         cap_vfs.VfsError.WxViolation => -nr.EACCES,
         cap_vfs.VfsError.StaleCapability => -nr.EBADF,
+        cap_vfs.VfsError.SymlinkLoop => -nr.ELOOP,
         _ => -nr.EINVAL,
     };
 }
@@ -5286,6 +5437,48 @@ pub fn dispatch_readlinkat_ext(
             return -nr.ENOENT;
         }
     }
+}
+
+pub fn dispatch_vfs_readlinkat(
+    rt: &LinuxdRuntime,
+    disk_image: &[u8],
+    dirfd: i32,
+    path: &[u8],
+    out_buf: &mut [u8],
+) -> isize {
+    if out_buf.len() == 0usize {
+        return -nr.EINVAL;
+    }
+    let mut rel_buf: [u8; 512] = [0u8; 512];
+    let Result.Ok((dcap, rlen, _ro)) = select_dircap_and_rel(rt, dirfd, path, &mut rel_buf) else {
+        return -nr.ENOENT;
+    };
+    let rel = &rel_buf[0usize..rlen];
+    match cap_vfs.vfs_readlinkat(&rt.brfs_vol, disk_image, dcap, rel, out_buf) {
+        Result.Ok(n) => {
+            return n as% isize;
+        }
+        Result.Err(e) => {
+            return map_vfs_err_to_errno(e);
+        }
+    }
+}
+
+pub fn dispatch_readlinkat_vfs_ext(
+    rt: &LinuxdRuntime,
+    disk_image: &[u8],
+    dirfd: i32,
+    path: &[u8],
+    out_buf: &mut [u8],
+) -> isize {
+    let proc_rc = dispatch_readlinkat_ext(rt, dirfd, path, out_buf);
+    if proc_rc != -nr.ENOENT {
+        return proc_rc;
+    }
+    if rt.brfs_mounted {
+        return dispatch_vfs_readlinkat(rt, disk_image, dirfd, path, out_buf);
+    }
+    return -nr.ENOENT;
 }
 
 pub fn dispatch_getrandom(rt: &mut LinuxdRuntime, out_buf: &mut [u8], flags: u32) -> isize {

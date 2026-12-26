@@ -63,6 +63,7 @@ pub struct PhoneUiRuntime {
     pub notif_count: u32,
     pub frames_rendered: u64,
     pub last_refresh_hz: u32,
+    pub osk: widgets.OskState,
 }
 
 impl Copy for PhoneUiRuntime {}
@@ -619,6 +620,7 @@ fn handle_camera_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
         } else {
             rt.view_model.show_permission_sheet = true;
             rt.view_model.perm_dwell_ms = 0u32;
+            rt.osk.visible = false;
         }
     }
 }
@@ -687,6 +689,7 @@ fn handle_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
     let sw = widgets.surf_dim_i32(rt.surf.width);
     let sh = widgets.surf_dim_i32(rt.surf.height);
     if rt.view_model.show_permission_sheet {
+        rt.osk.visible = false;
         if x < (sw / 2i32) {
             rt.view_model.show_permission_sheet = false;
             rt.view_model.perm_dwell_ms = 0u32;
@@ -757,6 +760,12 @@ fn handle_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
     if rt.shade_open {
         handle_shade_tap(rt, x, y);
         return;
+    }
+    if widgets.osk_effective_visible(&rt.osk, rt.view_model.show_permission_sheet) {
+        if gfx2d.rect_contains_pt(widgets.osk_panel_rect(&rt.surf), x, y) {
+            let _ = widgets.osk_handle_tap(&mut rt.osk, &rt.surf, x, y);
+            return;
+        }
     }
     let nav_r = widgets.bottom_nav_bar_rect(rt.surf);
     let nav_top = nav_r.y -| widgets.dp_min(rt.surf, 8i32, 4i32);
@@ -865,6 +874,13 @@ fn handle_key_command(rt: &mut PhoneUiRuntime, k: u8) {
             set_spring_state(&mut rt.shade_spring, target_p, false);
         }
         107u8 => {
+            if is_lock_screen_active(rt) || rt.view_model.show_permission_sheet {
+                rt.osk.visible = false;
+                return;
+            }
+            rt.osk.visible = !rt.osk.visible;
+        }
+        120u8 => {
             latch_kill_switch(rt);
         }
         112u8 => {
@@ -1036,6 +1052,7 @@ fn handle_tick_frame(rt: &mut PhoneUiRuntime, dt_ms: u32) {
         rt.view_model.camera_frame_seq = rt.view_model.camera_frame_seq +% 1u32;
     }
     if rt.view_model.show_permission_sheet {
+        rt.osk.visible = false;
         if rt.shade_open {
             rt.view_model.perm_dwell_ms = 0u32;
         } else {
@@ -1083,6 +1100,7 @@ pub fn runtime_init(width: u32, height: u32, stride: u32, scale_q8: u32) -> Phon
         notif_count: 2u32,
         frames_rendered: 0u64,
         last_refresh_hz: 120u32,
+        osk: widgets.osk_state_new(),
     };
 }
 
@@ -1116,6 +1134,7 @@ pub fn runtime_load_preset_scene(rt: &mut PhoneUiRuntime, preset_id: u32) {
     rt.view_model.call_active = false;
     rt.view_model.show_permission_sheet = false;
     rt.view_model.perm_dwell_ms = 0u32;
+    rt.osk.visible = false;
     rt.notif_count = 2u32;
     rt.arbiter = spring_gesture.arbiter_init(w_i, h_i);
     rt.nav = shell_nav.nav_stack_init(1u32);
@@ -1219,6 +1238,9 @@ pub fn runtime_render_frame(rt: &mut PhoneUiRuntime, fb: &mut [u32]) -> FramePre
     }
     let spring_open = q16_to_permille(rt.shade_spring.pos);
     let open_permille = if rt.shade_open && spring_open == 0u32 then 1000u32 else spring_open;
+    if !is_lock_screen_active(rt) && widgets.osk_effective_visible(&rt.osk, rt.view_model.show_permission_sheet) {
+        widgets.draw_osk_overlay(&rt.surf, fb, &rt.osk, &rt.palette);
+    }
     if !is_lock_screen_active(rt) && (rt.shade_open || open_permille > 0u32) {
         system_chrome.render_quick_settings_shade_z500(
             fb,
