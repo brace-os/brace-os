@@ -1,0 +1,747 @@
+import gfx2d;
+import typography;
+import icons;
+import layout_theme;
+
+pub const UI_KIT_ABI_VERSION: u32 = 1u32;
+
+pub enum BraceThemeId {
+    Night,
+    Daylight,
+}
+
+impl Copy for BraceThemeId {}
+
+pub enum KitButtonVariant {
+    Primary,
+    Success,
+    Neutral,
+    Danger,
+}
+
+impl Copy for KitButtonVariant {}
+
+pub enum KitTone {
+    Primary,
+    Success,
+    Warning,
+    Error,
+    Info,
+    Neutral,
+}
+
+impl Copy for KitTone {}
+
+pub struct BraceSemanticTokens {
+    pub theme_id: BraceThemeId,
+    pub base_100: gfx2d.Color,
+    pub base_200: gfx2d.Color,
+    pub base_300: gfx2d.Color,
+    pub base_elevated: gfx2d.Color,
+    pub base_border: gfx2d.Color,
+    pub base_border_subtle: gfx2d.Color,
+    pub base_highlight: gfx2d.Color,
+    pub base_content: gfx2d.Color,
+    pub base_content_muted: gfx2d.Color,
+    pub primary: gfx2d.Color,
+    pub primary_content: gfx2d.Color,
+    pub secondary: gfx2d.Color,
+    pub secondary_content: gfx2d.Color,
+    pub accent: gfx2d.Color,
+    pub accent_content: gfx2d.Color,
+    pub neutral: gfx2d.Color,
+    pub neutral_content: gfx2d.Color,
+    pub info: gfx2d.Color,
+    pub info_content: gfx2d.Color,
+    pub success: gfx2d.Color,
+    pub success_content: gfx2d.Color,
+    pub warning: gfx2d.Color,
+    pub warning_content: gfx2d.Color,
+    pub error: gfx2d.Color,
+    pub error_content: gfx2d.Color,
+    pub radius_selector_dp: i32,
+    pub radius_field_dp: i32,
+    pub radius_box_dp: i32,
+    pub radius_pill_dp: i32,
+    pub icon_squircle_dp: i32,
+    pub theme_tokens: layout_theme.DynamicThemeTokens,
+}
+
+impl Copy for BraceSemanticTokens {}
+
+pub struct CanonicalSplitPanes {
+    pub top_pane: gfx2d.RectI32,
+    pub divider: gfx2d.RectI32,
+    pub bottom_pane: gfx2d.RectI32,
+}
+
+impl Copy for CanonicalSplitPanes {}
+
+pub fn ui_kit_abi_version() -> u32 {
+    return UI_KIT_ABI_VERSION;
+}
+
+pub fn brace_night_tokens() -> BraceSemanticTokens {
+    let tt = layout_theme.DynamicThemeTokens.{
+        bg_lum: 47u32,
+        surface_lum: 97u32,
+        accent_lum: 3630u32,
+        on_bg_ink_lum: 9085u32,
+        on_surface_ink_lum: 9085u32,
+        on_accent_ink_lum: 55u32,
+    };
+    return BraceSemanticTokens.{
+        theme_id: BraceThemeId.Night,
+        base_100: gfx2d.rgb(11u8, 15u8, 23u8),
+        base_200: gfx2d.rgb(19u8, 25u8, 38u8),
+        base_300: gfx2d.rgb(28u8, 36u8, 54u8),
+        base_elevated: gfx2d.rgb(36u8, 47u8, 70u8),
+        base_border: gfx2d.rgb(110u8, 128u8, 152u8),
+        base_border_subtle: gfx2d.rgb(51u8, 65u8, 85u8),
+        base_highlight: gfx2d.rgba(148u8, 163u8, 184u8, 41u8),
+        base_content: gfx2d.rgb(241u8, 245u8, 249u8),
+        base_content_muted: gfx2d.rgb(148u8, 163u8, 184u8),
+        primary: gfx2d.rgb(96u8, 165u8, 250u8),
+        primary_content: gfx2d.rgb(7u8, 17u8, 32u8),
+        secondary: gfx2d.rgb(129u8, 140u8, 248u8),
+        secondary_content: gfx2d.rgb(11u8, 16u8, 38u8),
+        accent: gfx2d.rgb(34u8, 211u8, 238u8),
+        accent_content: gfx2d.rgb(6u8, 24u8, 31u8),
+        neutral: gfx2d.rgb(42u8, 53u8, 77u8),
+        neutral_content: gfx2d.rgb(241u8, 245u8, 249u8),
+        info: gfx2d.rgb(56u8, 189u8, 248u8),
+        info_content: gfx2d.rgb(6u8, 25u8, 38u8),
+        success: gfx2d.rgb(16u8, 185u8, 129u8),
+        success_content: gfx2d.rgb(4u8, 26u8, 18u8),
+        warning: gfx2d.rgb(245u8, 158u8, 11u8),
+        warning_content: gfx2d.rgb(30u8, 19u8, 2u8),
+        error: gfx2d.rgb(244u8, 63u8, 94u8),
+        error_content: gfx2d.rgb(31u8, 5u8, 11u8),
+        radius_selector_dp: 16i32,
+        radius_field_dp: 12i32,
+        radius_box_dp: 20i32,
+        radius_pill_dp: 999i32,
+        icon_squircle_dp: 14i32,
+        theme_tokens: tt,
+    };
+}
+
+pub fn brace_daylight_tokens() -> BraceSemanticTokens {
+    let tt = layout_theme.DynamicThemeTokens.{
+        bg_lum: 9536u32,
+        surface_lum: 10000u32,
+        accent_lum: 1067u32,
+        on_bg_ink_lum: 88u32,
+        on_surface_ink_lum: 88u32,
+        on_accent_ink_lum: 10000u32,
+    };
+    return BraceSemanticTokens.{
+        theme_id: BraceThemeId.Daylight,
+        base_100: gfx2d.rgb(248u8, 250u8, 252u8),
+        base_200: gfx2d.rgb(255u8, 255u8, 255u8),
+        base_300: gfx2d.rgb(226u8, 232u8, 240u8),
+        base_elevated: gfx2d.rgb(255u8, 255u8, 255u8),
+        base_border: gfx2d.rgb(100u8, 116u8, 139u8),
+        base_border_subtle: gfx2d.rgb(203u8, 213u8, 225u8),
+        base_highlight: gfx2d.rgba(255u8, 255u8, 255u8, 217u8),
+        base_content: gfx2d.rgb(15u8, 23u8, 42u8),
+        base_content_muted: gfx2d.rgb(71u8, 85u8, 105u8),
+        primary: gfx2d.rgb(29u8, 78u8, 216u8),
+        primary_content: gfx2d.rgb(255u8, 255u8, 255u8),
+        secondary: gfx2d.rgb(67u8, 56u8, 202u8),
+        secondary_content: gfx2d.rgb(255u8, 255u8, 255u8),
+        accent: gfx2d.rgb(14u8, 116u8, 144u8),
+        accent_content: gfx2d.rgb(255u8, 255u8, 255u8),
+        neutral: gfx2d.rgb(30u8, 41u8, 59u8),
+        neutral_content: gfx2d.rgb(248u8, 250u8, 252u8),
+        info: gfx2d.rgb(3u8, 105u8, 161u8),
+        info_content: gfx2d.rgb(255u8, 255u8, 255u8),
+        success: gfx2d.rgb(4u8, 120u8, 87u8),
+        success_content: gfx2d.rgb(255u8, 255u8, 255u8),
+        warning: gfx2d.rgb(180u8, 83u8, 9u8),
+        warning_content: gfx2d.rgb(255u8, 255u8, 255u8),
+        error: gfx2d.rgb(190u8, 18u8, 60u8),
+        error_content: gfx2d.rgb(255u8, 255u8, 255u8),
+        radius_selector_dp: 16i32,
+        radius_field_dp: 12i32,
+        radius_box_dp: 20i32,
+        radius_pill_dp: 999i32,
+        icon_squircle_dp: 14i32,
+        theme_tokens: tt,
+    };
+}
+
+pub fn tokens_for_theme(id: BraceThemeId) -> BraceSemanticTokens {
+    match id {
+        BraceThemeId.Daylight => { return brace_daylight_tokens(); }
+        BraceThemeId.Night => { return brace_night_tokens(); }
+    }
+}
+
+pub fn tokens_pass_wcag_aa(tok: BraceSemanticTokens) -> bool {
+    return layout_theme.theme_all_inks_pass_aa(tok.theme_tokens);
+}
+
+pub fn clamp_i32_kit(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+pub fn dim_i32(d: u32) -> i32 {
+    return if d > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else d as% i32;
+}
+
+pub fn dp_min_px(surf: gfx2d.SurfaceSpec, dp_val: i32, min_px: i32) -> i32 {
+    let px = gfx2d.scale_dp(surf, dp_val);
+    return if px < min_px then min_px else px;
+}
+
+fn kit_dp(surf: gfx2d.SurfaceSpec, dp_val: i32) -> i32 {
+    return gfx2d.scale_dp(surf, dp_val);
+}
+
+fn kit_cw(surf: gfx2d.SurfaceSpec) -> i32 {
+    let sw = dim_i32(surf.width);
+    let gutter = kit_dp(surf, 16i32);
+    let cw = sw -| (gutter *| 2i32);
+    return if cw > 0i32 then cw else 0i32;
+}
+
+pub fn viewing_zone_height_px(surf: gfx2d.SurfaceSpec) -> i32 {
+    let sh = dim_i32(surf.height);
+    return (((sh as i64) * 35i64) / 100i64) as% i32;
+}
+
+pub fn viewing_zone_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    return gfx2d.rect_i32(0i32, 0i32, dim_i32(surf.width), viewing_zone_height_px(surf));
+}
+
+pub fn interaction_zone_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let ve = viewing_zone_height_px(surf);
+    let sh = dim_i32(surf.height);
+    return gfx2d.rect_i32(0i32, ve, dim_i32(surf.width), if sh > ve then sh -| ve else 0i32);
+}
+
+pub fn canonical_nav_top_y(surf: gfx2d.SurfaceSpec) -> i32 {
+    let sh = dim_i32(surf.height);
+    return sh -| kit_dp(surf, 56i32);
+}
+
+pub fn canonical_bottom_nav_bar_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let gutter = kit_dp(surf, 16i32);
+    let nav_top = canonical_nav_top_y(surf);
+    let bar_h = dp_min_px(surf, 48i32, 28i32);
+    return gfx2d.rect_i32(gutter, nav_top, kit_cw(surf), bar_h);
+}
+
+pub fn canonical_bottom_nav_slot_rect(surf: gfx2d.SurfaceSpec, slot: u32) -> gfx2d.RectI32 {
+    let bar_r = canonical_bottom_nav_bar_rect(surf);
+    let slot_w = bar_r.w / 3i32;
+    let idx = if slot > 2u32 then 2i32 else slot as% i32;
+    return gfx2d.rect_i32(bar_r.x +| (idx *| slot_w), bar_r.y, slot_w, bar_r.h);
+}
+
+pub fn canonical_lock_now_bar_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let sh = dim_i32(surf.height);
+    let gutter = kit_dp(surf, 16i32);
+    return gfx2d.rect_i32(gutter, sh -| kit_dp(surf, 176i32), kit_cw(surf), kit_dp(surf, 48i32));
+}
+
+pub fn canonical_lock_emergency_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let sh = dim_i32(surf.height);
+    let gutter = kit_dp(surf, 16i32);
+    return gfx2d.rect_i32(gutter, sh -| kit_dp(surf, 116i32), kit_dp(surf, 152i32), kit_dp(surf, 48i32));
+}
+
+pub fn canonical_lock_unlock_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let sw = dim_i32(surf.width);
+    let sh = dim_i32(surf.height);
+    let gutter = kit_dp(surf, 16i32);
+    let w = kit_dp(surf, 124i32);
+    return gfx2d.rect_i32(sw -| gutter -| w, sh -| kit_dp(surf, 116i32), w, kit_dp(surf, 48i32));
+}
+
+pub fn canonical_home_split_pill_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let gutter = kit_dp(surf, 16i32);
+    let ve = viewing_zone_height_px(surf);
+    return gfx2d.rect_i32(gutter, ve, kit_cw(surf), kit_dp(surf, 56i32));
+}
+
+pub fn canonical_home_tile_rect(surf: gfx2d.SurfaceSpec, idx: u32) -> gfx2d.RectI32 {
+    let gutter = kit_dp(surf, 16i32);
+    let cw = kit_cw(surf);
+    let gap_x = kit_dp(surf, 12i32);
+    let tile_w = (cw -| (gap_x *| 2i32)) / 3i32;
+    let tile_h = kit_dp(surf, 92i32);
+    let ve = viewing_zone_height_px(surf);
+    let i = if idx > 5u32 then 5u32 else idx;
+    let row = (i / 3u32) as% i32;
+    let col = (i % 3u32) as% i32;
+    let y = ve +| (if row == 0i32 then kit_dp(surf, 72i32) else kit_dp(surf, 178i32));
+    let x = gutter +| (col *| (tile_w +| gap_x));
+    return gfx2d.rect_i32(x, y, if tile_w > 0i32 then tile_w else 0i32, tile_h);
+}
+
+pub fn canonical_home_private_space_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let gutter = kit_dp(surf, 16i32);
+    let ve = viewing_zone_height_px(surf);
+    return gfx2d.rect_i32(gutter, ve +| kit_dp(surf, 286i32), kit_cw(surf), kit_dp(surf, 68i32));
+}
+
+pub fn canonical_home_dock_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let sh = dim_i32(surf.height);
+    let gutter = kit_dp(surf, 16i32);
+    return gfx2d.rect_i32(gutter, sh -| kit_dp(surf, 104i32), kit_cw(surf), kit_dp(surf, 80i32));
+}
+
+pub fn canonical_home_dock_slot_rect(surf: gfx2d.SurfaceSpec, idx: u32) -> gfx2d.RectI32 {
+    let sh = dim_i32(surf.height);
+    let gutter = kit_dp(surf, 16i32);
+    let cw = kit_cw(surf);
+    let sq = kit_dp(surf, 56i32);
+    let gap = (cw -| (sq *| 4i32)) / 5i32;
+    let col = (if idx > 3u32 then 3u32 else idx) as% i32;
+    let x = gutter +| gap +| (col *| (sq +| gap));
+    let y = sh -| kit_dp(surf, 92i32);
+    return gfx2d.rect_i32(x, y, sq, sq);
+}
+
+pub fn canonical_settings_back_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    return gfx2d.rect_i32(kit_dp(surf, 16i32), kit_dp(surf, 48i32), kit_dp(surf, 48i32), kit_dp(surf, 48i32));
+}
+
+pub fn canonical_settings_row_rect(surf: gfx2d.SurfaceSpec, idx: u32) -> gfx2d.RectI32 {
+    let nav_top = canonical_nav_top_y(surf);
+    let gutter = kit_dp(surf, 16i32);
+    let i = (if idx > 5u32 then 5u32 else idx) as% i32;
+    let y_off = 412i32 -| (i *| 66i32);
+    return gfx2d.rect_i32(gutter, nav_top -| kit_dp(surf, y_off), kit_cw(surf), kit_dp(surf, 58i32));
+}
+
+pub fn canonical_shade_mode_toggle_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let sw = dim_i32(surf.width);
+    let gutter = kit_dp(surf, 16i32);
+    let w = kit_dp(surf, 136i32);
+    return gfx2d.rect_i32(sw -| gutter -| w, kit_dp(surf, 54i32), w, kit_dp(surf, 48i32));
+}
+
+pub fn canonical_shade_killswitch_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    return gfx2d.rect_i32(kit_dp(surf, 16i32), kit_dp(surf, 114i32), kit_cw(surf), kit_dp(surf, 72i32));
+}
+
+pub fn canonical_shade_tile_rect(surf: gfx2d.SurfaceSpec, idx: u32) -> gfx2d.RectI32 {
+    let gutter = kit_dp(surf, 16i32);
+    let cw = kit_cw(surf);
+    let gap = kit_dp(surf, 12i32);
+    let tw = (cw -| gap) / 2i32;
+    let i = if idx > 5u32 then 5u32 else idx;
+    let col = (i % 2u32) as% i32;
+    let x = gutter +| (col *| (tw +| gap));
+    let y_dp = if i < 2u32 then 198i32 else if i < 4u32 then 278i32 else 358i32;
+    let h_dp = if i < 4u32 then 68i32 else 64i32;
+    return gfx2d.rect_i32(x, kit_dp(surf, y_dp), if tw > 0i32 then tw else 0i32, kit_dp(surf, h_dp));
+}
+
+pub fn canonical_shade_notif_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    return gfx2d.rect_i32(kit_dp(surf, 16i32), kit_dp(surf, 434i32), kit_cw(surf), kit_dp(surf, 96i32));
+}
+
+pub fn canonical_shade_dismiss_y(surf: gfx2d.SurfaceSpec) -> i32 {
+    return dim_i32(surf.height) -| kit_dp(surf, 72i32);
+}
+
+pub fn canonical_camera_zoom_pill_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let sw = dim_i32(surf.width);
+    let nav_top = canonical_nav_top_y(surf);
+    let w = kit_dp(surf, 208i32);
+    return gfx2d.rect_i32((sw -| w) / 2i32, nav_top -| kit_dp(surf, 142i32), w, kit_dp(surf, 48i32));
+}
+
+pub fn canonical_camera_zoom_slot_rect(surf: gfx2d.SurfaceSpec, idx: u32) -> gfx2d.RectI32 {
+    let pill = canonical_camera_zoom_pill_rect(surf);
+    let i = (if idx > 2u32 then 2u32 else idx) as% i32;
+    let slot_w = kit_dp(surf, 64i32);
+    let gap = kit_dp(surf, 8i32);
+    return gfx2d.rect_i32(pill.x +| (i *| (slot_w +| gap)), pill.y, slot_w, pill.h);
+}
+
+pub fn canonical_camera_action_slot_rect(surf: gfx2d.SurfaceSpec, idx: u32) -> gfx2d.RectI32 {
+    let sw = dim_i32(surf.width);
+    let nav_top = canonical_nav_top_y(surf);
+    if idx == 0u32 {
+        let s = kit_dp(surf, 56i32);
+        return gfx2d.rect_i32(kit_dp(surf, 24i32), nav_top -| kit_dp(surf, 72i32), s, s);
+    }
+    if idx == 1u32 {
+        let s = kit_dp(surf, 72i32);
+        return gfx2d.rect_i32((sw / 2i32) -| (s / 2i32), nav_top -| kit_dp(surf, 80i32), s, s);
+    }
+    let s = kit_dp(surf, 56i32);
+    return gfx2d.rect_i32(sw -| kit_dp(surf, 24i32) -| s, nav_top -| kit_dp(surf, 72i32), s, s);
+}
+
+pub fn canonical_dialer_display_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    return gfx2d.rect_i32(kit_dp(surf, 16i32), kit_dp(surf, 52i32), kit_cw(surf), kit_dp(surf, 88i32));
+}
+
+pub fn canonical_dialer_key_rect(surf: gfx2d.SurfaceSpec, row: u32, col: u32) -> gfx2d.RectI32 {
+    let gutter = kit_dp(surf, 16i32);
+    let cw = kit_cw(surf);
+    let gap_x = kit_dp(surf, 12i32);
+    let kw = (cw -| (gap_x *| 2i32)) / 3i32;
+    let nav_top = canonical_nav_top_y(surf);
+    let r = (if row > 3u32 then 3u32 else row) as% i32;
+    let c = (if col > 2u32 then 2u32 else col) as% i32;
+    let y_off = 366i32 -| (r *| 72i32);
+    return gfx2d.rect_i32(gutter +| (c *| (kw +| gap_x)), nav_top -| kit_dp(surf, y_off), if kw > 0i32 then kw else 0i32, kit_dp(surf, 64i32));
+}
+
+pub fn canonical_dialer_call_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let sw = dim_i32(surf.width);
+    let nav_top = canonical_nav_top_y(surf);
+    let w = kit_dp(surf, 188i32);
+    return gfx2d.rect_i32((sw -| w) / 2i32, nav_top -| kit_dp(surf, 70i32), w, kit_dp(surf, 56i32));
+}
+
+pub fn canonical_clef_prev_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let gutter = kit_dp(surf, 16i32);
+    let cw = kit_cw(surf);
+    let gap = kit_dp(surf, 12i32);
+    let w = (cw -| gap) / 2i32;
+    return gfx2d.rect_i32(gutter, canonical_nav_top_y(surf) -| kit_dp(surf, 64i32), w, kit_dp(surf, 48i32));
+}
+
+pub fn canonical_clef_next_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    let gutter = kit_dp(surf, 16i32);
+    let cw = kit_cw(surf);
+    let gap = kit_dp(surf, 12i32);
+    let w = (cw -| gap) / 2i32;
+    return gfx2d.rect_i32(gutter +| w +| gap, canonical_nav_top_y(surf) -| kit_dp(surf, 64i32), w, kit_dp(surf, 48i32));
+}
+
+pub fn canonical_installer_back_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    return canonical_settings_back_rect(surf);
+}
+
+pub fn canonical_installer_verify_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    return gfx2d.rect_i32(kit_dp(surf, 16i32), canonical_nav_top_y(surf) -| kit_dp(surf, 128i32), kit_cw(surf), kit_dp(surf, 48i32));
+}
+
+pub fn canonical_installer_cancel_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
+    return gfx2d.rect_i32(kit_dp(surf, 16i32), canonical_nav_top_y(surf) -| kit_dp(surf, 68i32), kit_cw(surf), kit_dp(surf, 48i32));
+}
+
+pub fn canonical_split_panes(surf: gfx2d.SurfaceSpec) -> CanonicalSplitPanes {
+    let sw = dim_i32(surf.width);
+    let sh = dim_i32(surf.height);
+    let top_y = kit_dp(surf, 48i32);
+    let div_h = dp_min_px(surf, 8i32, 4i32);
+    let usable_h = sh -| kit_dp(surf, 104i32);
+    let avail = if usable_h > div_h then usable_h -| div_h else 0i32;
+    let p_h = avail / 2i32;
+    let s_h = avail -| p_h;
+    return CanonicalSplitPanes.{
+        top_pane: gfx2d.rect_i32(0i32, top_y, sw, p_h),
+        divider: gfx2d.rect_i32(0i32, top_y +| p_h, sw, div_h),
+        bottom_pane: gfx2d.rect_i32(0i32, top_y +| p_h +| div_h, sw, s_h),
+    };
+}
+
+fn tone_fg(tok: BraceSemanticTokens, tone: KitTone) -> gfx2d.Color {
+    match tone {
+        KitTone.Primary => { return tok.primary; }
+        KitTone.Success => { return tok.success; }
+        KitTone.Warning => { return tok.warning; }
+        KitTone.Error => { return tok.error; }
+        KitTone.Info => { return tok.info; }
+        KitTone.Neutral => { return tok.base_content_muted; }
+    }
+}
+
+fn is_daylight(tok: BraceSemanticTokens) -> bool {
+    match tok.theme_id {
+        BraceThemeId.Daylight => { return true; }
+        BraceThemeId.Night => { return false; }
+    }
+}
+
+pub fn clamp_rad(r: gfx2d.RectI32, desired: i32) -> i32 {
+    let hw = if r.w > 0i32 then r.w / 2i32 else 0i32;
+    let hh = if r.h > 0i32 then r.h / 2i32 else 0i32;
+    let lim = if hw < hh then hw else hh;
+    return clamp_i32_kit(desired, 0i32, lim);
+}
+
+pub fn draw_kit_card(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    r: gfx2d.RectI32,
+    radius_dp: i32,
+    elevation: u8,
+) {
+    let rad = clamp_rad(r, dp_min_px(surf, radius_dp, 1i32));
+    if elevation > 0u8 {
+        gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, elevation);
+    }
+    let fill = if elevation == 0u8 then tok.base_100 else if elevation == 1u8 then tok.base_200 else if elevation == 2u8 then tok.base_300 else tok.base_elevated;
+    let top_c = if is_daylight(tok) then fill else gfx2d.lerp_color(fill, tok.base_elevated, 260u32);
+    gfx2d.fill_linear_gradient_v(fb, surf, r, top_c, fill, rad);
+    if elevation > 0u8 {
+        gfx2d.draw_specular_top_edge(fb, surf, r, rad, tok.base_highlight);
+    }
+    let rim_col = if is_daylight(tok) then gfx2d.with_alpha(tok.base_border_subtle, 210u8) else gfx2d.rgba(148u8, 163u8, 184u8, 52u8);
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), rim_col);
+}
+
+pub fn draw_kit_button(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    r: gfx2d.RectI32,
+    label: &str,
+    variant: KitButtonVariant,
+    enabled: bool,
+) -> gfx2d.RectI32 {
+    let rad = clamp_rad(r, r.h / 2i32);
+    let mut bg = tok.neutral;
+    let mut fg = tok.neutral_content;
+    match variant {
+        KitButtonVariant.Primary => {
+            bg = tok.primary;
+            fg = tok.primary_content;
+        }
+        KitButtonVariant.Success => {
+            bg = tok.success;
+            fg = tok.success_content;
+        }
+        KitButtonVariant.Danger => {
+            bg = tok.error;
+            fg = tok.error_content;
+        }
+        KitButtonVariant.Neutral => {
+            bg = tok.neutral;
+            fg = tok.neutral_content;
+        }
+    }
+    if !enabled {
+        bg = tok.base_300;
+        fg = tok.base_content_muted;
+    } else {
+        gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 1u8);
+    }
+    let bot = gfx2d.lerp_color(bg, tok.base_100, 180u32);
+    gfx2d.fill_linear_gradient_v(fb, surf, r, bg, bot, rad);
+    if enabled {
+        gfx2d.draw_specular_top_edge(fb, surf, r, rad, gfx2d.rgba(255u8, 255u8, 255u8, 86u8));
+    }
+    let rim = if enabled then gfx2d.rgba(255u8, 255u8, 255u8, 48u8) else tok.base_border_subtle;
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), rim);
+    let pad_x = dp_min_px(surf, 8i32, 3i32);
+    let tw = if r.w > pad_x *| 2i32 then r.w -| (pad_x *| 2i32) else 0i32;
+    let st = typography.style_for_role(surf, typography.FontRole.LabelBold, fg);
+    let _ = typography.draw_text_aligned(fb, surf, gfx2d.rect_i32(r.x +| pad_x, r.y, tw, r.h), label, st, typography.TextAlign.Center);
+    return r;
+}
+
+pub fn draw_kit_badge(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    r: gfx2d.RectI32,
+    label: &str,
+    tone: KitTone,
+) {
+    let rad = r.h / 2i32;
+    let accent = tone_fg(tok, tone);
+    let bg_a = if is_daylight(tok) then 30u8 else 42u8;
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.with_alpha(accent, bg_a));
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), gfx2d.with_alpha(accent, 148u8));
+    let st = typography.style_for_role(surf, typography.FontRole.MonoBadge, accent);
+    let _ = typography.draw_text_aligned(fb, surf, r, label, st, typography.TextAlign.Center);
+}
+
+pub fn draw_kit_toggle(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    r: gfx2d.RectI32,
+    enabled: bool,
+    tone: KitTone,
+) {
+    let rad = r.h / 2i32;
+    let stroke_w = dp_min_px(surf, 1i32, 1i32);
+    let accent = tone_fg(tok, tone);
+    if enabled {
+        let glow_r = gfx2d.rect_i32(r.x -| stroke_w, r.y -| stroke_w, r.w +| (stroke_w *| 2i32), r.h +| (stroke_w *| 2i32));
+        gfx2d.fill_rrect_aa(fb, surf, glow_r, rad +| stroke_w, gfx2d.with_alpha(accent, 48u8));
+        gfx2d.fill_linear_gradient_v(fb, surf, r, accent, gfx2d.lerp_color(accent, tok.base_100, 220u32), rad);
+        gfx2d.stroke_rrect_aa(fb, surf, r, rad, stroke_w, gfx2d.rgba(255u8, 255u8, 255u8, 92u8));
+    } else {
+        gfx2d.fill_rrect_aa(fb, surf, r, rad, tok.base_300);
+        gfx2d.stroke_rrect_aa(fb, surf, r, rad, stroke_w, tok.base_border);
+    }
+    let inset = dp_min_px(surf, 3i32, 2i32);
+    let kd = r.h -| (inset *| 2i32);
+    let kr = if kd > 2i32 then kd / 2i32 else 1i32;
+    let cx = if enabled then (r.x +| r.w) -| inset -| kr else r.x +| inset +| kr;
+    let cy = r.y +| (r.h / 2i32);
+    gfx2d.fill_circle_aa(fb, surf, cx, cy +| stroke_w, kr, gfx2d.rgba(0u8, 0u8, 0u8, 72u8));
+    gfx2d.fill_circle_aa(fb, surf, cx, cy, kr, gfx2d.rgb(248u8, 250u8, 252u8));
+}
+
+pub fn draw_kit_squircle_app_icon(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    id: icons.IconId,
+    box_r: gfx2d.RectI32,
+    bg_top: gfx2d.Color,
+    bg_bot: gfx2d.Color,
+    fg: gfx2d.Color,
+    badge_count: u32,
+) {
+    let _ = tok;
+    icons.draw_squircle_app_icon(fb, surf, id, box_r, bg_top, bg_bot, fg, badge_count);
+}
+
+pub fn draw_kit_list_row(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    r: gfx2d.RectI32,
+    icon: icons.IconId,
+    chip_top: gfx2d.Color,
+    chip_bot: gfx2d.Color,
+    title: &str,
+    subtitle: &str,
+    enabled: bool,
+    locked_immutable: bool,
+) -> gfx2d.RectI32 {
+    draw_kit_card(fb, surf, tok, r, 18i32, 1u8);
+    let pad = dp_min_px(surf, 12i32, 4i32);
+    let max_d = if r.h > 14i32 then r.h -| 14i32 else 20i32;
+    let chip_d = clamp_i32_kit(dp_min_px(surf, 36i32, 20i32), 20i32, max_d);
+    let chip_r = gfx2d.rect_i32(r.x +| pad, r.y +| ((r.h -| chip_d) / 2i32), chip_d, chip_d);
+    let c_rad = clamp_rad(chip_r, (chip_d *| 29i32) / 100i32);
+    gfx2d.fill_linear_gradient_v(fb, surf, chip_r, chip_top, chip_bot, c_rad);
+    gfx2d.draw_specular_top_edge(fb, surf, chip_r, c_rad, gfx2d.rgba(255u8, 255u8, 255u8, 90u8));
+    let ic_sz = dp_min_px(surf, 18i32, 10i32);
+    icons.draw_icon(fb, surf, icon, gfx2d.rect_i32(chip_r.x +| ((chip_d -| ic_sz) / 2i32), chip_r.y +| ((chip_d -| ic_sz) / 2i32), ic_sz, ic_sz), gfx2d.rgb(248u8, 250u8, 252u8), gfx2d.rgb(226u8, 232u8, 240u8));
+
+    let ctrl_w = if locked_immutable then dp_min_px(surf, 82i32, 52i32) else dp_min_px(surf, 48i32, 32i32);
+    let ctrl_h = if locked_immutable then dp_min_px(surf, 22i32, 16i32) else dp_min_px(surf, 28i32, 18i32);
+    let ctrl_r = gfx2d.rect_i32((r.x +| r.w) -| pad -| ctrl_w, r.y +| ((r.h -| ctrl_h) / 2i32), ctrl_w, ctrl_h);
+    if locked_immutable {
+        draw_kit_badge(fb, surf, tok, ctrl_r, "IMMUTABLE", KitTone.Warning);
+    } else {
+        draw_kit_toggle(fb, surf, tok, ctrl_r, enabled, if enabled then KitTone.Success else KitTone.Primary);
+    }
+
+    let gap = dp_min_px(surf, 10i32, 4i32);
+    let tx = chip_r.x +| chip_d +| gap;
+    let tw = if ctrl_r.x > tx +| gap then ctrl_r.x -| gap -| tx else 0i32;
+    let st_t = typography.style_for_role(surf, typography.FontRole.BodyMedium, tok.base_content);
+    let st_s = typography.style_for_role(surf, typography.FontRole.Caption, tok.base_content_muted);
+    let txt_gap = dp_min_px(surf, 2i32, 1i32);
+    let tot_h = st_t.size_px +| txt_gap +| st_s.size_px;
+    let ty = r.y +| ((r.h -| tot_h) / 2i32);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(tx, ty, tw, st_t.size_px +| txt_gap), title, st_t);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(tx, ty +| st_t.size_px +| txt_gap, tw, st_s.size_px +| txt_gap), subtitle, st_s);
+    return r;
+}
+
+pub fn draw_kit_segmented_pills(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    r: gfx2d.RectI32,
+    left_label: &str,
+    right_label: &str,
+    right_selected: bool,
+) -> gfx2d.RectI32 {
+    let rad = r.h / 2i32;
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, tok.base_200);
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), gfx2d.rgba(148u8, 163u8, 184u8, 64u8));
+    let pad = dp_min_px(surf, 4i32, 2i32);
+    let inner_w = if r.w > pad *| 2i32 then r.w -| (pad *| 2i32) else 0i32;
+    let half_w = inner_w / 2i32;
+    let pill_h = if r.h > pad *| 2i32 then r.h -| (pad *| 2i32) else r.h;
+    let left_r = gfx2d.rect_i32(r.x +| pad, r.y +| pad, half_w, pill_h);
+    let right_r = gfx2d.rect_i32(r.x +| pad +| half_w, r.y +| pad, inner_w -| half_w, pill_h);
+    let sel_r = if right_selected then right_r else left_r;
+    gfx2d.fill_linear_gradient_v(fb, surf, sel_r, tok.base_elevated, tok.base_300, sel_r.h / 2i32);
+    gfx2d.draw_specular_top_edge(fb, surf, sel_r, sel_r.h / 2i32, tok.base_highlight);
+    gfx2d.stroke_rrect_aa(fb, surf, sel_r, sel_r.h / 2i32, dp_min_px(surf, 1i32, 1i32), gfx2d.with_alpha(tok.primary, 130u8));
+    let st_l = typography.style_for_role(surf, typography.FontRole.LabelBold, if right_selected then tok.base_content_muted else tok.base_content);
+    let st_r = typography.style_for_role(surf, typography.FontRole.LabelBold, if right_selected then tok.base_content else tok.base_content_muted);
+    let _ = typography.draw_text_aligned(fb, surf, left_r, left_label, st_l, typography.TextAlign.Center);
+    let _ = typography.draw_text_aligned(fb, surf, right_r, right_label, st_r, typography.TextAlign.Center);
+    return r;
+}
+
+pub fn draw_kit_now_bar(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    r: gfx2d.RectI32,
+    icon: icons.IconId,
+    title: &str,
+    subtitle: &str,
+    badge_label: &str,
+    tone: KitTone,
+) -> gfx2d.RectI32 {
+    let rad = r.h / 2i32;
+    gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 3u8);
+    gfx2d.fill_linear_gradient_v(fb, surf, r, tok.base_300, tok.base_200, rad);
+    let accent = tone_fg(tok, tone);
+    gfx2d.draw_specular_top_edge(fb, surf, r, rad, tok.base_highlight);
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), gfx2d.with_alpha(accent, 96u8));
+    let pad = dp_min_px(surf, 8i32, 3i32);
+    let chip_d = if r.h > dp_min_px(surf, 12i32, 4i32) then r.h -| dp_min_px(surf, 12i32, 4i32) else r.h;
+    let chip_r = gfx2d.rect_i32(r.x +| pad, r.y +| ((r.h -| chip_d) / 2i32), chip_d, chip_d);
+    gfx2d.fill_circle_aa(fb, surf, chip_r.x +| (chip_d / 2i32), chip_r.y +| (chip_d / 2i32), chip_d / 2i32, gfx2d.with_alpha(accent, 52u8));
+    gfx2d.stroke_ring_aa(fb, surf, chip_r.x +| (chip_d / 2i32), chip_r.y +| (chip_d / 2i32), chip_d / 2i32, dp_min_px(surf, 1i32, 1i32), accent);
+    let ic_sz = dp_min_px(surf, 16i32, 10i32);
+    icons.draw_icon(fb, surf, icon, gfx2d.rect_i32(chip_r.x +| ((chip_d -| ic_sz) / 2i32), chip_r.y +| ((chip_d -| ic_sz) / 2i32), ic_sz, ic_sz), tok.base_content, accent);
+
+    let bw = dp_min_px(surf, 66i32, 44i32);
+    let bh = dp_min_px(surf, 22i32, 14i32);
+    let br = gfx2d.rect_i32((r.x +| r.w) -| pad -| bw, r.y +| ((r.h -| bh) / 2i32), bw, bh);
+    draw_kit_badge(fb, surf, tok, br, badge_label, tone);
+
+    let tx = chip_r.x +| chip_d +| dp_min_px(surf, 10i32, 4i32);
+    let tw = if br.x > tx +| dp_min_px(surf, 8i32, 3i32) then br.x -| tx -| dp_min_px(surf, 8i32, 3i32) else 0i32;
+    let st_t = typography.style_for_role(surf, typography.FontRole.LabelBold, tok.base_content);
+    let st_s = typography.style_for_role(surf, typography.FontRole.Caption, tok.base_content_muted);
+    let t_gap = dp_min_px(surf, 1i32, 1i32);
+    let ty = r.y +| ((r.h -| (st_t.size_px +| st_s.size_px +| t_gap)) / 2i32);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(tx, ty, tw, st_t.size_px +| t_gap), title, st_t);
+    let _ = typography.draw_text_truncated(fb, surf, gfx2d.rect_i32(tx, ty +| st_t.size_px +| t_gap, tw, st_s.size_px +| t_gap), subtitle, st_s);
+    return r;
+}
+
+pub fn draw_kit_omnibox(
+    fb: &mut [u32],
+    surf: gfx2d.SurfaceSpec,
+    tok: BraceSemanticTokens,
+    r: gfx2d.RectI32,
+    placeholder: &str,
+    secure_badge: bool,
+) -> gfx2d.RectI32 {
+    let rad = r.h / 2i32;
+    gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 1u8);
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, tok.base_200);
+    let rim = if secure_badge then gfx2d.with_alpha(tok.primary, 130u8) else gfx2d.rgba(148u8, 163u8, 184u8, 72u8);
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min_px(surf, 1i32, 1i32), rim);
+    let pad = dp_min_px(surf, 14i32, 5i32);
+    let ic_sz = dp_min_px(surf, 16i32, 10i32);
+    let ic_r = gfx2d.rect_i32(r.x +| pad, r.y +| ((r.h -| ic_sz) / 2i32), ic_sz, ic_sz);
+    icons.draw_icon(fb, surf, if secure_badge then icons.IconId.LockClosed else icons.IconId.BraceShield, ic_r, if secure_badge then tok.success else tok.base_content_muted, tok.accent);
+    let tx = ic_r.x +| ic_sz +| dp_min_px(surf, 8i32, 3i32);
+    let tw = if (r.x +| r.w) > tx +| pad then (r.x +| r.w) -| tx -| pad else 0i32;
+    let st = typography.style_for_role(surf, typography.FontRole.BodyMedium, tok.base_content_muted);
+    let _ = typography.draw_text_aligned(fb, surf, gfx2d.rect_i32(tx, r.y, tw, r.h), placeholder, st, typography.TextAlign.Left);
+    return r;
+}

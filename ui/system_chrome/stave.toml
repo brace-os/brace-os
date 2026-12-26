@@ -6,5 +6,6 @@ gfx2d = { path = "../gfx2d" }
 typography = { path = "../typography" }
 icons = { path = "../icons" }
 widgets = { path = "../widgets" }
+ui_kit = { path = "../ui_kit" }
 secure_hud = { path = "../../ux/secure_hud" }
 shell_nav = { path = "../../ux/shell_nav" }

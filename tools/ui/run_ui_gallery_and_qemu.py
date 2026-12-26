@@ -1428,12 +1428,12 @@ def cmd_qemu_test(args):
                     return hashlib.sha384(pf.read()).hexdigest()
             home_hash = dump_hash("home_ref")
             nav_checks = (
-                ("settings", 90, 345, False),
-                ("dialer", 270, 345, False),
-                ("camera", 450, 345, True),
-                ("clef_pdf", 90, 510, False),
-                ("apk_verify", 270, 510, False),
-                ("split_screen", 270, 165, False),
+                ("settings", 99, 597, False),
+                ("dialer", 269, 597, False),
+                ("camera", 438, 597, True),
+                ("clef_pdf", 99, 756, False),
+                ("apk_verify", 269, 756, False),
+                ("split_screen", 270, 462, False),
             )
             for label, tx, ty, anim_on_exit in nav_checks:
                 base_count = uart_log.count("[BRACE-UI-QEMU] FRAME_UPDATED")
@@ -1586,30 +1586,28 @@ def cmd_qemu_video(args):
 
             steps = (
                 ("key", "0", 1.10, False),
-                ("tap", (900, 2010), 0.90, False),
-                ("tap", (900, 1465), 0.85, False),
-                ("tap", (190, 690), 0.90, False),
-                ("tap", (540, 1015), 0.80, False),
+                ("tap", (860, 2140), 0.90, False),
+                ("tap", (198, 1170), 0.90, False),
+                ("tap", (540, 1907), 0.80, False),
                 ("tap", (190, 2305), 0.65, False),
-                ("tap", (890, 690), 0.90, False),
+                ("tap", (880, 1170), 0.90, False),
                 ("tap", (540, 72), 0.90, True),
-                ("tap", (800, 1705), 0.70, False),
-                ("tap", (540, 1906), 0.70, False),
+                ("tap", (742, 1910), 0.70, False),
+                ("tap", (540, 2118), 0.70, False),
                 ("tap", (190, 2305), 0.65, True),
-                ("tap", (190, 1020), 0.95, False),
-                ("tap", (820, 1200), 0.85, False),
+                ("tap", (198, 1470), 0.95, False),
+                ("tap", (820, 2130), 0.85, False),
                 ("tap", (190, 2305), 0.60, False),
-                ("tap", (540, 1020), 0.95, False),
+                ("tap", (540, 1470), 0.95, False),
                 ("tap", (190, 2305), 0.60, False),
-                ("tap", (185, 2030), 0.80, False),
-                ("tap", (540, 2150), 0.90, False),
+                ("tap", (540, 918), 0.90, False),
                 ("tap", (540, 2305), 0.60, False),
-                ("tap", (540, 330), 1.00, False),
                 ("key", "b", 0.90, False),
                 ("tap", (190, 2305), 0.60, False),
                 ("tap", (540, 72), 0.90, True),
-                ("tap", (800, 700), 0.70, False),
-                ("tap", (540, 455), 1.30, False),
+                ("tap", (840, 220), 0.70, False),
+                ("tap", (540, 422), 0.80, False),
+                ("tap", (540, 2280), 1.00, False),
             )
             for kind, arg, dur_s, wait_anim in steps:
                 base_upd = uart_log.count("[BRACE-UI-QEMU] FRAME_UPDATED")

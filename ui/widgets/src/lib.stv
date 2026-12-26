@@ -2,6 +2,7 @@ import gfx2d;
 import typography;
 import icons;
 import layout_theme;
+import ui_kit;
 
 pub const WIDGETS_ABI_VERSION: u32 = 1u32;
 
@@ -32,26 +33,56 @@ pub fn widgets_abi_version() -> u32 {
 }
 
 pub fn default_dark_glass_palette() -> UiPalette {
-    let tokens = layout_theme.build_accessible_theme(300u32, 850u32, 2200u32, 9500u32);
+    let tok = ui_kit.brace_night_tokens();
     return UiPalette.{
-        bg_top: gfx2d.rgb(46u8, 52u8, 64u8),
-        bg_mid: gfx2d.rgb(53u8, 60u8, 74u8),
-        bg_bot: gfx2d.rgb(36u8, 41u8, 51u8),
-        glow_primary: gfx2d.rgba(94u8, 129u8, 172u8, 32u8),
-        glow_secondary: gfx2d.rgba(129u8, 161u8, 193u8, 22u8),
-        glass_fill: gfx2d.rgba(59u8, 66u8, 82u8, 236u8),
-        glass_elevated: gfx2d.rgba(67u8, 76u8, 94u8, 244u8),
-        glass_border: gfx2d.rgba(216u8, 222u8, 233u8, 44u8),
-        ink_primary: gfx2d.rgb(236u8, 239u8, 244u8),
-        ink_secondary: gfx2d.rgb(216u8, 222u8, 233u8),
-        accent_blue: gfx2d.rgb(94u8, 129u8, 172u8),
-        accent_cyan: gfx2d.rgb(136u8, 192u8, 208u8),
-        privacy_green: gfx2d.rgb(163u8, 190u8, 140u8),
-        alert_amber: gfx2d.rgb(235u8, 203u8, 139u8),
-        danger_crimson: gfx2d.rgb(191u8, 97u8, 106u8),
-        on_accent_ink: gfx2d.rgb(236u8, 239u8, 244u8),
-        theme_tokens: tokens,
+        bg_top: tok.base_100,
+        bg_mid: tok.base_200,
+        bg_bot: gfx2d.rgb(7u8, 10u8, 16u8),
+        glow_primary: gfx2d.rgba(96u8, 165u8, 250u8, 34u8),
+        glow_secondary: gfx2d.rgba(16u8, 185u8, 129u8, 24u8),
+        glass_fill: gfx2d.with_alpha(tok.base_200, 238u8),
+        glass_elevated: gfx2d.with_alpha(tok.base_300, 244u8),
+        glass_border: gfx2d.rgba(148u8, 163u8, 184u8, 56u8),
+        ink_primary: tok.base_content,
+        ink_secondary: tok.base_content_muted,
+        accent_blue: tok.primary,
+        accent_cyan: tok.accent,
+        privacy_green: tok.success,
+        alert_amber: tok.warning,
+        danger_crimson: tok.error,
+        on_accent_ink: tok.primary_content,
+        theme_tokens: tok.theme_tokens,
     };
+}
+
+pub fn default_daylight_palette() -> UiPalette {
+    let tok = ui_kit.brace_daylight_tokens();
+    return UiPalette.{
+        bg_top: tok.base_100,
+        bg_mid: tok.base_200,
+        bg_bot: tok.base_300,
+        glow_primary: gfx2d.rgba(29u8, 78u8, 216u8, 18u8),
+        glow_secondary: gfx2d.rgba(14u8, 116u8, 144u8, 14u8),
+        glass_fill: gfx2d.with_alpha(tok.base_200, 246u8),
+        glass_elevated: gfx2d.with_alpha(tok.base_elevated, 252u8),
+        glass_border: gfx2d.rgba(100u8, 116u8, 139u8, 96u8),
+        ink_primary: tok.base_content,
+        ink_secondary: tok.base_content_muted,
+        accent_blue: tok.primary,
+        accent_cyan: tok.accent,
+        privacy_green: tok.success,
+        alert_amber: tok.warning,
+        danger_crimson: tok.error,
+        on_accent_ink: tok.primary_content,
+        theme_tokens: tok.theme_tokens,
+    };
+}
+
+pub fn tokens_for_palette(pal: UiPalette) -> ui_kit.BraceSemanticTokens {
+    if pal.theme_tokens.bg_lum > 5000u32 {
+        return ui_kit.brace_daylight_tokens();
+    }
+    return ui_kit.brace_night_tokens();
 }
 
 pub fn palette_passes_wcag_aa(pal: UiPalette) -> bool {
@@ -59,22 +90,15 @@ pub fn palette_passes_wcag_aa(pal: UiPalette) -> bool {
 }
 
 fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
-    if v < lo {
-        return lo;
-    }
-    if v > hi {
-        return hi;
-    }
-    return v;
+    return ui_kit.clamp_i32_kit(v, lo, hi);
 }
 
 pub fn surf_dim_i32(d: u32) -> i32 {
-    return if d > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else d as% i32;
+    return ui_kit.dim_i32(d);
 }
 
 pub fn dp_min(surf: gfx2d.SurfaceSpec, dp_val: i32, min_px: i32) -> i32 {
-    let px = gfx2d.scale_dp(surf, dp_val);
-    return if px < min_px then min_px else px;
+    return ui_kit.dp_min_px(surf, dp_val, min_px);
 }
 
 pub fn draw_bytes_centered(
@@ -104,10 +128,7 @@ pub fn draw_bytes_centered(
 }
 
 fn clamp_radius(r: gfx2d.RectI32, desired: i32) -> i32 {
-    let max_w = if r.w > 0i32 then r.w / 2i32 else 0i32;
-    let max_h = if r.h > 0i32 then r.h / 2i32 else 0i32;
-    let lim = if max_w < max_h then max_w else max_h;
-    return clamp_i32(desired, 0i32, lim);
+    return ui_kit.clamp_rad(r, desired);
 }
 
 fn draw_text_pair_in_box(
@@ -135,18 +156,8 @@ fn draw_immutable_badge(
     pal: UiPalette,
     r: gfx2d.RectI32,
 ) {
-    let rad = r.h / 2i32;
-    gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.rgba(76u8, 86u8, 106u8, 140u8));
-    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(pal.alert_amber, 185u8));
-    let icon_sz = dp_min(surf, 11i32, 8i32);
-    let pad = dp_min(surf, 7i32, 4i32);
-    let icon_r = gfx2d.rect_i32(r.x +| pad, r.y +| ((r.h -| icon_sz) / 2i32), icon_sz, icon_sz);
-    icons.draw_icon(fb, surf, icons.IconId.LockClosed, icon_r, pal.alert_amber, pal.privacy_green);
-    let tx = icon_r.x +| icon_sz +| dp_min(surf, 3i32, 2i32);
-    let tw = (r.x +| r.w) -| tx -| dp_min(surf, 4i32, 2i32);
-    let txt_r = gfx2d.rect_i32(tx, r.y, if tw > 0i32 then tw else 0i32, r.h);
-    let st = typography.style_for_role(surf, typography.FontRole.MonoBadge, pal.alert_amber);
-    let _ = typography.draw_text_aligned(fb, surf, txt_r, "IMMUTABLE", st, typography.TextAlign.Center);
+    let tok = tokens_for_palette(pal);
+    ui_kit.draw_kit_badge(fb, surf, tok, r, "IMMUTABLE", ui_kit.KitTone.Warning);
 }
 
 fn draw_toggle_switch(
@@ -156,25 +167,8 @@ fn draw_toggle_switch(
     r: gfx2d.RectI32,
     enabled: bool,
 ) {
-    let rad = r.h / 2i32;
-    let stroke_w = dp_min(surf, 1i32, 1i32);
-    if enabled {
-        let glow_r = gfx2d.rect_i32(r.x -| stroke_w, r.y -| stroke_w, r.w +| (stroke_w *| 2i32), r.h +| (stroke_w *| 2i32));
-        gfx2d.fill_rrect_aa(fb, surf, glow_r, rad +| stroke_w, gfx2d.with_alpha(pal.privacy_green, 52u8));
-        gfx2d.fill_linear_gradient_v(fb, surf, r, pal.accent_blue, gfx2d.rgb(72u8, 102u8, 142u8), rad);
-        gfx2d.stroke_rrect_aa(fb, surf, r, rad, stroke_w, gfx2d.rgba(216u8, 222u8, 233u8, 110u8));
-    } else {
-        gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.rgba(46u8, 52u8, 64u8, 220u8));
-        gfx2d.stroke_rrect_aa(fb, surf, r, rad, stroke_w, gfx2d.rgba(216u8, 222u8, 233u8, 64u8));
-    }
-    let inset = dp_min(surf, 3i32, 2i32);
-    let knob_d = r.h -| (inset *| 2i32);
-    let knob_r = if knob_d > 2i32 then knob_d / 2i32 else 1i32;
-    let cx = if enabled then (r.x +| r.w) -| inset -| knob_r else r.x +| inset +| knob_r;
-    let cy = r.y +| (r.h / 2i32);
-    let knob_col = if enabled then pal.on_accent_ink else gfx2d.rgb(216u8, 222u8, 233u8);
-    gfx2d.fill_circle_aa(fb, surf, cx, cy +| dp_min(surf, 1i32, 1i32), knob_r, gfx2d.rgba(0u8, 0u8, 0u8, 84u8));
-    gfx2d.fill_circle_aa(fb, surf, cx, cy, knob_r, knob_col);
+    let tok = tokens_for_palette(pal);
+    ui_kit.draw_kit_toggle(fb, surf, tok, r, enabled, if enabled then ui_kit.KitTone.Success else ui_kit.KitTone.Primary);
 }
 
 fn draw_tinted_pill_fill(
@@ -212,17 +206,8 @@ pub fn draw_frosted_card(
     corner_dp: i32,
     elevated: bool,
 ) {
-    let rad = clamp_radius(r, dp_min(surf, corner_dp, 1i32));
-    let tint = if elevated then pal.glass_elevated else pal.glass_fill;
-    let shadow_a = if elevated then 88u8 else 56u8;
-    gfx2d.draw_glass_panel(fb, surf, r, rad, tint, pal.glass_border, shadow_a);
-    let inset = clamp_i32(rad / 2i32, dp_min(surf, 6i32, 2i32), dp_min(surf, 18i32, 6i32));
-    let hl_w = r.w -| (inset *| 2i32);
-    if hl_w > dp_min(surf, 12i32, 4i32) {
-        let hl_h = dp_min(surf, 1i32, 1i32);
-        let hl_r = gfx2d.rect_i32(r.x +| inset, r.y +| hl_h, hl_w, hl_h);
-        gfx2d.fill_rrect_aa(fb, surf, hl_r, 0i32, gfx2d.rgba(255u8, 255u8, 255u8, 34u8));
-    }
+    let tok = tokens_for_palette(pal);
+    ui_kit.draw_kit_card(fb, surf, tok, r, corner_dp, if elevated then 2u8 else 1u8);
 }
 
 pub fn draw_pill_button(
@@ -234,40 +219,9 @@ pub fn draw_pill_button(
     active: bool,
     danger: bool,
 ) -> gfx2d.RectI32 {
-    let rad = clamp_radius(r, r.h / 2i32);
-    let mut ink = pal.ink_primary;
-    if danger {
-        draw_tinted_pill_fill(
-            fb,
-            surf,
-            r,
-            rad,
-            pal.danger_crimson,
-            gfx2d.rgb(154u8, 68u8, 78u8),
-            gfx2d.rgba(236u8, 239u8, 244u8, 96u8),
-            72u8,
-        );
-        ink = pal.on_accent_ink;
-    } else if active {
-        draw_tinted_pill_fill(
-            fb,
-            surf,
-            r,
-            rad,
-            pal.accent_blue,
-            gfx2d.rgb(72u8, 102u8, 142u8),
-            gfx2d.rgba(236u8, 239u8, 244u8, 96u8),
-            64u8,
-        );
-        ink = pal.on_accent_ink;
-    } else {
-        gfx2d.draw_glass_panel(fb, surf, r, rad, pal.glass_elevated, pal.glass_border, 48u8);
-    }
-    let pad_x = dp_min(surf, 6i32, 2i32);
-    let tw = r.w -| (pad_x *| 2i32);
-    let txt_r = gfx2d.rect_i32(r.x +| pad_x, r.y, if tw > 0i32 then tw else 0i32, r.h);
-    let st = typography.style_for_role(surf, typography.FontRole.LabelBold, ink);
-    let _ = typography.draw_text_aligned(fb, surf, txt_r, label, st, typography.TextAlign.Center);
+    let tok = tokens_for_palette(pal);
+    let variant = if danger then ui_kit.KitButtonVariant.Danger else if active then ui_kit.KitButtonVariant.Primary else ui_kit.KitButtonVariant.Neutral;
+    let _ = ui_kit.draw_kit_button(fb, surf, tok, r, label, variant, true);
     return expand_hit_rect_48dp(surf, r);
 }
 
@@ -343,37 +297,27 @@ pub fn draw_quick_tile_pill(
     let mut title_col = pal.ink_primary;
     let mut sub_col = pal.ink_secondary;
     if danger_latched {
-        draw_tinted_pill_fill(
-            fb,
-            surf,
-            r,
-            rad,
-            pal.danger_crimson,
-            gfx2d.rgb(154u8, 68u8, 78u8),
-            gfx2d.rgba(236u8, 239u8, 244u8, 112u8),
-            88u8,
-        );
-        chip_bg = gfx2d.rgba(236u8, 239u8, 244u8, 44u8);
-        ic_col = pal.on_accent_ink;
-        title_col = pal.on_accent_ink;
-        sub_col = gfx2d.rgb(229u8, 233u8, 240u8);
+        let tok = tokens_for_palette(pal);
+        gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 3u8);
+        gfx2d.fill_linear_gradient_v(fb, surf, r, gfx2d.rgb(92u8, 20u8, 38u8), gfx2d.rgb(44u8, 14u8, 26u8), rad);
+        gfx2d.draw_specular_top_edge(fb, surf, r, rad, gfx2d.with_alpha(tok.error, 140u8));
+        gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(tok.error, 210u8));
+        chip_bg = tok.error;
+        ic_col = gfx2d.rgb(255u8, 245u8, 247u8);
+        title_col = gfx2d.rgb(248u8, 250u8, 252u8);
+        sub_col = gfx2d.rgb(253u8, 164u8, 175u8);
     } else if active {
-        draw_tinted_pill_fill(
-            fb,
-            surf,
-            r,
-            rad,
-            pal.accent_blue,
-            gfx2d.rgb(72u8, 102u8, 142u8),
-            gfx2d.rgba(236u8, 239u8, 244u8, 96u8),
-            72u8,
-        );
-        chip_bg = gfx2d.rgba(236u8, 239u8, 244u8, 44u8);
-        ic_col = pal.on_accent_ink;
-        title_col = pal.on_accent_ink;
-        sub_col = gfx2d.rgb(229u8, 233u8, 240u8);
+        let tok = tokens_for_palette(pal);
+        gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 2u8);
+        gfx2d.fill_linear_gradient_v(fb, surf, r, tok.primary, gfx2d.rgb(37u8, 99u8, 235u8), rad);
+        gfx2d.draw_specular_top_edge(fb, surf, r, rad, gfx2d.rgba(255u8, 255u8, 255u8, 120u8));
+        gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.rgba(191u8, 219u8, 254u8, 140u8));
+        chip_bg = gfx2d.rgba(255u8, 255u8, 255u8, 52u8);
+        ic_col = tok.primary_content;
+        title_col = tok.primary_content;
+        sub_col = gfx2d.rgba(7u8, 17u8, 32u8, 210u8);
     } else {
-        gfx2d.draw_glass_panel(fb, surf, r, rad, pal.glass_fill, pal.glass_border, 56u8);
+        draw_frosted_card(fb, surf, pal, r, 20i32, false);
     }
     let pad = dp_min(surf, 10i32, 4i32);
     let max_d = if r.h > 14i32 then r.h -| 14i32 else 20i32;
@@ -411,16 +355,8 @@ pub fn draw_app_launcher_tile(
     let sq_x = r.x +| ((r.w -| sq) / 2i32);
     let sq_y = r.y +| dp_min(surf, 4i32, 2i32);
     let sq_r = gfx2d.rect_i32(sq_x, sq_y, sq, sq);
-    gfx2d.draw_drop_shadow(
-        fb,
-        surf,
-        sq_r,
-        dp_min(surf, 15i32, 4i32),
-        dp_min(surf, 4i32, 1i32),
-        dp_min(surf, 7i32, 2i32),
-        gfx2d.rgba(0u8, 0u8, 0u8, 92u8),
-    );
-    icons.draw_squircle_app_icon(fb, surf, icon, sq_r, bg_top, bg_bot, pal.on_accent_ink, badge_count);
+    gfx2d.draw_soft_shadow_rrect(fb, surf, sq_r, dp_min(surf, 16i32, 4i32), 2u8);
+    icons.draw_squircle_app_icon(fb, surf, icon, sq_r, bg_top, bg_bot, gfx2d.rgb(248u8, 250u8, 252u8), badge_count);
 
     let lbl_y = sq_y +| sq +| dp_min(surf, 6i32, 2i32);
     let lbl_h = dp_min(surf, 16i32, 10i32);
@@ -494,21 +430,11 @@ pub fn draw_home_gesture_bar(
 }
 
 pub fn bottom_nav_bar_rect(surf: gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
-    let sw = surf_dim_i32(surf.width);
-    let sh = surf_dim_i32(surf.height);
-    let gutter = dp_min(surf, 16i32, 6i32);
-    let bar_h = dp_min(surf, 44i32, 28i32);
-    let bot_pad = dp_min(surf, 8i32, 4i32);
-    let cw = sw -| (gutter *| 2i32);
-    return gfx2d.rect_i32(gutter, sh -| bot_pad -| bar_h, if cw > 0i32 then cw else 0i32, bar_h);
+    return ui_kit.canonical_bottom_nav_bar_rect(surf);
 }
 
 pub fn bottom_nav_slot_rect(surf: gfx2d.SurfaceSpec, slot: u32) -> gfx2d.RectI32 {
-    let bar_r = bottom_nav_bar_rect(surf);
-    let slot_w = bar_r.w / 3i32;
-    let idx = if slot > 2u32 then 2i32 else slot as% i32;
-    let vis = gfx2d.rect_i32(bar_r.x +| (idx *| slot_w), bar_r.y, slot_w, bar_r.h);
-    return expand_hit_rect_48dp(surf, vis);
+    return expand_hit_rect_48dp(surf, ui_kit.canonical_bottom_nav_slot_rect(surf, slot));
 }
 
 pub fn draw_bottom_nav_bar(
@@ -663,18 +589,8 @@ pub fn draw_permission_dwell_sheet(
     if !unoccluded {
         let _ = draw_pill_button(fb, surf, pal, allow_r, "BLOCKED", false, true);
     } else if ready {
-        draw_tinted_pill_fill(
-            fb,
-            surf,
-            allow_r,
-            allow_r.h / 2i32,
-            gfx2d.rgb(108u8, 138u8, 90u8),
-            gfx2d.rgb(78u8, 106u8, 64u8),
-            gfx2d.rgba(236u8, 239u8, 244u8, 110u8),
-            72u8,
-        );
-        let st_ok = typography.style_for_role(surf, typography.FontRole.LabelBold, pal.on_accent_ink);
-        let _ = typography.draw_text_aligned(fb, surf, allow_r, "ALLOW (READY)", st_ok, typography.TextAlign.Center);
+        let tok = tokens_for_palette(pal);
+        let _ = ui_kit.draw_kit_button(fb, surf, tok, allow_r, "ALLOW (READY)", ui_kit.KitButtonVariant.Success, true);
     } else {
         let _ = draw_pill_button(fb, surf, pal, allow_r, "HOLD 250ms...", false, false);
     }
@@ -788,7 +704,7 @@ pub fn osk_panel_rect(surf: &gfx2d.SurfaceSpec) -> gfx2d.RectI32 {
     let sh = surf_dim_i32(surf.height);
     let margin = dp_min(*surf, 6i32, 2i32);
     let gesture_reserve = dp_min(*surf, 20i32, 10i32);
-    let raw_h = (((sh as i64) * 34i64) / 100i64) as% i32;
+    let raw_h = (((sh as i64) * 36i64) / 100i64) as% i32;
     let half_sh = sh / 2i32;
     let max_by_sh = sh -| gesture_reserve -| half_sh;
     let panel_h = if raw_h < max_by_sh then raw_h else if max_by_sh > 0i32 then max_by_sh else 0i32;
@@ -810,7 +726,11 @@ fn osk_band_rect(panel: gfx2d.RectI32, pad: i32, row_gap: i32, band_idx: i32) ->
     if inner_w <= 0i32 || total_h <= 0i32 {
         return gfx2d.rect_i32(inner_x, inner_y, 0i32, 0i32);
     }
-    let bar_h = (((total_h as i64) * 16i64) / 100i64) as% i32;
+    let pct_bar = (((total_h as i64) * 18i64) / 100i64) as% i32;
+    let min_bar = (row_gap *| 12i32);
+    let cap_bar = total_h / 3i32;
+    let pref_bar = if pct_bar > min_bar then pct_bar else min_bar;
+    let bar_h = if pref_bar < cap_bar then pref_bar else cap_bar;
     let key_h = (total_h -| bar_h) / 4i32;
     if band_idx <= 0i32 {
         return gfx2d.rect_i32(inner_x, inner_y, inner_w, bar_h);
@@ -842,13 +762,14 @@ fn osk_equal_key_rect(band: gfx2d.RectI32, key_gap: i32, idx: i32, count: i32) -
 
 fn osk_row2_key_rect(band: gfx2d.RectI32, key_gap: i32, idx: i32) -> gfx2d.RectI32 {
     if idx == 0i32 {
-        return osk_span_rect(band, key_gap, 0i32, 15i32, true);
+        return osk_span_rect(band, key_gap, 0i32, 16i32, true);
     }
     if idx >= 8i32 {
         return osk_span_rect(band, key_gap, 85i32, 100i32, false);
     }
-    let s = 15i32 +| ((idx -| 1i32) *| 10i32);
-    return osk_span_rect(band, key_gap, s, s +| 10i32, true);
+    let s = 16i32 +| (((idx -| 1i32) *| 69i32) / 7i32);
+    let e = 16i32 +| ((idx *| 69i32) / 7i32);
+    return osk_span_rect(band, key_gap, s, e, true);
 }
 
 fn osk_row3_key_rect(band: gfx2d.RectI32, key_gap: i32, idx: i32) -> gfx2d.RectI32 {
@@ -1225,12 +1146,16 @@ fn draw_osk_key_cap(
     ch: u8,
     accent: bool,
 ) {
-    let rad = clamp_radius(r, dp_min(surf, 8i32, 3i32));
-    let fill = if accent then pal.accent_blue else pal.glass_elevated;
-    let border = if accent then gfx2d.with_alpha(pal.accent_cyan, 160u8) else pal.glass_border;
-    gfx2d.fill_rrect_aa(fb, surf, r, rad, fill);
+    let tok = tokens_for_palette(*pal);
+    let rad = clamp_radius(r, dp_min(surf, 10i32, 3i32));
+    let top_c = if accent then tok.primary else tok.base_elevated;
+    let bot_c = if accent then gfx2d.lerp_color(tok.primary, tok.base_100, 220u32) else tok.base_300;
+    let border = if accent then gfx2d.with_alpha(tok.accent, 180u8) else gfx2d.rgba(148u8, 163u8, 184u8, 62u8);
+    gfx2d.draw_soft_shadow_rrect(fb, surf, r, rad, 1u8);
+    gfx2d.fill_linear_gradient_v(fb, surf, r, top_c, bot_c, rad);
+    gfx2d.draw_specular_top_edge(fb, surf, r, rad, tok.base_highlight);
     gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), border);
-    let ink = if accent then pal.on_accent_ink else pal.ink_primary;
+    let ink = if accent then tok.primary_content else tok.base_content;
     let st = typography.style_for_role(surf, typography.FontRole.Headline, ink);
     let buf: [u8; 1] = [ch];
     draw_bytes_centered(fb, surf, r, &buf, 1usize, st);
@@ -1244,12 +1169,15 @@ fn draw_osk_action_cap(
     label: &str,
     active: bool,
 ) {
-    let rad = clamp_radius(r, dp_min(surf, 8i32, 3i32));
-    let fill = if active then pal.accent_blue else gfx2d.rgba(46u8, 52u8, 64u8, 236u8);
-    let border = if active then gfx2d.with_alpha(pal.accent_cyan, 180u8) else pal.glass_border;
-    gfx2d.fill_rrect_aa(fb, surf, r, rad, fill);
+    let tok = tokens_for_palette(*pal);
+    let rad = clamp_radius(r, dp_min(surf, 10i32, 3i32));
+    let top_c = if active then tok.primary else tok.base_300;
+    let bot_c = if active then gfx2d.lerp_color(tok.primary, tok.base_100, 220u32) else tok.base_200;
+    let border = if active then gfx2d.with_alpha(tok.accent, 180u8) else gfx2d.rgba(148u8, 163u8, 184u8, 56u8);
+    gfx2d.fill_linear_gradient_v(fb, surf, r, top_c, bot_c, rad);
+    gfx2d.draw_specular_top_edge(fb, surf, r, rad, if active then gfx2d.rgba(255u8, 255u8, 255u8, 110u8) else tok.base_highlight);
     gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), border);
-    let ink = if active then pal.on_accent_ink else pal.ink_secondary;
+    let ink = if active then tok.primary_content else tok.base_content_muted;
     let st = typography.style_for_role(surf, typography.FontRole.LabelBold, ink);
     let _ = typography.draw_text_aligned(fb, surf, r, label, st, typography.TextAlign.Center);
 }
@@ -1261,9 +1189,10 @@ fn draw_osk_input_preview(
     r: gfx2d.RectI32,
     input: &OskInputBuffer,
 ) {
-    let rad = clamp_radius(r, dp_min(surf, 10i32, 4i32));
-    gfx2d.fill_rrect_aa(fb, surf, r, rad, gfx2d.rgba(36u8, 41u8, 51u8, 240u8));
-    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(pal.accent_cyan, 110u8));
+    let tok = tokens_for_palette(*pal);
+    let rad = clamp_radius(r, r.h / 2i32);
+    gfx2d.fill_rrect_aa(fb, surf, r, rad, tok.base_100);
+    gfx2d.stroke_rrect_aa(fb, surf, r, rad, dp_min(surf, 1i32, 1i32), gfx2d.with_alpha(tok.primary, 130u8));
     let pad_x = dp_min(surf, 10i32, 4i32);
     let inner_w = r.w -| (pad_x *| 2i32);
     if inner_w <= 0i32 {

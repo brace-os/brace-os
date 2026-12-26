@@ -379,6 +379,59 @@ pub fn clear_surface(fb: &mut [u32], surf: SurfaceSpec, c: Color) {
     }
 }
 
+pub fn draw_soft_shadow_rrect(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    r: RectI32,
+    radius: i32,
+    elevation: u8,
+) {
+    if r.w <= 0i32 || r.h <= 0i32 || elevation == 0u8 {
+        return;
+    }
+    let rr = rrect_radius_clamped(r, radius);
+    if elevation == 1u8 {
+        draw_drop_shadow(fb, surf, r, rr, max_i64(1i64, scale_dp(surf, 1i32) as i64) as% i32, max_i64(2i64, scale_dp(surf, 2i32) as i64) as% i32, rgba(2u8, 6u8, 16u8, 36u8));
+    } else if elevation == 2u8 {
+        draw_drop_shadow(fb, surf, r, rr, max_i64(1i64, scale_dp(surf, 1i32) as i64) as% i32, max_i64(2i64, scale_dp(surf, 2i32) as i64) as% i32, rgba(2u8, 6u8, 16u8, 42u8));
+        draw_drop_shadow(fb, surf, r, rr, max_i64(2i64, scale_dp(surf, 3i32) as i64) as% i32, max_i64(3i64, scale_dp(surf, 5i32) as i64) as% i32, rgba(2u8, 6u8, 16u8, 28u8));
+    } else if elevation == 3u8 {
+        draw_drop_shadow(fb, surf, r, rr, max_i64(1i64, scale_dp(surf, 1i32) as i64) as% i32, max_i64(2i64, scale_dp(surf, 2i32) as i64) as% i32, rgba(2u8, 6u8, 16u8, 48u8));
+        draw_drop_shadow(fb, surf, r, rr, max_i64(2i64, scale_dp(surf, 3i32) as i64) as% i32, max_i64(3i64, scale_dp(surf, 5i32) as i64) as% i32, rgba(2u8, 6u8, 16u8, 34u8));
+        draw_drop_shadow(fb, surf, r, rr, max_i64(4i64, scale_dp(surf, 6i32) as i64) as% i32, max_i64(5i64, scale_dp(surf, 9i32) as i64) as% i32, rgba(2u8, 6u8, 16u8, 22u8));
+    } else {
+        draw_drop_shadow(fb, surf, r, rr, max_i64(2i64, scale_dp(surf, 2i32) as i64) as% i32, max_i64(2i64, scale_dp(surf, 3i32) as i64) as% i32, rgba(0u8, 4u8, 12u8, 56u8));
+        draw_drop_shadow(fb, surf, r, rr, max_i64(4i64, scale_dp(surf, 6i32) as i64) as% i32, max_i64(4i64, scale_dp(surf, 8i32) as i64) as% i32, rgba(0u8, 4u8, 12u8, 40u8));
+        draw_drop_shadow(fb, surf, r, rr, max_i64(6i64, scale_dp(surf, 12i32) as i64) as% i32, max_i64(6i64, scale_dp(surf, 14i32) as i64) as% i32, rgba(0u8, 4u8, 12u8, 26u8));
+    }
+}
+
+pub fn draw_specular_top_edge(
+    fb: &mut [u32],
+    surf: SurfaceSpec,
+    r: RectI32,
+    radius: i32,
+    highlight: Color,
+) {
+    if r.w <= 4i32 || r.h <= 4i32 || highlight.a == 0u8 {
+        return;
+    }
+    let rr = rrect_radius_clamped(r, radius);
+    let edge_inset = max_i64(2i64, (rr as i64) / 2i64) as% i32;
+    let span_w = r.w -| (edge_inset *| 2i32);
+    if span_w <= 2i32 {
+        return;
+    }
+    let edge_h = max_i64(1i64, scale_dp(surf, 1i32) as i64) as% i32;
+    let edge_r = RectI32.{
+        x: r.x +| edge_inset,
+        y: r.y +| edge_h,
+        w: span_w,
+        h: edge_h,
+    };
+    fill_rrect_aa(fb, surf, edge_r, 0i32, highlight);
+}
+
 pub fn fill_wallpaper_aurora(
     fb: &mut [u32],
     surf: SurfaceSpec,
@@ -395,22 +448,31 @@ pub fn fill_wallpaper_aurora(
     let w = if surf.width == 0u32 then 1i64 else surf.width as i64;
     let h = if surf.height == 0u32 then 1i64 else surf.height as i64;
     let min_dim = min_i64(w, h);
-    let cx_a = (w * 24i64) / 100i64;
-    let cy_a = (h * 24i64) / 100i64;
-    let rx_a = max_i64(1i64, (min_dim * 92i64) / 100i64);
-    let ry_a = max_i64(1i64, (h * 46i64) / 100i64);
+    let cx_a = (w * 50i64) / 100i64;
+    let cy_a = (h * 18i64) / 100i64;
+    let rx_a = max_i64(1i64, (min_dim * 96i64) / 100i64);
+    let ry_a = max_i64(1i64, (h * 38i64) / 100i64);
     let inv_rx_a = 262144i64 / rx_a;
     let inv_ry_a = 262144i64 / ry_a;
 
-    let cx_b = (w * 80i64) / 100i64;
-    let cy_b = (h * 64i64) / 100i64;
-    let rx_b = max_i64(1i64, (min_dim * 96i64) / 100i64);
-    let ry_b = max_i64(1i64, (h * 50i64) / 100i64);
+    let cx_b = (w * 18i64) / 100i64;
+    let cy_b = (h * 74i64) / 100i64;
+    let rx_b = max_i64(1i64, (min_dim * 88i64) / 100i64);
+    let ry_b = max_i64(1i64, (h * 42i64) / 100i64);
     let inv_rx_b = 262144i64 / rx_b;
     let inv_ry_b = 262144i64 / ry_b;
 
+    let cx_c = (w * 84i64) / 100i64;
+    let cy_c = (h * 82i64) / 100i64;
+    let rx_c = max_i64(1i64, (min_dim * 78i64) / 100i64);
+    let ry_c = max_i64(1i64, (h * 36i64) / 100i64);
+    let inv_rx_c = 262144i64 / rx_c;
+    let inv_ry_c = 262144i64 / ry_c;
+
+    let glow_c = lerp_color(glow_a, glow_b, 520u32);
     let ga_base = glow_a.a as u32;
     let gb_base = glow_b.a as u32;
+    let gc_base = (glow_c.a as u32) * 3u32 / 4u32;
     let x1 = clip.x + clip.w;
     let y1 = clip.y + clip.h;
     let denom_h = max_i64(1i64, h - 1i64);
@@ -418,12 +480,14 @@ pub fn fill_wallpaper_aurora(
     let mut y = clip.y;
     while y < y1 {
         let t_all = ((y as i64) * 1000i64) / denom_h;
-        let row_c = if t_all <= 500i64 then lerp_color(top, mid, (t_all * 2i64) as% u32) else lerp_color(mid, bot, ((t_all - 500i64) * 2i64) as% u32);
+        let row_c = if t_all <= 420i64 then lerp_color(top, mid, ((t_all * 1000i64) / 420i64) as% u32) else lerp_color(mid, bot, (((t_all - 420i64) * 1000i64) / 580i64) as% u32);
         let row_px = pack_xrgb(row_c);
         let ny_a = (clamp_i64((y as i64) - cy_a, -100000i64, 100000i64) * inv_ry_a) / 1024i64;
         let ny_a2 = if ny_a <= -256i64 || ny_a >= 256i64 then 65536i64 else ny_a * ny_a;
         let ny_b = (clamp_i64((y as i64) - cy_b, -100000i64, 100000i64) * inv_ry_b) / 1024i64;
         let ny_b2 = if ny_b <= -256i64 || ny_b >= 256i64 then 65536i64 else ny_b * ny_b;
+        let ny_c = (clamp_i64((y as i64) - cy_c, -100000i64, 100000i64) * inv_ry_c) / 1024i64;
+        let ny_c2 = if ny_c <= -256i64 || ny_c >= 256i64 then 65536i64 else ny_c * ny_c;
         let mut x = clip.x;
         while x < x1 {
             let mut px = row_px;
@@ -435,6 +499,10 @@ pub fn fill_wallpaper_aurora(
             let ab = glow_alpha_at(xi - cx_b, ny_b2, inv_rx_b, gb_base);
             if ab > 0u32 {
                 px = blend_over_xrgb(with_alpha(glow_b, ab as% u8), px);
+            }
+            let ac = glow_alpha_at(xi - cx_c, ny_c2, inv_rx_c, gc_base);
+            if ac > 0u32 {
+                px = blend_over_xrgb(with_alpha(glow_c, ac as% u8), px);
             }
             let idx = (y as% usize) * (surf.stride as usize) + (x as% usize);
             if idx < fb.len() {

@@ -1,0 +1,8 @@
+name = "ui_kit"
+kind = "lib"
+
+[dependencies]
+gfx2d = { path = "../gfx2d" }
+typography = { path = "../typography" }
+icons = { path = "../icons" }
+layout_theme = { path = "../../ux/layout_theme" }
