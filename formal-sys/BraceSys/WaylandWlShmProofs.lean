@@ -79,6 +79,8 @@ inductive WlObjKind where
   | pointer
   | region
   | xdgPositioner
+  | textInputManagerV3
+  | textInputV3
   deriving DecidableEq, Repr
 
 structure MemfdBacking where
@@ -1381,5 +1383,127 @@ theorem witness_toolkit_opcodes_negative_exploits_rejected :
     validateSurfaceBufferScale 9 = false ∧
     validateSurfaceBufferTransform 8 = false := by
   decide
+
+structure ScanoutFrameGate where
+  bgRendered : Bool
+  surfacesComposited : Bool
+  oskConsidered : Bool
+  hudZ1000Sealed : Bool
+  pixelCount : Nat
+  deriving DecidableEq, Repr
+
+def presentAtomicBackbuffer
+    (gate : ScanoutFrameGate)
+    (backbuf : List (BitVec 32))
+    (scanoutFb : List (BitVec 32)) : Except WlShmError (List (BitVec 32)) × List (BitVec 32) :=
+  if !(gate.bgRendered && gate.surfacesComposited && gate.oskConsidered && gate.hudZ1000Sealed) then
+    (Except.error .unauthorizedZLevel, scanoutFb)
+  else if gate.pixelCount == 0 || backbuf.length < gate.pixelCount || scanoutFb.length < gate.pixelCount then
+    (Except.error .invalidGeometry, scanoutFb)
+  else
+    let nextFb := (backbuf.take gate.pixelCount).map (fun px => px &&& BitVec.ofNat 32 0x00FFFFFF) ++ scanoutFb.drop gate.pixelCount
+    (Except.ok nextFb, nextFb)
+
+theorem presentAtomicBackbuffer_requires_hud_sealed
+    (gate : ScanoutFrameGate) (backbuf scanoutFb : List (BitVec 32))
+    (hunsealed : gate.hudZ1000Sealed = false) :
+    (presentAtomicBackbuffer gate backbuf scanoutFb).1 = Except.error .unauthorizedZLevel := by
+  unfold presentAtomicBackbuffer
+  simp [hunsealed]
+
+theorem presentAtomicBackbuffer_preserves_prior_scanout_on_err
+    (gate : ScanoutFrameGate) (backbuf scanoutFb : List (BitVec 32)) (err : WlShmError)
+    (herr : (presentAtomicBackbuffer gate backbuf scanoutFb).1 = Except.error err) :
+    (presentAtomicBackbuffer gate backbuf scanoutFb).2 = scanoutFb := by
+  unfold presentAtomicBackbuffer at herr ⊢
+  by_cases hgate : (gate.bgRendered && gate.surfacesComposited && gate.oskConsidered && gate.hudZ1000Sealed) = false
+  · simp [hgate]
+  · have hokGate : (gate.bgRendered && gate.surfacesComposited && gate.oskConsidered && gate.hudZ1000Sealed) = true := by
+      cases hb : (gate.bgRendered && gate.surfacesComposited && gate.oskConsidered && gate.hudZ1000Sealed) <;> simp_all
+    simp only [hokGate, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at herr ⊢
+    by_cases hgeom : (gate.pixelCount == 0 || decide (backbuf.length < gate.pixelCount) || decide (scanoutFb.length < gate.pixelCount)) = true
+    · simp [hgeom]
+    · have hgeomF : (gate.pixelCount == 0 || decide (backbuf.length < gate.pixelCount) || decide (scanoutFb.length < gate.pixelCount)) = false :=
+        Bool.eq_false_iff.mpr hgeom
+      simp only [hgeomF, Bool.false_eq_true, ↓reduceIte] at herr
+      cases herr
+
+def textInputGet (objs : List WlObjEntry) (domainId seatId : BitVec 32) : Except WlShmError Unit :=
+  if verifyDomainSeat objs domainId seatId then
+    Except.ok ()
+  else
+    Except.error .surfaceDomainMismatch
+
+theorem textInputGet_rejects_cross_domain_seat
+    (objs : List WlObjEntry) (dom seatId : BitVec 32)
+    (hnone : ∀ o ∈ objs, o.active = true → o.objectId = seatId → o.kind = .seat → o.domainId ≠ dom) :
+    textInputGet objs dom seatId = Except.error .surfaceDomainMismatch := by
+  unfold textInputGet
+  have hbad := verifyDomainSeat_rejects_cross_domain objs dom seatId hnone
+  simp [hbad]
+
+def textInputCommit
+    (domainId focusedDomain privateLockedDomain : BitVec 32)
+    (domainLocked : Bool)
+    (hasPendingToggle pendingEnable : Bool)
+    (imeRequested : Bool) : Except WlShmError Bool :=
+  if domainId.toNat != 0 && (domainId == privateLockedDomain || domainLocked) then
+    Except.error .surfaceDomainMismatch
+  else if focusedDomain.toNat == 0 || focusedDomain != domainId then
+    Except.error .surfaceDomainMismatch
+  else if hasPendingToggle then
+    Except.ok pendingEnable
+  else
+    Except.ok imeRequested
+
+theorem textInputCommit_blocks_unfocused_and_locked
+    (dom focused priv : BitVec 32) (domLocked hasPending pendEn imeReq : Bool)
+    (hbad : (dom.toNat ≠ 0 ∧ (dom = priv ∨ domLocked = true)) ∨ focused.toNat = 0 ∨ focused ≠ dom) :
+    textInputCommit dom focused priv domLocked hasPending pendEn imeReq = Except.error .surfaceDomainMismatch := by
+  unfold textInputCommit
+  rcases hbad with ⟨hdnz, hlock⟩ | hfzero | hfne
+  · have hnzB : (dom.toNat != 0) = true := bne_iff_ne.mpr hdnz
+    rcases hlock with rfl | hdl
+    · simp [hnzB]
+    · simp [hnzB, hdl]
+  · split <;> simp [hfzero]
+  · have hneB : (focused != dom) = true := bne_iff_ne.mpr hfne
+    split <;> simp [hneB]
+
+def wlImeOskEffectiveVisible
+    (imeRequested : Bool)
+    (activeDomain focusedDomain privateLockedDomain : BitVec 32)
+    (domainLocked showPermissionSheet : Bool) : Bool :=
+  if showPermissionSheet then false
+  else if !imeRequested then false
+  else if activeDomain.toNat == 0 then false
+  else if activeDomain == privateLockedDomain || domainLocked then false
+  else if focusedDomain.toNat == 0 || focusedDomain != activeDomain then false
+  else true
+
+theorem wlImeOskEffectiveVisible_suppressed_by_permission_lock_and_unfocus
+    (imeReq : Bool) (actDom focDom privDom : BitVec 32) (domLocked showPerm : Bool)
+    (hsup : showPerm = true ∨ actDom = privDom ∨ domLocked = true ∨ focDom.toNat = 0 ∨ focDom ≠ actDom) :
+    wlImeOskEffectiveVisible imeReq actDom focDom privDom domLocked showPerm = false := by
+  unfold wlImeOskEffectiveVisible
+  rcases hsup with rfl | hpriv | hdl | hfzero | hfne
+  · rfl
+  · by_cases hp : showPerm = true
+    · simp [hp]
+    · cases imeReq <;> simp [hp, hpriv]
+  · by_cases hp : showPerm = true
+    · simp [hp]
+    · cases imeReq <;> simp [hp, hdl]
+  · by_cases hp : showPerm = true
+    · simp [hp]
+    · cases imeReq
+      · simp [hp]
+      · split <;> simp [hfzero]
+  · have hneB : (focDom != actDom) = true := bne_iff_ne.mpr hfne
+    by_cases hp : showPerm = true
+    · simp [hp]
+    · cases imeReq
+      · simp [hp]
+      · split <;> simp [hneB]
 
 end BraceSys

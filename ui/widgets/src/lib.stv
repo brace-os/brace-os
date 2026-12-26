@@ -870,6 +870,25 @@ fn osk_topbar_input_rect(band: gfx2d.RectI32, key_gap: i32) -> gfx2d.RectI32 {
     return osk_span_rect(band, key_gap, 0i32, 82i32, true);
 }
 
+pub fn osk_ascii_needs_shift(ch: u8) -> bool {
+    if ch >= 65u8 && ch <= 90u8 {
+        return true;
+    }
+    match ch {
+        95u8 => { return true; }
+        43u8 => { return true; }
+        58u8 => { return true; }
+        63u8 => { return true; }
+        38u8 => { return true; }
+        64u8 => { return true; }
+        35u8 => { return true; }
+        37u8 => { return true; }
+        126u8 => { return true; }
+        33u8 => { return true; }
+        _ => { return false; }
+    }
+}
+
 pub fn osk_linux_keycode_for_ascii(ch: u8) -> u32 {
     let lower = if ch >= 65u8 && ch <= 90u8 then ch + 32u8 else ch;
     match lower {

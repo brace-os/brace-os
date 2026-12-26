@@ -991,3 +991,32 @@ pub fn route_keyboard_modifiers(
         }
     }
 }
+
+pub struct ScanoutFrameGate {
+    pub bg_rendered: bool,
+    pub surfaces_composited: bool,
+    pub osk_considered: bool,
+    pub hud_z1000_sealed: bool,
+    pub pixel_count: usize,
+}
+
+impl Copy for ScanoutFrameGate {}
+
+pub fn present_atomic_backbuffer(
+    gate: ScanoutFrameGate,
+    backbuf: &[u32],
+    scanout_fb: &mut [u32],
+) -> Result<usize, brace_shell.ShellError> {
+    if !(gate.bg_rendered && gate.surfaces_composited && gate.osk_considered && gate.hud_z1000_sealed) {
+        return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);
+    }
+    if gate.pixel_count == 0usize || backbuf.len() < gate.pixel_count || scanout_fb.len() < gate.pixel_count {
+        return Result.Err(brace_shell.ShellError.InvalidGeometry);
+    }
+    let mut i: usize = 0usize;
+    while i < gate.pixel_count {
+        scanout_fb[i] = backbuf[i] & 0x00FF_FFFFu32;
+        i = i + 1usize;
+    }
+    return Result.Ok(gate.pixel_count);
+}
