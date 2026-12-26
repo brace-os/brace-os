@@ -58,17 +58,19 @@ def tlsObsEquiv (a b : TlsSession) : Prop :=
   a.cnsa2Suite = b.cnsa2Suite ∧
   a.authenticated = b.authenticated ∧
   a.epoch = b.epoch ∧
-  a.aborted = b.aborted
+  a.aborted = b.aborted ∧
+  a.ownerDomain = b.ownerDomain
 
 theorem tlsObsEquiv_refl (a : TlsSession) : tlsObsEquiv a a :=
-  ⟨rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem tlsObsEquiv_symm (a b : TlsSession) (h : tlsObsEquiv a b) : tlsObsEquiv b a :=
-  ⟨h.1.symm, h.2.1.symm, h.2.2.1.symm, h.2.2.2.symm⟩
+  ⟨h.1.symm, h.2.1.symm, h.2.2.1.symm, h.2.2.2.1.symm, h.2.2.2.2.symm⟩
 
 theorem tlsObsEquiv_trans (a b c : TlsSession)
     (h1 : tlsObsEquiv a b) (h2 : tlsObsEquiv b c) : tlsObsEquiv a c :=
-  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, h1.2.2.2.trans h2.2.2.2⟩
+  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1,
+    h1.2.2.2.1.trans h2.2.2.2.1, h1.2.2.2.2.trans h2.2.2.2.2⟩
 
 def parcelObsEquiv (obs : DomainId) (a b : Option BinderParcel) : Prop :=
   match a, b with
@@ -449,11 +451,55 @@ theorem pipeIntegrityEquiv_trans (vic : DomainId) (s1 s2 s3 : WholeOsState)
     rcases h1 (Or.inr hs2) with ⟨ho1, hz1, hu1, hop1, hsec1⟩
     exact ⟨ho1.trans ho2, hz1.trans hz2, hu1.trans hu2, hop1.trans hop2, hsec1.trans hsec2⟩
 
+def vaultIntegrityEquiv (vic : DomainId) (a b : VaultSlot) : Prop :=
+  ((a.active = true ∧ a.ownerDomain = vic) ∨ (b.active = true ∧ b.ownerDomain = vic)) -> a = b
+
+theorem vaultIntegrityEquiv_refl (vic : DomainId) (a : VaultSlot) :
+    vaultIntegrityEquiv vic a a := fun _ => rfl
+
+theorem vaultIntegrityEquiv_symm (vic : DomainId) (a b : VaultSlot)
+    (h : vaultIntegrityEquiv vic a b) : vaultIntegrityEquiv vic b a :=
+  fun hor => (h hor.symm).symm
+
+theorem vaultIntegrityEquiv_trans (vic : DomainId) (a b c : VaultSlot)
+    (h1 : vaultIntegrityEquiv vic a b) (h2 : vaultIntegrityEquiv vic b c) :
+    vaultIntegrityEquiv vic a c := by
+  intro hor
+  rcases hor with ha | hc
+  · have hab := h1 (Or.inl ha)
+    have hb : b.active = true ∧ b.ownerDomain = vic := hab ▸ ha
+    exact hab.trans (h2 (Or.inl hb))
+  · have hbc := h2 (Or.inr hc)
+    have hb : b.active = true ∧ b.ownerDomain = vic := hbc.symm ▸ hc
+    exact (h1 (Or.inr hb)).trans hbc
+
+def tlsIntegrityEquiv (vic : DomainId) (a b : TlsSession) : Prop :=
+  ((a.authenticated = true ∧ a.ownerDomain = vic) ∨ (b.authenticated = true ∧ b.ownerDomain = vic)) -> a = b
+
+theorem tlsIntegrityEquiv_refl (vic : DomainId) (a : TlsSession) :
+    tlsIntegrityEquiv vic a a := fun _ => rfl
+
+theorem tlsIntegrityEquiv_symm (vic : DomainId) (a b : TlsSession)
+    (h : tlsIntegrityEquiv vic a b) : tlsIntegrityEquiv vic b a :=
+  fun hor => (h hor.symm).symm
+
+theorem tlsIntegrityEquiv_trans (vic : DomainId) (a b c : TlsSession)
+    (h1 : tlsIntegrityEquiv vic a b) (h2 : tlsIntegrityEquiv vic b c) :
+    tlsIntegrityEquiv vic a c := by
+  intro hor
+  rcases hor with ha | hc
+  · have hab := h1 (Or.inl ha)
+    have hb : b.authenticated = true ∧ b.ownerDomain = vic := hab ▸ ha
+    exact hab.trans (h2 (Or.inl hb))
+  · have hbc := h2 (Or.inr hc)
+    have hb : b.authenticated = true ∧ b.ownerDomain = vic := hbc.symm ▸ hc
+    exact (h1 (Or.inr hb)).trans hbc
+
 structure integrityEquiv (vic : DomainId) (s1 s2 : WholeOsState) : Prop where
   slots : ∀ i, slotIntegrityEquiv vic (s1.slots i) (s2.slots i)
   caps : ∀ i, capIntegrityEquiv vic (s1.caps i) (s2.caps i)
-  vaultSlots : s1.vaultSlots = s2.vaultSlots
-  tlsSessions : s1.tlsSessions = s2.tlsSessions
+  vaultSlots : ∀ k, vaultIntegrityEquiv vic (s1.vaultSlots k) (s2.vaultSlots k)
+  tlsSessions : ∀ i, tlsIntegrityEquiv vic (s1.tlsSessions i) (s2.tlsSessions i)
   pkgs : s1.pkgs = s2.pkgs
   leases : ∀ i, leaseIntegrityEquiv vic (s1.leases i) (s2.leases i)
   origins : ∀ i, originIntegrityEquiv vic (s1.origins i) (s2.origins i)
@@ -464,8 +510,8 @@ theorem integrityEquiv_refl (vic : DomainId) (s : WholeOsState) :
     integrityEquiv vic s s where
   slots := fun i => slotIntegrityEquiv_refl vic (s.slots i)
   caps := fun i => capIntegrityEquiv_refl vic (s.caps i)
-  vaultSlots := rfl
-  tlsSessions := rfl
+  vaultSlots := fun k => vaultIntegrityEquiv_refl vic (s.vaultSlots k)
+  tlsSessions := fun i => tlsIntegrityEquiv_refl vic (s.tlsSessions i)
   pkgs := rfl
   leases := fun i => leaseIntegrityEquiv_refl vic (s.leases i)
   origins := fun i => originIntegrityEquiv_refl vic (s.origins i)
@@ -476,8 +522,8 @@ theorem integrityEquiv_symm (vic : DomainId) (s1 s2 : WholeOsState)
     (h : integrityEquiv vic s1 s2) : integrityEquiv vic s2 s1 where
   slots := fun i => slotIntegrityEquiv_symm vic _ _ (h.slots i)
   caps := fun i => capIntegrityEquiv_symm vic _ _ (h.caps i)
-  vaultSlots := h.vaultSlots.symm
-  tlsSessions := h.tlsSessions.symm
+  vaultSlots := fun k => vaultIntegrityEquiv_symm vic _ _ (h.vaultSlots k)
+  tlsSessions := fun i => tlsIntegrityEquiv_symm vic _ _ (h.tlsSessions i)
   pkgs := h.pkgs.symm
   leases := fun i => leaseIntegrityEquiv_symm vic _ _ (h.leases i)
   origins := fun i => originIntegrityEquiv_symm vic _ _ (h.origins i)
@@ -489,23 +535,30 @@ theorem integrityEquiv_trans (vic : DomainId) (s1 s2 s3 : WholeOsState)
     integrityEquiv vic s1 s3 where
   slots := fun i => slotIntegrityEquiv_trans vic _ _ _ (h1.slots i) (h2.slots i)
   caps := fun i => capIntegrityEquiv_trans vic _ _ _ (h1.caps i) (h2.caps i)
-  vaultSlots := h1.vaultSlots.trans h2.vaultSlots
-  tlsSessions := h1.tlsSessions.trans h2.tlsSessions
+  vaultSlots := fun k => vaultIntegrityEquiv_trans vic _ _ _ (h1.vaultSlots k) (h2.vaultSlots k)
+  tlsSessions := fun i => tlsIntegrityEquiv_trans vic _ _ _ (h1.tlsSessions i) (h2.tlsSessions i)
   pkgs := h1.pkgs.trans h2.pkgs
   leases := fun i => leaseIntegrityEquiv_trans vic _ _ _ (h1.leases i) (h2.leases i)
   origins := fun i => originIntegrityEquiv_trans vic _ _ _ (h1.origins i) (h2.origins i)
   pipe := pipeIntegrityEquiv_trans vic _ _ _ h1.pipe h2.pipe
   observerLog := h1.observerLog.trans h2.observerLog
 
-theorem obsEquiv_updateSlot (obs : DomainId) (s1 s2 : WholeOsState) (slot : Nat)
+theorem obsEquiv_updateSlotFn (obs : DomainId) (f1 f2 : Nat -> MemSlot) (slot : Nat)
     (v1 v2 : MemSlot)
-    (hslots : ∀ i, slotObsEquiv obs (s1.slots i) (s2.slots i))
+    (hslots : ∀ i, slotObsEquiv obs (f1 i) (f2 i))
     (hv : slotObsEquiv obs v1 v2) :
-    ∀ i, slotObsEquiv obs (updateFn s1.slots slot v1 i) (updateFn s2.slots slot v2 i) := by
+    ∀ i, slotObsEquiv obs (updateFn f1 slot v1 i) (updateFn f2 slot v2 i) := by
   intro i
   by_cases h : i = slot
   · subst h; simp [updateFn, hv]
   · simp [updateFn, h, hslots i]
+
+theorem obsEquiv_updateSlot (obs : DomainId) (s1 s2 : WholeOsState) (slot : Nat)
+    (v1 v2 : MemSlot)
+    (hslots : ∀ i, slotObsEquiv obs (s1.slots i) (s2.slots i))
+    (hv : slotObsEquiv obs v1 v2) :
+    ∀ i, slotObsEquiv obs (updateFn s1.slots slot v1 i) (updateFn s2.slots slot v2 i) :=
+  obsEquiv_updateSlotFn obs s1.slots s2.slots slot v1 v2 hslots hv
 
 theorem obsEquiv_updateVault (f1 f2 : Nat -> VaultSlot) (k : Nat) (v1 v2 : VaultSlot)
     (hf : ∀ i, vaultObsEquiv (f1 i) (f2 i))
@@ -647,206 +700,241 @@ theorem integrityEquiv_updateOrigin_non_vic (vic : DomainId) (f : Nat -> Option 
     · exact absurd hb h2
   · simp [updateFn_other _ _ _ _ h]
 
+theorem integrityEquiv_updateVault_non_vic (vic : DomainId) (f : Nat -> VaultSlot)
+    (idx : Nat) (v : VaultSlot)
+    (h1 : ¬ ((f idx).active = true ∧ (f idx).ownerDomain = vic))
+    (h2 : ¬ (v.active = true ∧ v.ownerDomain = vic)) :
+    ∀ i, vaultIntegrityEquiv vic (f i) (updateFn f idx v i) := by
+  intro i hor
+  by_cases h : i = idx
+  · subst h
+    simp only [updateFn_same] at hor ⊢
+    rcases hor with ha | hb
+    · exact absurd ha h1
+    · exact absurd hb h2
+  · simp [updateFn_other _ _ _ _ h]
+
+theorem integrityEquiv_updateTls_non_vic (vic : DomainId) (f : Nat -> TlsSession)
+    (idx : Nat) (v : TlsSession)
+    (h1 : ¬ ((f idx).authenticated = true ∧ (f idx).ownerDomain = vic))
+    (h2 : ¬ (v.authenticated = true ∧ v.ownerDomain = vic)) :
+    ∀ i, tlsIntegrityEquiv vic (f i) (updateFn f idx v i) := by
+  intro i hor
+  by_cases h : i = idx
+  · subst h
+    simp only [updateFn_same] at hor ⊢
+    rcases hor with ha | hb
+    · exact absurd ha h1
+    · exact absurd hb h2
+  · simp [updateFn_other _ _ _ _ h]
+
 def unprivilegedAuthorized (obs : DomainId) (ctx : CallerCtx) (op : WholeOsOp) : Prop :=
-  ctx.domain = obs ∧
   ctx.isKernel = false ∧
   ctx.isHalInit = false ∧
   match op with
-  | .mobileDmaTransfer _ _ _ => False
-  | .linuxFork _ _ _ => False
-  | .platPasskeyAutofill _ targetDomain => targetDomain = obs
-  | .capWebviewCrossOrigin _ _ => False
+  | .binderSendParcel _ _ _ targetDomain => ctx.domain = obs ∨ targetDomain ≠ obs
   | _ => True
 
 theorem stepHalOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepHalOp s1 ctx op).1 = (stepHalOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepHalOp s1 ctx op).1 = (stepHalOp s2 ctx op).1) ∧
     obsEquiv obs (stepHalOp s1 ctx op).2 (stepHalOp s2 ctx op).2 := by
-  rcases hauth with ⟨hdom, hk, hhal, _⟩
+  rcases hauth with ⟨hk, hhal, _⟩
   cases op with
   | halDmaIo slot streamId epoch =>
-    simp only [stepHalOp]
-    rcases heq.slots slot with ⟨_, ha, hi, hs, he, _, _, _, _⟩
-    have hc : ((s1.slots slot).allocated && (s1.slots slot).inFlightDma &&
-      ((s1.slots slot).dmaStreamId == streamId) && ((s1.slots slot).dmaEpoch == epoch) &&
-      decide (streamId > 0) && s1.smmuBypassDisabled) =
-      ((s2.slots slot).allocated && (s2.slots slot).inFlightDma &&
-      ((s2.slots slot).dmaStreamId == streamId) && ((s2.slots slot).dmaEpoch == epoch) &&
-      decide (streamId > 0) && s2.smmuBypassDisabled) := by
-      simp only [ha, hi, hs, he, heq.smmuBypassDisabled]
+    simp only [stepHalOp, hk, hhal, Bool.false_or]
+    rcases heq.slots slot with ⟨ho, ha, hi, hs, he, _, _, _, _⟩
+    have hc : (((s1.slots slot).owner == ctx.domain) && (s1.slots slot).allocated &&
+      (s1.slots slot).inFlightDma && ((s1.slots slot).dmaStreamId == streamId) &&
+      ((s1.slots slot).dmaEpoch == epoch) && decide (streamId > 0) && s1.smmuBypassDisabled) =
+      (((s2.slots slot).owner == ctx.domain) && (s2.slots slot).allocated &&
+      (s2.slots slot).inFlightDma && ((s2.slots slot).dmaStreamId == streamId) &&
+      ((s2.slots slot).dmaEpoch == epoch) && decide (streamId > 0) && s2.smmuBypassDisabled) := by
+      simp only [ho, ha, hi, hs, he, heq.smmuBypassDisabled]
     rw [hc]
     split
-    · exact ⟨congrArg WholeOsOutcome.okWithValue he,
+    · exact ⟨fun _ => congrArg WholeOsOutcome.okWithValue he,
         { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | halCacheMaint slot =>
-    simp only [stepHalOp, hk, hdom, Bool.false_or]
+    simp only [stepHalOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, _, _, _, _, _, _, _, _⟩
     rw [ho]
     split
-    · exact ⟨rfl, { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepHalOp, hk, hhal]
-    exact heq
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepHalOp, hk, hhal, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepHalOp, hk, hhal, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact heq
 
 theorem stepKernOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepKernOp s1 ctx op).1 = (stepKernOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepKernOp s1 ctx op).1 = (stepKernOp s2 ctx op).1) ∧
     obsEquiv obs (stepKernOp s1 ctx op).2 (stepKernOp s2 ctx op).2 := by
-  rcases hauth with ⟨hdom, hk, _, _⟩
+  rcases hauth with ⟨hk, _, _⟩
   cases op with
   | kernFreeSlab slot =>
-    simp only [stepKernOp, hk, hdom, Bool.false_or]
+    simp only [stepKernOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, hi, _, _, _, _, _, _⟩
-    have hc : (((s1.slots slot).owner == obs) && (s1.slots slot).allocated &&
+    have hc : (((s1.slots slot).owner == ctx.domain) && (s1.slots slot).allocated &&
       !(s1.slots slot).inFlightDma) =
-      (((s2.slots slot).owner == obs) && (s2.slots slot).allocated &&
+      (((s2.slots slot).owner == ctx.domain) && (s2.slots slot).allocated &&
       !(s2.slots slot).inFlightDma) := by simp only [ho, ha, hi]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot emptyMemSlot emptyMemSlot
           heq.slots (slotObsEquiv_refl obs emptyMemSlot)
         binderParcels := obsEquiv_clearParcelsForSlot obs s1.binderParcels s2.binderParcels
           slot heq.binderParcels
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | kernDeriveCap parentIdx childIdx rightsMask maxProtWx =>
-    simp only [stepKernOp, hk, hdom, Bool.false_or]
+    simp only [stepKernOp, hk, Bool.false_or]
     have hcaps := heq.caps
     have hng := heq.nextGen
     have hc : ((s1.caps parentIdx).active && !(s1.caps childIdx).active &&
       (parentIdx != childIdx) && !maxProtWx &&
       ((rightsMask &&& (s1.caps parentIdx).rightsMask) == rightsMask) &&
-      ((s1.caps parentIdx).targetDomain == obs)) =
+      ((s1.caps parentIdx).targetDomain == ctx.domain)) =
       ((s2.caps parentIdx).active && !(s2.caps childIdx).active &&
       (parentIdx != childIdx) && !maxProtWx &&
       ((rightsMask &&& (s2.caps parentIdx).rightsMask) == rightsMask) &&
-      ((s2.caps parentIdx).targetDomain == obs)) := by simp only [hcaps]
+      ((s2.caps parentIdx).targetDomain == ctx.domain)) := by simp only [hcaps]
     rw [hc]
     split
-    · exact ⟨congrArg WholeOsOutcome.okWithValue hng, { heq with
+    · exact ⟨fun _ => congrArg WholeOsOutcome.okWithValue hng, { heq with
         caps := by simp [hcaps, hng]
         nextGen := congrArg (· + 1) hng
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
-  | kernRevokeCapSubtree parentIdx childIdx =>
-    simp only [stepKernOp, hk, hdom, Bool.false_or]
-    have hcaps := heq.caps
-    have hng := heq.nextGen
-    have hc : ((s1.caps parentIdx).active && ((s1.caps parentIdx).targetDomain == obs)) =
-      ((s2.caps parentIdx).active && ((s2.caps parentIdx).targetDomain == obs)) := by
-      simp only [hcaps]
-    rw [hc]
-    split
-    · exact ⟨rfl, { heq with
-        caps := by simp [hcaps, hng]
-        auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | kernMapPte slot prot =>
-    simp only [stepKernOp, hk, hdom, Bool.false_or]
+    simp only [stepKernOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, hi, hs, he, _, hm, hc0, hsec⟩
-    have hc : (((s1.slots slot).owner == obs) && (s1.slots slot).allocated &&
+    have hc : (((s1.slots slot).owner == ctx.domain) && (s1.slots slot).allocated &&
       !prot.isWx && prot.within (s1.slots slot).maxProt) =
-      (((s2.slots slot).owner == obs) && (s2.slots slot).allocated &&
+      (((s2.slots slot).owner == ctx.domain) && (s2.slots slot).allocated &&
       !prot.isWx && prot.within (s2.slots slot).maxProt) := by simp only [ho, ha, hm]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
       exact ⟨ho, ha, hi, hs, he, rfl, hm, hc0, hsec⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | kernBreakPte slot =>
-    simp only [stepKernOp, hk, hdom, Bool.false_or]
+    simp only [stepKernOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, hi, hs, he, _, hm, hc0, hsec⟩
-    have hc : (((s1.slots slot).owner == obs) && (s1.slots slot).allocated) =
-      (((s2.slots slot).owner == obs) && (s2.slots slot).allocated) := by simp only [ho, ha]
+    have hc : (((s1.slots slot).owner == ctx.domain) && (s1.slots slot).allocated) =
+      (((s2.slots slot).owner == ctx.domain) && (s2.slots slot).allocated) := by simp only [ho, ha]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
       exact ⟨ho, ha, hi, hs, he, rfl, hm, hc0, hsec⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | kernDmaSubmit slot streamId =>
-    simp only [stepKernOp, hk, hdom, Bool.false_or]
+    simp only [stepKernOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, hi, _, he, hp, hm, hc0, hsec⟩
-    have hc : (((s1.slots slot).owner == obs) && (s1.slots slot).allocated &&
+    have hc : (((s1.slots slot).owner == ctx.domain) && (s1.slots slot).allocated &&
       !(s1.slots slot).inFlightDma && decide (streamId > 0) && s1.smmuBypassDisabled) =
-      (((s2.slots slot).owner == obs) && (s2.slots slot).allocated &&
+      (((s2.slots slot).owner == ctx.domain) && (s2.slots slot).allocated &&
       !(s2.slots slot).inFlightDma && decide (streamId > 0) && s2.smmuBypassDisabled) := by
       simp only [ho, ha, hi, heq.smmuBypassDisabled]
     rw [hc]
     split
-    · refine ⟨congrArg WholeOsOutcome.okWithValue (congrArg (· + 1) he), { heq with
+    · refine ⟨fun _ => congrArg WholeOsOutcome.okWithValue (congrArg (· + 1) he), { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
       exact ⟨ho, ha, rfl, rfl, congrArg (· + 1) he, hp, hm, hc0, hsec⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | kernDmaComplete slot streamId epoch =>
-    simp only [stepKernOp, hk, hdom, Bool.false_or]
+    simp only [stepKernOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, hi, hs, he, hp, hm, hc0, hsec⟩
-    have hc : (((s1.slots slot).owner == obs) && (s1.slots slot).allocated && (s1.slots slot).inFlightDma &&
+    have hc : (((s1.slots slot).owner == ctx.domain) && (s1.slots slot).allocated && (s1.slots slot).inFlightDma &&
       ((s1.slots slot).dmaStreamId == streamId) && ((s1.slots slot).dmaEpoch == epoch)) =
-      (((s2.slots slot).owner == obs) && (s2.slots slot).allocated && (s2.slots slot).inFlightDma &&
+      (((s2.slots slot).owner == ctx.domain) && (s2.slots slot).allocated && (s2.slots slot).inFlightDma &&
       ((s2.slots slot).dmaStreamId == streamId) && ((s2.slots slot).dmaEpoch == epoch)) := by
       simp only [ho, ha, hi, hs, he]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
       exact ⟨ho, ha, rfl, hs, he, hp, hm, hc0, hsec⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepKernOp, hk]
-    exact heq
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepKernOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepKernOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact heq
 
 theorem stepDriverMobileOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepDriverMobileOp s1 ctx op).1 = (stepDriverMobileOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepDriverMobileOp s1 ctx op).1 = (stepDriverMobileOp s2 ctx op).1) ∧
     obsEquiv obs (stepDriverMobileOp s1 ctx op).2 (stepDriverMobileOp s2 ctx op).2 := by
-  rcases hauth with ⟨_, hk, hhal, hop⟩
+  rcases hauth with ⟨hk, hhal, _⟩
   cases op with
   | driverDmaRingStep slot streamId epoch =>
-    simp only [stepDriverMobileOp]
-    rcases heq.slots slot with ⟨_, ha, hi, hs, he, _, _, _, _⟩
-    have hc : ((s1.slots slot).allocated && (s1.slots slot).inFlightDma &&
-      ((s1.slots slot).dmaStreamId == streamId) && ((s1.slots slot).dmaEpoch == epoch) &&
-      decide (streamId > 0) && s1.smmuBypassDisabled) =
-      ((s2.slots slot).allocated && (s2.slots slot).inFlightDma &&
-      ((s2.slots slot).dmaStreamId == streamId) && ((s2.slots slot).dmaEpoch == epoch) &&
-      decide (streamId > 0) && s2.smmuBypassDisabled) := by
-      simp only [ha, hi, hs, he, heq.smmuBypassDisabled]
+    simp only [stepDriverMobileOp, hk, hhal, Bool.false_or]
+    rcases heq.slots slot with ⟨ho, ha, hi, hs, he, _, _, _, _⟩
+    have hc : (((s1.slots slot).owner == ctx.domain) && (s1.slots slot).allocated &&
+      (s1.slots slot).inFlightDma && ((s1.slots slot).dmaStreamId == streamId) &&
+      ((s1.slots slot).dmaEpoch == epoch) && decide (streamId > 0) && s1.smmuBypassDisabled) =
+      (((s2.slots slot).owner == ctx.domain) && (s2.slots slot).allocated &&
+      (s2.slots slot).inFlightDma && ((s2.slots slot).dmaStreamId == streamId) &&
+      ((s2.slots slot).dmaEpoch == epoch) && decide (streamId > 0) && s2.smmuBypassDisabled) := by
+      simp only [ho, ha, hi, hs, he, heq.smmuBypassDisabled]
     rw [hc]
     split
-    · exact ⟨congrArg WholeOsOutcome.okWithValue he,
+    · exact ⟨fun _ => congrArg WholeOsOutcome.okWithValue he,
         { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
-  | mobileDmaTransfer _ _ _ =>
-    exact hop.elim
+    · exact ⟨fun _ => rfl, heq⟩
+  | mobileDmaTransfer slot streamId epoch =>
+    simp only [stepDriverMobileOp, hk, Bool.false_or]
+    rcases heq.slots slot with ⟨ho, ha, hi, hs, he, _, _, _, hsec⟩
+    have hc : (((s1.slots slot).owner == ctx.domain) && (s1.slots slot).allocated &&
+      (s1.slots slot).inFlightDma && ((s1.slots slot).dmaStreamId == streamId) &&
+      ((s1.slots slot).dmaEpoch == epoch) && decide (streamId > 0) && s1.smmuBypassDisabled) =
+      (((s2.slots slot).owner == ctx.domain) && (s2.slots slot).allocated &&
+      (s2.slots slot).inFlightDma && ((s2.slots slot).dmaStreamId == streamId) &&
+      ((s2.slots slot).dmaEpoch == epoch) && decide (streamId > 0) && s2.smmuBypassDisabled) := by
+      simp only [ho, ha, hi, hs, he, heq.smmuBypassDisabled]
+    rw [hc]
+    split
+    · rename_i hcond
+      constructor
+      · intro hobs
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        have hown1 : (s1.slots slot).owner = obs := ho.trans (hcond.1.1.1.1.1.1.trans hobs)
+        exact congrArg WholeOsOutcome.okWithValue (hsec hown1).2
+      · exact { heq with auditCounter := congrArg (· + 1) heq.auditCounter }
+    · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepDriverMobileOp, hk, hhal]
-    exact heq
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepDriverMobileOp, hk, hhal, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepDriverMobileOp, hk, hhal, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact heq
 
 theorem stepLinuxOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepLinuxOp s1 ctx op).1 = (stepLinuxOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepLinuxOp s1 ctx op).1 = (stepLinuxOp s2 ctx op).1) ∧
     obsEquiv obs (stepLinuxOp s1 ctx op).2 (stepLinuxOp s2 ctx op).2 := by
-  rcases hauth with ⟨hdom, hk, _, hop⟩
+  rcases hauth with ⟨hk, _, _⟩
   cases op with
   | linuxMmap slot prot maxProt =>
-    simp only [stepLinuxOp, hdom]
+    simp only [stepLinuxOp]
     rcases heq.slots slot with ⟨_, ha, hi, _, _, _, _, _, _⟩
     have hc : (!(s1.slots slot).allocated && !(s1.slots slot).inFlightDma &&
       !prot.isWx && !maxProt.isWx && prot.within maxProt) =
@@ -854,224 +942,279 @@ theorem stepLinuxOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
       !prot.isWx && !maxProt.isWx && prot.within maxProt) := by simp only [ha, hi]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots
           (slotObsEquiv_refl obs _)
         binderParcels := obsEquiv_clearParcelsForSlot obs s1.binderParcels s2.binderParcels
           slot heq.binderParcels
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | linuxMprotect slot newProt =>
-    simp only [stepLinuxOp, hk, hdom, Bool.false_or]
+    simp only [stepLinuxOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, hi, hs, he, _, hm, hc0, hsec⟩
-    have hc : ((s1.slots slot).allocated && ((s1.slots slot).owner == obs) &&
+    have hc : ((s1.slots slot).allocated && ((s1.slots slot).owner == ctx.domain) &&
       !newProt.isWx && newProt.within (s1.slots slot).maxProt) =
-      ((s2.slots slot).allocated && ((s2.slots slot).owner == obs) &&
+      ((s2.slots slot).allocated && ((s2.slots slot).owner == ctx.domain) &&
       !newProt.isWx && newProt.within (s2.slots slot).maxProt) := by simp only [ha, ho, hm]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
       exact ⟨ho, ha, hi, hs, he, rfl, hm, hc0, hsec⟩
-    · exact ⟨rfl, heq⟩
-  | linuxFork _ _ _ =>
-    exact hop.elim
+    · exact ⟨fun _ => rfl, heq⟩
+  | linuxFork srcSlot dstSlot childDomain =>
+    simp only [stepLinuxOp, hk, Bool.false_or]
+    rcases heq.slots srcSlot with ⟨ho1, ha1, hi1, hs1, he1, hp1, hm1, _, hsec1⟩
+    rcases heq.slots dstSlot with ⟨_, ha2, hi2, _, _, _, _, _, _⟩
+    have hc : (((s1.slots srcSlot).owner == ctx.domain) && (childDomain == ctx.domain) &&
+      (s1.slots srcSlot).allocated && !(s1.slots dstSlot).allocated &&
+      !(s1.slots dstSlot).inFlightDma && (srcSlot != dstSlot) &&
+      !(s1.privateSpaceLocked && (childDomain == s1.privateSpaceDomain))) =
+      (((s2.slots srcSlot).owner == ctx.domain) && (childDomain == ctx.domain) &&
+      (s2.slots srcSlot).allocated && !(s2.slots dstSlot).allocated &&
+      !(s2.slots dstSlot).inFlightDma && (srcSlot != dstSlot) &&
+      !(s2.privateSpaceLocked && (childDomain == s2.privateSpaceDomain))) := by
+      simp only [ho1, ha1, ha2, hi2, heq.privateSpaceLocked, heq.privateSpaceDomain]
+    rw [hc]
+    split
+    · rename_i hcond
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', bne_iff_ne] at hcond
+      have hsrcOwn : (s1.slots srcSlot).owner = ctx.domain := ho1.trans hcond.1.1.1.1.1.1
+      have hchild : childDomain = ctx.domain := hcond.1.1.1.1.1.2
+      have hsrcSlotEquiv : slotObsEquiv obs { s1.slots srcSlot with prot := { (s1.slots srcSlot).prot with w := false }, isCowRo := true }
+          { s2.slots srcSlot with prot := { (s2.slots srcSlot).prot with w := false }, isCowRo := true } :=
+        ⟨ho1, ha1, hi1, hs1, he1, by simp [hp1], hm1, rfl, hsec1⟩
+      have hdstSlotEquiv : slotObsEquiv obs
+          { owner := childDomain, allocated := true, zeroed := (s1.slots srcSlot).zeroed,
+            secretTag := (s1.slots srcSlot).secretTag, inFlightDma := false, dmaStreamId := 0,
+            dmaEpoch := 0, prot := { (s1.slots srcSlot).prot with w := false }, maxProt := (s1.slots srcSlot).maxProt, isCowRo := true }
+          { owner := childDomain, allocated := true, zeroed := (s2.slots srcSlot).zeroed,
+            secretTag := (s2.slots srcSlot).secretTag, inFlightDma := false, dmaStreamId := 0,
+            dmaEpoch := 0, prot := { (s2.slots srcSlot).prot with w := false }, maxProt := (s2.slots srcSlot).maxProt, isCowRo := true } := by
+        refine ⟨rfl, rfl, rfl, rfl, rfl, by simp [hp1], hm1, rfl, ?_⟩
+        intro hcObs
+        have hsObs : (s1.slots srcSlot).owner = obs := hsrcOwn.trans (hchild.symm.trans hcObs)
+        exact hsec1 hsObs
+      refine ⟨fun _ => rfl, { heq with
+        slots := obsEquiv_updateSlotFn obs _ _ dstSlot _ _
+          (obsEquiv_updateSlot obs s1 s2 srcSlot _ _ heq.slots hsrcSlotEquiv) hdstSlotEquiv
+        binderParcels := obsEquiv_clearParcelsForSlot obs s1.binderParcels s2.binderParcels
+          dstSlot heq.binderParcels
+        auditCounter := congrArg (· + 1) heq.auditCounter }⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | linuxCowWriteFault slot =>
-    simp only [stepLinuxOp, hk, hdom, Bool.false_or]
+    simp only [stepLinuxOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, hi, hs, he, hp, hm, hc0, hsec⟩
     have hc : ((s1.slots slot).allocated && (s1.slots slot).isCowRo &&
-      ((s1.slots slot).owner == obs) && (s1.slots slot).maxProt.w && !(s1.slots slot).prot.x) =
+      ((s1.slots slot).owner == ctx.domain) && (s1.slots slot).maxProt.w && !(s1.slots slot).prot.x) =
       ((s2.slots slot).allocated && (s2.slots slot).isCowRo &&
-      ((s2.slots slot).owner == obs) && (s2.slots slot).maxProt.w && !(s2.slots slot).prot.x) := by
+      ((s2.slots slot).owner == ctx.domain) && (s2.slots slot).maxProt.w && !(s2.slots slot).prot.x) := by
       simp only [ha, hc0, ho, hm, hp]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
       exact ⟨ho, ha, hi, hs, he, by simp [hp], hm, rfl, hsec⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | linuxPipeWrite secretTag len =>
-    simp only [stepLinuxOp, hdom]
+    simp only [stepLinuxOp]
     rcases heq.pipe with ⟨hpo, hopen, hunr, _⟩
-    have hc : (decide (len > 0) && (!s1.pipeOpen || (s1.pipeBufOwner == obs))) =
-      (decide (len > 0) && (!s2.pipeOpen || (s2.pipeBufOwner == obs))) := by
+    have hc : (decide (len > 0) && (!s1.pipeOpen || (s1.pipeBufOwner == ctx.domain))) =
+      (decide (len > 0) && (!s2.pipeOpen || (s2.pipeBufOwner == ctx.domain))) := by
       simp only [hopen, hpo]
     rw [hc]
     split
-    · refine ⟨congrArg WholeOsOutcome.okWithValue (congrArg (· + len) hunr), { heq with
+    · refine ⟨fun _ => congrArg WholeOsOutcome.okWithValue (congrArg (· + len) hunr), { heq with
         pipe := ⟨rfl, rfl, congrArg (· + len) hunr, fun _ => ⟨rfl, rfl⟩⟩
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | linuxPipeRead len =>
-    simp only [stepLinuxOp, hdom]
+    simp only [stepLinuxOp]
     rcases heq.pipe with ⟨hpo, hopen, hunr, hpsec⟩
-    have hc : (s1.pipeOpen && (s1.pipeBufOwner == obs) && decide (len ≤ s1.pipeUnread)) =
-      (s2.pipeOpen && (s2.pipeBufOwner == obs) && decide (len ≤ s2.pipeUnread)) := by
+    have hc : (s1.pipeOpen && (s1.pipeBufOwner == ctx.domain) && decide (len ≤ s1.pipeUnread)) =
+      (s2.pipeOpen && (s2.pipeBufOwner == ctx.domain) && decide (len ≤ s2.pipeUnread)) := by
       simp only [hopen, hpo, hunr]
     rw [hc]
     split
     · rename_i hcond
       simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-      have hown1 : s1.pipeBufOwner = obs := hpo.trans hcond.1.2
-      refine ⟨congrArg WholeOsOutcome.okWithValue (hpsec hown1).2, { heq with
-        pipe := ⟨hpo, hopen, congrArg (· - len) hunr, fun h => ⟨(hpsec h).1, (hpsec h).2⟩⟩
-        auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+      constructor
+      · intro hobs
+        have hown1 : s1.pipeBufOwner = obs := hpo.trans (hcond.1.2.trans hobs)
+        exact congrArg WholeOsOutcome.okWithValue (hpsec hown1).2
+      · exact { heq with
+          pipe := ⟨hpo, hopen, congrArg (· - len) hunr, fun h => ⟨(hpsec h).1, (hpsec h).2⟩⟩
+          auditCounter := congrArg (· + 1) heq.auditCounter }
+    · exact ⟨fun _ => rfl, heq⟩
   | linuxPipeClose =>
-    simp only [stepLinuxOp, hk, hdom, Bool.false_or]
+    simp only [stepLinuxOp, hk, Bool.false_or]
     rcases heq.pipe with ⟨hpo, hopen, _, _⟩
-    have hc : (s1.pipeOpen && (s1.pipeBufOwner == obs)) =
-      (s2.pipeOpen && (s2.pipeBufOwner == obs)) := by simp only [hopen, hpo]
+    have hc : (s1.pipeOpen && (s1.pipeBufOwner == ctx.domain)) =
+      (s2.pipeOpen && (s2.pipeBufOwner == ctx.domain)) := by simp only [hopen, hpo]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         pipe := ⟨hpo, rfl, rfl, fun _ => ⟨rfl, rfl⟩⟩
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | linuxSpliceCopy dstSlot len =>
-    simp only [stepLinuxOp, hdom]
+    simp only [stepLinuxOp]
     rcases heq.pipe with ⟨hpo, hopen, hunr, hpsec⟩
     rcases heq.slots dstSlot with ⟨ho, ha, hi, hs, he, hp, hm, hc0, _⟩
-    have hc : (s1.pipeOpen && (s1.pipeBufOwner == obs) && decide (len > 0) &&
+    have hc : (s1.pipeOpen && (s1.pipeBufOwner == ctx.domain) && decide (len > 0) &&
       decide (len ≤ s1.pipeUnread) && (s1.slots dstSlot).allocated &&
-      ((s1.slots dstSlot).owner == obs) && (s1.slots dstSlot).prot.w &&
+      ((s1.slots dstSlot).owner == ctx.domain) && (s1.slots dstSlot).prot.w &&
       !(s1.slots dstSlot).inFlightDma) =
-      (s2.pipeOpen && (s2.pipeBufOwner == obs) && decide (len > 0) &&
+      (s2.pipeOpen && (s2.pipeBufOwner == ctx.domain) && decide (len > 0) &&
       decide (len ≤ s2.pipeUnread) && (s2.slots dstSlot).allocated &&
-      ((s2.slots dstSlot).owner == obs) && (s2.slots dstSlot).prot.w &&
+      ((s2.slots dstSlot).owner == ctx.domain) && (s2.slots dstSlot).prot.w &&
       !(s2.slots dstSlot).inFlightDma) := by
       simp only [hopen, hpo, hunr, ha, ho, hp, hi]
     rw [hc]
     split
     · rename_i hcond
       simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-      have hown1 : s1.pipeBufOwner = obs := hpo.trans hcond.1.1.1.1.1.1.2
-      have hsec_eq := (hpsec hown1).2
-      refine ⟨rfl, { heq with
+      have hpown1 : s1.pipeBufOwner = ctx.domain := hpo.trans hcond.1.1.1.1.1.1.2
+      have hdown1 : (s1.slots dstSlot).owner = ctx.domain := ho.trans hcond.1.1.2
+      refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 dstSlot _ _ heq.slots ?_
         pipe := ⟨hpo, hopen, congrArg (· - len) hunr, fun h => ⟨(hpsec h).1, (hpsec h).2⟩⟩
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-      exact ⟨ho, ha, hi, hs, he, hp, hm, hc0, fun _ => ⟨rfl, hsec_eq⟩⟩
-    · exact ⟨rfl, heq⟩
+      refine ⟨ho, ha, hi, hs, he, hp, hm, hc0, ?_⟩
+      intro hownObs
+      have hpObs : s1.pipeBufOwner = obs := hpown1.trans (hdown1.symm.trans hownObs)
+      exact ⟨rfl, (hpsec hpObs).2⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepLinuxOp]
-    exact heq
+    exact ⟨fun _ => rfl, heq⟩
 
 theorem stepSysDexOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepSysDexOp s1 ctx op).1 = (stepSysDexOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepSysDexOp s1 ctx op).1 = (stepSysDexOp s2 ctx op).1) ∧
     obsEquiv obs (stepSysDexOp s1 ctx op).2 (stepSysDexOp s2 ctx op).2 := by
-  rcases hauth with ⟨hdom, hk, _, _⟩
+  rcases hauth with ⟨hk, _, _⟩
   cases op with
   | fsCowCommit slot newSecretTag =>
-    simp only [stepSysDexOp, hk, hdom, Bool.false_or]
+    simp only [stepSysDexOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, hi, hs, he, hp, hm, _, _⟩
-    have hc : ((s1.slots slot).allocated && ((s1.slots slot).owner == obs) &&
+    have hc : ((s1.slots slot).allocated && ((s1.slots slot).owner == ctx.domain) &&
       !(s1.slots slot).inFlightDma) =
-      ((s2.slots slot).allocated && ((s2.slots slot).owner == obs) &&
+      ((s2.slots slot).allocated && ((s2.slots slot).owner == ctx.domain) &&
       !(s2.slots slot).inFlightDma) := by simp only [ha, ho, hi]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
       exact ⟨ho, ha, hi, hs, he, hp, hm, rfl, fun _ => ⟨rfl, rfl⟩⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | netTcpTlsIo sessionId dataTag =>
-    simp only [stepSysDexOp]
-    rcases heq.tlsSessions sessionId with ⟨hc0, ha, hep, hab⟩
-    have hc : ((s1.tlsSessions sessionId).authenticated && (s1.tlsSessions sessionId).cnsa2Suite &&
+    simp only [stepSysDexOp, hk, Bool.false_or]
+    rcases heq.tlsSessions sessionId with ⟨hc0, ha, hep, hab, how⟩
+    have hc : (((s1.tlsSessions sessionId).ownerDomain == ctx.domain) &&
+      (s1.tlsSessions sessionId).authenticated && (s1.tlsSessions sessionId).cnsa2Suite &&
       !(s1.tlsSessions sessionId).aborted && s1.cnsa2Only && !s1.activeClassicalCrypto) =
-      ((s2.tlsSessions sessionId).authenticated && (s2.tlsSessions sessionId).cnsa2Suite &&
+      (((s2.tlsSessions sessionId).ownerDomain == ctx.domain) &&
+      (s2.tlsSessions sessionId).authenticated && (s2.tlsSessions sessionId).cnsa2Suite &&
       !(s2.tlsSessions sessionId).aborted && s2.cnsa2Only && !s2.activeClassicalCrypto) := by
-      simp only [ha, hc0, hab, heq.cnsa2Only, heq.activeClassicalCrypto]
+      simp only [how, ha, hc0, hab, heq.cnsa2Only, heq.activeClassicalCrypto]
     rw [hc]
     split
-    · exact ⟨congrArg WholeOsOutcome.okWithValue (congrArg (· + dataTag) hep),
+    · exact ⟨fun _ => congrArg WholeOsOutcome.okWithValue (congrArg (· + dataTag) hep),
         { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | dexVerifyTranslate pkgId slot prot =>
-    simp only [stepSysDexOp]
+    simp only [stepSysDexOp, hk, Bool.false_or]
     cases h1 : s1.pkgs pkgId with
     | none =>
       have h2 : s2.pkgs pkgId = none := (congrFun heq.pkgs pkgId).symm.trans h1
       simp only [h2]
-      exact ⟨trivial, heq⟩
+      refine ⟨fun _ => trivial, ?_⟩
+      exact heq
     | some pkg =>
       have h2 : s2.pkgs pkgId = some pkg := (congrFun heq.pkgs pkgId).symm.trans h1
       simp only [h2]
       rcases heq.slots slot with ⟨ho, ha, hi, hs, he, _, hm, hc0, hsec⟩
-      have hc : ((ctx.isKernel || ((s1.slots slot).owner == ctx.domain)) && pkg.signerNonZero && pkg.isCnsa2MlDsa87 && !pkg.hasDexAtZero &&
+      have hc : (((s1.slots slot).owner == ctx.domain) && pkg.signerNonZero && pkg.isCnsa2MlDsa87 && !pkg.hasDexAtZero &&
         (s1.slots slot).allocated && !(s1.slots slot).inFlightDma &&
         !prot.isWx && prot.within (s1.slots slot).maxProt) =
-        ((ctx.isKernel || ((s2.slots slot).owner == ctx.domain)) && pkg.signerNonZero && pkg.isCnsa2MlDsa87 && !pkg.hasDexAtZero &&
+        (((s2.slots slot).owner == ctx.domain) && pkg.signerNonZero && pkg.isCnsa2MlDsa87 && !pkg.hasDexAtZero &&
         (s2.slots slot).allocated && !(s2.slots slot).inFlightDma &&
         !prot.isWx && prot.within (s2.slots slot).maxProt) := by simp only [ho, ha, hi, hm]
       rw [hc]
       split
-      · refine ⟨rfl, { heq with
+      · refine ⟨fun _ => rfl, { heq with
           slots := obsEquiv_updateSlot obs s1 s2 slot _ _ heq.slots ?_
           auditCounter := congrArg (· + 1) heq.auditCounter }⟩
         exact ⟨ho, ha, hi, hs, he, rfl, hm, hc0, hsec⟩
-      · exact ⟨rfl, heq⟩
+      · exact ⟨fun _ => rfl, heq⟩
   | dexGcAccess slot =>
-    simp only [stepSysDexOp, hk, hdom, Bool.false_or]
+    simp only [stepSysDexOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, ha, _, _, _, _, _, _, hsec⟩
-    have hc : ((s1.slots slot).allocated && ((s1.slots slot).owner == obs)) =
-      ((s2.slots slot).allocated && ((s2.slots slot).owner == obs)) := by simp only [ha, ho]
+    have hc : ((s1.slots slot).allocated && ((s1.slots slot).owner == ctx.domain)) =
+      ((s2.slots slot).allocated && ((s2.slots slot).owner == ctx.domain)) := by simp only [ha, ho]
     rw [hc]
     split
     · rename_i hcond
       simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-      have h1 : (s1.slots slot).owner = obs := ho.trans hcond.2
-      exact ⟨congrArg WholeOsOutcome.okWithValue (hsec h1).2,
-        { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+      constructor
+      · intro hobs
+        have h1 : (s1.slots slot).owner = obs := ho.trans (hcond.2.trans hobs)
+        exact congrArg WholeOsOutcome.okWithValue (hsec h1).2
+      · exact { heq with auditCounter := congrArg (· + 1) heq.auditCounter }
+    · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepSysDexOp, hk]
-    exact heq
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepSysDexOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepSysDexOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact heq
 
 theorem stepBinderOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepBinderOp s1 ctx op).1 = (stepBinderOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepBinderOp s1 ctx op).1 = (stepBinderOp s2 ctx op).1) ∧
     obsEquiv obs (stepBinderOp s1 ctx op).2 (stepBinderOp s2 ctx op).2 := by
-  rcases hauth with ⟨hdom, hk, _, _⟩
+  rcases hauth with ⟨hk, _, hop⟩
   cases op with
   | binderSendParcel parcelId serviceId payloadSlot targetDomain =>
-    simp only [stepBinderOp, hk, hdom, Bool.false_or]
+    simp only [stepBinderOp, hk, Bool.false_or]
     rcases heq.slots payloadSlot with ⟨ho, ha, _, _, _, _, _, _, hsec⟩
     have hc : (s1.serviceAlive serviceId && (s1.slots payloadSlot).allocated &&
-      ((s1.slots payloadSlot).owner == obs) &&
+      ((s1.slots payloadSlot).owner == ctx.domain) &&
       !(s1.privateSpaceLocked && (targetDomain == s1.privateSpaceDomain))) =
       (s2.serviceAlive serviceId && (s2.slots payloadSlot).allocated &&
-      ((s2.slots payloadSlot).owner == obs) &&
+      ((s2.slots payloadSlot).owner == ctx.domain) &&
       !(s2.privateSpaceLocked && (targetDomain == s2.privateSpaceDomain))) := by
       simp only [heq.serviceAlive, ha, ho, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
     · rename_i hcond
       simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-      have h1 : (s1.slots payloadSlot).owner = obs := ho.trans hcond.1.2
-      have hsec_eq := (hsec h1).2
-      refine ⟨rfl, { heq with
+      have h1 : (s1.slots payloadSlot).owner = ctx.domain := ho.trans hcond.1.2
+      refine ⟨fun _ => rfl, { heq with
         binderParcels := obsEquiv_updateParcel obs s1.binderParcels s2.binderParcels parcelId
           _ _ heq.binderParcels ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-      exact ⟨rfl, rfl, rfl, rfl, rfl, fun _ => hsec_eq⟩
-    · exact ⟨rfl, heq⟩
+      refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
+      intro hor
+      rcases hor with hs | ht
+      · exact (hsec (h1.trans hs)).2
+      · rcases hop with hdom | hne
+        · exact (hsec (h1.trans hdom)).2
+        · exact absurd ht hne
+    · exact ⟨fun _ => rfl, heq⟩
   | binderReadParcel parcelId =>
-    simp only [stepBinderOp, hk, hdom, Bool.false_or]
+    simp only [stepBinderOp, hk, Bool.false_or]
     have hp := heq.binderParcels parcelId
     cases h1 : s1.binderParcels parcelId with
     | none =>
       cases h2 : s2.binderParcels parcelId with
-      | none => exact ⟨rfl, heq⟩
+      | none => exact ⟨fun _ => rfl, heq⟩
       | some p2 => simp [h1, h2, parcelObsEquiv] at hp
     | some p1 =>
       cases h2 : s2.binderParcels parcelId with
@@ -1080,93 +1223,92 @@ theorem stepBinderOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
         dsimp only
         simp only [h1, h2, parcelObsEquiv] at hp
         rcases hp with ⟨hs, ht, hd, hpl, hdel, hsec⟩
-        have hc : (!p1.delivered && (obs == p1.targetDomain) && s1.serviceAlive p1.targetService &&
+        have hc : (!p1.delivered && (ctx.domain == p1.targetDomain) && s1.serviceAlive p1.targetService &&
           !(s1.privateSpaceLocked && (p1.targetDomain == s1.privateSpaceDomain))) =
-          (!p2.delivered && (obs == p2.targetDomain) && s2.serviceAlive p2.targetService &&
+          (!p2.delivered && (ctx.domain == p2.targetDomain) && s2.serviceAlive p2.targetService &&
           !(s2.privateSpaceLocked && (p2.targetDomain == s2.privateSpaceDomain))) := by
           simp only [hdel, hd, ht, heq.serviceAlive, heq.privateSpaceLocked, heq.privateSpaceDomain]
         rw [hc]
         split
         · rename_i hcond
           simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-          have ht1 : p1.targetDomain = obs := hd.trans hcond.1.1.2.symm
-          have hsec_eq := hsec (Or.inr ht1)
-          refine ⟨congrArg WholeOsOutcome.okWithValue hsec_eq, { heq with
-            binderParcels := obsEquiv_updateParcel obs s1.binderParcels s2.binderParcels parcelId
-              (some { p1 with delivered := true }) (some { p2 with delivered := true })
-              heq.binderParcels ?_
-            auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-          exact ⟨hs, ht, hd, hpl, rfl, fun _ => hsec_eq⟩
-        · exact ⟨rfl, heq⟩
+          have htd1 : ctx.domain = p1.targetDomain := hcond.1.1.2.trans hd.symm
+          constructor
+          · intro hobs
+            have ht1 : p1.targetDomain = obs := htd1.symm.trans hobs
+            exact congrArg WholeOsOutcome.okWithValue (hsec (Or.inr ht1))
+          · refine { heq with
+              binderParcels := obsEquiv_updateParcel obs s1.binderParcels s2.binderParcels parcelId
+                (some { p1 with delivered := true }) (some { p2 with delivered := true })
+                heq.binderParcels ?_
+              auditCounter := congrArg (· + 1) heq.auditCounter }
+            refine ⟨hs, ht, hd, hpl, rfl, ?_⟩
+            intro hor
+            exact hsec hor
+        · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepBinderOp, hk]
-    exact heq
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepBinderOp, hk, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepBinderOp, hk, Bool.false_eq_true, ↓reduceIte]
+      exact heq
 
 theorem stepSecTlsOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepSecTlsOp s1 ctx op).1 = (stepSecTlsOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepSecTlsOp s1 ctx op).1 = (stepSecTlsOp s2 ctx op).1) ∧
     obsEquiv obs (stepSecTlsOp s1 ctx op).2 (stepSecTlsOp s2 ctx op).2 := by
-  rcases hauth with ⟨_, hk, _, _⟩
+  rcases hauth with ⟨hk, _, _⟩
   cases op with
   | secCreateKey keyIdx isCe capGen keySecret =>
-    simp only [stepSecTlsOp]
-    rcases heq.vaultSlots keyIdx with ⟨ha, _, _, _, _⟩
-    have hc : ((s1.lockState != .emergencyWiped) && !(s1.vaultSlots keyIdx).active &&
-      s1.cnsa2Only && !s1.activeClassicalCrypto && (!isCe || (s1.lockState == .unlocked))) =
-      ((s2.lockState != .emergencyWiped) && !(s2.vaultSlots keyIdx).active &&
-      s2.cnsa2Only && !s2.activeClassicalCrypto && (!isCe || (s2.lockState == .unlocked))) := by
-      simp only [heq.lockState, ha, heq.cnsa2Only, heq.activeClassicalCrypto]
-    rw [hc]
-    split
-    · refine ⟨rfl, { heq with
-        vaultSlots := obsEquiv_updateVault s1.vaultSlots s2.vaultSlots keyIdx _ _
-          heq.vaultSlots (vaultObsEquiv_refl _)
-        auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepSecTlsOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepSecTlsOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact heq
   | secUseKeyAead keyIdx aad =>
     simp only [stepSecTlsOp]
     rcases heq.vaultSlots keyIdx with ⟨ha, hce, hcg, hn, how⟩
     have hc : ((s1.lockState != .emergencyWiped) && (s1.vaultSlots keyIdx).active &&
       (ctx.isKernel || ((s1.vaultSlots keyIdx).ownerDomain == ctx.domain)) &&
       (!(s1.vaultSlots keyIdx).isCe || (s1.lockState == .unlocked)) &&
-      s1.cnsa2Only && !s1.activeClassicalCrypto) =
+      s1.cnsa2Only && !s1.activeClassicalCrypto && ((s1.vaultSlots keyIdx).capGen > 0)) =
       ((s2.lockState != .emergencyWiped) && (s2.vaultSlots keyIdx).active &&
       (ctx.isKernel || ((s2.vaultSlots keyIdx).ownerDomain == ctx.domain)) &&
       (!(s2.vaultSlots keyIdx).isCe || (s2.lockState == .unlocked)) &&
-      s2.cnsa2Only && !s2.activeClassicalCrypto) := by
-      simp only [heq.lockState, ha, hce, how, heq.cnsa2Only, heq.activeClassicalCrypto]
+      s2.cnsa2Only && !s2.activeClassicalCrypto && ((s2.vaultSlots keyIdx).capGen > 0)) := by
+      simp only [heq.lockState, ha, hce, how, heq.cnsa2Only, heq.activeClassicalCrypto, hcg]
     rw [hc]
     split
-    · refine ⟨congrArg WholeOsOutcome.okWithValue (congrArg (· + aad) hn), { heq with
+    · refine ⟨fun _ => congrArg WholeOsOutcome.okWithValue (congrArg (· + aad) hn), { heq with
         vaultSlots := obsEquiv_updateVault s1.vaultSlots s2.vaultSlots keyIdx _ _
           heq.vaultSlots ?_
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
       exact ⟨ha, hce, hcg, congrArg (· + 1) hn, how⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | secTransitionLock newState =>
-    simp only [stepSecTlsOp, hk, Bool.or_false]
+    simp only [stepSecTlsOp, hk, Bool.false_or]
     have hc : ((s1.lockState != .emergencyWiped) && (newState != .emergencyWiped) &&
-      ((newState != .unlocked) || ctx.isUserGesture)) =
+      ctx.isUserGesture) =
       ((s2.lockState != .emergencyWiped) && (newState != .emergencyWiped) &&
-      ((newState != .unlocked) || ctx.isUserGesture)) := by simp only [heq.lockState]
+      ctx.isUserGesture) := by simp only [heq.lockState]
     rw [hc]
     split
-    · exact ⟨rfl, { heq with
+    · exact ⟨fun _ => rfl, { heq with
         lockState := rfl
         usbcDataAllowed := by split <;> simp [heq.usbcDataAllowed]
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | secEmergencyWipe keyIdx slot =>
     simp only [stepSecTlsOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, _, hi, _, _, _, _, _, _⟩
-    have hc : ((ctx.isUserGesture && ((s1.slots slot).owner == ctx.domain)) && !(s1.slots slot).inFlightDma) =
-      ((ctx.isUserGesture && ((s2.slots slot).owner == ctx.domain)) && !(s2.slots slot).inFlightDma) := by
-      simp only [ho, hi]
+    have hc : ((ctx.isUserGesture && ((s1.slots slot).owner == ctx.domain)) &&
+      (s1.lockState != .emergencyWiped) && !(s1.slots slot).inFlightDma) =
+      ((ctx.isUserGesture && ((s2.slots slot).owner == ctx.domain)) &&
+      (s2.lockState != .emergencyWiped) && !(s2.slots slot).inFlightDma) := by
+      simp only [ho, heq.lockState, hi]
     rw [hc]
     split
-    · refine ⟨rfl, { heq with
+    · refine ⟨fun _ => rfl, { heq with
         lockState := rfl
         usbcDataAllowed := rfl
         vaultSlots := fun _ => vaultObsEquiv_refl emptyVaultSlot
@@ -1175,138 +1317,151 @@ theorem stepSecTlsOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
         binderParcels := obsEquiv_clearParcelsForSlot obs s1.binderParcels s2.binderParcels
           slot heq.binderParcels
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | tlsHandshakeSelect sessionId useCnsa2 authOk serverSecret =>
-    simp only [stepSecTlsOp]
-    rcases heq.tlsSessions sessionId with ⟨_, _, hep, _⟩
-    have hc : (useCnsa2 && authOk && s1.cnsa2Only && !s1.activeClassicalCrypto) =
-      (useCnsa2 && authOk && s2.cnsa2Only && !s2.activeClassicalCrypto) := by
-      simp only [heq.cnsa2Only, heq.activeClassicalCrypto]
+    simp only [stepSecTlsOp, hk]
+    rcases heq.tlsSessions sessionId with ⟨_, ha, hep, _, how⟩
+    have hc : (((!(s1.tlsSessions sessionId).authenticated && ((s1.tlsSessions sessionId).epoch == 0)) || false ||
+      ((s1.tlsSessions sessionId).ownerDomain == ctx.domain)) &&
+      useCnsa2 && authOk && s1.cnsa2Only && !s1.activeClassicalCrypto) =
+      (((!(s2.tlsSessions sessionId).authenticated && ((s2.tlsSessions sessionId).epoch == 0)) || false ||
+      ((s2.tlsSessions sessionId).ownerDomain == ctx.domain)) &&
+      useCnsa2 && authOk && s2.cnsa2Only && !s2.activeClassicalCrypto) := by
+      simp only [ha, hep, how, heq.cnsa2Only, heq.activeClassicalCrypto]
     rw [hc]
     split
-    · refine ⟨congrArg WholeOsOutcome.okWithValue (congrArg (· + 1) hep), { heq with
+    · refine ⟨fun _ => congrArg WholeOsOutcome.okWithValue (congrArg (· + 1) hep), { heq with
         tlsSessions := obsEquiv_updateTls s1.tlsSessions s2.tlsSessions sessionId _ _
-          heq.tlsSessions ⟨rfl, rfl, congrArg (· + 1) hep, rfl⟩
+          heq.tlsSessions ⟨rfl, rfl, congrArg (· + 1) hep, rfl, by simp [ha, how]⟩
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | tlsAppData sessionId dataTag =>
-    simp only [stepSecTlsOp]
-    rcases heq.tlsSessions sessionId with ⟨hc0, ha, hep, hab⟩
-    have hc : ((s1.tlsSessions sessionId).authenticated && (s1.tlsSessions sessionId).cnsa2Suite &&
+    simp only [stepSecTlsOp, hk, Bool.false_or]
+    rcases heq.tlsSessions sessionId with ⟨hc0, ha, hep, hab, how⟩
+    have hc : (((s1.tlsSessions sessionId).ownerDomain == ctx.domain) &&
+      (s1.tlsSessions sessionId).authenticated && (s1.tlsSessions sessionId).cnsa2Suite &&
       !(s1.tlsSessions sessionId).aborted && s1.cnsa2Only && !s1.activeClassicalCrypto) =
-      ((s2.tlsSessions sessionId).authenticated && (s2.tlsSessions sessionId).cnsa2Suite &&
+      (((s2.tlsSessions sessionId).ownerDomain == ctx.domain) &&
+      (s2.tlsSessions sessionId).authenticated && (s2.tlsSessions sessionId).cnsa2Suite &&
       !(s2.tlsSessions sessionId).aborted && s2.cnsa2Only && !s2.activeClassicalCrypto) := by
-      simp only [ha, hc0, hab, heq.cnsa2Only, heq.activeClassicalCrypto]
+      simp only [how, ha, hc0, hab, heq.cnsa2Only, heq.activeClassicalCrypto]
     rw [hc]
     split
-    · exact ⟨congrArg WholeOsOutcome.okWithValue (congrArg (· + dataTag) hep),
+    · exact ⟨fun _ => congrArg WholeOsOutcome.okWithValue (congrArg (· + dataTag) hep),
         { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | tlsKeyUpdate sessionId =>
-    simp only [stepSecTlsOp]
-    rcases heq.tlsSessions sessionId with ⟨hc0, ha, hep, hab⟩
-    have hc : ((s1.tlsSessions sessionId).authenticated && (s1.tlsSessions sessionId).cnsa2Suite &&
+    simp only [stepSecTlsOp, hk, Bool.false_or]
+    rcases heq.tlsSessions sessionId with ⟨hc0, ha, hep, hab, how⟩
+    have hc : (((s1.tlsSessions sessionId).ownerDomain == ctx.domain) &&
+      (s1.tlsSessions sessionId).authenticated && (s1.tlsSessions sessionId).cnsa2Suite &&
       !(s1.tlsSessions sessionId).aborted && s1.cnsa2Only && !s1.activeClassicalCrypto) =
-      ((s2.tlsSessions sessionId).authenticated && (s2.tlsSessions sessionId).cnsa2Suite &&
+      (((s2.tlsSessions sessionId).ownerDomain == ctx.domain) &&
+      (s2.tlsSessions sessionId).authenticated && (s2.tlsSessions sessionId).cnsa2Suite &&
       !(s2.tlsSessions sessionId).aborted && s2.cnsa2Only && !s2.activeClassicalCrypto) := by
-      simp only [ha, hc0, hab, heq.cnsa2Only, heq.activeClassicalCrypto]
+      simp only [how, ha, hc0, hab, heq.cnsa2Only, heq.activeClassicalCrypto]
     rw [hc]
     split
-    · refine ⟨congrArg WholeOsOutcome.okWithValue (congrArg (· + 1) hep), { heq with
+    · refine ⟨fun _ => congrArg WholeOsOutcome.okWithValue (congrArg (· + 1) hep), { heq with
         tlsSessions := obsEquiv_updateTls s1.tlsSessions s2.tlsSessions sessionId _ _
-          heq.tlsSessions ⟨hc0, ha, congrArg (· + 1) hep, hab⟩
+          heq.tlsSessions ⟨hc0, ha, congrArg (· + 1) hep, hab, how⟩
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepSecTlsOp]
-    exact heq
+    exact ⟨fun _ => rfl, heq⟩
 
 theorem stepPkgPermPlatOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepPkgPermPlatOp s1 ctx op).1 = (stepPkgPermPlatOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepPkgPermPlatOp s1 ctx op).1 = (stepPkgPermPlatOp s2 ctx op).1) ∧
     obsEquiv obs (stepPkgPermPlatOp s1 ctx op).2 (stepPkgPermPlatOp s2 ctx op).2 := by
-  rcases hauth with ⟨hdom, hk, hhal, hop⟩
+  rcases hauth with ⟨hk, hhal, _⟩
   cases op with
   | pkgLocalInstall pkgId appId versionCode signerNonZero isCnsa2 hasDexAtZero =>
-    simp [stepPkgPermPlatOp, hk]
-    exact heq
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepPkgPermPlatOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepPkgPermPlatOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact heq
   | permGrantScoped leaseId ownerDomain perm oneTime =>
     simp only [stepPkgPermPlatOp, hk, Bool.false_or]
     have hl := heq.leases
-    have hc : ((ctx.isUserGesture && (ownerDomain == ctx.domain)) && !(s1.leases leaseId).active) =
-      ((ctx.isUserGesture && (ownerDomain == ctx.domain)) && !(s2.leases leaseId).active) := by
-      simp only [hl]
+    have hc : ((ctx.isUserGesture && (ownerDomain == ctx.domain)) && !(s1.leases leaseId).active &&
+      !(s1.privateSpaceLocked && (ownerDomain == s1.privateSpaceDomain))) =
+      ((ctx.isUserGesture && (ownerDomain == ctx.domain)) && !(s2.leases leaseId).active &&
+      !(s2.privateSpaceLocked && (ownerDomain == s2.privateSpaceDomain))) := by
+      simp only [hl, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
-    · exact ⟨rfl, { heq with
+    · exact ⟨fun _ => rfl, { heq with
         leases := by simp [hl]
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | permUseScoped leaseId =>
-    simp only [stepPkgPermPlatOp, hdom]
+    simp only [stepPkgPermPlatOp]
     have hl := heq.leases
-    have hc : ((s1.leases leaseId).active && ((s1.leases leaseId).ownerDomain == obs) &&
+    have hc : ((s1.leases leaseId).active && ((s1.leases leaseId).ownerDomain == ctx.domain) &&
       !((s1.leases leaseId).oneTime && (s1.leases leaseId).used)) =
-      ((s2.leases leaseId).active && ((s2.leases leaseId).ownerDomain == obs) &&
+      ((s2.leases leaseId).active && ((s2.leases leaseId).ownerDomain == ctx.domain) &&
       !((s2.leases leaseId).oneTime && (s2.leases leaseId).used)) := by simp only [hl]
     rw [hc]
     split
     · have hot : (s1.leases leaseId).oneTime = (s2.leases leaseId).oneTime := by simp only [hl]
       rw [hot]
       split
-      · exact ⟨rfl, { heq with
+      · exact ⟨fun _ => rfl, { heq with
           leases := by simp [hl]
           auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-      · exact ⟨rfl, { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+      · exact ⟨fun _ => rfl, { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | permBackgroundExit leaseId =>
-    simp only [stepPkgPermPlatOp, hk, hdom, Bool.false_or]
+    simp only [stepPkgPermPlatOp, hk, Bool.false_or]
     have hl := heq.leases
-    have hc : ((s1.leases leaseId).active && ((s1.leases leaseId).ownerDomain == obs)) =
-      ((s2.leases leaseId).active && ((s2.leases leaseId).ownerDomain == obs)) := by simp only [hl]
+    have hc : ((s1.leases leaseId).active && ((s1.leases leaseId).ownerDomain == ctx.domain)) =
+      ((s2.leases leaseId).active && ((s2.leases leaseId).ownerDomain == ctx.domain)) := by simp only [hl]
     rw [hc]
     split
-    · exact ⟨rfl, { heq with
+    · exact ⟨fun _ => rfl, { heq with
         leases := by simp [hl]
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | platWirelessHandshake sessionId useCnsa2 authOk serverSecret =>
-    simp only [stepPkgPermPlatOp]
-    rcases heq.tlsSessions sessionId with ⟨_, _, hep, _⟩
-    have hc : (useCnsa2 && authOk && s1.cnsa2Only && !s1.activeClassicalCrypto) =
-      (useCnsa2 && authOk && s2.cnsa2Only && !s2.activeClassicalCrypto) := by
-      simp only [heq.cnsa2Only, heq.activeClassicalCrypto]
+    simp only [stepPkgPermPlatOp, hk]
+    rcases heq.tlsSessions sessionId with ⟨_, ha, hep, _, how⟩
+    have hc : (((!(s1.tlsSessions sessionId).authenticated && ((s1.tlsSessions sessionId).epoch == 0)) || false ||
+      ((s1.tlsSessions sessionId).ownerDomain == ctx.domain)) &&
+      useCnsa2 && authOk && s1.cnsa2Only && !s1.activeClassicalCrypto) =
+      (((!(s2.tlsSessions sessionId).authenticated && ((s2.tlsSessions sessionId).epoch == 0)) || false ||
+      ((s2.tlsSessions sessionId).ownerDomain == ctx.domain)) &&
+      useCnsa2 && authOk && s2.cnsa2Only && !s2.activeClassicalCrypto) := by
+      simp only [ha, hep, how, heq.cnsa2Only, heq.activeClassicalCrypto]
     rw [hc]
     split
-    · refine ⟨congrArg WholeOsOutcome.okWithValue (congrArg (· + 1) hep), { heq with
+    · refine ⟨fun _ => congrArg WholeOsOutcome.okWithValue (congrArg (· + 1) hep), { heq with
         tlsSessions := obsEquiv_updateTls s1.tlsSessions s2.tlsSessions sessionId _ _
-          heq.tlsSessions ⟨rfl, rfl, congrArg (· + 1) hep, rfl⟩
+          heq.tlsSessions ⟨rfl, rfl, congrArg (· + 1) hep, rfl, by simp [ha, how]⟩
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | platImeInput targetDomain inputTag =>
     simp only [stepPkgPermPlatOp, hk, Bool.false_or]
-    have hc : ((ctx.domain == targetDomain) && s1.topSurfaceUnoccluded &&
+    have hc : (ctx.isUserGesture && s1.topSurfaceUnoccluded &&
       !(s1.privateSpaceLocked && (targetDomain == s1.privateSpaceDomain))) =
-      ((ctx.domain == targetDomain) && s2.topSurfaceUnoccluded &&
+      (ctx.isUserGesture && s2.topSurfaceUnoccluded &&
       !(s2.privateSpaceLocked && (targetDomain == s2.privateSpaceDomain))) := by
       simp only [heq.topSurfaceUnoccluded, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
-    · exact ⟨rfl, { heq with
+    · exact ⟨fun _ => rfl, { heq with
         foregroundDomain := rfl
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | platPasskeyAutofill originId targetDomain =>
-    simp only [stepPkgPermPlatOp, hk, hdom, Bool.false_or]
-    have ht : targetDomain = obs := hop
-    rw [ht]
+    simp only [stepPkgPermPlatOp, hk, Bool.false_or]
     have ho := heq.origins originId
     cases h1 : s1.origins originId with
     | none =>
       cases h2 : s2.origins originId with
-      | none => exact ⟨rfl, heq⟩
+      | none => exact ⟨fun _ => rfl, heq⟩
       | some o2 => simp [h1, h2, originObsEquiv] at ho
     | some o1 =>
       cases h2 : s2.origins originId with
@@ -1315,59 +1470,73 @@ theorem stepPkgPermPlatOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
         dsimp only
         simp only [h1, h2, originObsEquiv] at ho
         rcases ho with ⟨_, hb, hw, hsec⟩
-        have hc : ((obs == obs) && o1.wxClean && (o1.boundDomain == obs) && s1.topSurfaceUnoccluded &&
-          ctx.isUserGesture && !(s1.privateSpaceLocked && (obs == s1.privateSpaceDomain))) =
-          ((obs == obs) && o2.wxClean && (o2.boundDomain == obs) && s2.topSurfaceUnoccluded &&
-          ctx.isUserGesture && !(s2.privateSpaceLocked && (obs == s2.privateSpaceDomain))) := by
+        have hc : ((ctx.domain == targetDomain) && o1.wxClean && (o1.boundDomain == targetDomain) &&
+          s1.topSurfaceUnoccluded && ctx.isUserGesture &&
+          !(s1.privateSpaceLocked && (targetDomain == s1.privateSpaceDomain))) =
+          ((ctx.domain == targetDomain) && o2.wxClean && (o2.boundDomain == targetDomain) &&
+          s2.topSurfaceUnoccluded && ctx.isUserGesture &&
+          !(s2.privateSpaceLocked && (targetDomain == s2.privateSpaceDomain))) := by
           simp only [hw, hb, heq.topSurfaceUnoccluded, heq.privateSpaceLocked, heq.privateSpaceDomain]
         rw [hc]
         split
         · rename_i hcond
           simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-          have hb1 : o1.boundDomain = obs := hb.trans hcond.1.1.1.2
-          exact ⟨congrArg WholeOsOutcome.okWithValue (hsec hb1),
-            { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-        · exact ⟨rfl, heq⟩
+          constructor
+          · intro hobs
+            have hdt : ctx.domain = targetDomain := hcond.1.1.1.1.1
+            have hb1 : o1.boundDomain = obs := hb.trans (hcond.1.1.1.2.trans (hdt.symm.trans hobs))
+            exact congrArg WholeOsOutcome.okWithValue (hsec hb1)
+          · exact { heq with auditCounter := congrArg (· + 1) heq.auditCounter }
+        · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepPkgPermPlatOp, hhal]
-    exact heq
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepPkgPermPlatOp, hhal, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepPkgPermPlatOp, hhal, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact heq
 
 theorem stepPocketCapUiOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepPocketCapUiOp s1 ctx op).1 = (stepPocketCapUiOp s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepPocketCapUiOp s1 ctx op).1 = (stepPocketCapUiOp s2 ctx op).1) ∧
     obsEquiv obs (stepPocketCapUiOp s1 ctx op).2 (stepPocketCapUiOp s2 ctx op).2 := by
-  rcases hauth with ⟨hdom, hk, hhal, hop⟩
+  rcases hauth with ⟨hk, hhal, _⟩
   cases op with
   | pocketUsbcAttach requestData =>
-    simp only [stepPocketCapUiOp]
-    have hc : (requestData && (s1.lockState != .unlocked)) =
-      (requestData && (s2.lockState != .unlocked)) := by simp only [heq.lockState]
+    simp only [stepPocketCapUiOp, hk, Bool.false_or]
+    have hc : (ctx.isUserGesture && (!requestData || (s1.lockState == .unlocked))) =
+      (ctx.isUserGesture && (!requestData || (s2.lockState == .unlocked))) := by
+      simp only [heq.lockState]
     rw [hc]
     split
-    · exact ⟨rfl, heq⟩
-    · exact ⟨rfl, { heq with
+    · exact ⟨fun _ => rfl, { heq with
         usbcDataAllowed := rfl
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | pocketEmergencyCall active =>
-    simp only [stepPocketCapUiOp]
-    exact ⟨trivial, { heq with
-      emergencyCallActive := rfl
-      auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-  | pocketSetPrivateSpaceLock locked =>
     simp only [stepPocketCapUiOp, hk, Bool.false_or]
     split
+    · exact ⟨fun _ => rfl, { heq with
+        emergencyCallActive := rfl
+        auditCounter := congrArg (· + 1) heq.auditCounter }⟩
+    · exact ⟨fun _ => rfl, heq⟩
+  | pocketSetPrivateSpaceLock locked =>
+    simp only [stepPocketCapUiOp, hk, Bool.false_or]
+    have hc : (ctx.isUserGesture && (locked || (ctx.attestationValid && (s1.lockState != .emergencyWiped)))) =
+      (ctx.isUserGesture && (locked || (ctx.attestationValid && (s2.lockState != .emergencyWiped)))) := by
+      simp only [heq.lockState]
+    rw [hc]
+    split
     · cases locked
-      · exact ⟨rfl, { heq with
+      · exact ⟨fun _ => rfl, { heq with
           privateSpaceLocked := rfl
           auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-      · exact ⟨rfl, { heq with
+      · exact ⟨fun _ => rfl, { heq with
           privateSpaceLocked := rfl
           foregroundDomain := by
             simp [heq.foregroundDomain, heq.privateSpaceDomain]
           auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | appCrossDomainIntent targetDomain dataTag =>
     simp only [stepPocketCapUiOp]
     have hc : (s1.topSurfaceUnoccluded &&
@@ -1377,8 +1546,8 @@ theorem stepPocketCapUiOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
       simp only [heq.topSurfaceUnoccluded, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
-    · exact ⟨rfl, { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | capA11yAction serviceId targetDomain =>
     simp only [stepPocketCapUiOp]
     have hc : (s1.a11yAttested serviceId && s1.topSurfaceUnoccluded &&
@@ -1388,8 +1557,8 @@ theorem stepPocketCapUiOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
       simp only [heq.a11yAttested, heq.topSurfaceUnoccluded, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
-    · exact ⟨rfl, { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, { heq with auditCounter := congrArg (· + 1) heq.auditCounter }⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | capWebviewMapPage originId boundDomain wxClean originSecret =>
     simp only [stepPocketCapUiOp, hk, Bool.false_or]
     have ho := heq.origins originId
@@ -1402,11 +1571,11 @@ theorem stepPocketCapUiOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
       dsimp only
       rw [hc]
       split
-      · exact ⟨rfl, { heq with
+      · exact ⟨fun _ => rfl, { heq with
           origins := obsEquiv_updateOrigin obs s1.origins s2.origins originId _ _
             heq.origins (originObsEquiv_refl obs _)
           auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-      · exact ⟨rfl, heq⟩
+      · exact ⟨fun _ => rfl, heq⟩
     · simp [h1, h2, originObsEquiv] at ho
     · simp [h1, h2, originObsEquiv] at ho
     · rename_i o1 o2
@@ -1419,27 +1588,57 @@ theorem stepPocketCapUiOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
       dsimp only
       rw [hc]
       split
-      · exact ⟨rfl, { heq with
+      · exact ⟨fun _ => rfl, { heq with
           origins := obsEquiv_updateOrigin obs s1.origins s2.origins originId _ _
             heq.origins (originObsEquiv_refl obs _)
           auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-      · exact ⟨rfl, heq⟩
-  | capWebviewCrossOrigin _ _ =>
-    exact hop.elim
+      · exact ⟨fun _ => rfl, heq⟩
+  | capWebviewCrossOrigin srcOriginId dstOriginId =>
+    simp only [stepPocketCapUiOp, hk, Bool.false_or]
+    have hsrc := heq.origins srcOriginId
+    have hdst := heq.origins dstOriginId
+    cases hs1 : s1.origins srcOriginId <;> cases hs2 : s2.origins srcOriginId
+    · exact ⟨fun _ => rfl, heq⟩
+    · simp [hs1, hs2, originObsEquiv] at hsrc
+    · simp [hs1, hs2, originObsEquiv] at hsrc
+    · cases hd1 : s1.origins dstOriginId <;> cases hd2 : s2.origins dstOriginId
+      · exact ⟨fun _ => rfl, heq⟩
+      · simp [hd1, hd2, originObsEquiv] at hdst
+      · simp [hd1, hd2, originObsEquiv] at hdst
+      · rename_i sO1 sO2 dO1 dO2
+        dsimp only
+        simp only [hs1, hs2, originObsEquiv] at hsrc
+        simp only [hd1, hd2, originObsEquiv] at hdst
+        have hc : ((ctx.domain == sO1.boundDomain) && (sO1.originId == dO1.originId) &&
+          (sO1.boundDomain == dO1.boundDomain) && sO1.wxClean && dO1.wxClean) =
+          ((ctx.domain == sO2.boundDomain) && (sO2.originId == dO2.originId) &&
+          (sO2.boundDomain == dO2.boundDomain) && sO2.wxClean && dO2.wxClean) := by
+          simp only [hsrc.1, hsrc.2.1, hsrc.2.2.1, hdst.1, hdst.2.1, hdst.2.2.1]
+        rw [hc]
+        split
+        · rename_i hcond
+          simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+          constructor
+          · intro hobs
+            have hbound : dO1.boundDomain = obs :=
+              hdst.2.1.trans (hcond.1.1.2.symm.trans (hcond.1.1.1.1.symm.trans hobs))
+            exact congrArg WholeOsOutcome.okWithValue (hdst.2.2.2 hbound)
+          · exact { heq with auditCounter := congrArg (· + 1) heq.auditCounter }
+        · exact ⟨fun _ => rfl, heq⟩
   | capOAuthCallback nonce targetDomain =>
-    simp only [stepPocketCapUiOp]
+    simp only [stepPocketCapUiOp, hk, Bool.false_or]
     have hsp := heq.spentOAuthNonces
-    have hc : (!s1.spentOAuthNonces nonce &&
+    have hc : ((ctx.domain == targetDomain) && !s1.spentOAuthNonces nonce &&
       !(s1.privateSpaceLocked && (targetDomain == s1.privateSpaceDomain))) =
-      (!s2.spentOAuthNonces nonce &&
+      ((ctx.domain == targetDomain) && !s2.spentOAuthNonces nonce &&
       !(s2.privateSpaceLocked && (targetDomain == s2.privateSpaceDomain))) := by
       simp only [hsp, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
-    · exact ⟨rfl, { heq with
+    · exact ⟨fun _ => rfl, { heq with
         spentOAuthNonces := by simp [hsp]
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | uiCompositorTap targetDomain elapsedMs =>
     simp only [stepPocketCapUiOp]
     have hc : (s1.topSurfaceUnoccluded && decide (elapsedMs ≥ 250) && ctx.isUserGesture &&
@@ -1449,31 +1648,37 @@ theorem stepPocketCapUiOp_noninterference (obs : DomainId) (s1 s2 : WholeOsState
       simp only [heq.topSurfaceUnoccluded, heq.privateSpaceLocked, heq.privateSpaceDomain]
     rw [hc]
     split
-    · exact ⟨rfl, { heq with
+    · exact ⟨fun _ => rfl, { heq with
         foregroundDomain := rfl
         dwellMs := rfl
         auditCounter := congrArg (· + 1) heq.auditCounter }⟩
-    · exact ⟨rfl, heq⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | pureReadObserver slot =>
-    simp only [stepPocketCapUiOp, hk, hdom, Bool.false_or]
+    simp only [stepPocketCapUiOp, hk, Bool.false_or]
     rcases heq.slots slot with ⟨ho, _, _, _, _, _, _, _, hsec⟩
-    have hc : ((s1.slots slot).owner == obs) = ((s2.slots slot).owner == obs) := by simp only [ho]
+    have hc : ((s1.slots slot).owner == ctx.domain) = ((s2.slots slot).owner == ctx.domain) := by simp only [ho]
     rw [hc]
     split
     · rename_i hown
-      have hown1 : (s1.slots slot).owner = obs := ho.trans (beq_iff_eq.mp hown)
-      exact ⟨congrArg WholeOsOutcome.okWithValue (hsec hown1).2,
-        { heq with observerLog := by simp [updateFn, (hsec hown1).2] }⟩
-    · exact ⟨rfl, heq⟩
+      have hown1 : (s1.slots slot).owner = ctx.domain := ho.trans (beq_iff_eq.mp hown)
+      by_cases hobs : ctx.domain = obs
+      · have hownObs : (s1.slots slot).owner = obs := hown1.trans hobs
+        exact ⟨fun _ => congrArg WholeOsOutcome.okWithValue (hsec hownObs).2,
+          { heq with observerLog := by simp [updateFn, hobs, (hsec hownObs).2] }⟩
+      · exact ⟨fun h => absurd h hobs,
+          { heq with observerLog := by simp [updateFn, Ne.symm hobs, heq.observerLog] }⟩
+    · exact ⟨fun _ => rfl, heq⟩
   | _ =>
-    simp [stepPocketCapUiOp, hk, hhal]
-    exact heq
+    refine ⟨fun _ => ?_, ?_⟩
+    · simp only [stepPocketCapUiOp, hk, hhal, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+    · simp only [stepPocketCapUiOp, hk, hhal, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+      exact heq
 
 theorem stepWholeOs_noninterference (obs : DomainId) (s1 s2 : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : unprivilegedAuthorized obs ctx op)
     (heq : obsEquiv obs s1 s2) :
-    (stepWholeOs s1 ctx op).1 = (stepWholeOs s2 ctx op).1 ∧
+    (ctx.domain = obs -> (stepWholeOs s1 ctx op).1 = (stepWholeOs s2 ctx op).1) ∧
     obsEquiv obs (stepWholeOs s1 ctx op).2 (stepWholeOs s2 ctx op).2 := by
   cases op
   · exact stepHalOp_noninterference obs s1 s2 ctx _ hauth heq
@@ -1561,46 +1766,32 @@ theorem execTrace_noninterference_outcome (obs : DomainId) (s1 s2 : WholeOsState
     (t : List (CallerCtx × WholeOsOp)) (ctx : CallerCtx) (op : WholeOsOp)
     (ht : ∀ p ∈ t, unprivilegedAuthorized obs p.1 p.2)
     (hop : unprivilegedAuthorized obs ctx op)
+    (hobs : ctx.domain = obs)
     (heq : obsEquiv obs s1 s2) :
     (stepWholeOs (execTrace s1 t) ctx op).1 =
     (stepWholeOs (execTrace s2 t) ctx op).1 :=
   (stepWholeOs_noninterference obs _ _ ctx op hop
-    (execTrace_noninterference obs s1 s2 t ht heq)).1
+    (execTrace_noninterference obs s1 s2 t ht heq)).1 hobs
 
-def integrityAuthorized (att vic : DomainId) (ctx : CallerCtx) (op : WholeOsOp) : Prop :=
+def integrityAuthorized (att vic : DomainId) (ctx : CallerCtx) (_op : WholeOsOp) : Prop :=
   att ≠ vic ∧
   ctx.domain = att ∧
   ctx.isKernel = false ∧
   ctx.isHalInit = false ∧
-  ctx.isUserGesture = false ∧
-  match op with
-  | .kernRevokeCapSubtree _ _ => False
-  | .kernDmaComplete _ _ _ => False
-  | .linuxFork _ _ _ => False
-  | .dexVerifyTranslate _ _ _ => False
-  | .secCreateKey _ _ _ _ => False
-  | .secUseKeyAead _ _ => False
-  | .tlsHandshakeSelect _ _ _ _ => False
-  | .tlsKeyUpdate _ => False
-  | .pkgLocalInstall _ _ _ _ _ _ => False
-  | .platWirelessHandshake _ _ _ _ => False
-  | .capWebviewMapPage _ _ _ _ => False
-  | _ => True
+  ctx.isUserGesture = false
 
 theorem stepHalOp_integrity_confinement (att vic : DomainId) (s : WholeOsState)
-    (ctx : CallerCtx) (op : WholeOsOp)
-    (hauth : integrityAuthorized att vic ctx op) :
-    integrityEquiv vic s (stepHalOp s ctx op).2 := by
-  rcases hauth with ⟨_, _, hk, hhal, _, _⟩
-  cases op with
+    (ctx : CallerCtx) (_op : WholeOsOp)
+    (hauth : integrityAuthorized att vic ctx _op) :
+    integrityEquiv vic s (stepHalOp s ctx _op).2 := by
+  rcases hauth with ⟨_, _, hk, hhal, _⟩
+  cases _op with
   | halDmaIo _ _ _ =>
     simp only [stepHalOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    split <;> exact { integrityEquiv_refl vic s with }
   | halCacheMaint _ =>
     simp only [stepHalOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    split <;> exact { integrityEquiv_refl vic s with }
   | _ =>
     simp only [stepHalOp, hk, hhal, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     exact integrityEquiv_refl vic s
@@ -1609,7 +1800,7 @@ theorem stepKernOp_integrity_confinement (att vic : DomainId) (s : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : integrityAuthorized att vic ctx op) :
     integrityEquiv vic s (stepKernOp s ctx op).2 := by
-  rcases hauth with ⟨hne, hdom, hk, _, _, hop⟩
+  rcases hauth with ⟨hne, hdom, hk, _, _⟩
   cases op with
   | kernFreeSlab slot =>
     simp only [stepKernOp, hk, hdom, Bool.false_or]
@@ -1637,8 +1828,6 @@ theorem stepKernOp_integrity_confinement (att vic : DomainId) (s : WholeOsState)
       exact { integrityEquiv_refl vic s with
         caps := integrityEquiv_updateCap_non_vic vic s.caps childIdx _ h1 h2 }
     · exact integrityEquiv_refl vic s
-  | kernRevokeCapSubtree _ _ =>
-    exact hop.elim
   | kernMapPte slot prot =>
     simp only [stepKernOp, hk, hdom, Bool.false_or]
     split
@@ -1672,26 +1861,33 @@ theorem stepKernOp_integrity_confinement (att vic : DomainId) (s : WholeOsState)
       exact { integrityEquiv_refl vic s with
         slots := integrityEquiv_updateSlot_non_vic vic s.slots slot _ hnv hnv }
     · exact integrityEquiv_refl vic s
-  | kernDmaComplete _ _ _ =>
-    exact hop.elim
+  | kernDmaComplete slot streamId epoch =>
+    simp only [stepKernOp, hk, hdom, Bool.false_or]
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      have hown : (s.slots slot).owner = att := hc.1.1.1.1
+      have hnv : ¬ ((s.slots slot).allocated = true ∧ (s.slots slot).owner = vic) :=
+        fun h => hne (hown.symm.trans h.2)
+      exact { integrityEquiv_refl vic s with
+        slots := integrityEquiv_updateSlot_non_vic vic s.slots slot _ hnv hnv }
+    · exact integrityEquiv_refl vic s
   | _ =>
-    simp only [stepKernOp, hk, Bool.false_and]
+    simp only [stepKernOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     exact integrityEquiv_refl vic s
 
 theorem stepDriverMobileOp_integrity_confinement (att vic : DomainId) (s : WholeOsState)
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : integrityAuthorized att vic ctx op) :
     integrityEquiv vic s (stepDriverMobileOp s ctx op).2 := by
-  rcases hauth with ⟨_, _, hk, hhal, _, _⟩
+  rcases hauth with ⟨_, _, hk, hhal, _⟩
   cases op with
   | driverDmaRingStep _ _ _ =>
     simp only [stepDriverMobileOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    split <;> exact { integrityEquiv_refl vic s with }
   | mobileDmaTransfer _ _ _ =>
     simp only [stepDriverMobileOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    split <;> exact { integrityEquiv_refl vic s with }
   | _ =>
     simp only [stepDriverMobileOp, hk, hhal, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     exact integrityEquiv_refl vic s
@@ -1700,7 +1896,7 @@ theorem stepLinuxOp_integrity_confinement (att vic : DomainId) (s : WholeOsState
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : integrityAuthorized att vic ctx op) :
     integrityEquiv vic s (stepLinuxOp s ctx op).2 := by
-  rcases hauth with ⟨hne, hdom, hk, _, _, hop⟩
+  rcases hauth with ⟨hne, hdom, hk, _, _⟩
   cases op with
   | linuxMmap slot prot maxProt =>
     simp only [stepLinuxOp, hdom]
@@ -1725,8 +1921,40 @@ theorem stepLinuxOp_integrity_confinement (att vic : DomainId) (s : WholeOsState
       exact { integrityEquiv_refl vic s with
         slots := integrityEquiv_updateSlot_non_vic vic s.slots slot _ hnv hnv }
     · exact integrityEquiv_refl vic s
-  | linuxFork _ _ _ =>
-    exact hop.elim
+  | linuxFork srcSlot dstSlot childDomain =>
+    simp only [stepLinuxOp, hk, hdom, Bool.false_or]
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hc
+      have hsrcOwn : (s.slots srcSlot).owner = att := hc.1.1.1.1.1.1
+      have hchild : childDomain = att := hc.1.1.1.1.1.2
+      have hdstFree : (s.slots dstSlot).allocated = false := hc.1.1.1.2
+      have hsrcNv : ¬ ((s.slots srcSlot).allocated = true ∧ (s.slots srcSlot).owner = vic) :=
+        fun h => hne (hsrcOwn.symm.trans h.2)
+      have hdst1 : ¬ ((s.slots dstSlot).allocated = true ∧ (s.slots dstSlot).owner = vic) := by
+        intro h; rw [hdstFree] at h; cases h.1
+      have hdst2 : ¬ (true = true ∧ childDomain = vic) :=
+        fun h => hne (hchild.symm.trans h.2)
+      refine { integrityEquiv_refl vic s with slots := ?_ }
+      let srcNext : MemSlot :=
+        { s.slots srcSlot with prot := { (s.slots srcSlot).prot with w := false }, isCowRo := true }
+      let dstNext : MemSlot :=
+        { owner := childDomain, allocated := true, zeroed := (s.slots srcSlot).zeroed,
+          secretTag := (s.slots srcSlot).secretTag, inFlightDma := false, dmaStreamId := 0,
+          dmaEpoch := 0, prot := { (s.slots srcSlot).prot with w := false }, maxProt := (s.slots srcSlot).maxProt, isCowRo := true }
+      intro i
+      exact slotIntegrityEquiv_trans vic (s.slots i)
+        (updateFn s.slots srcSlot srcNext i)
+        (updateFn (updateFn s.slots srcSlot srcNext) dstSlot dstNext i)
+        (integrityEquiv_updateSlot_non_vic vic s.slots srcSlot srcNext hsrcNv hsrcNv i)
+        (integrityEquiv_updateSlot_non_vic vic (updateFn s.slots srcSlot srcNext) dstSlot dstNext (by
+          intro h
+          by_cases hds : dstSlot = srcSlot
+          · simp only [updateFn, hds] at h
+            exact hsrcNv ⟨h.1, h.2⟩
+          · simp only [updateFn_other _ _ _ _ hds] at h
+            exact hdst1 h) hdst2 i)
+    · exact integrityEquiv_refl vic s
   | linuxCowWriteFault slot =>
     simp only [stepLinuxOp, hk, hdom, Bool.false_or]
     split
@@ -1800,7 +2028,7 @@ theorem stepSysDexOp_integrity_confinement (att vic : DomainId) (s : WholeOsStat
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : integrityAuthorized att vic ctx op) :
     integrityEquiv vic s (stepSysDexOp s ctx op).2 := by
-  rcases hauth with ⟨hne, hdom, hk, _, _, hop⟩
+  rcases hauth with ⟨hne, hdom, hk, _, _⟩
   cases op with
   | fsCowCommit slot newSecretTag =>
     simp only [stepSysDexOp, hk, hdom, Bool.false_or]
@@ -1815,14 +2043,24 @@ theorem stepSysDexOp_integrity_confinement (att vic : DomainId) (s : WholeOsStat
     · exact integrityEquiv_refl vic s
   | netTcpTlsIo _ _ =>
     simp only [stepSysDexOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
-  | dexVerifyTranslate _ _ _ =>
-    exact hop.elim
+    split <;> exact { integrityEquiv_refl vic s with }
+  | dexVerifyTranslate pkgId slot prot =>
+    simp only [stepSysDexOp, hk, hdom, Bool.false_or]
+    cases s.pkgs pkgId
+    · exact integrityEquiv_refl vic s
+    · dsimp only
+      split
+      · rename_i hc
+        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hc
+        have hown : (s.slots slot).owner = att := hc.1.1.1.1.1.1.1
+        have hnv : ¬ ((s.slots slot).allocated = true ∧ (s.slots slot).owner = vic) :=
+          fun h => hne (hown.symm.trans h.2)
+        exact { integrityEquiv_refl vic s with
+          slots := integrityEquiv_updateSlot_non_vic vic s.slots slot _ hnv hnv }
+      · exact integrityEquiv_refl vic s
   | dexGcAccess _ =>
     simp only [stepSysDexOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    split <;> exact { integrityEquiv_refl vic s with }
   | _ =>
     simp only [stepSysDexOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     exact integrityEquiv_refl vic s
@@ -1831,17 +2069,15 @@ theorem stepBinderOp_integrity_confinement (att vic : DomainId) (s : WholeOsStat
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : integrityAuthorized att vic ctx op) :
     integrityEquiv vic s (stepBinderOp s ctx op).2 := by
-  rcases hauth with ⟨_, _, hk, _, _, _⟩
+  rcases hauth with ⟨_, _, hk, _, _⟩
   cases op with
   | binderSendParcel _ _ _ _ =>
     simp only [stepBinderOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
-  | binderReadParcel parcelId =>
+    split <;> exact { integrityEquiv_refl vic s with }
+  | binderReadParcel _ =>
     simp only [stepBinderOp]
     split
-    · split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-        fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    · split <;> exact { integrityEquiv_refl vic s with }
     · exact integrityEquiv_refl vic s
   | _ =>
     simp only [stepBinderOp, hk, Bool.false_eq_true, ↓reduceIte]
@@ -1851,23 +2087,66 @@ theorem stepSecTlsOp_integrity_confinement (att vic : DomainId) (s : WholeOsStat
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : integrityAuthorized att vic ctx op) :
     integrityEquiv vic s (stepSecTlsOp s ctx op).2 := by
-  rcases hauth with ⟨_, _, hk, _, hug, hop⟩
+  rcases hauth with ⟨hne, hdom, hk, _, hug⟩
   cases op with
-  | secCreateKey _ _ _ _ => exact hop.elim
-  | secUseKeyAead _ _ => exact hop.elim
+  | secCreateKey _ _ _ _ =>
+    simp only [stepSecTlsOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    exact integrityEquiv_refl vic s
+  | secUseKeyAead keyIdx aad =>
+    simp only [stepSecTlsOp, hk, hdom, Bool.false_or]
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      have hown : (s.vaultSlots keyIdx).ownerDomain = att := hc.1.1.1.1.2
+      have hnv : ¬ ((s.vaultSlots keyIdx).active = true ∧ (s.vaultSlots keyIdx).ownerDomain = vic) :=
+        fun h => hne (hown.symm.trans h.2)
+      exact { integrityEquiv_refl vic s with
+        vaultSlots := integrityEquiv_updateVault_non_vic vic s.vaultSlots keyIdx _ hnv hnv }
+    · exact integrityEquiv_refl vic s
   | secTransitionLock _ =>
-    simp only [stepSecTlsOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    simp only [stepSecTlsOp, hk, hug, Bool.false_or, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+    exact integrityEquiv_refl vic s
   | secEmergencyWipe _ _ =>
     simp only [stepSecTlsOp, hk, hug, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     exact integrityEquiv_refl vic s
-  | tlsHandshakeSelect _ _ _ _ => exact hop.elim
+  | tlsHandshakeSelect sessionId _ _ _ =>
+    simp only [stepSecTlsOp, hk, hdom]
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at hc
+      have h1 : ¬ ((s.tlsSessions sessionId).authenticated = true ∧ (s.tlsSessions sessionId).ownerDomain = vic) := by
+        intro h
+        rcases hc.1.1.1.1 with (⟨hfa, _⟩ | hfalse) | hown
+        · rw [hfa] at h; cases h.1
+        · cases hfalse
+        · exact hne (Eq.trans (Eq.symm hown) h.2)
+      have h2 : ¬ (true = true ∧
+          (if (s.tlsSessions sessionId).authenticated then (s.tlsSessions sessionId).ownerDomain else att) = vic) := by
+        intro h
+        rcases hc.1.1.1.1 with (⟨hfa, _⟩ | hfalse) | hown
+        · simp only [hfa, Bool.false_eq_true, ↓reduceIte] at h
+          exact hne h.2
+        · cases hfalse
+        · split at h
+          · exact hne (Eq.trans (Eq.symm hown) h.2)
+          · exact hne h.2
+      exact { integrityEquiv_refl vic s with
+        tlsSessions := integrityEquiv_updateTls_non_vic vic s.tlsSessions sessionId _ h1 h2 }
+    · exact integrityEquiv_refl vic s
   | tlsAppData _ _ =>
     simp only [stepSecTlsOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
-  | tlsKeyUpdate _ => exact hop.elim
+    split <;> exact { integrityEquiv_refl vic s with }
+  | tlsKeyUpdate sessionId =>
+    simp only [stepSecTlsOp, hk, hdom, Bool.false_or]
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      have hown : (s.tlsSessions sessionId).ownerDomain = att := hc.1.1.1.1.1
+      have hnv : ¬ ((s.tlsSessions sessionId).authenticated = true ∧ (s.tlsSessions sessionId).ownerDomain = vic) :=
+        fun h => hne (hown.symm.trans h.2)
+      exact { integrityEquiv_refl vic s with
+        tlsSessions := integrityEquiv_updateTls_non_vic vic s.tlsSessions sessionId _ hnv hnv }
+    · exact integrityEquiv_refl vic s
   | _ =>
     simp only [stepSecTlsOp]
     exact integrityEquiv_refl vic s
@@ -1876,9 +2155,11 @@ theorem stepPkgPermPlatOp_integrity_confinement (att vic : DomainId) (s : WholeO
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : integrityAuthorized att vic ctx op) :
     integrityEquiv vic s (stepPkgPermPlatOp s ctx op).2 := by
-  rcases hauth with ⟨hne, hdom, hk, hhal, hug, hop⟩
+  rcases hauth with ⟨hne, hdom, hk, hhal, hug⟩
   cases op with
-  | pkgLocalInstall _ _ _ _ _ _ => exact hop.elim
+  | pkgLocalInstall _ _ _ _ _ _ =>
+    simp only [stepPkgPermPlatOp, hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    exact integrityEquiv_refl vic s
   | permGrantScoped _ _ _ _ =>
     simp only [stepPkgPermPlatOp, hk, hug, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     exact integrityEquiv_refl vic s
@@ -1894,8 +2175,7 @@ theorem stepPkgPermPlatOp_integrity_confinement (att vic : DomainId) (s : WholeO
       · exact { integrityEquiv_refl vic s with
           leases := integrityEquiv_updateLease_non_vic vic s.leases leaseId _ hnv
             (fun h => hne (hown.symm.trans h.2)) }
-      · exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-          fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+      · exact { integrityEquiv_refl vic s with }
     · exact integrityEquiv_refl vic s
   | permBackgroundExit leaseId =>
     simp only [stepPkgPermPlatOp, hk, hdom, Bool.false_or]
@@ -1909,16 +2189,37 @@ theorem stepPkgPermPlatOp_integrity_confinement (att vic : DomainId) (s : WholeO
         leases := integrityEquiv_updateLease_non_vic vic s.leases leaseId _ hnv
           (fun h => hne (hown.symm.trans h.2)) }
     · exact integrityEquiv_refl vic s
-  | platWirelessHandshake _ _ _ _ => exact hop.elim
+  | platWirelessHandshake sessionId _ _ _ =>
+    simp only [stepPkgPermPlatOp, hk, hdom]
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at hc
+      have h1 : ¬ ((s.tlsSessions sessionId).authenticated = true ∧ (s.tlsSessions sessionId).ownerDomain = vic) := by
+        intro h
+        rcases hc.1.1.1.1 with (⟨hfa, _⟩ | hfalse) | hown
+        · rw [hfa] at h; cases h.1
+        · cases hfalse
+        · exact hne (Eq.trans (Eq.symm hown) h.2)
+      have h2 : ¬ (true = true ∧
+          (if (s.tlsSessions sessionId).authenticated then (s.tlsSessions sessionId).ownerDomain else att) = vic) := by
+        intro h
+        rcases hc.1.1.1.1 with (⟨hfa, _⟩ | hfalse) | hown
+        · simp only [hfa, Bool.false_eq_true, ↓reduceIte] at h
+          exact hne h.2
+        · cases hfalse
+        · split at h
+          · exact hne (Eq.trans (Eq.symm hown) h.2)
+          · exact hne h.2
+      exact { integrityEquiv_refl vic s with
+        tlsSessions := integrityEquiv_updateTls_non_vic vic s.tlsSessions sessionId _ h1 h2 }
+    · exact integrityEquiv_refl vic s
   | platImeInput _ _ =>
-    simp only [stepPkgPermPlatOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
-  | platPasskeyAutofill originId _ =>
+    simp only [stepPkgPermPlatOp, hk, hug, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    exact integrityEquiv_refl vic s
+  | platPasskeyAutofill _ _ =>
     simp only [stepPkgPermPlatOp]
     split
-    · split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-        fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    · split <;> exact { integrityEquiv_refl vic s with }
     · exact integrityEquiv_refl vic s
   | _ =>
     simp only [stepPkgPermPlatOp, hhal, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
@@ -1928,34 +2229,64 @@ theorem stepPocketCapUiOp_integrity_confinement (att vic : DomainId) (s : WholeO
     (ctx : CallerCtx) (op : WholeOsOp)
     (hauth : integrityAuthorized att vic ctx op) :
     integrityEquiv vic s (stepPocketCapUiOp s ctx op).2 := by
-  rcases hauth with ⟨hne, hdom, hk, hhal, hug, hop⟩
+  rcases hauth with ⟨hne, hdom, hk, hhal, hug⟩
   cases op with
   | pocketUsbcAttach _ =>
-    simp only [stepPocketCapUiOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    simp only [stepPocketCapUiOp, hk, hug, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    exact integrityEquiv_refl vic s
   | pocketEmergencyCall _ =>
-    exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    simp only [stepPocketCapUiOp, hk, hug, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+    exact integrityEquiv_refl vic s
   | appCrossDomainIntent _ _ =>
     simp only [stepPocketCapUiOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    split <;> exact { integrityEquiv_refl vic s with }
   | capA11yAction _ _ =>
     simp only [stepPocketCapUiOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
-  | capWebviewMapPage _ _ _ _ => exact hop.elim
-  | capWebviewCrossOrigin srcOriginId dstOriginId =>
+    split <;> exact { integrityEquiv_refl vic s with }
+  | capWebviewMapPage originId boundDomain wxClean originSecret =>
+    simp only [stepPocketCapUiOp, hk, hdom, Bool.false_or]
+    cases horg : s.origins originId with
+    | none =>
+      dsimp only
+      split
+      · rename_i hc
+        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hc
+        have hbound : boundDomain = att := hc.1.1.1.symm
+        have hold : ¬ (∃ o, s.origins originId = some o ∧ o.boundDomain = vic) := by
+          intro ⟨o, ho, _⟩
+          rw [horg] at ho
+          cases ho
+        refine { integrityEquiv_refl vic s with
+          origins := integrityEquiv_updateOrigin_non_vic vic s.origins originId _ hold ?_ }
+        intro ⟨o, ho, hob⟩
+        cases ho
+        exact hne (hbound.symm.trans hob)
+      · exact integrityEquiv_refl vic s
+    | some existing =>
+      dsimp only
+      split
+      · rename_i hc
+        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hc
+        have hbound : boundDomain = att := hc.1.1.1.symm
+        have hold : ¬ (∃ o, s.origins originId = some o ∧ o.boundDomain = vic) := by
+          intro ⟨o, ho, hob⟩
+          rw [horg] at ho
+          cases ho
+          exact hne (hbound.symm.trans (hc.1.1.2.symm.trans hob))
+        refine { integrityEquiv_refl vic s with
+          origins := integrityEquiv_updateOrigin_non_vic vic s.origins originId _ hold ?_ }
+        intro ⟨o, ho, hob⟩
+        cases ho
+        exact hne (hbound.symm.trans hob)
+      · exact integrityEquiv_refl vic s
+  | capWebviewCrossOrigin _ _ =>
     simp only [stepPocketCapUiOp]
     split
-    · split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-        fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    · split <;> exact { integrityEquiv_refl vic s with }
     · exact integrityEquiv_refl vic s
   | capOAuthCallback _ _ =>
     simp only [stepPocketCapUiOp]
-    split <;> exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, rfl, rfl, fun _ _ => rfl,
-      fun _ _ => rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    split <;> exact { integrityEquiv_refl vic s with }
   | pureReadObserver _ =>
     simp only [stepPocketCapUiOp, hk, hdom, Bool.false_or]
     split
@@ -2192,14 +2523,14 @@ theorem stepWholeOs_vaultSlots_cases (s : WholeOsState) (ctx : CallerCtx) (op : 
     split
     · rename_i hc
       simp only [Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne] at hc
-      exact Or.inr (Or.inr (Or.inl ⟨keyIdx, isCe, capGen, keySecret, ctx.domain, hc.1.1.1.1, hc.1.1.1.2, rfl⟩))
+      exact Or.inr (Or.inr (Or.inl ⟨keyIdx, isCe, capGen, keySecret, ctx.domain, hc.1.1.1.1.1.2, hc.1.1.1.1.2, rfl⟩))
     · exact Or.inl rfl
   | secUseKeyAead keyIdx aad =>
     simp only [stepWholeOs, stepSecTlsOp]
     split
     · rename_i hc
       simp only [Bool.and_eq_true, bne_iff_ne] at hc
-      exact Or.inr (Or.inr (Or.inr ⟨keyIdx, hc.1.1.1.1.1, hc.1.1.1.1.2, rfl⟩))
+      exact Or.inr (Or.inr (Or.inr ⟨keyIdx, hc.1.1.1.1.1.1, hc.1.1.1.1.1.2, rfl⟩))
     · exact Or.inl rfl
   | secEmergencyWipe keyIdx slot =>
     simp only [stepWholeOs, stepSecTlsOp]
@@ -2775,8 +3106,9 @@ theorem victim_keySecret_isolated_aead (obs : DomainId) (s : WholeOsState)
     obsEquiv obs
       (stepWholeOs s (unprivCtx obs) (.secUseKeyAead k aad)).2
       (stepWholeOs s' (unprivCtx obs) (.secUseKeyAead k aad)).2 :=
-  stepWholeOs_noninterference obs s _ (unprivCtx obs) (.secUseKeyAead k aad)
-    ⟨rfl, rfl, rfl, trivial⟩ (victim_keySecret_obsEquiv obs s k newSecret)
+  let h := stepWholeOs_noninterference obs s _ (unprivCtx obs) (.secUseKeyAead k aad)
+    ⟨rfl, rfl, trivial⟩ (victim_keySecret_obsEquiv obs s k newSecret)
+  ⟨h.1 rfl, h.2⟩
 
 theorem victim_keySecret_isolated_trace (obs : DomainId) (s : WholeOsState)
     (k newSecret : Nat) (t : List (CallerCtx × WholeOsOp))
@@ -2801,7 +3133,7 @@ theorem victim_serverSecret_isolated_tlsAppData (obs : DomainId) (s : WholeOsSta
     (stepWholeOs s (unprivCtx obs) (.tlsAppData id dataTag)).1 =
     (stepWholeOs s' (unprivCtx obs) (.tlsAppData id dataTag)).1 :=
   (stepWholeOs_noninterference obs s _ (unprivCtx obs) (.tlsAppData id dataTag)
-    ⟨rfl, rfl, rfl, trivial⟩ (victim_serverSecret_obsEquiv obs s id newSecret)).1
+    ⟨rfl, rfl, trivial⟩ (victim_serverSecret_obsEquiv obs s id newSecret)).1 rfl
 
 theorem victim_originSecret_obsEquiv (obs : DomainId) (s : WholeOsState)
     (oId newSecret : Nat) (o : WebOrigin)
@@ -2822,8 +3154,9 @@ theorem victim_originSecret_isolated_step (obs : DomainId) (s : WholeOsState)
     let s' := { s with origins := updateFn s.origins oId (some { o with originSecret := newSecret }) }
     (stepWholeOs s (unprivCtx obs) op).1 = (stepWholeOs s' (unprivCtx obs) op).1 ∧
     obsEquiv obs (stepWholeOs s (unprivCtx obs) op).2 (stepWholeOs s' (unprivCtx obs) op).2 :=
-  stepWholeOs_noninterference obs s _ (unprivCtx obs) op hauth
+  let h := stepWholeOs_noninterference obs s _ (unprivCtx obs) op hauth
     (victim_originSecret_obsEquiv obs s oId newSecret o ho hne)
+  ⟨h.1 rfl, h.2⟩
 
 theorem victim_secretTag_obsEquiv (obs : DomainId) (s : WholeOsState)
     (slot newTag : Nat) (hne : (s.slots slot).owner ≠ obs) :
@@ -2844,8 +3177,9 @@ theorem victim_secretTag_isolated_read (obs : DomainId) (s : WholeOsState)
     obsEquiv obs
       (stepWholeOs s (unprivCtx obs) (.pureReadObserver slot)).2
       (stepWholeOs s' (unprivCtx obs) (.pureReadObserver slot)).2 :=
-  stepWholeOs_noninterference obs s _ (unprivCtx obs) (.pureReadObserver slot)
-    ⟨rfl, rfl, rfl, trivial⟩ (victim_secretTag_obsEquiv obs s slot newTag hne)
+  let h := stepWholeOs_noninterference obs s _ (unprivCtx obs) (.pureReadObserver slot)
+    ⟨rfl, rfl, trivial⟩ (victim_secretTag_obsEquiv obs s slot newTag hne)
+  ⟨h.1 rfl, h.2⟩
 
 theorem victim_secretTag_isolated_trace (obs : DomainId) (s : WholeOsState)
     (slot newTag : Nat) (hne : (s.slots slot).owner ≠ obs)
@@ -2868,7 +3202,7 @@ theorem victim_pipeSecret_isolated_read (obs : DomainId) (s : WholeOsState)
     (stepWholeOs s (unprivCtx obs) (.linuxPipeRead len)).1 =
     (stepWholeOs s' (unprivCtx obs) (.linuxPipeRead len)).1 :=
   (stepWholeOs_noninterference obs s _ (unprivCtx obs) (.linuxPipeRead len)
-    ⟨rfl, rfl, rfl, trivial⟩ (victim_pipeSecret_obsEquiv obs s newTag newZeroed hne)).1
+    ⟨rfl, rfl, trivial⟩ (victim_pipeSecret_obsEquiv obs s newTag newZeroed hne)).1 rfl
 
 theorem victim_parcelSecret_obsEquiv (obs : DomainId) (s : WholeOsState)
     (pId newTag : Nat) (p : BinderParcel)
@@ -2931,6 +3265,7 @@ theorem locked_privateSpace_secret_isolated_trace (obs : DomainId) (s : WholeOsS
     (hparcel : s.binderParcels psParcel = some psP)
     (hparcelS : psP.sender = s.privateSpaceDomain)
     (hparcelT : psP.targetDomain = s.privateSpaceDomain)
+    (hobs : ctx.domain = obs)
     (ht : ∀ p ∈ t, unprivilegedAuthorized obs p.1 p.2)
     (hop : unprivilegedAuthorized obs ctx op) :
     let s' := {
@@ -2946,8 +3281,26 @@ theorem locked_privateSpace_secret_isolated_trace (obs : DomainId) (s : WholeOsS
   have heq := locked_privateSpace_secret_obsEquiv obs s psSlot psOrigin psKey psParcel
     newMemTag newOrigSec newKeySec newParcelTag newLog psO psP
     hne hslotOwn horig horigBound hparcel hparcelS hparcelT
-  exact ⟨execTrace_noninterference_outcome obs s _ t ctx op ht hop heq,
+  exact ⟨execTrace_noninterference_outcome obs s _ t ctx op ht hop hobs heq,
          execTrace_noninterference obs s _ t ht heq⟩
+
+theorem interleaved_victim_observer_noninterference (obs vic : DomainId)
+    (s1 s2 : WholeOsState) (vicOp obsOp : WholeOsOp)
+    (_hne : vic ≠ obs)
+    (hvic : unprivilegedAuthorized obs (unprivCtx vic) vicOp)
+    (hobs : unprivilegedAuthorized obs (unprivCtx obs) obsOp)
+    (heq : obsEquiv obs s1 s2) :
+    (stepWholeOs (stepWholeOs s1 (unprivCtx vic) vicOp).2 (unprivCtx obs) obsOp).1 =
+    (stepWholeOs (stepWholeOs s2 (unprivCtx vic) vicOp).2 (unprivCtx obs) obsOp).1 ∧
+    obsEquiv obs
+      (stepWholeOs (stepWholeOs s1 (unprivCtx vic) vicOp).2 (unprivCtx obs) obsOp).2
+      (stepWholeOs (stepWholeOs s2 (unprivCtx vic) vicOp).2 (unprivCtx obs) obsOp).2 := by
+  have hstep1 := (stepWholeOs_noninterference obs s1 s2 (unprivCtx vic) vicOp hvic heq).2
+  have hstep2 := stepWholeOs_noninterference obs
+    (stepWholeOs s1 (unprivCtx vic) vicOp).2
+    (stepWholeOs s2 (unprivCtx vic) vicOp).2
+    (unprivCtx obs) obsOp hobs hstep1
+  exact ⟨hstep2.1 rfl, hstep2.2⟩
 
 theorem obsEquiv_nontrivial_witness :
     ∃ s1 s2 : WholeOsState,
@@ -2960,6 +3313,6 @@ theorem obsEquiv_nontrivial_witness :
 
 theorem unprivilegedAuthorized_inhabited (obs : DomainId) :
     ∃ ctx op, unprivilegedAuthorized obs ctx op :=
-  ⟨unprivCtx obs, .pureReadObserver 0, rfl, rfl, rfl, trivial⟩
+  ⟨unprivCtx obs, .pureReadObserver 0, rfl, rfl, trivial⟩
 
 end BraceWholeOs

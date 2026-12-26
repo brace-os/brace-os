@@ -9,9 +9,15 @@ private def allowedAxioms : List Name :=
   [``propext, ``Quot.sound, ``Classical.choice]
 
 private def targetModules : List Name :=
-  [`BraceDex.DexVerifierSsa, `BraceDex.StaveIrLowering, `BraceDex.ManagedHeapBinder]
+  [ `BraceDex.DexVerifierSsa
+  , `BraceDex.StaveIrLowering
+  , `BraceDex.ManagedHeapBinder
+  , `BraceDex.Ir2A64Proofs
+  , `BraceDex.AndroidShimProofs
+  , `BraceDex.ArtAotCanvasProofs
+  ]
 
-private def minTheoremFloor : Nat := 105
+private def minTheoremFloor : Nat := 530
 
 private def isUserTheoremName (n : Name) : Bool :=
   match n with

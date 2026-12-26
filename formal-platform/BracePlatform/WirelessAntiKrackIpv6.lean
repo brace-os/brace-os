@@ -18,7 +18,7 @@ def ndpRequiredHopLimit : Nat := 255
 def dnsHdrLen : Nat := 12
 def dnsMaxUdpBytes : Nat := 1232
 
-def eapolNegotiationTimeoutTicks : Nat := 10
+def eapolNegotiationTimeoutTicks : Nat := 8
 def maxCcmpPacketNum : Nat := 281474976710655
 def ipv6NextHeaderIcmpv6 : Nat := 58
 def ipv6MaxPayloadLen : Nat := 65535
@@ -112,6 +112,7 @@ structure Wpa3Session where
   ptkDigest : Nat
   txPacketNum : Nat
   lastReplayCounter : Nat
+  preNegotiationReplayCounter : Nat
   anonce : Nat
   snonce : Nat
   negotiationTicks : Nat
@@ -148,6 +149,7 @@ def initWpa3Session (pmk : Nat) : Wpa3Session :=
     ptkDigest := 0
     txPacketNum := 0
     lastReplayCounter := 0
+    preNegotiationReplayCounter := 0
     anonce := 0
     snonce := 0
     negotiationTicks := 0
@@ -199,6 +201,7 @@ def stepEapol (s : Wpa3Session) (f : EapolFrame) : EapolStepResult :=
               ptkState := ptkStateNegotiating
               msg2Sent := false
               ptkDigest := f.ptkDigest
+              preNegotiationReplayCounter := s.lastReplayCounter
               lastReplayCounter := f.replayCounter
               anonce := f.anonce
               snonce := 0
@@ -273,6 +276,7 @@ def timeoutNegotiation (s : Wpa3Session) (elapsedTicks : Nat) : Wpa3Session :=
         ptkState := ptkStateNone
         msg2Sent := false
         ptkDigest := 0
+        lastReplayCounter := s.preNegotiationReplayCounter
         anonce := 0
         snonce := 0
         negotiationTicks := 0 }
@@ -427,7 +431,7 @@ theorem timeoutNegotiation_recovers_wedge (s : Wpa3Session)
     res.ptkDigest = 0 ∧
     res.anonce = 0 ∧
     res.snonce = 0 ∧
-    res.lastReplayCounter = s.lastReplayCounter := by
+    res.lastReplayCounter = s.preNegotiationReplayCounter := by
   unfold timeoutNegotiation
   have hge : s.negotiationTicks + eapolNegotiationTimeoutTicks ≥ eapolNegotiationTimeoutTicks := by
     omega
@@ -1267,6 +1271,74 @@ theorem witness_dns_hardened_checks :
     (let (d1, st1) := consumeDnsResponse { pending := [sampleDnsQuery] } sampleDnsQuery sampleDnsResponse
      let (d2, _) := consumeDnsResponse st1 sampleDnsQuery sampleDnsResponse
      d1 = .accept ∧ d2 = .rejectNotPending) := by
+  decide
+
+def maxU64Nat : Nat := 18446744073709551615
+
+def advanceReplayCounterChecked64 (cur nxt : BitVec 64) : Option (BitVec 64) :=
+  if cur == BitVec.ofNat 64 maxU64Nat || nxt ≤ cur then
+    none
+  else
+    some nxt
+
+def parseBtL2capNonEmpty (frame : BtL2capFrame) : BtL2capDecision :=
+  match parseBtL2capFrame frame with
+  | .accept p =>
+    if p == 0 then .rejectShortHeader else .accept p
+  | err => err
+
+def validateNdpHardened
+    (hdr : Ipv6Header) (srcIsMulticast : Bool) (optLengths : List Nat) : Bool :=
+  validateNdpPacket hdr == .accept &&
+    !srcIsMulticast &&
+    optLengths.all (fun len => len > 0)
+
+def dnsRrTypeA : BitVec 16 := BitVec.ofNat 16 1
+def dnsRrTypeAaaa : BitVec 16 := BitVec.ofNat 16 28
+def dnsRrTypeSvcb : BitVec 16 := BitVec.ofNat 16 64
+def dnsRrTypeHttps : BitVec 16 := BitVec.ofNat 16 65
+def dnsRrTypeAxfr : BitVec 16 := BitVec.ofNat 16 252
+def dnsRrTypeIxfr : BitVec 16 := BitVec.ofNat 16 251
+def dnsRrTypeAny : BitVec 16 := BitVec.ofNat 16 255
+def dnsClassIn : BitVec 16 := BitVec.ofNat 16 1
+
+def isSafeDnsQtype (qtype : BitVec 16) : Bool :=
+  qtype != dnsRrTypeAny && qtype != dnsRrTypeAxfr && qtype != dnsRrTypeIxfr
+
+def isKnownSafeRrType (rtype : BitVec 16) : Bool :=
+  rtype == dnsRrTypeA || rtype == dnsRrTypeAaaa ||
+    rtype == dnsRrTypeSvcb || rtype == dnsRrTypeHttps
+
+def validateDnsResponseHardened
+    (q : DnsQuery) (r : DnsResponse)
+    (rcode : BitVec 8) (qclass : BitVec 16) (qtype : BitVec 16)
+    (rrTypes : List (BitVec 16)) (svcbTargetInBailiwick : Bool) : Bool :=
+  validateDnsResponse q r == .accept &&
+    rcode == BitVec.ofNat 8 0 &&
+    qclass == dnsClassIn &&
+    isSafeDnsQtype qtype &&
+    rrTypes.all isKnownSafeRrType &&
+    svcbTargetInBailiwick
+
+theorem trackB_wireless_krack_ipv6_exploit_rejections :
+    let s1 := (stepEapol (initWpa3Session samplePmk) { sampleMsg1 with replayCounter := 99 }).session
+    let sTimeout := timeoutNegotiation s1 eapolNegotiationTimeoutTicks
+    let msg2Ok := { sampleMsg2 with replayCounter := 99 }
+    let msg2Replay := stepEapol (stepEapol s1 msg2Ok).session msg2Ok
+    let zeroL2cap : BtL2capFrame :=
+      { cid := BitVec.ofNat 16 4, totalLen := BitVec.ofNat 16 4, declaredPayloadLen := BitVec.ofNat 16 0 }
+    sTimeout.ptkState = ptkStateNone ∧
+      sTimeout.lastReplayCounter = 0 ∧
+      msg2Replay.action = .droppedKrackReplay ∧
+      advanceReplayCounterChecked64 (BitVec.ofNat 64 maxU64Nat) (BitVec.ofNat 64 maxU64Nat) = none ∧
+      parseBtL2capNonEmpty zeroL2cap = .rejectShortHeader ∧
+      validateNdpHardened sampleIpv6Ndp true [1] = false ∧
+      validateNdpHardened sampleIpv6Ndp false [1, 0] = false ∧
+      validateDnsResponseHardened sampleDnsQuery sampleDnsResponse (BitVec.ofNat 8 3) dnsClassIn dnsRrTypeA [dnsRrTypeA] true = false ∧
+      validateDnsResponseHardened sampleDnsQuery sampleDnsResponse (BitVec.ofNat 8 0) (BitVec.ofNat 16 3) dnsRrTypeA [dnsRrTypeA] true = false ∧
+      validateDnsResponseHardened sampleDnsQuery sampleDnsResponse (BitVec.ofNat 8 0) dnsClassIn dnsRrTypeAny [dnsRrTypeA] true = false ∧
+      validateDnsResponseHardened sampleDnsQuery sampleDnsResponse (BitVec.ofNat 8 0) dnsClassIn dnsRrTypeA [BitVec.ofNat 16 999] true = false ∧
+      validateDnsResponseHardened sampleDnsQuery sampleDnsResponse (BitVec.ofNat 8 0) dnsClassIn dnsRrTypeHttps [dnsRrTypeHttps] false = false := by
   decide
 
 end BracePlatform

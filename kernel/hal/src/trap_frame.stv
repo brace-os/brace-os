@@ -1,0 +1,349 @@
+import hal.intrinsics;
+
+pub const TRAP_FRAME_BYTES: usize = 304usize;
+pub const TRAP_GPR_COUNT: usize = 31usize;
+pub const TRAP_KERNEL_VA_MIN: usize = 0xFFFF_8000_0000_0000usize;
+pub const TRAP_MAX_ADDR: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
+
+pub const TF_OFF_SP_EL0: usize = 248usize;
+pub const TF_OFF_ELR_EL1: usize = 256usize;
+pub const TF_OFF_SPSR_EL1: usize = 264usize;
+pub const TF_OFF_ESR_EL1: usize = 272usize;
+pub const TF_OFF_FAR_EL1: usize = 280usize;
+pub const TF_OFF_TPIDR_EL0: usize = 288usize;
+pub const TF_OFF_RESERVED: usize = 296usize;
+
+pub struct TrapFrameSnapshot {
+    pub gprs: [u64; 31],
+    pub sp_el0: u64,
+    pub elr_el1: u64,
+    pub spsr_el1: u64,
+    pub esr_el1: u64,
+    pub far_el1: u64,
+    pub tpidr_el0: u64,
+}
+
+impl Copy for TrapFrameSnapshot {}
+
+pub struct TrapFrame {
+    base: usize,
+}
+
+impl Copy for TrapFrame {}
+
+pub fn is_valid_frame_sp(frame_sp: usize) -> bool {
+    if frame_sp == 0usize || (frame_sp & 15usize) != 0usize {
+        return false;
+    }
+    if frame_sp < TRAP_KERNEL_VA_MIN {
+        return false;
+    }
+    if frame_sp > TRAP_MAX_ADDR - TRAP_FRAME_BYTES {
+        return false;
+    }
+    return true;
+}
+
+pub fn blank_snapshot() -> TrapFrameSnapshot {
+    return TrapFrameSnapshot.{
+        gprs: [0u64; 31],
+        sp_el0: 0u64,
+        elr_el1: 0u64,
+        spsr_el1: 0u64,
+        esr_el1: 0u64,
+        far_el1: 0u64,
+        tpidr_el0: 0u64,
+    };
+}
+
+impl TrapFrame {
+    pub fn open(frame_sp: usize) -> Option<TrapFrame> {
+        if !is_valid_frame_sp(frame_sp) {
+            return Option.None;
+        }
+        return Option.Some(TrapFrame.{ base: frame_sp });
+    }
+
+    pub fn base(&self) -> usize {
+        return self.base;
+    }
+
+    pub fn load_gpr(&self, reg_idx: usize) -> Option<u64> {
+        if !is_valid_frame_sp(self.base) || reg_idx >= TRAP_GPR_COUNT {
+            intrinsics.raw_csdb();
+            return Option.None;
+        }
+        intrinsics.raw_csdb();
+        let addr = self.base + (reg_idx * 8usize);
+        let val = unsafe("validated 16-byte aligned kernel VA 304B trap frame GPR load") intrinsics.raw_read_once_u64(addr as *const u64);
+        return Option.Some(val);
+    }
+
+    pub fn store_gpr(&self, reg_idx: usize, val: u64) -> bool {
+        if !is_valid_frame_sp(self.base) || reg_idx >= TRAP_GPR_COUNT {
+            return false;
+        }
+        let addr = self.base + (reg_idx * 8usize);
+        unsafe("validated 16-byte aligned kernel VA 304B trap frame GPR store") {
+            intrinsics.raw_write_once_u64(addr as *mut u64, val);
+        }
+        return true;
+    }
+
+    pub fn load_sp_el0(&self) -> Option<u64> {
+        if !is_valid_frame_sp(self.base) {
+            return Option.None;
+        }
+        let val = unsafe("validated kernel VA trap frame sp_el0 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_SP_EL0) as *const u64);
+        return Option.Some(val);
+    }
+
+    pub fn store_sp_el0(&self, val: u64) -> bool {
+        if !is_valid_frame_sp(self.base) {
+            return false;
+        }
+        unsafe("validated kernel VA trap frame sp_el0 store") {
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_SP_EL0) as *mut u64, val);
+        }
+        return true;
+    }
+
+    pub fn load_elr_el1(&self) -> Option<u64> {
+        if !is_valid_frame_sp(self.base) {
+            return Option.None;
+        }
+        let val = unsafe("validated kernel VA trap frame elr_el1 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_ELR_EL1) as *const u64);
+        return Option.Some(val);
+    }
+
+    pub fn store_elr_el1(&self, val: u64) -> bool {
+        if !is_valid_frame_sp(self.base) {
+            return false;
+        }
+        unsafe("validated kernel VA trap frame elr_el1 store") {
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_ELR_EL1) as *mut u64, val);
+        }
+        return true;
+    }
+
+    pub fn load_spsr_el1(&self) -> Option<u64> {
+        if !is_valid_frame_sp(self.base) {
+            return Option.None;
+        }
+        let val = unsafe("validated kernel VA trap frame spsr_el1 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_SPSR_EL1) as *const u64);
+        return Option.Some(val);
+    }
+
+    pub fn store_spsr_el1(&self, val: u64) -> bool {
+        if !is_valid_frame_sp(self.base) {
+            return false;
+        }
+        unsafe("validated kernel VA trap frame spsr_el1 store") {
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_SPSR_EL1) as *mut u64, val);
+        }
+        return true;
+    }
+
+    pub fn load_esr_el1(&self) -> Option<u64> {
+        if !is_valid_frame_sp(self.base) {
+            return Option.None;
+        }
+        let val = unsafe("validated kernel VA trap frame esr_el1 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_ESR_EL1) as *const u64);
+        return Option.Some(val);
+    }
+
+    pub fn load_far_el1(&self) -> Option<u64> {
+        if !is_valid_frame_sp(self.base) {
+            return Option.None;
+        }
+        let val = unsafe("validated kernel VA trap frame far_el1 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_FAR_EL1) as *const u64);
+        return Option.Some(val);
+    }
+
+    pub fn load_tpidr_el0(&self) -> Option<u64> {
+        if !is_valid_frame_sp(self.base) {
+            return Option.None;
+        }
+        let val = unsafe("validated kernel VA trap frame tpidr_el0 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_TPIDR_EL0) as *const u64);
+        return Option.Some(val);
+    }
+
+    pub fn store_tpidr_el0(&self, val: u64) -> bool {
+        if !is_valid_frame_sp(self.base) {
+            return false;
+        }
+        unsafe("validated kernel VA trap frame tpidr_el0 store") {
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_TPIDR_EL0) as *mut u64, val);
+        }
+        return true;
+    }
+
+    pub fn load_snapshot(&self) -> Option<TrapFrameSnapshot> {
+        if !is_valid_frame_sp(self.base) {
+            return Option.None;
+        }
+        let mut snap = blank_snapshot();
+        let mut i: usize = 0usize;
+        while i < TRAP_GPR_COUNT {
+            let addr = self.base + (i * 8usize);
+            snap.gprs[i] = unsafe("validated 304B trap frame GPR load") intrinsics.raw_read_once_u64(addr as *const u64);
+            i = i + 1usize;
+        }
+        snap.sp_el0 = unsafe("validated 304B trap frame sp_el0 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_SP_EL0) as *const u64);
+        snap.elr_el1 = unsafe("validated 304B trap frame elr_el1 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_ELR_EL1) as *const u64);
+        snap.spsr_el1 = unsafe("validated 304B trap frame spsr_el1 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_SPSR_EL1) as *const u64);
+        snap.esr_el1 = unsafe("validated 304B trap frame esr_el1 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_ESR_EL1) as *const u64);
+        snap.far_el1 = unsafe("validated 304B trap frame far_el1 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_FAR_EL1) as *const u64);
+        snap.tpidr_el0 = unsafe("validated 304B trap frame tpidr_el0 load") intrinsics.raw_read_once_u64((self.base + TF_OFF_TPIDR_EL0) as *const u64);
+        return Option.Some(snap);
+    }
+
+    pub fn store_snapshot(&self, snap: &TrapFrameSnapshot) -> bool {
+        if !is_valid_frame_sp(self.base) {
+            return false;
+        }
+        let mut i: usize = 0usize;
+        while i < TRAP_GPR_COUNT {
+            let addr = self.base + (i * 8usize);
+            unsafe("validated 304B trap frame GPR store") {
+                intrinsics.raw_write_once_u64(addr as *mut u64, snap.gprs[i]);
+            }
+            i = i + 1usize;
+        }
+        unsafe("validated 304B trap frame control fields store") {
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_SP_EL0) as *mut u64, snap.sp_el0);
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_ELR_EL1) as *mut u64, snap.elr_el1);
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_SPSR_EL1) as *mut u64, snap.spsr_el1);
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_TPIDR_EL0) as *mut u64, snap.tpidr_el0);
+            intrinsics.raw_write_once_u64((self.base + TF_OFF_RESERVED) as *mut u64, 0u64);
+        }
+        return true;
+    }
+}
+
+pub const MAX_KERNEL_FLAT_ELEM_BYTES: usize = 1024usize;
+
+pub fn load_kernel_flat<T: Flat>(kernel_va: usize, init: T) -> Option<T> {
+    let total = size_of::<T>();
+    if total == 0usize || total > MAX_KERNEL_FLAT_ELEM_BYTES {
+        return Option.None;
+    }
+    if kernel_va == 0usize || kernel_va < TRAP_KERNEL_VA_MIN {
+        return Option.None;
+    }
+    if total > TRAP_MAX_ADDR - kernel_va {
+        return Option.None;
+    }
+    let mut out: T = init;
+    let dst_addr = (&mut out as *mut T) as usize;
+    let mut off: usize = 0usize;
+    while off < total {
+        let rem = total - off;
+        let sa = kernel_va +% off;
+        let da = dst_addr +% off;
+        if rem >= 8usize && (sa & 7usize) == 0usize && (da & 7usize) == 0usize {
+            let word = unsafe("validated 8-byte aligned kernel VA flat load") intrinsics.raw_read_once_u64(sa as *const u64);
+            unsafe("exclusive aligned stack destination slot flat store") {
+                intrinsics.raw_write_once_u64(da as *mut u64, word);
+            }
+            off = off + 8usize;
+        } else if rem >= 4usize && (sa & 3usize) == 0usize && (da & 3usize) == 0usize {
+            let word = unsafe("validated 4-byte aligned kernel VA flat load") intrinsics.raw_read_once_u32(sa as *const u32);
+            unsafe("exclusive 4-byte aligned stack destination slot flat store") {
+                intrinsics.raw_write_once_u32(da as *mut u32, word);
+            }
+            off = off + 4usize;
+        } else if rem >= 2usize && (sa & 1usize) == 0usize && (da & 1usize) == 0usize {
+            let word = unsafe("validated 2-byte aligned kernel VA flat load") intrinsics.raw_read_once_u16(sa as *const u16);
+            unsafe("exclusive 2-byte aligned stack destination slot flat store") {
+                intrinsics.raw_write_once_u16(da as *mut u16, word);
+            }
+            off = off + 2usize;
+        } else {
+            let b = unsafe("validated kernel VA flat byte load") intrinsics.raw_read_once_u8(sa as *const u8);
+            unsafe("exclusive stack destination slot flat byte store") {
+                intrinsics.raw_write_once_u8(da as *mut u8, b);
+            }
+            off = off + 1usize;
+        }
+    }
+    return Option.Some(out);
+}
+
+pub fn store_kernel_flat<T: Flat>(kernel_va: usize, val: &T) -> bool {
+    let total = size_of::<T>();
+    if total == 0usize || total > MAX_KERNEL_FLAT_ELEM_BYTES {
+        return false;
+    }
+    if kernel_va == 0usize || kernel_va < TRAP_KERNEL_VA_MIN {
+        return false;
+    }
+    if total > TRAP_MAX_ADDR - kernel_va {
+        return false;
+    }
+    let src_addr = (val as *const T) as usize;
+    let mut off: usize = 0usize;
+    while off < total {
+        let rem = total - off;
+        let sa = src_addr +% off;
+        let da = kernel_va +% off;
+        if rem >= 8usize && (sa & 7usize) == 0usize && (da & 7usize) == 0usize {
+            let word = unsafe("borrowed live Flat source aligned u64 load") intrinsics.raw_read_once_u64(sa as *const u64);
+            unsafe("validated 8-byte aligned kernel VA flat store") {
+                intrinsics.raw_write_once_u64(da as *mut u64, word);
+            }
+            off = off + 8usize;
+        } else if rem >= 4usize && (sa & 3usize) == 0usize && (da & 3usize) == 0usize {
+            let word = unsafe("borrowed live Flat source aligned u32 load") intrinsics.raw_read_once_u32(sa as *const u32);
+            unsafe("validated 4-byte aligned kernel VA flat store") {
+                intrinsics.raw_write_once_u32(da as *mut u32, word);
+            }
+            off = off + 4usize;
+        } else if rem >= 2usize && (sa & 1usize) == 0usize && (da & 1usize) == 0usize {
+            let word = unsafe("borrowed live Flat source aligned u16 load") intrinsics.raw_read_once_u16(sa as *const u16);
+            unsafe("validated 2-byte aligned kernel VA flat store") {
+                intrinsics.raw_write_once_u16(da as *mut u16, word);
+            }
+            off = off + 2usize;
+        } else {
+            let b = unsafe("borrowed live Flat source byte load") intrinsics.raw_read_once_u8(sa as *const u8);
+            unsafe("validated kernel VA flat byte store") {
+                intrinsics.raw_write_once_u8(da as *mut u8, b);
+            }
+            off = off + 1usize;
+        }
+    }
+    return true;
+}
+
+pub fn load_kernel_flat_elem<T: Flat>(base_va: usize, idx: usize, init: T) -> Option<T> {
+    let elem_bytes = size_of::<T>();
+    if elem_bytes == 0usize || elem_bytes > MAX_KERNEL_FLAT_ELEM_BYTES {
+        intrinsics.raw_csdb();
+        return Option.None;
+    }
+    if base_va == 0usize || (base_va & 7usize) != 0usize || base_va < TRAP_KERNEL_VA_MIN {
+        intrinsics.raw_csdb();
+        return Option.None;
+    }
+    if idx > (TRAP_MAX_ADDR - base_va) / elem_bytes {
+        intrinsics.raw_csdb();
+        return Option.None;
+    }
+    intrinsics.raw_csdb();
+    return load_kernel_flat::<T>(base_va + (idx * elem_bytes), init);
+}
+
+pub fn store_kernel_flat_elem<T: Flat>(base_va: usize, idx: usize, val: &T) -> bool {
+    let elem_bytes = size_of::<T>();
+    if elem_bytes == 0usize || elem_bytes > MAX_KERNEL_FLAT_ELEM_BYTES {
+        return false;
+    }
+    if base_va == 0usize || (base_va & 7usize) != 0usize || base_va < TRAP_KERNEL_VA_MIN {
+        return false;
+    }
+    if idx > (TRAP_MAX_ADDR - base_va) / elem_bytes {
+        return false;
+    }
+    return store_kernel_flat::<T>(base_va + (idx * elem_bytes), val);
+}

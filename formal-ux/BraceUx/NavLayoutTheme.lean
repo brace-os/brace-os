@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceUx
 
 def defaultCommitThresholdPermille : Nat := 350
@@ -1285,6 +1287,85 @@ theorem witness_pastel_contrast_fixed :
 theorem witness_crossover_1800 :
     meetsWcagAA_Text 1800 0 = true ∧
       meetsWcagAA_Text 1800 maxLuminance = true := by
+  decide
+
+structure NavStack64 where
+  rootDest : BitVec 32
+  entries : List (BitVec 32)
+  stackGen : BitVec 64
+  deriving DecidableEq
+
+structure PredictiveBackSession64 where
+  active : Bool
+  progressPermille : BitVec 32
+  scalePermille : BitVec 32
+  previewStartGen : BitVec 64
+  nav : NavStack64
+  deriving DecidableEq
+
+def maxNavDepth64 : Nat := 32
+
+def navPush64 (stack : NavStack64) (dest : BitVec 32) : Option NavStack64 :=
+  if stack.entries.length ≥ maxNavDepth64 then
+    none
+  else
+    some
+      { rootDest := stack.rootDest
+        entries := stack.entries ++ [dest]
+        stackGen := stack.stackGen + BitVec.ofNat 64 1 }
+
+def navPop64 (stack : NavStack64) : NavStack64 :=
+  if stack.entries.isEmpty then
+    stack
+  else
+    { rootDest := stack.rootDest
+      entries := stack.entries.dropLast
+      stackGen := stack.stackGen + BitVec.ofNat 64 1 }
+
+def beginEdgeBack64 (nav : NavStack64) : PredictiveBackSession64 :=
+  { active := true
+    progressPermille := BitVec.ofNat 32 0
+    scalePermille := BitVec.ofNat 32 previewMaxScalePermille
+    previewStartGen := nav.stackGen
+    nav := nav }
+
+def updateEdgeBack64 (sess : PredictiveBackSession64) (progress : BitVec 32) : PredictiveBackSession64 :=
+  if !sess.active then
+    sess
+  else
+    let p := if progress.toNat > previewMaxScalePermille then BitVec.ofNat 32 previewMaxScalePermille else progress
+    { sess with
+      progressPermille := p
+      scalePermille := BitVec.ofNat 32 (previewScalePermille p.toNat) }
+
+def commitEdgeBackAgainstLive64 (sess : PredictiveBackSession64) (liveNav : NavStack64) (flingVel : Int) : NavStack64 :=
+  if !sess.active then
+    liveNav
+  else if liveNav.stackGen != sess.previewStartGen then
+    liveNav
+  else if flingVel ≤ defaultCancelVelocityThreshold then
+    liveNav
+  else if sess.progressPermille.toNat ≥ defaultCommitThresholdPermille || flingVel ≥ defaultFlingVelocityThreshold then
+    navPop64 liveNav
+  else
+    liveNav
+
+theorem commitEdgeBackAgainstLive64_rejects_stale_toctou
+    (sess : PredictiveBackSession64) (liveNav : NavStack64) (flingVel : Int)
+    (hStale : liveNav.stackGen ≠ sess.previewStartGen) :
+    commitEdgeBackAgainstLive64 sess liveNav flingVel = liveNav := by
+  unfold commitEdgeBackAgainstLive64
+  by_cases hAct : sess.active
+  · simp [hAct, hStale]
+  · simp [hAct]
+
+theorem witness_shell_nav_toctou_exploit_rejected :
+    let nav0 : NavStack64 := { rootDest := BitVec.ofNat 32 1, entries := [BitVec.ofNat 32 2], stackGen := BitVec.ofNat 64 1 }
+    let sess := updateEdgeBack64 (beginEdgeBack64 nav0) (BitVec.ofNat 32 500)
+    (match navPush64 nav0 (BitVec.ofNat 32 3) with
+     | none => false
+     | some liveNav =>
+       commitEdgeBackAgainstLive64 sess liveNav 800 == liveNav && liveNav.entries.length == 2) = true := by
   decide
 
 end BraceUx

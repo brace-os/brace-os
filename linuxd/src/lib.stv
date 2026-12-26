@@ -1,3 +1,13 @@
+import daemon;
+import nr;
+import elf_loader;
+import dyn_reloc;
+import vma_fork;
+import procfs;
+import epoll_pipe;
+import socket_pty;
+import signal;
+
 pub const LINUXD_ABI_VERSION: u32 = 2u32;
 pub const LINUXD_TIER1_SYSCALL_COUNT: usize = 124;
 
@@ -7,6 +17,10 @@ pub fn linuxd_abi_version() -> u32 {
 
 pub fn linuxd_tier1_syscall_count() -> usize {
     return LINUXD_TIER1_SYSCALL_COUNT;
+}
+
+pub fn linuxd_max_procs() -> usize {
+    return daemon.MAX_PROCS;
 }
 
 extern "C" fn brace_linuxd_abi_version() -> u32 {

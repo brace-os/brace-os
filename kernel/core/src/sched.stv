@@ -1,9 +1,11 @@
 import hal.barriers;
 import hal.hw_state;
 import hal.sysreg;
+import hal.trap_frame;
 
 pub const MAX_THREADS: usize = 32usize;
 pub const BHB_SW_LOOP_ITERS: u32 = 32u32;
+pub const DEFAULT_QUANTUM_TICKS: u32 = 5u32;
 
 pub struct SchedContext {
     pub id: u32,
@@ -13,13 +15,20 @@ pub struct SchedContext {
     pub next_replenish_ns: u64,
     pub priority: u32,
     pub runnable: bool,
+    pub killed: bool,
     pub fp_dirty: bool,
     pub domain_id: u32,
     pub asid: u16,
+    pub asid_generation: u64,
     pub tpidr_el0: u64,
     pub tpidrro_el0: u64,
     pub elr_el1: u64,
     pub spsr_el1: u64,
+    pub sp_el0: u64,
+    pub ttbr0_pa: u64,
+    pub gprs: [u64; 31],
+    pub quantum_ticks: u32,
+    pub ticks_left: u32,
 }
 
 impl Copy for SchedContext {}
@@ -30,8 +39,8 @@ pub struct McsScheduler {
     pub use_hw_clrbhb: bool,
 }
 
-pub fn mcs_init() -> McsScheduler {
-    let empty = SchedContext.{
+pub fn sched_blank_context() -> SchedContext {
+    return SchedContext.{
         id: 0u32,
         budget_ns: 0u64,
         remaining_ns: 0u64,
@@ -39,14 +48,25 @@ pub fn mcs_init() -> McsScheduler {
         next_replenish_ns: 0u64,
         priority: 0u32,
         runnable: false,
+        killed: false,
         fp_dirty: false,
         domain_id: 0u32,
         asid: 0u16,
+        asid_generation: 1u64,
         tpidr_el0: 0u64,
         tpidrro_el0: 0u64,
         elr_el1: 0u64,
         spsr_el1: 0u64,
+        sp_el0: 0u64,
+        ttbr0_pa: 0u64,
+        gprs: [0u64; 31],
+        quantum_ticks: DEFAULT_QUANTUM_TICKS,
+        ticks_left: DEFAULT_QUANTUM_TICKS,
     };
+}
+
+pub fn mcs_init() -> McsScheduler {
+    let empty = sched_blank_context();
     return McsScheduler.{
         tasks: [empty; 32],
         active_idx: 0usize,
@@ -54,13 +74,55 @@ pub fn mcs_init() -> McsScheduler {
     };
 }
 
+pub fn sched_task_replenish(t: &mut SchedContext, now_ns: u64) {
+    if !t.killed && t.period_ns > 0u64 && now_ns >= t.next_replenish_ns {
+        let eff_budget = if t.budget_ns <= t.period_ns then t.budget_ns else t.period_ns;
+        t.remaining_ns = eff_budget;
+        if 0xFFFF_FFFF_FFFF_FFFFu64 - now_ns < t.period_ns {
+            t.next_replenish_ns = 0xFFFF_FFFF_FFFF_FFFFu64;
+        } else {
+            t.next_replenish_ns = now_ns + t.period_ns;
+        }
+    }
+}
+
+pub fn sched_task_charge(t: &mut SchedContext, elapsed_ns: u64) {
+    if elapsed_ns >= t.remaining_ns {
+        t.remaining_ns = 0u64;
+    } else {
+        t.remaining_ns = t.remaining_ns - elapsed_ns;
+    }
+}
+
+pub fn sched_task_is_eligible(t: &SchedContext) -> bool {
+    return !t.killed && t.runnable && t.remaining_ns > 0u64;
+}
+
+pub fn sched_task_kill(t: &mut SchedContext) -> bool {
+    if t.killed {
+        return false;
+    }
+    t.killed = true;
+    t.runnable = false;
+    t.remaining_ns = 0u64;
+    t.elr_el1 = 0u64;
+    t.spsr_el1 = 0u64;
+    t.sp_el0 = 0u64;
+    t.tpidr_el0 = 0u64;
+    t.tpidrro_el0 = 0u64;
+    t.ttbr0_pa = 0u64;
+    let mut r: usize = 0usize;
+    while r < trap_frame.TRAP_GPR_COUNT {
+        t.gprs[r] = 0u64;
+        r = r + 1usize;
+    }
+    return true;
+}
+
 pub fn mcs_replenish(sched: &mut McsScheduler, now_ns: u64) {
     let mut i: usize = 0usize;
     while i < MAX_THREADS {
-        if sched.tasks[i].period_ns > 0u64 && now_ns >= sched.tasks[i].next_replenish_ns {
-            sched.tasks[i].remaining_ns = sched.tasks[i].budget_ns;
-            sched.tasks[i].next_replenish_ns = now_ns +% sched.tasks[i].period_ns;
-        }
+        sched_task_replenish(&mut sched.tasks[i], now_ns);
         i = i + 1usize;
     }
 }
@@ -68,40 +130,167 @@ pub fn mcs_replenish(sched: &mut McsScheduler, now_ns: u64) {
 pub fn mcs_charge(sched: &mut McsScheduler, elapsed_ns: u64) {
     let idx = sched.active_idx;
     if idx < MAX_THREADS {
-        if elapsed_ns >= sched.tasks[idx].remaining_ns {
-            sched.tasks[idx].remaining_ns = 0u64;
-        } else {
-            sched.tasks[idx].remaining_ns = sched.tasks[idx].remaining_ns - elapsed_ns;
-        }
+        sched_task_charge(&mut sched.tasks[idx], elapsed_ns);
     }
 }
 
-pub fn mcs_pick_next(sched: &mut McsScheduler, now_ns: u64) -> Option<usize> {
-    mcs_replenish(sched, now_ns);
+fn pick_highest_prio_rr(sched: &McsScheduler) -> Option<usize> {
+    let cur = sched.active_idx;
+    let start = if cur < MAX_THREADS then (cur + 1usize) % MAX_THREADS else 0usize;
     let mut best: Option<usize> = Option.None;
     let mut best_prio: u32 = 0u32;
-    let mut i: usize = 0usize;
-    while i < MAX_THREADS {
-        let t = sched.tasks[i];
-        if t.runnable && t.remaining_ns > 0u64 {
+    let mut step: usize = 0usize;
+    while step < MAX_THREADS {
+        let idx = (start + step) % MAX_THREADS;
+        let t = sched.tasks[idx];
+        if sched_task_is_eligible(&t) {
             let take = match best {
                 Option.None => true,
                 Option.Some(_) => t.priority > best_prio,
             };
             if take {
-                best = Option.Some(i);
+                best = Option.Some(idx);
                 best_prio = t.priority;
+            }
+        }
+        step = step + 1usize;
+    }
+    return best;
+}
+
+pub fn mcs_pick_next(sched: &mut McsScheduler, now_ns: u64) -> Option<usize> {
+    mcs_replenish(sched, now_ns);
+    let best = pick_highest_prio_rr(sched);
+    match best {
+        Option.Some(idx) => {
+            if sched_is_valid_el0_ctx(&sched.tasks[idx]) {
+                sched.active_idx = idx;
+                return Option.Some(idx);
+            }
+            return Option.None;
+        }
+        Option.None => {
+            return Option.None;
+        }
+    }
+}
+
+pub fn sched_is_valid_el0_ctx(ctx: &SchedContext) -> bool {
+    if ctx.killed || !ctx.runnable {
+        return false;
+    }
+    if ctx.domain_id == 0u32 || ctx.asid == 0u16 || ctx.asid_generation == 0u64 {
+        return false;
+    }
+    if ctx.ttbr0_pa == 0u64 || (ctx.ttbr0_pa & 0xfffu64) != 0u64 {
+        return false;
+    }
+    if (ctx.ttbr0_pa & (~0x0000_ffff_ffff_f000u64)) != 0u64 {
+        return false;
+    }
+    if !sysreg.is_valid_el0_elr(ctx.elr_el1) {
+        return false;
+    }
+    if !sysreg.is_valid_el0_spsr(ctx.spsr_el1) {
+        return false;
+    }
+    if !sysreg.is_valid_el0_sp(ctx.sp_el0) {
+        return false;
+    }
+    return true;
+}
+
+pub fn sched_save_trap_frame(ctx: &mut SchedContext, frame: &trap_frame.TrapFrameSnapshot) {
+    let mut i: usize = 0usize;
+    while i < trap_frame.TRAP_GPR_COUNT {
+        ctx.gprs[i] = frame.gprs[i];
+        i = i + 1usize;
+    }
+    ctx.sp_el0 = frame.sp_el0;
+    ctx.elr_el1 = frame.elr_el1;
+    ctx.spsr_el1 = frame.spsr_el1;
+    ctx.tpidr_el0 = frame.tpidr_el0;
+}
+
+pub fn sched_load_trap_frame(ctx: &SchedContext, frame: &mut trap_frame.TrapFrameSnapshot) -> bool {
+    if !sched_is_valid_el0_ctx(ctx) {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < trap_frame.TRAP_GPR_COUNT {
+        frame.gprs[i] = ctx.gprs[i];
+        i = i + 1usize;
+    }
+    frame.sp_el0 = ctx.sp_el0;
+    frame.elr_el1 = ctx.elr_el1;
+    frame.spsr_el1 = ctx.spsr_el1;
+    frame.tpidr_el0 = ctx.tpidr_el0;
+    return true;
+}
+
+pub fn sched_select_preempt_next(sched: &mut McsScheduler, now_ns: u64, elapsed_ns: u64) -> Option<usize> {
+    mcs_charge(sched, elapsed_ns);
+    let cur = sched.active_idx;
+    if cur < MAX_THREADS && sched.tasks[cur].ticks_left > 0u32 {
+        sched.tasks[cur].ticks_left = sched.tasks[cur].ticks_left - 1u32;
+    }
+    mcs_replenish(sched, now_ns);
+    let cur_eligible = cur < MAX_THREADS && sched_task_is_eligible(&sched.tasks[cur]);
+    if cur_eligible && sched.tasks[cur].ticks_left > 0u32 {
+        let cur_prio = sched.tasks[cur].priority;
+        let mut higher_found: bool = false;
+        let mut j: usize = 0usize;
+        while j < MAX_THREADS {
+            let tj = sched.tasks[j];
+            if j != cur && sched_task_is_eligible(&tj) && tj.priority > cur_prio {
+                higher_found = true;
+                break;
+            }
+            j = j + 1usize;
+        }
+        if !higher_found {
+            return Option.Some(cur);
+        }
+    }
+    let best = pick_highest_prio_rr(sched);
+    match best {
+        Option.Some(next_idx) => {
+            let q = sched.tasks[next_idx].quantum_ticks;
+            sched.tasks[next_idx].ticks_left = if q > 0u32 then q else DEFAULT_QUANTUM_TICKS;
+            return Option.Some(next_idx);
+        }
+        Option.None => {
+            return Option.None;
+        }
+    }
+}
+
+pub fn sched_preempt_tick(sched: &mut McsScheduler, now_ns: u64, elapsed_ns: u64) -> Option<usize> {
+    let Option.Some(next_idx) = sched_select_preempt_next(sched, now_ns, elapsed_ns) else {
+        return Option.None;
+    };
+    if !sched_is_valid_el0_ctx(&sched.tasks[next_idx]) {
+        return Option.None;
+    }
+    sched.active_idx = next_idx;
+    return Option.Some(next_idx);
+}
+
+pub fn sched_kill_domain(sched: &mut McsScheduler, domain_id: u32) -> u32 {
+    if domain_id == 0u32 {
+        return 0u32;
+    }
+    let mut killed_count: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_THREADS {
+        if sched.tasks[i].domain_id == domain_id {
+            if sched_task_kill(&mut sched.tasks[i]) {
+                killed_count = killed_count +% 1u32;
             }
         }
         i = i + 1usize;
     }
-    match best {
-        Option.Some(idx) => {
-            sched.active_idx = idx;
-        }
-        Option.None => {}
-    }
-    return best;
+    return killed_count;
 }
 
 pub fn clear_bhb(use_hw_clrbhb: bool) {
@@ -127,6 +316,12 @@ pub fn rmode_switch_context(
     if from_idx >= MAX_THREADS || to_idx >= MAX_THREADS {
         return;
     }
+    if !sched_task_is_eligible(&sched.tasks[to_idx]) || !sched_is_valid_el0_ctx(&sched.tasks[to_idx]) {
+        return;
+    }
+    if next_ttbr0 != sched.tasks[to_idx].ttbr0_pa {
+        return;
+    }
     let saved_tpidr = sysreg.read_tpidr_el0();
     let saved_tpidrro = sysreg.read_tpidrro_el0();
     sched.tasks[from_idx].tpidr_el0 = saved_tpidr;
@@ -134,6 +329,7 @@ pub fn rmode_switch_context(
     let cross_domain = sched.tasks[from_idx].domain_id != sched.tasks[to_idx].domain_id;
     if cross_domain {
         clear_bhb(sched.use_hw_clrbhb);
+        let _ = hw_state.clear_fp_sve_cross_domain();
         if sched.tasks[from_idx].fp_dirty {
             sched.tasks[from_idx].fp_dirty = false;
         }

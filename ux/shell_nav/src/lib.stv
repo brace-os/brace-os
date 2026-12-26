@@ -32,6 +32,7 @@ pub struct NavStack {
     pub root_dest: u32,
     pub entries: [u32; 32],
     pub tail_len: usize,
+    pub stack_gen: u64,
 }
 
 impl Copy for NavStack {}
@@ -40,6 +41,7 @@ pub struct PredictiveBackSession {
     pub active: bool,
     pub progress_permille: u32,
     pub scale_permille: u32,
+    pub preview_start_gen: u64,
     pub nav: NavStack,
 }
 
@@ -91,6 +93,7 @@ pub fn nav_stack_init(root_dest: u32) -> NavStack without(unsafe, alloc, rec, bl
         root_dest: root_dest,
         entries: [0u32; 32],
         tail_len: 0usize,
+        stack_gen: 1u64,
     };
 }
 
@@ -123,6 +126,7 @@ pub fn nav_push(stack: NavStack, dest: u32) -> Result<NavStack, NavPushError> wi
         root_dest: stack.root_dest,
         entries: next_entries,
         tail_len: idx + 1usize,
+        stack_gen: stack.stack_gen +% 1u64,
     });
 }
 
@@ -138,6 +142,7 @@ pub fn nav_pop(stack: NavStack) -> NavStack without(unsafe, alloc, rec, block) {
         root_dest: stack.root_dest,
         entries: next_entries,
         tail_len: new_tail,
+        stack_gen: stack.stack_gen +% 1u64,
     };
 }
 
@@ -157,6 +162,7 @@ pub fn begin_edge_back(nav: NavStack) -> PredictiveBackSession without(unsafe, a
         active: true,
         progress_permille: 0u32,
         scale_permille: PREVIEW_MAX_SCALE_PERMILLE,
+        preview_start_gen: nav.stack_gen,
         nav: nav,
     };
 }
@@ -171,6 +177,7 @@ pub fn update_edge_back(sess: PredictiveBackSession, progress: u32) -> Predictiv
         active: true,
         progress_permille: p,
         scale_permille: scale,
+        preview_start_gen: sess.preview_start_gen,
         nav: sess.nav,
     };
 }
@@ -183,6 +190,9 @@ pub fn commit_edge_back(sess: PredictiveBackSession, fling_vel: i64) -> NavStack
     if !sess.active {
         return sess.nav;
     }
+    if sess.nav.stack_gen != sess.preview_start_gen {
+        return sess.nav;
+    }
     if fling_vel <= BACK_CANCEL_VEL_THRESHOLD {
         return sess.nav;
     }
@@ -193,12 +203,49 @@ pub fn commit_edge_back(sess: PredictiveBackSession, fling_vel: i64) -> NavStack
     return sess.nav;
 }
 
+pub fn commit_edge_back_against_live(
+    sess: PredictiveBackSession,
+    live_nav: NavStack,
+    fling_vel: i64,
+) -> NavStack without(unsafe, alloc, rec, block) {
+    if !sess.active {
+        return live_nav;
+    }
+    if live_nav.stack_gen != sess.preview_start_gen {
+        return live_nav;
+    }
+    if fling_vel <= BACK_CANCEL_VEL_THRESHOLD {
+        return live_nav;
+    }
+    let should_commit = sess.progress_permille >= COMMIT_THRESHOLD_PERMILLE || fling_vel >= FLING_VEL_THRESHOLD;
+    if should_commit {
+        return nav_pop(live_nav);
+    }
+    return live_nav;
+}
+
 pub fn commit_edge_back_session(sess: PredictiveBackSession, fling_vel: i64) -> PredictiveBackSession without(unsafe, alloc, rec, block) {
     let next_nav = commit_edge_back(sess, fling_vel);
     return PredictiveBackSession.{
         active: false,
         progress_permille: 0u32,
         scale_permille: PREVIEW_MAX_SCALE_PERMILLE,
+        preview_start_gen: next_nav.stack_gen,
+        nav: next_nav,
+    };
+}
+
+pub fn commit_edge_back_session_against_live(
+    sess: PredictiveBackSession,
+    live_nav: NavStack,
+    fling_vel: i64,
+) -> PredictiveBackSession without(unsafe, alloc, rec, block) {
+    let next_nav = commit_edge_back_against_live(sess, live_nav, fling_vel);
+    return PredictiveBackSession.{
+        active: false,
+        progress_permille: 0u32,
+        scale_permille: PREVIEW_MAX_SCALE_PERMILLE,
+        preview_start_gen: next_nav.stack_gen,
         nav: next_nav,
     };
 }

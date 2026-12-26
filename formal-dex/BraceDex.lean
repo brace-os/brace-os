@@ -1,3 +1,8 @@
 import BraceDex.DexVerifierSsa
 import BraceDex.StaveIrLowering
 import BraceDex.ManagedHeapBinder
+import BraceDex.Ir2A64Proofs
+import BraceDex.AndroidShimProofs
+import BraceDex.ArtAotCanvasProofs
+
+set_option autoImplicit false

@@ -1,11 +1,45 @@
 import elf_loader;
 
 pub const R_AARCH64_NONE: u32 = 0u32;
+pub const R_AARCH64_ABS64: u32 = 257u32;
 pub const R_AARCH64_GLOB_DAT: u32 = 1025u32;
 pub const R_AARCH64_JUMP_SLOT: u32 = 1026u32;
 pub const R_AARCH64_RELATIVE: u32 = 1027u32;
 pub const R_AARCH64_TLS_TPREL64: u32 = 1030u32;
 pub const R_AARCH64_IRELATIVE: u32 = 1032u32;
+
+pub const DT_NULL: u64 = 0u64;
+pub const DT_PLTRELSZ: u64 = 2u64;
+pub const DT_STRTAB: u64 = 5u64;
+pub const DT_SYMTAB: u64 = 6u64;
+pub const DT_RELA: u64 = 7u64;
+pub const DT_RELASZ: u64 = 8u64;
+pub const DT_RELAENT: u64 = 9u64;
+pub const DT_SYMENT: u64 = 11u64;
+pub const DT_REL: u64 = 17u64;
+pub const DT_RELSZ: u64 = 18u64;
+pub const DT_PLTREL: u64 = 20u64;
+pub const DT_JMPREL: u64 = 23u64;
+pub const DT_RELR: u64 = 36u64;
+pub const DT_RELRSZ: u64 = 35u64;
+pub const DT_RELRENT: u64 = 37u64;
+
+pub struct DynRelaInfo {
+    pub has_dynamic: bool,
+    pub rela_vaddr: u64,
+    pub rela_sz: u64,
+    pub rela_ent: u64,
+    pub jmprel_vaddr: u64,
+    pub pltrel_sz: u64,
+    pub pltrel_is_rela: bool,
+    pub symtab_vaddr: u64,
+    pub strtab_vaddr: u64,
+    pub syment: u64,
+    pub has_relr: bool,
+    pub has_rel: bool,
+}
+
+impl Copy for DynRelaInfo {}
 
 pub const DEFAULT_INTERP_BASE: u64 = 0x0000_7FFF_F400_0000u64;
 
@@ -122,6 +156,9 @@ pub fn plan_dual_elf(
     let Result.Ok(interp_img) = elf_loader.plan_image_ex(interp_buf, eff_interp, eff_vdso - elf_loader.PAGE_SIZE, eff_vdso, 0u64, tls_block_base, false) else {
         return Result.Err(DynRelocError.ElfPlanFailed);
     };
+    if !interp_img.is_pie || (interp_img.data_start != 0u64 && interp_img.data_start < eff_interp) {
+        return Result.Err(DynRelocError.CodeSiteOrderViolation);
+    }
     let interp_end = if interp_img.data_end > interp_img.text_end then interp_img.data_end else interp_img.text_end;
     check_dual_code_site_order(
         main_img.text_end,
@@ -218,10 +255,10 @@ fn checked_tls_tprel(
         }
         final_val = base_off - mag;
     }
-    if final_val < elf_loader.TCB_HEADER_VARIANT_I {
+    if final_val < tcb_offset {
         return Result.Err(DynRelocError.TlsAlignmentViolation);
     }
-    if tls_total_alloc > 0u64 && final_val >= tls_total_alloc {
+    if tls_total_alloc == 0u64 || final_val > tls_total_alloc || tls_total_alloc - final_val < 8u64 {
         return Result.Err(DynRelocError.RelocTargetOutOfBounds);
     }
     return Result.Ok(final_val);
@@ -266,7 +303,23 @@ pub fn apply_aarch64_rela_with_tls(
     }
     let kind = reloc_type(rela.r_info);
     let addend_u = rela.r_addend as% u64;
-    if kind == R_AARCH64_RELATIVE {
+    if kind == R_AARCH64_NONE {
+        return Result.Ok(AppliedReloc.{
+            target_va: target_va,
+            value: 0u64,
+            r_kind: kind,
+        });
+    } else if kind == R_AARCH64_ABS64 {
+        return Result.Ok(AppliedReloc.{
+            target_va: target_va,
+            value: sym_addr +% addend_u,
+            r_kind: kind,
+        });
+    } else if kind == R_AARCH64_RELATIVE {
+        let rel_val = load_bias +% addend_u;
+        if rel_val >= elf_loader.EL0_USER_LIMIT {
+            return Result.Err(DynRelocError.RelocOverflow);
+        }
         return Result.Ok(AppliedReloc.{
             target_va: target_va,
             value: load_bias +% addend_u,
@@ -292,12 +345,213 @@ pub fn apply_aarch64_rela_with_tls(
             r_kind: kind,
         });
     } else if kind == R_AARCH64_IRELATIVE {
-        return Result.Ok(AppliedReloc.{
-            target_va: target_va,
-            value: ifunc_resolved,
-            r_kind: kind,
-        });
+        let _unused_ifunc = ifunc_resolved;
+        return Result.Err(DynRelocError.UnsupportedReloc);
     } else {
         return Result.Err(DynRelocError.UnsupportedReloc);
     }
+}
+
+fn read_u64_le_dyn(buf: &[u8], off: usize) -> Result<u64, DynRelocError> {
+    if off > buf.len() || buf.len() - off < 8usize {
+        return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+    }
+    let mut acc: u64 = 0u64;
+    for b in 0usize..8usize {
+        let sh = (b as% u64) * 8u64;
+        acc = acc | ((buf[off + b] as u64) <<% sh);
+    }
+    return Result.Ok(acc);
+}
+
+pub fn elf_vaddr_span_in_file(buf: &[u8], unbiased_vaddr: u64, span_bytes: u64) -> Option<usize> {
+    if span_bytes == 0u64 {
+        return Option.None;
+    }
+    let Result.Ok(eh) = elf_loader.parse_ehdr(buf) else {
+        return Option.None;
+    };
+    let count = eh.e_phnum as usize;
+    let step = eh.e_phentsize as usize;
+    let base_off = eh.e_phoff as% usize;
+    let buf_len = buf.len() as u64;
+    for i in 0usize..count {
+        let Result.Ok(ph) = elf_loader.parse_phdr(buf, base_off + (i * step)) else {
+            return Option.None;
+        };
+        if ph.p_kind == elf_loader.PT_LOAD && ph.p_filesz > 0u64 {
+            if unbiased_vaddr >= ph.p_vaddr && unbiased_vaddr - ph.p_vaddr < ph.p_filesz {
+                let in_seg = unbiased_vaddr - ph.p_vaddr;
+                if ph.p_filesz - in_seg >= span_bytes && ph.p_offset <= buf_len && buf_len - ph.p_offset >= in_seg + span_bytes {
+                    return Option.Some((ph.p_offset + in_seg) as% usize);
+                }
+            }
+        }
+    }
+    return Option.None;
+}
+
+pub fn elf_vaddr_to_file_offset(buf: &[u8], unbiased_vaddr: u64) -> Option<usize> {
+    return elf_vaddr_span_in_file(buf, unbiased_vaddr, 1u64);
+}
+
+pub fn parse_dynamic_rela_info(buf: &[u8]) -> Result<DynRelaInfo, DynRelocError> {
+    let Result.Ok(eh) = elf_loader.parse_ehdr(buf) else {
+        return Result.Err(DynRelocError.ElfPlanFailed);
+    };
+    let mut info = DynRelaInfo.{
+        has_dynamic: false,
+        rela_vaddr: 0u64,
+        rela_sz: 0u64,
+        rela_ent: 24u64,
+        jmprel_vaddr: 0u64,
+        pltrel_sz: 0u64,
+        pltrel_is_rela: false,
+        symtab_vaddr: 0u64,
+        strtab_vaddr: 0u64,
+        syment: 24u64,
+        has_relr: false,
+        has_rel: false,
+    };
+    let count = eh.e_phnum as usize;
+    let step = eh.e_phentsize as usize;
+    let base_off = eh.e_phoff as% usize;
+    let buf_len = buf.len() as u64;
+    for i in 0usize..count {
+        let Result.Ok(ph) = elf_loader.parse_phdr(buf, base_off + (i * step)) else {
+            return Result.Err(DynRelocError.ElfPlanFailed);
+        };
+        if ph.p_kind == elf_loader.PT_DYNAMIC {
+            if ph.p_offset > buf_len || buf_len - ph.p_offset < ph.p_filesz {
+                return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+            }
+            info.has_dynamic = true;
+            let dyn_off = ph.p_offset as% usize;
+            let dyn_end = dyn_off + (ph.p_filesz as% usize);
+            let mut pos = dyn_off;
+            while pos + 16usize <= dyn_end {
+                let d_tag = read_u64_le_dyn(buf, pos)?;
+                let d_val = read_u64_le_dyn(buf, pos + 8usize)?;
+                if d_tag == DT_NULL {
+                    break;
+                } else if d_tag == DT_RELA {
+                    info.rela_vaddr = d_val;
+                } else if d_tag == DT_RELASZ {
+                    info.rela_sz = d_val;
+                } else if d_tag == DT_RELAENT {
+                    info.rela_ent = d_val;
+                } else if d_tag == DT_JMPREL {
+                    info.jmprel_vaddr = d_val;
+                } else if d_tag == DT_PLTRELSZ {
+                    info.pltrel_sz = d_val;
+                } else if d_tag == DT_PLTREL {
+                    info.pltrel_is_rela = d_val == DT_RELA;
+                } else if d_tag == DT_SYMTAB {
+                    info.symtab_vaddr = d_val;
+                } else if d_tag == DT_STRTAB {
+                    info.strtab_vaddr = d_val;
+                } else if d_tag == DT_SYMENT {
+                    info.syment = d_val;
+                } else if d_tag == DT_RELR || d_tag == DT_RELRSZ || d_tag == DT_RELRENT {
+                    if d_val != 0u64 {
+                        info.has_relr = true;
+                    }
+                } else if d_tag == DT_REL || d_tag == DT_RELSZ {
+                    if d_val != 0u64 {
+                        info.has_rel = true;
+                    }
+                }
+                pos = pos + 16usize;
+            }
+            if info.has_relr || info.has_rel {
+                return Result.Err(DynRelocError.UnsupportedReloc);
+            }
+            if info.pltrel_sz != 0u64 && !info.pltrel_is_rela {
+                return Result.Err(DynRelocError.UnsupportedReloc);
+            }
+            if info.rela_sz != 0u64 && info.rela_ent != 24u64 {
+                return Result.Err(DynRelocError.UnsupportedReloc);
+            }
+            if info.symtab_vaddr != 0u64 && info.syment != 24u64 {
+                return Result.Err(DynRelocError.UnsupportedReloc);
+            }
+            return Result.Ok(info);
+        }
+    }
+    return Result.Ok(info);
+}
+
+pub fn parse_rela64_at(buf: &[u8], off: usize) -> Result<Rela64, DynRelocError> {
+    if off > buf.len() || buf.len() - off < 24usize {
+        return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+    }
+    let r_offset = read_u64_le_dyn(buf, off)?;
+    let r_info = read_u64_le_dyn(buf, off + 8usize)?;
+    let r_addend_u = read_u64_le_dyn(buf, off + 16usize)?;
+    return Result.Ok(Rela64.{
+        r_offset: r_offset,
+        r_info: r_info,
+        r_addend: r_addend_u as% i64,
+    });
+}
+
+pub fn rela_sym_value_at(buf: &[u8], info: &DynRelaInfo, sym_idx: u32, load_bias: u64) -> Result<(u64, u8), DynRelocError> {
+    if sym_idx == 0u32 || info.symtab_vaddr == 0u64 {
+        return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+    }
+    if info.syment != 24u64 {
+        return Result.Err(DynRelocError.UnsupportedReloc);
+    }
+    let idx_u64 = sym_idx as u64;
+    if idx_u64 > (0xFFFF_FFFF_FFFF_FFFFu64 - info.symtab_vaddr) / 24u64 {
+        return Result.Err(DynRelocError.RelocOverflow);
+    }
+    let sym_va = info.symtab_vaddr + (idx_u64 * 24u64);
+    let Option.Some(foff) = elf_vaddr_span_in_file(buf, sym_va, 24u64) else {
+        return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+    };
+    let st_info = buf[foff + 4usize];
+    let st_type = st_info & 0x0Fu8;
+    let st_shndx_lo = buf[foff + 6usize] as u16;
+    let st_shndx_hi = buf[foff + 7usize] as u16;
+    let st_shndx = st_shndx_lo | (st_shndx_hi <<% 8u16);
+    let st_value = read_u64_le_dyn(buf, foff + 8usize)?;
+    if st_shndx == 0u16 {
+        return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+    }
+    if st_shndx == 0xFFF1u16 {
+        return Result.Ok((st_value, st_type));
+    }
+    if st_type == 6u8 {
+        return Result.Ok((st_value, st_type));
+    }
+    return Result.Ok((load_bias +% st_value, st_type));
+}
+
+pub fn apply_aarch64_rela_checked(
+    load_bias: u64,
+    img_end: u64,
+    rela: Rela64,
+    sym_addr: u64,
+    tcb_offset: u64,
+    tls_total_alloc: u64,
+    ifunc_resolved: u64,
+    relro: Option<RelroRegion>,
+    target_writable: bool,
+    target_exec: bool,
+) -> Result<AppliedReloc, DynRelocError> {
+    let kind = reloc_type(rela.r_info);
+    if kind != R_AARCH64_NONE && (!target_writable || target_exec) {
+        return Result.Err(DynRelocError.RelocTargetOutOfBounds);
+    }
+    return apply_aarch64_rela_with_tls(
+        load_bias,
+        img_end,
+        rela,
+        sym_addr,
+        tcb_offset,
+        tls_total_alloc,
+        ifunc_resolved,
+        relro,
+    );
 }

@@ -13,7 +13,10 @@ pub const SURFACE_CLASS_PERMISSION_PORTAL: u32 = 3u32;
 
 pub const HAPTIC_MAX_AMP_Q16: i64 = 65536i64;
 pub const HAPTIC_THERMAL_CUTOFF_MC: u32 = 50000u32;
+pub const HAPTIC_THERMAL_HYSTERESIS_MC: u32 = 2000u32;
+pub const HAPTIC_THERMAL_CLEAR_MC: u32 = 48000u32;
 pub const HAPTIC_MAX_BURST_MS: u32 = 120u32;
+pub const HAPTIC_MIN_COOLDOWN_MS: u64 = 200u64;
 
 pub const HAPTIC_MIN_AMP_Q16: i64 = 0i64;
 pub const HAPTIC_DETENT_PERMILLE_MAX: u32 = 1000u32;
@@ -63,6 +66,7 @@ pub enum A11yError {
     UnauthorizedCaller,
     ReadDeniedUntrusted,
     ReadDeniedInvalidSurface,
+    ReadDeniedObscured,
     InjectDeniedUntrusted,
     InjectDeniedFinancialConfirm,
     InjectDeniedPermissionPortal,
@@ -75,6 +79,7 @@ pub enum A11yError {
     HapticThermalCutoff,
     HapticBurstCutoff,
     HapticDetentOutOfRange,
+    HapticCooldownActive,
 }
 
 impl Copy for A11yError {}
@@ -117,6 +122,7 @@ pub struct A11yInjectRequest {
     pub surface_class: u32,
     pub action_code: u32,
     pub target_node_id: u64,
+    pub is_password_field: bool,
     pub is_obscured: bool,
 }
 
@@ -182,6 +188,8 @@ pub struct HapticController {
     pub burst_cutoff_active: bool,
     pub detent_armed: bool,
     pub last_gesture_permille: u32,
+    pub has_pulsed: bool,
+    pub last_pulse_end_ms: u64,
     pub pulses_fired: u64,
     pub thermal_cutoffs: u64,
     pub burst_cutoffs: u64,
@@ -242,7 +250,10 @@ pub fn surface_requires_redaction(
     surface_class: u32,
     is_password_field: bool
 ) -> bool without(unsafe, alloc, rec, block) {
-    return surface_class == SURFACE_CLASS_PASSWORD_AUTH || is_password_field;
+    return surface_class == SURFACE_CLASS_PASSWORD_AUTH
+        || surface_class == SURFACE_CLASS_FINANCIAL_CONFIRM
+        || surface_class == SURFACE_CLASS_PERMISSION_PORTAL
+        || is_password_field;
 }
 
 pub fn surface_allows_inject(surface_class: u32) -> bool without(unsafe, alloc, rec, block) {
@@ -261,6 +272,36 @@ pub fn can_inject_a11y_action(
         return false;
     }
     return surface_class == SURFACE_CLASS_NORMAL;
+}
+
+pub fn can_inject_a11y_action_node(
+    tier: u32,
+    surface_class: u32,
+    is_password_field: bool,
+    is_obscured: bool
+) -> bool without(unsafe, alloc, rec, block) {
+    if is_password_field {
+        return false;
+    }
+    return can_inject_a11y_action(tier, surface_class, is_obscured);
+}
+
+pub fn evaluate_a11y_read_checked(
+    tier: u32,
+    surface_class: u32,
+    is_password_field: bool,
+    is_obscured: bool,
+    raw_token: u64
+) -> A11yNodeView without(unsafe, alloc, rec, block) {
+    if is_obscured {
+        return A11yNodeView.{
+            surface_class: surface_class,
+            node_token: REDACTED_NODE_TOKEN,
+            redacted: true,
+            decision_code: A11Y_READ_DENIED,
+        };
+    }
+    return evaluate_a11y_read(tier, surface_class, is_password_field, raw_token);
 }
 
 pub fn evaluate_a11y_read(
@@ -527,13 +568,14 @@ pub fn revoke_on_tier_transition(
     return Result.Ok(false);
 }
 
-pub fn read_a11y_node(
+pub fn read_a11y_node_checked(
     reg: &mut A11yRegistry,
     cap_id: u64,
     expected_generation: u64,
     caller_uid: u32,
     surface_class: u32,
     is_password_field: bool,
+    is_obscured: bool,
     raw_token: u64
 ) -> Result<A11yNodeView, A11yError> {
     if !reg.initialized {
@@ -576,7 +618,18 @@ pub fn read_a11y_node(
         barriers.compiler_fence();
         return Result.Err(A11yError.ReadDeniedInvalidSurface);
     }
-    let node_view: A11yNodeView = evaluate_a11y_read(cap.tier, surface_class, is_password_field, raw_token);
+    if is_obscured {
+        reg.read_denied = sat_inc_u64(reg.read_denied);
+        barriers.compiler_fence();
+        return Result.Err(A11yError.ReadDeniedObscured);
+    }
+    let node_view: A11yNodeView = evaluate_a11y_read_checked(
+        cap.tier,
+        surface_class,
+        is_password_field,
+        false,
+        raw_token
+    );
     if node_view.decision_code == A11Y_READ_REDACTED {
         reg.read_redacted = sat_inc_u64(reg.read_redacted);
     } else if node_view.decision_code == A11Y_READ_ALLOW_FULL {
@@ -588,6 +641,27 @@ pub fn read_a11y_node(
     }
     barriers.compiler_fence();
     return Result.Ok(node_view);
+}
+
+pub fn read_a11y_node(
+    reg: &mut A11yRegistry,
+    cap_id: u64,
+    expected_generation: u64,
+    caller_uid: u32,
+    surface_class: u32,
+    is_password_field: bool,
+    raw_token: u64
+) -> Result<A11yNodeView, A11yError> {
+    return read_a11y_node_checked(
+        reg,
+        cap_id,
+        expected_generation,
+        caller_uid,
+        surface_class,
+        is_password_field,
+        false,
+        raw_token
+    );
 }
 
 pub fn check_a11y_inject(reg: &mut A11yRegistry, req: A11yInjectRequest) -> Result<(), A11yError> {
@@ -644,7 +718,7 @@ pub fn check_a11y_inject(reg: &mut A11yRegistry, req: A11yInjectRequest) -> Resu
         barriers.dsb_ish();
         return Result.Err(A11yError.InjectDeniedPermissionPortal);
     }
-    if req.surface_class == SURFACE_CLASS_PASSWORD_AUTH {
+    if req.surface_class == SURFACE_CLASS_PASSWORD_AUTH || req.is_password_field {
         reg.inject_denied = sat_inc_u64(reg.inject_denied);
         barriers.compiler_fence();
         barriers.dsb_ish();
@@ -740,7 +814,20 @@ pub fn clamp_haptic_amp_q16(raw_amp_q16: i64) -> i64 without(unsafe, alloc, rec,
 }
 
 pub fn haptic_thermal_tripped(temp_mc: u32) -> bool without(unsafe, alloc, rec, block) {
-    return temp_mc >= HAPTIC_THERMAL_CUTOFF_MC;
+    return temp_mc == 0u32 || temp_mc >= HAPTIC_THERMAL_CUTOFF_MC;
+}
+
+pub fn haptic_thermal_tripped_with_hysteresis(
+    currently_tripped: bool,
+    temp_mc: u32
+) -> bool without(unsafe, alloc, rec, block) {
+    if temp_mc == 0u32 || temp_mc >= HAPTIC_THERMAL_CUTOFF_MC {
+        return true;
+    }
+    if currently_tripped && temp_mc > HAPTIC_THERMAL_CLEAR_MC {
+        return true;
+    }
+    return false;
 }
 
 pub fn haptic_burst_tripped(burst_ms: u32) -> bool without(unsafe, alloc, rec, block) {
@@ -792,10 +879,18 @@ pub fn evaluate_haptic_pulse(
         };
     }
     let clamped: i64 = clamp_haptic_amp_q16(raw_amp_q16);
-    let firing: bool = clamped > HAPTIC_MIN_AMP_Q16 && burst_ms > 0u32;
+    if clamped <= HAPTIC_MIN_AMP_Q16 || burst_ms == 0u32 {
+        return HapticPulseResult.{
+            amp_q16: HAPTIC_MIN_AMP_Q16,
+            firing: false,
+            cutoff_reason: HAPTIC_CUTOFF_NONE,
+            burst_ms: 0u32,
+            detent_crossed: false,
+        };
+    }
     return HapticPulseResult.{
         amp_q16: clamped,
-        firing: firing,
+        firing: true,
         cutoff_reason: HAPTIC_CUTOFF_NONE,
         burst_ms: burst_ms,
         detent_crossed: false,
@@ -811,6 +906,8 @@ pub fn haptic_controller_init(ctrl: &mut HapticController) {
     ctrl.burst_cutoff_active = false;
     ctrl.detent_armed = true;
     ctrl.last_gesture_permille = 0u32;
+    ctrl.has_pulsed = false;
+    ctrl.last_pulse_end_ms = 0u64;
     ctrl.pulses_fired = 0u64;
     ctrl.thermal_cutoffs = 0u64;
     ctrl.burst_cutoffs = 0u64;
@@ -830,7 +927,7 @@ pub fn haptic_controller_fire(
     req: HapticPulseRequest
 ) -> Result<HapticPulseResult, A11yError> {
     ctrl.last_temp_mc = req.device_temp_mc;
-    if haptic_thermal_tripped(req.device_temp_mc) {
+    if haptic_thermal_tripped_with_hysteresis(ctrl.thermal_cutoff_active, req.device_temp_mc) {
         ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
         ctrl.last_burst_ms = 0u32;
         ctrl.thermal_cutoff_active = true;
@@ -839,11 +936,29 @@ pub fn haptic_controller_fire(
         barriers.dsb_ish();
         return Result.Err(A11yError.HapticThermalCutoff);
     }
+    ctrl.thermal_cutoff_active = false;
     if req.gesture_permille > HAPTIC_DETENT_PERMILLE_MAX {
         ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
         ctrl.last_burst_ms = 0u32;
         barriers.compiler_fence();
         return Result.Err(A11yError.HapticDetentOutOfRange);
+    }
+    let clamped: i64 = clamp_haptic_amp_q16(req.requested_amp_q16);
+    if clamped <= HAPTIC_MIN_AMP_Q16 || req.burst_ms == 0u32 {
+        ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+        ctrl.last_burst_ms = 0u32;
+        if !ctrl.detent_armed && req.gesture_permille <= HAPTIC_DETENT_REARM_PERMILLE {
+            ctrl.detent_armed = true;
+        }
+        ctrl.last_gesture_permille = req.gesture_permille;
+        barriers.compiler_fence();
+        return Result.Ok(HapticPulseResult.{
+            amp_q16: HAPTIC_MIN_AMP_Q16,
+            firing: false,
+            cutoff_reason: HAPTIC_CUTOFF_NONE,
+            burst_ms: 0u32,
+            detent_crossed: false,
+        });
     }
     let mut burst_exceeds: bool = ctrl.burst_cutoff_active || haptic_burst_tripped(req.burst_ms);
     if !burst_exceeds {
@@ -860,49 +975,45 @@ pub fn haptic_controller_fire(
         barriers.dsb_ish();
         return Result.Err(A11yError.HapticBurstCutoff);
     }
-    let clamped: i64 = clamp_haptic_amp_q16(req.requested_amp_q16);
     let crossed: bool = gesture_crosses_detent(
         ctrl.detent_armed,
         req.gesture_permille,
         HAPTIC_DETENT_THRESHOLD_PERMILLE,
         HAPTIC_DETENT_REARM_PERMILLE
     );
-    let firing: bool = clamped > HAPTIC_MIN_AMP_Q16 && req.burst_ms > 0u32;
     ctrl.last_amp_q16 = clamped;
     ctrl.last_burst_ms = req.burst_ms;
     ctrl.accumulated_burst_ms = ctrl.accumulated_burst_ms + req.burst_ms;
-    ctrl.thermal_cutoff_active = false;
     if crossed {
         ctrl.detent_armed = false;
     } else if !ctrl.detent_armed && req.gesture_permille <= HAPTIC_DETENT_REARM_PERMILLE {
         ctrl.detent_armed = true;
     }
     ctrl.last_gesture_permille = req.gesture_permille;
-    if firing {
-        ctrl.pulses_fired = sat_inc_u64(ctrl.pulses_fired);
-    }
-    if crossed && firing {
+    ctrl.pulses_fired = sat_inc_u64(ctrl.pulses_fired);
+    if crossed {
         ctrl.detent_fires = sat_inc_u64(ctrl.detent_fires);
     }
     barriers.compiler_fence();
     return Result.Ok(HapticPulseResult.{
         amp_q16: clamped,
-        firing: firing,
+        firing: true,
         cutoff_reason: HAPTIC_CUTOFF_NONE,
         burst_ms: req.burst_ms,
         detent_crossed: crossed,
     });
 }
 
-pub fn haptic_controller_fire_detent(
+pub fn haptic_controller_fire_detent_timed(
     ctrl: &mut HapticController,
     raw_amp_q16: i64,
     temp_mc: u32,
     burst_ms: u32,
-    next_permille: u32
+    next_permille: u32,
+    now_ms: u64
 ) -> Result<HapticPulseResult, A11yError> {
     ctrl.last_temp_mc = temp_mc;
-    if haptic_thermal_tripped(temp_mc) {
+    if haptic_thermal_tripped_with_hysteresis(ctrl.thermal_cutoff_active, temp_mc) {
         ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
         ctrl.last_burst_ms = 0u32;
         ctrl.thermal_cutoff_active = true;
@@ -911,6 +1022,7 @@ pub fn haptic_controller_fire_detent(
         barriers.dsb_ish();
         return Result.Err(A11yError.HapticThermalCutoff);
     }
+    ctrl.thermal_cutoff_active = false;
     if next_permille > HAPTIC_DETENT_PERMILLE_MAX {
         ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
         ctrl.last_burst_ms = 0u32;
@@ -923,15 +1035,60 @@ pub fn haptic_controller_fire_detent(
         HAPTIC_DETENT_THRESHOLD_PERMILLE,
         HAPTIC_DETENT_REARM_PERMILLE
     );
-    let target_amp: i64 = if crossed then raw_amp_q16 else HAPTIC_MIN_AMP_Q16;
-    let target_burst: u32 = if crossed then burst_ms else 0u32;
+    if !crossed {
+        ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+        ctrl.last_burst_ms = 0u32;
+        if !ctrl.detent_armed && next_permille <= HAPTIC_DETENT_REARM_PERMILLE {
+            ctrl.detent_armed = true;
+        }
+        ctrl.last_gesture_permille = next_permille;
+        barriers.compiler_fence();
+        return Result.Ok(HapticPulseResult.{
+            amp_q16: HAPTIC_MIN_AMP_Q16,
+            firing: false,
+            cutoff_reason: HAPTIC_CUTOFF_NONE,
+            burst_ms: 0u32,
+            detent_crossed: false,
+        });
+    }
+    if ctrl.has_pulsed {
+        if now_ms < ctrl.last_pulse_end_ms || (now_ms - ctrl.last_pulse_end_ms) < HAPTIC_MIN_COOLDOWN_MS {
+            ctrl.last_amp_q16 = HAPTIC_MIN_AMP_Q16;
+            ctrl.last_burst_ms = 0u32;
+            ctrl.last_gesture_permille = next_permille;
+            barriers.compiler_fence();
+            return Result.Err(A11yError.HapticCooldownActive);
+        }
+    }
     let req: HapticPulseRequest = HapticPulseRequest.{
-        requested_amp_q16: target_amp,
+        requested_amp_q16: raw_amp_q16,
         device_temp_mc: temp_mc,
-        burst_ms: target_burst,
+        burst_ms: burst_ms,
         gesture_permille: next_permille,
     };
-    return haptic_controller_fire(ctrl, req);
+    match haptic_controller_fire(ctrl, req) {
+        Result.Ok(res) => {
+            if res.firing {
+                ctrl.has_pulsed = true;
+                ctrl.last_pulse_end_ms = now_ms +% (res.burst_ms as u64);
+            }
+            return Result.Ok(res);
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+}
+
+pub fn haptic_controller_fire_detent(
+    ctrl: &mut HapticController,
+    raw_amp_q16: i64,
+    temp_mc: u32,
+    burst_ms: u32,
+    next_permille: u32
+) -> Result<HapticPulseResult, A11yError> {
+    let next_ts: u64 = if ctrl.has_pulsed then ctrl.last_pulse_end_ms +% HAPTIC_MIN_COOLDOWN_MS else 0u64;
+    return haptic_controller_fire_detent_timed(ctrl, raw_amp_q16, temp_mc, burst_ms, next_permille, next_ts);
 }
 
 pub fn haptic_controller_invariants_hold(ctrl: &HapticController) -> bool without(unsafe, alloc, rec, block) {

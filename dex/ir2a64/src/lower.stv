@@ -1,0 +1,812 @@
+import ir2a64.a64_enc;
+import ir2a64.ir_parse;
+import ir2a64.regalloc;
+
+pub enum LowerError {
+    CodeBufferFull,
+    RelocOutOfRange,
+    UnsupportedOp,
+    InvalidHome,
+}
+
+impl Copy for LowerError {}
+
+struct FrameLayout {
+    callee_mask: u16,
+    callee_bytes: u16,
+    spill_base: u16,
+    slot_base: u16,
+    frame_size: u16,
+}
+
+impl Copy for FrameLayout {}
+
+fn compute_frame_layout(plan: &regalloc.RegAllocPlan) -> Option<FrameLayout> {
+    let m = plan.callee_saved_mask;
+    let mut callee_bytes: u32 = 0u32;
+    if (m & 0x0003u16) != 0u16 { callee_bytes = callee_bytes + 16u32; }
+    if (m & 0x000Cu16) != 0u16 { callee_bytes = callee_bytes + 16u32; }
+    if (m & 0x0030u16) != 0u16 { callee_bytes = callee_bytes + 16u32; }
+    if (m & 0x00C0u16) != 0u16 { callee_bytes = callee_bytes + 16u32; }
+    if (m & 0x0100u16) != 0u16 { callee_bytes = callee_bytes + 16u32; }
+    let spill_bytes: u32 = (plan.spill_count as u32) * 8u32;
+    let spill_base: u32 = 16u32 + callee_bytes;
+    let slot_base: u32 = spill_base + spill_bytes;
+    let raw_locals: u32 = spill_bytes + plan.total_slot_bytes;
+    let aligned_locals: u32 = (raw_locals + 15u32) & ~15u32;
+    let frame_size: u32 = 16u32 + callee_bytes + aligned_locals;
+    if frame_size > 4095u32 {
+        return Option.None;
+    }
+    return Option.Some(FrameLayout.{
+        callee_mask: m,
+        callee_bytes: callee_bytes as% u16,
+        spill_base: spill_base as% u16,
+        slot_base: slot_base as% u16,
+        frame_size: frame_size as% u16,
+    });
+}
+
+fn spill_byte_off(frame: &FrameLayout, spill_slot: u16) -> u16 {
+    return frame.spill_base + (spill_slot * 8u16);
+}
+
+fn stack_slot_byte_off(frame: &FrameLayout, plan: &regalloc.RegAllocPlan, slot_idx: u16) -> u16 {
+    return frame.slot_base + (plan.stack_slot_offsets[slot_idx as usize] as% u16);
+}
+
+fn emit_prologue(buf: &mut a64_enc.CodeBuf, frame: &FrameLayout) -> bool {
+    let mut ok = a64_enc.code_record_bti_landing(buf);
+    ok = ok && a64_enc.code_push_word(buf, a64_enc.enc_paciasp());
+    if frame.frame_size <= 512u16 {
+        let neg_scaled: i8 = 0i8 - ((frame.frame_size / 8u16) as% i8);
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_stp_pre_64(a64_enc.REG_X29, a64_enc.REG_X30, a64_enc.REG_SP, neg_scaled));
+    } else {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_sub_imm(true, a64_enc.REG_SP, a64_enc.REG_SP, frame.frame_size));
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_stp_off_64(a64_enc.REG_X29, a64_enc.REG_X30, a64_enc.REG_SP, 0i8));
+    }
+    ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_mov_sp(a64_enc.REG_X29, a64_enc.REG_SP));
+    let mut off_words: i8 = 2i8;
+    let m = frame.callee_mask;
+    if (m & 0x0003u16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_stp_off_64(19u8, 20u8, a64_enc.REG_SP, off_words));
+        off_words = off_words + 2i8;
+    }
+    if (m & 0x000Cu16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_stp_off_64(21u8, 22u8, a64_enc.REG_SP, off_words));
+        off_words = off_words + 2i8;
+    }
+    if (m & 0x0030u16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_stp_off_64(23u8, 24u8, a64_enc.REG_SP, off_words));
+        off_words = off_words + 2i8;
+    }
+    if (m & 0x00C0u16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_stp_off_64(25u8, 26u8, a64_enc.REG_SP, off_words));
+        off_words = off_words + 2i8;
+    }
+    if (m & 0x0100u16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_str_uimm(true, 27u8, a64_enc.REG_SP, off_words as% u16));
+    }
+    return ok;
+}
+
+fn emit_epilogue_ret(buf: &mut a64_enc.CodeBuf, frame: &FrameLayout) -> bool {
+    let mut ok = true;
+    let mut off_words: i8 = 2i8;
+    let m = frame.callee_mask;
+    if (m & 0x0003u16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_ldp_off_64(19u8, 20u8, a64_enc.REG_SP, off_words));
+        off_words = off_words + 2i8;
+    }
+    if (m & 0x000Cu16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_ldp_off_64(21u8, 22u8, a64_enc.REG_SP, off_words));
+        off_words = off_words + 2i8;
+    }
+    if (m & 0x0030u16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_ldp_off_64(23u8, 24u8, a64_enc.REG_SP, off_words));
+        off_words = off_words + 2i8;
+    }
+    if (m & 0x00C0u16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_ldp_off_64(25u8, 26u8, a64_enc.REG_SP, off_words));
+        off_words = off_words + 2i8;
+    }
+    if (m & 0x0100u16) != 0u16 {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_ldr_uimm(true, 27u8, a64_enc.REG_SP, off_words as% u16));
+    }
+    if frame.frame_size <= 504u16 {
+        let pos_scaled: i8 = (frame.frame_size / 8u16) as% i8;
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_ldp_post_64(a64_enc.REG_X29, a64_enc.REG_X30, a64_enc.REG_SP, pos_scaled));
+    } else {
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_ldp_off_64(a64_enc.REG_X29, a64_enc.REG_X30, a64_enc.REG_SP, 0i8));
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_add_imm(true, a64_enc.REG_SP, a64_enc.REG_SP, frame.frame_size));
+    }
+    ok = ok && a64_enc.code_push_word(buf, a64_enc.enc_autiasp());
+    ok = ok && a64_enc.code_push_word(buf, a64_enc.enc_ret());
+    return ok;
+}
+
+fn emit_load_opnd(
+    buf: &mut a64_enc.CodeBuf,
+    plan: &regalloc.RegAllocPlan,
+    frame: &FrameLayout,
+    opnd: ir_parse.IrOpnd,
+    scratch: u8,
+) -> Option<u8> {
+    if opnd.kind == ir_parse.OPND_VAL {
+        let vid = opnd.val as% usize;
+        if vid >= plan.val_len {
+            return Option.None;
+        }
+        let h = plan.homes[vid];
+        if h.kind == regalloc.LOC_REG {
+            return Option.Some(h.hw_reg);
+        }
+        if h.kind == regalloc.LOC_SPILL {
+            let off = spill_byte_off(frame, h.spill_slot);
+            if !a64_enc.code_push_res(buf, a64_enc.enc_ldr_uimm(true, scratch, a64_enc.REG_SP, off / 8u16)) {
+                return Option.None;
+            }
+            return Option.Some(scratch);
+        }
+        return Option.None;
+    }
+    if opnd.kind == ir_parse.OPND_IMM {
+        if !a64_enc.emit_mov_imm64(buf, scratch, opnd.val as% u64) {
+            return Option.None;
+        }
+        return Option.Some(scratch);
+    }
+    return Option.None;
+}
+
+fn dst_reg_for_val(plan: &regalloc.RegAllocPlan, dst_val: u16, fallback: u8) -> u8 {
+    let vid = dst_val as usize;
+    if vid >= plan.val_len {
+        return fallback;
+    }
+    let h = plan.homes[vid];
+    if h.kind == regalloc.LOC_REG {
+        return h.hw_reg;
+    }
+    return fallback;
+}
+
+fn emit_store_val(
+    buf: &mut a64_enc.CodeBuf,
+    plan: &regalloc.RegAllocPlan,
+    frame: &FrameLayout,
+    dst_val: u16,
+    src_reg: u8,
+) -> bool {
+    let vid = dst_val as usize;
+    if vid >= plan.val_len {
+        return false;
+    }
+    let h = plan.homes[vid];
+    if h.kind == regalloc.LOC_REG {
+        if h.hw_reg != src_reg {
+            return a64_enc.code_push_res(buf, a64_enc.enc_mov_reg(true, h.hw_reg, src_reg));
+        }
+        return true;
+    }
+    if h.kind == regalloc.LOC_SPILL {
+        let off = spill_byte_off(frame, h.spill_slot);
+        return a64_enc.code_push_res(buf, a64_enc.enc_str_uimm(true, src_reg, a64_enc.REG_SP, off / 8u16));
+    }
+    return false;
+}
+
+fn emit_edge_moves(
+    buf: &mut a64_enc.CodeBuf,
+    f: &ir_parse.IrFunc,
+    plan: &regalloc.RegAllocPlan,
+    frame: &FrameLayout,
+    estart: usize,
+    elen: usize,
+    tgt_blk: usize,
+) -> bool {
+    if elen == 0usize {
+        return true;
+    }
+    if tgt_blk >= f.block_len || elen > ir_parse.MAX_BLOCK_PARAMS {
+        return false;
+    }
+    let mut k: usize = 0usize;
+    while k < elen {
+        let arg = f.edge_args[estart + k];
+        let Option.Some(r) = emit_load_opnd(buf, plan, frame, arg, a64_enc.REG_X16) else {
+            return false;
+        };
+        let dst_arg_reg = k as% u8;
+        if r != dst_arg_reg {
+            if !a64_enc.code_push_res(buf, a64_enc.enc_mov_reg(true, dst_arg_reg, r)) {
+                return false;
+            }
+        }
+        k = k + 1usize;
+    }
+    let mut j: usize = 0usize;
+    while j < elen {
+        let pval = f.blocks[tgt_blk].param_vals[j];
+        if !emit_store_val(buf, plan, frame, pval, j as% u8) {
+            return false;
+        }
+        j = j + 1usize;
+    }
+    return true;
+}
+
+fn opnd_is_64(f: &ir_parse.IrFunc, meta: &ir_parse.IrModuleMeta, opnd: ir_parse.IrOpnd, fallback_tid: u16) -> bool {
+    if opnd.kind == ir_parse.OPND_VAL && (opnd.val as% usize) < f.val_len {
+        return ir_parse.type_is_64(meta, f.val_tids[opnd.val as% usize]);
+    }
+    return ir_parse.type_is_64(meta, fallback_tid);
+}
+
+fn opnd_is_signed(f: &ir_parse.IrFunc, meta: &ir_parse.IrModuleMeta, opnd: ir_parse.IrOpnd, fallback_tid: u16) -> bool {
+    if opnd.kind == ir_parse.OPND_VAL && (opnd.val as% usize) < f.val_len {
+        return ir_parse.type_is_signed(meta, f.val_tids[opnd.val as% usize]);
+    }
+    return ir_parse.type_is_signed(meta, fallback_tid);
+}
+
+fn cmp_cond_code(op: u8, is_signed: bool) -> u8 {
+    if op == ir_parse.IOP_EQ { return a64_enc.COND_EQ; }
+    if op == ir_parse.IOP_NE { return a64_enc.COND_NE; }
+    if op == ir_parse.IOP_LT { return if is_signed then a64_enc.COND_LT else a64_enc.COND_CC; }
+    if op == ir_parse.IOP_LE { return if is_signed then a64_enc.COND_LE else a64_enc.COND_LS; }
+    if op == ir_parse.IOP_GT { return if is_signed then a64_enc.COND_GT else a64_enc.COND_HI; }
+    return if is_signed then a64_enc.COND_GE else a64_enc.COND_CS;
+}
+
+fn elem_shift_from_bytes(eb: u8) -> u8 {
+    if eb <= 1u8 { return 0u8; }
+    if eb <= 2u8 { return 1u8; }
+    if eb <= 4u8 { return 2u8; }
+    return 3u8;
+}
+
+fn emit_subword_wrap(buf: &mut a64_enc.CodeBuf, bits: u8, is_signed: bool, is64_dst: bool, rd: u8, rn: u8) -> bool {
+    if bits == 8u8 {
+        let w = if is_signed then a64_enc.enc_sxtb(is64_dst, rd, rn) else a64_enc.enc_uxtb(rd, rn);
+        return a64_enc.code_push_res(buf, w);
+    }
+    if bits == 16u8 {
+        let w = if is_signed then a64_enc.enc_sxth(is64_dst, rd, rn) else a64_enc.enc_uxth(rd, rn);
+        return a64_enc.code_push_res(buf, w);
+    }
+    return true;
+}
+
+fn emit_insn(
+    buf: &mut a64_enc.CodeBuf,
+    f: &ir_parse.IrFunc,
+    meta: &ir_parse.IrModuleMeta,
+    plan: &regalloc.RegAllocPlan,
+    frame: &FrameLayout,
+    ins: &ir_parse.IrInsn,
+    safepoint_fn_idx: u32,
+) -> bool {
+    let op = ins.op;
+    if op == ir_parse.IOP_SLOT {
+        let h = plan.homes[ins.dst_val as usize];
+        let off = stack_slot_byte_off(frame, plan, h.stack_slot_idx);
+        let dreg = dst_reg_for_val(plan, ins.dst_val, a64_enc.REG_X16);
+        let ok = a64_enc.code_push_res(buf, a64_enc.enc_add_imm(true, dreg, a64_enc.REG_SP, off));
+        return ok && emit_store_val(buf, plan, frame, ins.dst_val, dreg);
+    }
+
+    if op == ir_parse.IOP_ADD_WRAP || op == ir_parse.IOP_SUB_WRAP || op == ir_parse.IOP_MUL_WRAP
+        || op == ir_parse.IOP_AND || op == ir_parse.IOP_OR || op == ir_parse.IOP_XOR
+        || op == ir_parse.IOP_SHL_WRAP || op == ir_parse.IOP_SHR_WRAP
+        || op == ir_parse.IOP_DIV || op == ir_parse.IOP_REM {
+        let dst_bits = ir_parse.type_bits(meta, ins.res_tid);
+        let is64 = dst_bits == 64u8;
+        let is_signed = ir_parse.type_is_signed(meta, ins.res_tid);
+        let Option.Some(ra) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let Option.Some(rb) = emit_load_opnd(buf, plan, frame, ins.opnds[1], a64_enc.REG_X17) else {
+            return false;
+        };
+        if dst_bits < 32u8 {
+            if ins.opnds[0].kind == ir_parse.OPND_IMM {
+                if !emit_subword_wrap(buf, dst_bits, is_signed, false, ra, ra) {
+                    return false;
+                }
+            }
+            if ins.opnds[1].kind == ir_parse.OPND_IMM {
+                if !emit_subword_wrap(buf, dst_bits, is_signed, false, rb, rb) {
+                    return false;
+                }
+            }
+        }
+        let dreg = dst_reg_for_val(plan, ins.dst_val, a64_enc.REG_X16);
+        let mut ok = true;
+        if op == ir_parse.IOP_ADD_WRAP {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_add_reg_shift(is64, dreg, ra, rb, 0u8));
+        } else if op == ir_parse.IOP_SUB_WRAP {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_sub_reg(is64, dreg, ra, rb));
+        } else if op == ir_parse.IOP_MUL_WRAP {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_madd(is64, dreg, ra, rb, a64_enc.REG_XZR));
+        } else if op == ir_parse.IOP_AND {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_and_reg(is64, dreg, ra, rb));
+        } else if op == ir_parse.IOP_OR {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_orr_reg(is64, dreg, ra, rb));
+        } else if op == ir_parse.IOP_XOR {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_eor_reg(is64, dreg, ra, rb));
+        } else if op == ir_parse.IOP_SHL_WRAP {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_lslv(is64, dreg, ra, rb));
+        } else if op == ir_parse.IOP_SHR_WRAP {
+            let w = if is_signed then a64_enc.enc_asrv(is64, dreg, ra, rb) else a64_enc.enc_lsrv(is64, dreg, ra, rb);
+            ok = a64_enc.code_push_res(buf, w);
+        } else if op == ir_parse.IOP_DIV {
+            let w = if is_signed then a64_enc.enc_sdiv(is64, dreg, ra, rb) else a64_enc.enc_udiv(is64, dreg, ra, rb);
+            ok = a64_enc.code_push_res(buf, w);
+        } else {
+            let qreg: u8 = a64_enc.REG_X0;
+            let dw = if is_signed then a64_enc.enc_sdiv(is64, qreg, ra, rb) else a64_enc.enc_udiv(is64, qreg, ra, rb);
+            ok = a64_enc.code_push_res(buf, dw);
+            ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_msub(is64, dreg, qreg, rb, ra));
+        }
+        if dst_bits < 32u8 {
+            ok = ok && emit_subword_wrap(buf, dst_bits, is_signed, false, dreg, dreg);
+        }
+        return ok && emit_store_val(buf, plan, frame, ins.dst_val, dreg);
+    }
+
+    if op == ir_parse.IOP_CAST_WRAP {
+        let Option.Some(ra) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let dreg = dst_reg_for_val(plan, ins.dst_val, a64_enc.REG_X16);
+        let dst_bits = ir_parse.type_bits(meta, ins.res_tid);
+        let dst_signed = ir_parse.type_is_signed(meta, ins.res_tid);
+        let mut src_bits: u8 = 64u8;
+        let mut src_signed = false;
+        let mut src_is_imm = true;
+        if ins.opnds[0].kind == ir_parse.OPND_VAL && (ins.opnds[0].val as% usize) < f.val_len {
+            let stid = f.val_tids[ins.opnds[0].val as% usize];
+            src_bits = ir_parse.type_bits(meta, stid);
+            src_signed = ir_parse.type_is_signed(meta, stid);
+            src_is_imm = false;
+        }
+        let mut ok = true;
+        if dst_bits == 8u8 || dst_bits == 16u8 {
+            ok = emit_subword_wrap(buf, dst_bits, dst_signed, false, dreg, ra);
+        } else if dst_bits == 32u8 {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_mov_reg(false, dreg, ra));
+        } else if src_is_imm || src_bits == 64u8 {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_mov_reg(true, dreg, ra));
+        } else if src_signed {
+            if src_bits == 8u8 {
+                ok = a64_enc.code_push_res(buf, a64_enc.enc_sxtb(true, dreg, ra));
+            } else if src_bits == 16u8 {
+                ok = a64_enc.code_push_res(buf, a64_enc.enc_sxth(true, dreg, ra));
+            } else {
+                ok = a64_enc.code_push_res(buf, a64_enc.enc_sxtw(dreg, ra));
+            }
+        } else if src_bits == 8u8 {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_uxtb(dreg, ra));
+        } else if src_bits == 16u8 {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_uxth(dreg, ra));
+        } else {
+            ok = a64_enc.code_push_res(buf, a64_enc.enc_mov_reg(false, dreg, ra));
+        }
+        return ok && emit_store_val(buf, plan, frame, ins.dst_val, dreg);
+    }
+
+    if op >= ir_parse.IOP_EQ && op <= ir_parse.IOP_GE {
+        let mut cmp_tid: u16 = 0u16;
+        if ins.opnds[0].kind == ir_parse.OPND_VAL && (ins.opnds[0].val as% usize) < f.val_len {
+            cmp_tid = f.val_tids[ins.opnds[0].val as% usize];
+        } else if ins.opnds[1].kind == ir_parse.OPND_VAL && (ins.opnds[1].val as% usize) < f.val_len {
+            cmp_tid = f.val_tids[ins.opnds[1].val as% usize];
+        }
+        let is64 = opnd_is_64(f, meta, ins.opnds[0], cmp_tid);
+        let is_signed = opnd_is_signed(f, meta, ins.opnds[0], cmp_tid);
+        let Option.Some(ra) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let Option.Some(rb) = emit_load_opnd(buf, plan, frame, ins.opnds[1], a64_enc.REG_X17) else {
+            return false;
+        };
+        let dreg = dst_reg_for_val(plan, ins.dst_val, a64_enc.REG_X16);
+        let cond = cmp_cond_code(op, is_signed);
+        let mut ok = a64_enc.code_push_res(buf, a64_enc.enc_subs_reg(is64, a64_enc.REG_XZR, ra, rb));
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_cset(false, dreg, cond));
+        return ok && emit_store_val(buf, plan, frame, ins.dst_val, dreg);
+    }
+
+    if op == ir_parse.IOP_LOAD {
+        let Option.Some(base) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let dreg = dst_reg_for_val(plan, ins.dst_val, a64_enc.REG_X16);
+        let bits = ir_parse.type_bits(meta, ins.res_tid);
+        let is_signed = ir_parse.type_is_signed(meta, ins.res_tid);
+        let enc_res = if bits == 8u8 then a64_enc.enc_ldrb_uimm(is_signed, dreg, base, 0u16) else if bits == 16u8 then a64_enc.enc_ldrh_uimm(is_signed, dreg, base, 0u16) else a64_enc.enc_ldr_uimm(bits == 64u8, dreg, base, 0u16);
+        let ok = a64_enc.code_push_res(buf, enc_res);
+        return ok && emit_store_val(buf, plan, frame, ins.dst_val, dreg);
+    }
+
+    if op == ir_parse.IOP_STORE {
+        let Option.Some(base) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let Option.Some(val_r) = emit_load_opnd(buf, plan, frame, ins.opnds[1], a64_enc.REG_X17) else {
+            return false;
+        };
+        let mut bits: u8 = 32u8;
+        if ins.opnds[0].kind == ir_parse.OPND_VAL && (ins.opnds[0].val as% usize) < f.val_len {
+            let ptid = f.val_tids[ins.opnds[0].val as% usize] as usize;
+            if ptid < meta.type_len {
+                bits = ir_parse.type_bits(meta, meta.types[ptid].inner_tid);
+            }
+        }
+        let enc_res = if bits == 8u8 then a64_enc.enc_strb_uimm(val_r, base, 0u16) else if bits == 16u8 then a64_enc.enc_strh_uimm(val_r, base, 0u16) else a64_enc.enc_str_uimm(bits == 64u8, val_r, base, 0u16);
+        return a64_enc.code_push_res(buf, enc_res);
+    }
+
+    if op == ir_parse.IOP_SLICE_PTR {
+        let Option.Some(base) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let dreg = dst_reg_for_val(plan, ins.dst_val, a64_enc.REG_X16);
+        let ok = a64_enc.code_push_res(buf, a64_enc.enc_ldr_uimm(true, dreg, base, 0u16));
+        return ok && emit_store_val(buf, plan, frame, ins.dst_val, dreg);
+    }
+
+    if op == ir_parse.IOP_SLICE_LEN {
+        let Option.Some(base) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let dreg = dst_reg_for_val(plan, ins.dst_val, a64_enc.REG_X16);
+        let ok = a64_enc.code_push_res(buf, a64_enc.enc_ldr_uimm(true, dreg, base, 1u16));
+        return ok && emit_store_val(buf, plan, frame, ins.dst_val, dreg);
+    }
+
+    if op == ir_parse.IOP_ADDR_ELEM {
+        let Option.Some(base) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let Option.Some(idx_r) = emit_load_opnd(buf, plan, frame, ins.opnds[1], a64_enc.REG_X17) else {
+            return false;
+        };
+        let dreg = dst_reg_for_val(plan, ins.dst_val, a64_enc.REG_X16);
+        let eb = ir_parse.type_elem_bytes(meta, ins.res_tid);
+        let sh = elem_shift_from_bytes(eb);
+        let ok = a64_enc.code_push_res(buf, a64_enc.enc_add_reg_shift(true, dreg, base, idx_r, sh));
+        return ok && emit_store_val(buf, plan, frame, ins.dst_val, dreg);
+    }
+
+    if op == ir_parse.IOP_CHECK_BOUNDS {
+        let Option.Some(idx_r) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X16) else {
+            return false;
+        };
+        let Option.Some(len_r) = emit_load_opnd(buf, plan, frame, ins.opnds[1], a64_enc.REG_X17) else {
+            return false;
+        };
+        let mut ok = a64_enc.code_push_res(buf, a64_enc.enc_subs_reg(true, a64_enc.REG_XZR, idx_r, len_r));
+        ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_b_cond(a64_enc.COND_CC, 2i32));
+        ok = ok && a64_enc.code_push_word(buf, a64_enc.A64_BRK_BOUNDS);
+        return ok;
+    }
+
+    if op == ir_parse.IOP_CALL || op == ir_parse.IOP_CALL_IND {
+        if op == ir_parse.IOP_CALL && ins.opnds[0].kind == ir_parse.OPND_FN && (ins.opnds[0].val as% u32) == safepoint_fn_idx && !ins.has_res {
+            return a64_enc.emit_safepoint_poll_seq(buf, f.fn_idx as% u32, safepoint_fn_idx);
+        }
+        let mut ok = a64_enc.emit_safepoint_poll_seq(buf, f.fn_idx as% u32, safepoint_fn_idx);
+        if !ok {
+            return false;
+        }
+        let total_opnds = (ins.opnd_len as usize) + (ins.extra_len as usize);
+        if total_opnds < 1usize || total_opnds > 9usize {
+            return false;
+        }
+        let n_args = total_opnds - 1usize;
+        let mut ai: usize = 0usize;
+        while ai < n_args {
+            let slot_idx = ai + 1usize;
+            let arg_op = if slot_idx < 4usize then ins.opnds[slot_idx] else f.extra_opnds[(ins.extra_start as usize) + (slot_idx - 4usize)];
+            let Option.Some(ar) = emit_load_opnd(buf, plan, frame, arg_op, a64_enc.REG_X16) else {
+                return false;
+            };
+            let dst_arg = ai as% u8;
+            if ar != dst_arg {
+                ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_mov_reg(true, dst_arg, ar));
+            }
+            ai = ai + 1usize;
+        }
+        if op == ir_parse.IOP_CALL {
+            let callee = ins.opnds[0];
+            if callee.kind != ir_parse.OPND_FN {
+                return false;
+            }
+            let bl_idx = buf.word_len;
+            ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_bl(0i32));
+            ok = ok && a64_enc.code_record_reloc(buf, bl_idx, f.fn_idx as% u32, callee.val as% u32, a64_enc.RelocKind.CallRel26);
+        } else {
+            let Option.Some(fn_r) = emit_load_opnd(buf, plan, frame, ins.opnds[0], a64_enc.REG_X17) else {
+                return false;
+            };
+            if fn_r != a64_enc.REG_X17 {
+                ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_mov_reg(true, a64_enc.REG_X17, fn_r));
+            }
+            ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_blr(a64_enc.REG_X17));
+        }
+        if ins.has_res {
+            let rbits = ir_parse.type_bits(meta, ins.res_tid);
+            if rbits < 32u8 {
+                let rsigned = ir_parse.type_is_signed(meta, ins.res_tid);
+                ok = ok && emit_subword_wrap(buf, rbits, rsigned, false, a64_enc.REG_X0, a64_enc.REG_X0);
+            }
+            ok = ok && emit_store_val(buf, plan, frame, ins.dst_val, a64_enc.REG_X0);
+        }
+        return ok;
+    }
+
+    return false;
+}
+
+fn emit_block_jump(
+    buf: &mut a64_enc.CodeBuf,
+    f: &ir_parse.IrFunc,
+    plan: &regalloc.RegAllocPlan,
+    frame: &FrameLayout,
+    cur_blk: usize,
+    tgt_blk: usize,
+    estart: usize,
+    elen: usize,
+    safepoint_fn_idx: u32,
+) -> bool {
+    let mut ok = true;
+    if tgt_blk <= cur_blk {
+        ok = ok && a64_enc.emit_safepoint_poll_seq(buf, f.fn_idx as% u32, safepoint_fn_idx);
+    }
+    ok = ok && emit_edge_moves(buf, f, plan, frame, estart, elen, tgt_blk);
+    let b_idx = buf.word_len;
+    ok = ok && a64_enc.code_push_res(buf, a64_enc.enc_b(0i32));
+    ok = ok && a64_enc.code_record_reloc(buf, b_idx, f.fn_idx as% u32, tgt_blk as% u32, a64_enc.RelocKind.UncondBr26);
+    return ok;
+}
+
+pub fn lower_function(
+    f: &ir_parse.IrFunc,
+    meta: &ir_parse.IrModuleMeta,
+    plan: &regalloc.RegAllocPlan,
+    buf: &mut a64_enc.CodeBuf,
+    safepoint_fn_idx: u32,
+) -> Result<usize, LowerError> {
+    let entry_word = buf.word_len;
+    let Option.Some(frame) = compute_frame_layout(plan) else {
+        return Result.Err(LowerError.CodeBufferFull);
+    };
+    let reloc_start = buf.reloc_len;
+
+    if !emit_prologue(buf, &frame) {
+        return Result.Err(LowerError.CodeBufferFull);
+    }
+
+    let mut pi: usize = 0usize;
+    while pi < (f.param_len as usize) {
+        let pval = f.blocks[0].param_vals[pi];
+        let ptid = f.blocks[0].param_tids[pi];
+        let pbits = ir_parse.type_bits(meta, ptid);
+        let preg = pi as% u8;
+        if pbits < 32u8 {
+            let psigned = ir_parse.type_is_signed(meta, ptid);
+            if !emit_subword_wrap(buf, pbits, psigned, false, preg, preg) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+        }
+        if !emit_store_val(buf, plan, &frame, pval, preg) {
+            return Result.Err(LowerError.InvalidHome);
+        }
+        pi = pi + 1usize;
+    }
+
+    let mut blk_word_off = [0usize; 64];
+    let mut bi: usize = 0usize;
+    while bi < f.block_len {
+        blk_word_off[bi] = buf.word_len;
+        let blk = f.blocks[bi];
+        let istart = blk.insn_start as usize;
+        let ilen = blk.insn_len as usize;
+        let mut ip: usize = 0usize;
+        while ip < ilen {
+            let ins = f.insns[istart + ip];
+            if !emit_insn(buf, f, meta, plan, &frame, &ins, safepoint_fn_idx) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+            ip = ip + 1usize;
+        }
+
+        if blk.term_op == ir_parse.TERM_BR {
+            if !emit_block_jump(
+                buf, f, plan, &frame, bi,
+                blk.succ_blocks[0] as usize,
+                blk.edge_args_start[0] as usize,
+                blk.edge_args_len[0] as usize,
+                safepoint_fn_idx,
+            ) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+        } else if blk.term_op == ir_parse.TERM_CBR {
+            let Option.Some(cr) = emit_load_opnd(buf, plan, &frame, blk.term_cond, a64_enc.REG_X16) else {
+                return Result.Err(LowerError.InvalidHome);
+            };
+            let cbz_idx = buf.word_len;
+            if !a64_enc.code_push_res(buf, a64_enc.enc_cbz(false, cr, 0i32)) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+            if !emit_block_jump(
+                buf, f, plan, &frame, bi,
+                blk.succ_blocks[0] as usize,
+                blk.edge_args_start[0] as usize,
+                blk.edge_args_len[0] as usize,
+                safepoint_fn_idx,
+            ) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+            let false_word = buf.word_len;
+            let cbz_delta = (false_word as% i32) - (cbz_idx as% i32);
+            if !a64_enc.patch_word_reloc(buf, cbz_idx, cbz_delta) {
+                return Result.Err(LowerError.RelocOutOfRange);
+            }
+            if !emit_block_jump(
+                buf, f, plan, &frame, bi,
+                blk.succ_blocks[1] as usize,
+                blk.edge_args_start[1] as usize,
+                blk.edge_args_len[1] as usize,
+                safepoint_fn_idx,
+            ) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+        } else if blk.term_op == ir_parse.TERM_SWITCH {
+            let Option.Some(sr) = emit_load_opnd(buf, plan, &frame, blk.term_cond, a64_enc.REG_X16) else {
+                return Result.Err(LowerError.InvalidHome);
+            };
+            let is64 = opnd_is_64(f, meta, blk.term_cond, 0u16);
+            let mut case_br_idx = [0usize; 8];
+            let ncases = blk.succ_count as usize;
+            let mut ci: usize = 0usize;
+            while ci < ncases {
+                if !a64_enc.emit_mov_imm64(buf, a64_enc.REG_X17, blk.switch_keys[ci] as% u64) {
+                    return Result.Err(LowerError.CodeBufferFull);
+                }
+                if !a64_enc.code_push_res(buf, a64_enc.enc_subs_reg(is64, a64_enc.REG_XZR, sr, a64_enc.REG_X17)) {
+                    return Result.Err(LowerError.CodeBufferFull);
+                }
+                case_br_idx[ci] = buf.word_len;
+                if !a64_enc.code_push_res(buf, a64_enc.enc_b_cond(a64_enc.COND_EQ, 0i32)) {
+                    return Result.Err(LowerError.CodeBufferFull);
+                }
+                ci = ci + 1usize;
+            }
+            if !emit_block_jump(
+                buf, f, plan, &frame, bi,
+                blk.succ_blocks[7] as usize,
+                blk.edge_args_start[7] as usize,
+                blk.edge_args_len[7] as usize,
+                safepoint_fn_idx,
+            ) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+            let mut cj: usize = 0usize;
+            while cj < ncases {
+                let cword = buf.word_len;
+                let cdelta = (cword as% i32) - (case_br_idx[cj] as% i32);
+                if !a64_enc.patch_word_reloc(buf, case_br_idx[cj], cdelta) {
+                    return Result.Err(LowerError.RelocOutOfRange);
+                }
+                if !emit_block_jump(
+                    buf, f, plan, &frame, bi,
+                    blk.succ_blocks[cj] as usize,
+                    blk.edge_args_start[cj] as usize,
+                    blk.edge_args_len[cj] as usize,
+                    safepoint_fn_idx,
+                ) {
+                    return Result.Err(LowerError.CodeBufferFull);
+                }
+                cj = cj + 1usize;
+            }
+        } else if blk.term_op == ir_parse.TERM_RET {
+            let Option.Some(rr) = emit_load_opnd(buf, plan, &frame, blk.term_cond, a64_enc.REG_X0) else {
+                return Result.Err(LowerError.InvalidHome);
+            };
+            if rr != a64_enc.REG_X0 {
+                if !a64_enc.code_push_res(buf, a64_enc.enc_mov_reg(true, a64_enc.REG_X0, rr)) {
+                    return Result.Err(LowerError.CodeBufferFull);
+                }
+            }
+            if !emit_epilogue_ret(buf, &frame) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+        } else if blk.term_op == ir_parse.TERM_RET_VOID {
+            if !emit_epilogue_ret(buf, &frame) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+        } else if blk.term_op == ir_parse.TERM_UNREACHABLE {
+            if !a64_enc.code_push_word(buf, a64_enc.A64_BRK_UNREACHABLE) {
+                return Result.Err(LowerError.CodeBufferFull);
+            }
+        } else {
+            return Result.Err(LowerError.UnsupportedOp);
+        }
+
+        bi = bi + 1usize;
+    }
+
+    let mut ri = reloc_start;
+    while ri < buf.reloc_len {
+        let rel = buf.relocs[ri];
+        match rel.kind {
+            a64_enc.RelocKind.UncondBr26 | a64_enc.RelocKind.CondBr19 | a64_enc.RelocKind.Cbz19 | a64_enc.RelocKind.Cbnz19 => {
+                let tidx = rel.target_id as usize;
+                if tidx >= f.block_len {
+                    return Result.Err(LowerError.RelocOutOfRange);
+                }
+                let tgt_word = blk_word_off[tidx];
+                let delta = (tgt_word as% i32) - (rel.word_idx as% i32);
+                if !a64_enc.patch_word_reloc(buf, rel.word_idx as usize, delta) {
+                    return Result.Err(LowerError.RelocOutOfRange);
+                }
+            }
+            _ => {}
+        }
+        ri = ri + 1usize;
+    }
+
+    return Result.Ok(entry_word);
+}
+
+pub fn emit_default_safepoint_stub(buf: &mut a64_enc.CodeBuf) -> Option<usize> {
+    let stub_word = buf.word_len;
+    let mut ok = a64_enc.code_record_bti_landing(buf);
+    ok = ok && a64_enc.code_push_word(buf, a64_enc.enc_paciasp());
+    ok = ok && a64_enc.code_push_word(buf, a64_enc.enc_autiasp());
+    ok = ok && a64_enc.code_push_word(buf, a64_enc.enc_ret());
+    if !ok {
+        return Option.None;
+    }
+    return Option.Some(stub_word);
+}
+
+pub fn patch_call_relocs(
+    buf: &mut a64_enc.CodeBuf,
+    fn_entry_words: &[usize; 32],
+    fn_has_body: &[bool; 32],
+    fn_len: usize,
+    default_safepoint_word: usize,
+) -> Result<(), LowerError> {
+    let mut ri: usize = 0usize;
+    while ri < buf.reloc_len {
+        let rel = buf.relocs[ri];
+        match rel.kind {
+            a64_enc.RelocKind.CallRel26 => {
+                let tidx = rel.target_id as usize;
+                if tidx >= fn_len || !fn_has_body[tidx] {
+                    return Result.Err(LowerError.RelocOutOfRange);
+                }
+                let tgt_word = fn_entry_words[tidx];
+                let delta = (tgt_word as% i32) - (rel.word_idx as% i32);
+                if !a64_enc.patch_word_reloc(buf, rel.word_idx as usize, delta) {
+                    return Result.Err(LowerError.RelocOutOfRange);
+                }
+            }
+            a64_enc.RelocKind.SafepointCall26 => {
+                let tidx = rel.target_id as usize;
+                let tgt_word = if tidx < fn_len && fn_has_body[tidx] then fn_entry_words[tidx] else default_safepoint_word;
+                let delta = (tgt_word as% i32) - (rel.word_idx as% i32);
+                if !a64_enc.patch_word_reloc(buf, rel.word_idx as usize, delta) {
+                    return Result.Err(LowerError.RelocOutOfRange);
+                }
+            }
+            _ => {}
+        }
+        ri = ri + 1usize;
+    }
+    return Result.Ok(());
+}

@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceUx
 
 def oneQ16 : Int := 65536

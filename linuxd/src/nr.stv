@@ -23,6 +23,7 @@ pub const NR_FDATASYNC: usize = 83;
 pub const NR_UTIMENSAT: usize = 88;
 pub const NR_EXIT: usize = 93;
 pub const NR_EXIT_GROUP: usize = 94;
+pub const NR_WAITID: usize = 95;
 pub const NR_FUTEX: usize = 98;
 pub const NR_CLOCK_GETTIME: usize = 113;
 pub const NR_SCHED_GETAFFINITY: usize = 123;
@@ -146,6 +147,7 @@ pub const EINVAL: isize = 22;
 pub const EMFILE: isize = 24;
 pub const ENOTTY: isize = 25;
 pub const ESPIPE: isize = 29;
+pub const EROFS: isize = 30;
 pub const EPIPE: isize = 32;
 pub const ERANGE: isize = 34;
 pub const ENAMETOOLONG: isize = 36;
@@ -155,6 +157,21 @@ pub const ENOTSOCK: isize = 88;
 pub const EMSGSIZE: isize = 90;
 pub const EOPNOTSUPP: isize = 95;
 pub const EAFNOSUPPORT: isize = 97;
+pub const EADDRINUSE: isize = 98;
+pub const EISCONN: isize = 106;
+pub const ENOTCONN: isize = 107;
+pub const ECONNREFUSED: isize = 111;
+
+pub const AF_INET: u32 = 2u32;
+pub const IPPROTO_TCP: u32 = 6u32;
+pub const IPPROTO_UDP: u32 = 17u32;
+pub const SOL_TCP: u32 = 6u32;
+pub const SO_REUSEADDR: u32 = 2u32;
+pub const TCP_NODELAY: u32 = 1u32;
+
+pub const SEEK_SET: i32 = 0i32;
+pub const SEEK_CUR: i32 = 1i32;
+pub const SEEK_END: i32 = 2i32;
 
 pub const ERESTARTSYS: isize = 512;
 pub const ERESTARTNOINTR: isize = 513;
@@ -168,9 +185,11 @@ pub const AT_REMOVEDIR: u32 = 512u32;
 pub const O_RDONLY: u32 = 0u32;
 pub const O_WRONLY: u32 = 1u32;
 pub const O_RDWR: u32 = 2u32;
+pub const O_ACCMODE: u32 = 3u32;
 pub const O_CREAT: u32 = 64u32;
 pub const O_EXCL: u32 = 128u32;
 pub const O_TRUNC: u32 = 512u32;
+pub const O_APPEND: u32 = 1024u32;
 pub const O_NONBLOCK: u32 = 2048u32;
 pub const O_NOFOLLOW: u32 = 32768u32;
 pub const O_CLOEXEC: u32 = 524288u32;
@@ -199,7 +218,30 @@ pub const S_IFDIR: u32 = 0x4000u32;
 pub const S_IFREG: u32 = 0x8000u32;
 pub const S_IFLNK: u32 = 0xA000u32;
 
+pub const F_DUPFD: i32 = 0i32;
+pub const F_GETFD: i32 = 1i32;
+pub const F_SETFD: i32 = 2i32;
+pub const F_GETFL: i32 = 3i32;
+pub const F_SETFL: i32 = 4i32;
 pub const F_DUPFD_CLOEXEC: i32 = 1030i32;
+pub const F_ADD_SEALS: i32 = 1033i32;
+pub const F_GET_SEALS: i32 = 1034i32;
+
+pub const FD_CLOEXEC: u32 = 1u32;
+
+pub const F_SEAL_SEAL: u32 = 1u32;
+pub const F_SEAL_SHRINK: u32 = 2u32;
+pub const F_SEAL_GROW: u32 = 4u32;
+pub const F_SEAL_WRITE: u32 = 8u32;
+pub const F_SEAL_EXEC: u32 = 32u32;
+pub const MFD_SEALS_ALL: u32 = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_EXEC;
+
+pub const SIGKILL: u32 = 9u32;
+pub const SIGSTOP: u32 = 19u32;
+pub const NSIG_MAX: u32 = 64u32;
+
+pub const KERN_SYS_COLLISION_LO: usize = 256;
+pub const KERN_SYS_COLLISION_HI: usize = 260;
 
 pub const SIGCHLD: u64 = 17u64;
 pub const SA_SIGINFO: u64 = 4u64;
@@ -215,6 +257,10 @@ pub const UCONTEXT_PC_OFF: usize = 440;
 pub const SIGINFO_CODE_OFF: usize = 8;
 pub const SIGINFO_ADDR_OFF: usize = 16;
 pub const ALTSTACK_DEFAULT: usize = 32768;
+
+pub fn is_kernel_abi_collision(nr_id: usize) -> bool {
+    return nr_id >= KERN_SYS_COLLISION_LO && nr_id <= KERN_SYS_COLLISION_HI;
+}
 
 pub fn is_restart_code(ret: isize) -> bool {
     return ret == -ERESTARTSYS
@@ -284,6 +330,7 @@ pub fn is_tier1_nr(nr: usize) -> bool {
         return true;
     }
     if nr == NR_GETCWD
+        || nr == NR_WAITID
         || nr == NR_EVENTFD2
         || nr == NR_EPOLL_CREATE1
         || nr == NR_EPOLL_CTL

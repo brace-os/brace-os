@@ -1,4 +1,5 @@
 import kernel_core.smp;
+import kernel_core.trap_dispatch;
 
 pub const KERNEL_CORE_ABI_VERSION: u32 = 2u32;
 pub const KERNEL_MAX_CPUS: usize = 64;
@@ -9,6 +10,10 @@ pub fn kernel_core_abi_version() -> u32 {
 
 pub fn kernel_max_cpus() -> usize {
     return KERNEL_MAX_CPUS;
+}
+
+pub fn kernel_trap_svc_ec() -> u32 {
+    return trap_dispatch.EC_SVC_A64;
 }
 
 extern "C" fn brace_kernel_core_abi_version() -> u32 {

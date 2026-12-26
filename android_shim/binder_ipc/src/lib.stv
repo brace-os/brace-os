@@ -1,4 +1,5 @@
 import hal.barriers;
+import local_pkg_perm;
 
 pub const BRACE_BINDER_IPC_ABI_VERSION: u32 = 1u32;
 
@@ -57,15 +58,30 @@ pub enum BinderError {
 
 impl Copy for BinderError {}
 
+pub const MAX_DOMAIN_BINDINGS: usize = 16usize;
+pub const MAX_SERVICES_PER_DOMAIN: usize = 4usize;
+
 pub struct CapEntry {
     pub active: bool,
     pub cap_id: u64,
     pub cap_epoch: u64,
     pub owner_domain: u32,
     pub can_grant: bool,
+    pub requires_picker_auth: bool,
+    pub owner_app_id: u32,
+    pub inode_id: u64,
+    pub granted_prot: u32,
 }
 
 impl Copy for CapEntry {}
+
+struct DomainAppBinding {
+    active: bool,
+    domain_id: u32,
+    app_id: u32,
+}
+
+impl Copy for DomainAppBinding {}
 
 pub struct ServiceEntry {
     pub active: bool,
@@ -104,8 +120,12 @@ impl Copy for BinderParcelMeta {}
 pub struct BinderRouter {
     services: [ServiceEntry; 16],
     name_bindings: [NameBinding; 32],
+    domain_apps: [DomainAppBinding; 16],
     caps: [CapEntry; 64],
+    picker_caps: [Option<local_pkg_perm.PickerFileCap>; 64],
     parcel_ring: [BinderParcelMeta; 8],
+    parcel_app_ids: [u32; 8],
+    parcel_picker_auth: [bool; 8],
     ring_head: usize,
     ring_tail: usize,
     ring_len: usize,
@@ -114,6 +134,8 @@ pub struct BinderRouter {
     next_service_epoch: u64,
     next_cap_epoch: u64,
     last_parcel: BinderParcelMeta,
+    last_parcel_app_id: u32,
+    last_parcel_picker_auth: bool,
     has_last_parcel: bool,
 }
 
@@ -124,6 +146,18 @@ fn empty_cap_entry() -> CapEntry {
         cap_epoch: 0u64,
         owner_domain: 0u32,
         can_grant: false,
+        requires_picker_auth: false,
+        owner_app_id: 0u32,
+        inode_id: 0u64,
+        granted_prot: 0u32,
+    };
+}
+
+fn empty_domain_app_binding() -> DomainAppBinding {
+    return DomainAppBinding.{
+        active: false,
+        domain_id: 0u32,
+        app_id: 0u32,
     };
 }
 
@@ -180,8 +214,12 @@ pub fn binder_router_init() -> BinderRouter {
     return BinderRouter.{
         services: services,
         name_bindings: bindings,
+        domain_apps: [empty_domain_app_binding(); 16],
         caps: [empty_cap_entry(); 64],
+        picker_caps: [Option.None::<local_pkg_perm.PickerFileCap>; 64],
         parcel_ring: [empty_parcel_meta(); 8],
+        parcel_app_ids: [0u32; 8],
+        parcel_picker_auth: [false; 8],
         ring_head: 0usize,
         ring_tail: 0usize,
         ring_len: 0usize,
@@ -190,8 +228,80 @@ pub fn binder_router_init() -> BinderRouter {
         next_service_epoch: 2u64,
         next_cap_epoch: 1u64,
         last_parcel: empty_parcel_meta(),
+        last_parcel_app_id: 0u32,
+        last_parcel_picker_auth: false,
         has_last_parcel: false,
     };
+}
+
+pub fn bind_domain_app(
+    router: &mut BinderRouter,
+    caller_domain: u32,
+    domain_id: u32,
+    app_id: u32,
+) -> Result<(), BinderError> {
+    if caller_domain != SYSTEM_DOMAIN {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    if domain_id == SYSTEM_DOMAIN || app_id == 0u32 {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    let mut free_idx: usize = MAX_DOMAIN_BINDINGS;
+    let mut dom_idx: usize = MAX_DOMAIN_BINDINGS;
+    let mut i: usize = 0usize;
+    while i < MAX_DOMAIN_BINDINGS {
+        let b = router.domain_apps[i];
+        if b.active {
+            if b.domain_id == domain_id {
+                dom_idx = i;
+            } else if b.app_id == app_id {
+                return Result.Err(BinderError.UnauthorizedCaller);
+            }
+        } else if free_idx == MAX_DOMAIN_BINDINGS {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if dom_idx < MAX_DOMAIN_BINDINGS {
+        router.domain_apps[dom_idx].app_id = app_id;
+        return Result.Ok(());
+    }
+    if free_idx == MAX_DOMAIN_BINDINGS {
+        return Result.Err(BinderError.ServiceTableFull);
+    }
+    router.domain_apps[free_idx] = DomainAppBinding.{
+        active: true,
+        domain_id: domain_id,
+        app_id: app_id,
+    };
+    return Result.Ok(());
+}
+
+fn check_domain_bound_to_app(router: &BinderRouter, domain_id: u32, app_id: u32) -> bool {
+    if domain_id == SYSTEM_DOMAIN || app_id == 0u32 {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_DOMAIN_BINDINGS {
+        let b = router.domain_apps[i];
+        if b.active && b.domain_id == domain_id {
+            return b.app_id == app_id;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn domain_has_bound_app(router: &BinderRouter, domain_id: u32) -> bool {
+    let mut i: usize = 0usize;
+    while i < MAX_DOMAIN_BINDINGS {
+        let b = router.domain_apps[i];
+        if b.active && b.domain_id == domain_id {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
 }
 
 pub fn reset_binder_router(
@@ -219,6 +329,7 @@ pub fn reset_binder_router(
     let mut c: usize = 0usize;
     while c < MAX_BINDER_CAPS {
         router.caps[c] = empty_cap_entry();
+        router.picker_caps[c] = Option.None::<local_pkg_perm.PickerFileCap>;
         c = c + 1usize;
     }
     let mut r: usize = 0usize;
@@ -356,8 +467,76 @@ fn parcel_is_still_valid(router: &BinderRouter, item: &BinderParcelMeta) -> bool
     return true;
 }
 
+fn parcel_is_still_valid_checked(
+    router: &BinderRouter,
+    item: &BinderParcelMeta,
+    app_id: u32,
+    picker_auth: bool,
+    reg: Option<&local_pkg_perm.LocalAppRegistry>,
+    pickers: Option<&local_pkg_perm.PickerCapTable>,
+) -> bool {
+    if !parcel_is_still_valid(router, item) {
+        return false;
+    }
+    if picker_auth {
+        let Option.Some(r_ref) = reg else {
+            return false;
+        };
+        let Option.Some(p_ref) = pickers else {
+            return false;
+        };
+        if !check_domain_bound_to_app(router, item.sender_domain, app_id) {
+            return false;
+        }
+        let Option.Some(app) = local_pkg_perm.lookup_installed_app(r_ref, app_id) else {
+            return false;
+        };
+        if local_pkg_perm.installed_app_keystore_revoke_pending(&app) {
+            return false;
+        }
+        let mut c: usize = 0usize;
+        while c < item.cap_count && c < MAX_PARCEL_CAPS {
+            let cid = item.cap_ids[c];
+            let mut ci: usize = 0usize;
+            while ci < MAX_BINDER_CAPS {
+                let entry = router.caps[ci];
+                if entry.active && entry.cap_id == cid && entry.requires_picker_auth {
+                    if entry.owner_app_id != app_id {
+                        return false;
+                    }
+                    let mut found_live = false;
+                    match router.picker_caps[ci] {
+                        Option.Some(pc) => {
+                            if local_pkg_perm.picker_cap_id(&pc) == cid {
+                                let need_write = item.is_ashmem && ((item.prot_flags & PROT_WRITE) != 0u32);
+                                found_live = local_pkg_perm.authorize_picker_table_access(
+                                    p_ref,
+                                    r_ref,
+                                    app_id,
+                                    pc,
+                                    entry.inode_id,
+                                    need_write,
+                                );
+                            }
+                        }
+                        Option.None => {}
+                    }
+                    if !found_live {
+                        return false;
+                    }
+                }
+                ci = ci + 1usize;
+            }
+            c = c + 1usize;
+        }
+    }
+    return true;
+}
+
 fn purge_stale_parcels_for_cap(router: &mut BinderRouter, cap_id: u64, cap_epoch: u64) {
     let mut kept: [BinderParcelMeta; 8] = [empty_parcel_meta(); 8];
+    let mut kept_apps: [u32; 8] = [0u32; 8];
+    let mut kept_pa: [bool; 8] = [false; 8];
     let mut new_len: usize = 0usize;
     let old_head: usize = router.ring_head;
     let old_len: usize = router.ring_len;
@@ -367,6 +546,8 @@ fn purge_stale_parcels_for_cap(router: &mut BinderRouter, cap_id: u64, cap_epoch
         let item: BinderParcelMeta = router.parcel_ring[slot];
         if !parcel_carries_cap(&item, cap_id, cap_epoch) {
             kept[new_len] = item;
+            kept_apps[new_len] = router.parcel_app_ids[slot];
+            kept_pa[new_len] = router.parcel_picker_auth[slot];
             new_len = new_len + 1usize;
         }
         i = i + 1usize;
@@ -374,10 +555,14 @@ fn purge_stale_parcels_for_cap(router: &mut BinderRouter, cap_id: u64, cap_epoch
     let mut r: usize = 0usize;
     while r < MAX_PARCEL_RING {
         router.parcel_ring[r] = kept[r];
+        router.parcel_app_ids[r] = kept_apps[r];
+        router.parcel_picker_auth[r] = kept_pa[r];
         r = r + 1usize;
     }
     if router.has_last_parcel && parcel_carries_cap(&router.last_parcel, cap_id, cap_epoch) {
         router.last_parcel = empty_parcel_meta();
+        router.last_parcel_app_id = 0u32;
+        router.last_parcel_picker_auth = false;
         router.has_last_parcel = false;
     }
     barriers.dmb_ishst();
@@ -387,7 +572,7 @@ fn purge_stale_parcels_for_cap(router: &mut BinderRouter, cap_id: u64, cap_epoch
 }
 
 pub fn peek_last_parcel(router: &BinderRouter) -> Option<BinderParcelMeta> {
-    if !router.has_last_parcel {
+    if !router.has_last_parcel || router.last_parcel_picker_auth {
         return Option.None;
     }
     barriers.dmb_ishld();
@@ -402,15 +587,88 @@ pub fn pop_parcel(router: &mut BinderRouter) -> Option<BinderParcelMeta> {
         barriers.dmb_ishld();
         let head: usize = router.ring_head;
         let item: BinderParcelMeta = router.parcel_ring[head];
+        let is_pa: bool = router.parcel_picker_auth[head];
         router.parcel_ring[head] = empty_parcel_meta();
+        router.parcel_app_ids[head] = 0u32;
+        router.parcel_picker_auth[head] = false;
         barriers.dmb_ishst();
         router.ring_head = (head + 1usize) & PARCEL_RING_MASK;
         router.ring_len = router.ring_len - 1usize;
-        if parcel_is_still_valid(router, &item) {
+        if !is_pa && parcel_is_still_valid(router, &item) {
             return Option.Some(item);
         }
     }
     return Option.None;
+}
+
+pub fn pop_parcel_checked(
+    router: &mut BinderRouter,
+    reg: &local_pkg_perm.LocalAppRegistry,
+    pickers: &local_pkg_perm.PickerCapTable,
+) -> Option<BinderParcelMeta> {
+    while router.ring_len > 0usize {
+        barriers.dmb_ishld();
+        let head: usize = router.ring_head;
+        let item: BinderParcelMeta = router.parcel_ring[head];
+        let app_id: u32 = router.parcel_app_ids[head];
+        let is_pa: bool = router.parcel_picker_auth[head];
+        router.parcel_ring[head] = empty_parcel_meta();
+        router.parcel_app_ids[head] = 0u32;
+        router.parcel_picker_auth[head] = false;
+        barriers.dmb_ishst();
+        router.ring_head = (head + 1usize) & PARCEL_RING_MASK;
+        router.ring_len = router.ring_len - 1usize;
+        if parcel_is_still_valid_checked(router, &item, app_id, is_pa, Option.Some(reg), Option.Some(pickers)) {
+            return Option.Some(item);
+        }
+    }
+    return Option.None;
+}
+
+pub fn sync_picker_revocations(
+    router: &mut BinderRouter,
+    reg: &local_pkg_perm.LocalAppRegistry,
+    pickers: &local_pkg_perm.PickerCapTable,
+) -> u32 {
+    let mut purged: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_BINDER_CAPS {
+        let entry = router.caps[i];
+        if entry.active && entry.requires_picker_auth {
+            let mut keep = false;
+            match local_pkg_perm.lookup_installed_app(reg, entry.owner_app_id) {
+                Option.Some(app) => {
+                    if !local_pkg_perm.installed_app_keystore_revoke_pending(&app) {
+                        match router.picker_caps[i] {
+                            Option.Some(pc) => {
+                                if local_pkg_perm.picker_cap_id(&pc) == entry.cap_id {
+                                    let need_write = (entry.granted_prot & PROT_WRITE) != 0u32;
+                                    keep = local_pkg_perm.authorize_picker_table_access(
+                                        pickers,
+                                        reg,
+                                        entry.owner_app_id,
+                                        pc,
+                                        entry.inode_id,
+                                        need_write,
+                                    );
+                                }
+                            }
+                            Option.None => {}
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            if !keep {
+                router.caps[i] = empty_cap_entry();
+                router.picker_caps[i] = Option.None::<local_pkg_perm.PickerFileCap>;
+                purge_stale_parcels_for_cap(router, entry.cap_id, entry.cap_epoch);
+                purged = purged +% 1u32;
+            }
+        }
+        i = i + 1usize;
+    }
+    return purged;
 }
 
 pub fn validate_ashmem_prot(prot_flags: u32) -> Result<(), BinderError> {
@@ -465,7 +723,12 @@ pub fn register_cap(
         cap_epoch: epoch,
         owner_domain: owner_domain,
         can_grant: can_grant,
+        requires_picker_auth: false,
+        owner_app_id: 0u32,
+        inode_id: 0u64,
+        granted_prot: 0u32,
     };
+    router.picker_caps[free_idx] = Option.None::<local_pkg_perm.PickerFileCap>;
     barriers.dmb_ishst();
     return Result.Ok(epoch);
 }
@@ -496,6 +759,7 @@ pub fn revoke_cap(
                 }
                 purge_stale_parcels_for_cap(router, entry.cap_id, entry.cap_epoch);
                 router.caps[i] = empty_cap_entry();
+                router.picker_caps[i] = Option.None::<local_pkg_perm.PickerFileCap>;
                 barriers.dmb_ishst();
                 return Result.Ok(());
             }
@@ -594,6 +858,7 @@ pub fn register_service(
         return Result.Err(BinderError.NameTableFull);
     }
     let mut free_idx: usize = MAX_BINDER_SERVICES;
+    let mut domain_svcs: usize = 0usize;
     let mut i: usize = 0usize;
     while i < MAX_BINDER_SERVICES {
         if router.services[i].active {
@@ -605,10 +870,16 @@ pub fn register_service(
             if !entry.dead && entry.name_hash == name_hash {
                 return Result.Err(BinderError.ServiceAlreadyExists);
             }
+            if entry.owner_domain == owner_domain {
+                domain_svcs = domain_svcs + 1usize;
+            }
         } else if free_idx == MAX_BINDER_SERVICES {
             free_idx = i;
         }
         i = i + 1usize;
+    }
+    if owner_domain != SYSTEM_DOMAIN && domain_svcs >= MAX_SERVICES_PER_DOMAIN {
+        return Result.Err(BinderError.ServiceTableFull);
     }
     if free_idx == MAX_BINDER_SERVICES {
         return Result.Err(BinderError.ServiceTableFull);
@@ -642,6 +913,8 @@ fn purge_stale_parcels_for_service(
     epoch: u64,
 ) {
     let mut kept: [BinderParcelMeta; 8] = [empty_parcel_meta(); 8];
+    let mut kept_apps: [u32; 8] = [0u32; 8];
+    let mut kept_pa: [bool; 8] = [false; 8];
     let mut new_len: usize = 0usize;
     let old_head: usize = router.ring_head;
     let old_len: usize = router.ring_len;
@@ -651,6 +924,8 @@ fn purge_stale_parcels_for_service(
         let item: BinderParcelMeta = router.parcel_ring[slot];
         if !(item.target_handle == handle && item.target_epoch == epoch) {
             kept[new_len] = item;
+            kept_apps[new_len] = router.parcel_app_ids[slot];
+            kept_pa[new_len] = router.parcel_picker_auth[slot];
             new_len = new_len + 1usize;
         }
         i = i + 1usize;
@@ -658,12 +933,16 @@ fn purge_stale_parcels_for_service(
     let mut r: usize = 0usize;
     while r < MAX_PARCEL_RING {
         router.parcel_ring[r] = kept[r];
+        router.parcel_app_ids[r] = kept_apps[r];
+        router.parcel_picker_auth[r] = kept_pa[r];
         r = r + 1usize;
     }
     if router.has_last_parcel
         && router.last_parcel.target_handle == handle
         && router.last_parcel.target_epoch == epoch {
         router.last_parcel = empty_parcel_meta();
+        router.last_parcel_app_id = 0u32;
+        router.last_parcel_picker_auth = false;
         router.has_last_parcel = false;
     }
     barriers.dmb_ishst();
@@ -693,6 +972,14 @@ pub fn reap_dead_service(
                     return Result.Err(BinderError.ServiceStillAlive);
                 }
                 purge_stale_parcels_for_service(router, entry.handle, entry.handle_epoch);
+                let mut bi: usize = 0usize;
+                while bi < MAX_NAME_BINDINGS {
+                    let b = router.name_bindings[bi];
+                    if b.active && b.name_hash == entry.name_hash && b.owner_domain == entry.owner_domain {
+                        router.name_bindings[bi] = empty_name_binding();
+                    }
+                    bi = bi + 1usize;
+                }
                 router.services[i] = empty_service_entry();
                 barriers.dmb_ishst();
                 return Result.Ok(());
@@ -783,9 +1070,22 @@ pub fn lookup_service_by_handle(
     return Result.Err(BinderError.ServiceNotFound);
 }
 
-pub fn transact_parcel(
+fn find_cap_slot_checked(router: &BinderRouter, cid: u64) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_BINDER_CAPS {
+        if router.caps[i].active && router.caps[i].cap_id == cid {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn transact_parcel_core(
     router: &mut BinderRouter,
     caller_domain: u32,
+    caller_app_id: u32,
+    allow_picker_caps: bool,
     parcel: BinderParcelMeta,
 ) -> Result<u64, BinderError> {
     if parcel.sender_domain != caller_domain {
@@ -801,6 +1101,9 @@ pub fn transact_parcel(
         return Result.Err(BinderError.ServiceStaleEpoch);
     }
     if parcel.is_ashmem {
+        if parcel.cap_count == 0usize {
+            return Result.Err(BinderError.CapNotFound);
+        }
         match validate_ashmem_prot(parcel.prot_flags) {
             Result.Ok(_) => {}
             Result.Err(err) => {
@@ -835,6 +1138,7 @@ pub fn transact_parcel(
     if target.handle_epoch != parcel.target_epoch {
         return Result.Err(BinderError.ServiceStaleEpoch);
     }
+    let mut cap_slots: [usize; 16] = [MAX_BINDER_CAPS; 16];
     let mut c: usize = 0usize;
     while c < parcel.cap_count {
         let cid: u64 = parcel.cap_ids[c];
@@ -852,7 +1156,28 @@ pub fn transact_parcel(
                 return Result.Err(err);
             }
         }
+        let Option.Some(c_slot) = find_cap_slot_checked(router, cid) else {
+            return Result.Err(BinderError.CapNotFound);
+        };
+        if router.caps[c_slot].requires_picker_auth && !allow_picker_caps {
+            return Result.Err(BinderError.CapCannotGrant);
+        }
+        if parcel.is_ashmem {
+            let combined_prot = router.caps[c_slot].granted_prot | parcel.prot_flags;
+            validate_ashmem_prot(combined_prot)?;
+        }
+        cap_slots[c] = c_slot;
         c = c + 1usize;
+    }
+    if parcel.is_ashmem {
+        let mut ci: usize = 0usize;
+        while ci < parcel.cap_count {
+            let cs = cap_slots[ci];
+            if cs < MAX_BINDER_CAPS {
+                router.caps[cs].granted_prot = router.caps[cs].granted_prot | parcel.prot_flags;
+            }
+            ci = ci + 1usize;
+        }
     }
     let mut scrubbed: BinderParcelMeta = parcel;
     scrubbed.sender_domain = caller_domain;
@@ -864,7 +1189,11 @@ pub fn transact_parcel(
     }
     let tail_idx: usize = router.ring_tail;
     router.parcel_ring[tail_idx] = scrubbed;
+    router.parcel_app_ids[tail_idx] = caller_app_id;
+    router.parcel_picker_auth[tail_idx] = allow_picker_caps;
     router.last_parcel = scrubbed;
+    router.last_parcel_app_id = caller_app_id;
+    router.last_parcel_picker_auth = allow_picker_caps;
     router.has_last_parcel = true;
     barriers.dmb_ishst();
     router.ring_tail = (tail_idx + 1usize) & PARCEL_RING_MASK;
@@ -872,6 +1201,17 @@ pub fn transact_parcel(
     let seq: u64 = router.parcel_count +% 1u64;
     router.parcel_count = seq;
     return Result.Ok(seq);
+}
+
+pub fn transact_parcel(
+    router: &mut BinderRouter,
+    caller_domain: u32,
+    parcel: BinderParcelMeta,
+) -> Result<u64, BinderError> {
+    if caller_domain != SYSTEM_DOMAIN && domain_has_bound_app(router, caller_domain) {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    return transact_parcel_core(router, caller_domain, 0u32, false, parcel);
 }
 
 pub fn notify_binder_death(
@@ -903,4 +1243,153 @@ pub fn notify_binder_death(
         i = i + 1usize;
     }
     return Result.Err(BinderError.ServiceNotFound);
+}
+
+pub fn register_picker_cap_for_binder(
+    router: &mut BinderRouter,
+    pickers: &local_pkg_perm.PickerCapTable,
+    reg: &local_pkg_perm.LocalAppRegistry,
+    caller_domain: u32,
+    owner_domain: u32,
+    owner_app_id: u32,
+    cap: local_pkg_perm.PickerFileCap,
+    req_inode: u64,
+) -> Result<u64, BinderError> {
+    if caller_domain != SYSTEM_DOMAIN {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    if !check_domain_bound_to_app(router, owner_domain, owner_app_id) {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    if !local_pkg_perm.authorize_picker_table_access(pickers, reg, owner_app_id, cap, req_inode, false) {
+        return Result.Err(BinderError.CapCannotGrant);
+    }
+    let cap_id = local_pkg_perm.picker_cap_id(&cap);
+    let epoch = register_cap(router, caller_domain, cap_id, owner_domain, true)?;
+    match find_cap_slot_checked(router, cap_id) {
+        Option.Some(cs) => {
+            router.caps[cs].requires_picker_auth = true;
+            router.caps[cs].owner_app_id = owner_app_id;
+            router.caps[cs].inode_id = req_inode;
+            router.picker_caps[cs] = Option.Some(cap);
+        }
+        Option.None => {}
+    }
+    return Result.Ok(epoch);
+}
+
+pub fn transact_parcel_scoped(
+    router: &mut BinderRouter,
+    reg: &local_pkg_perm.LocalAppRegistry,
+    perms: &mut local_pkg_perm.ScopedPermTable,
+    pickers: &local_pkg_perm.PickerCapTable,
+    caller_domain: u32,
+    caller_app_id: u32,
+    app_state: u32,
+    required_perm: u32,
+    perm_lease_id: u32,
+    picker_caps: &[local_pkg_perm.PickerFileCap],
+    parcel: BinderParcelMeta,
+) -> Result<u64, BinderError> {
+    if brace_binder_ipc_abi_version() != 1u32 {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    if !check_domain_bound_to_app(router, caller_domain, caller_app_id) {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    if app_state != local_pkg_perm.APP_STATE_FOREGROUND && app_state != local_pkg_perm.APP_STATE_BACKGROUND {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    if parcel.sender_domain != caller_domain {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    if parcel.payload_len > MAX_PARCEL_BYTES {
+        return Result.Err(BinderError.ParcelTooLarge);
+    }
+    if parcel.cap_count > MAX_PARCEL_CAPS {
+        return Result.Err(BinderError.TooManyCaps);
+    }
+    if parcel.target_epoch == 0u64 {
+        return Result.Err(BinderError.ServiceStaleEpoch);
+    }
+    if router.ring_len >= MAX_PARCEL_RING {
+        return Result.Err(BinderError.ParcelRingFull);
+    }
+    if parcel.is_ashmem {
+        if parcel.cap_count == 0usize {
+            return Result.Err(BinderError.CapNotFound);
+        }
+        validate_ashmem_prot(parcel.prot_flags)?;
+    } else if parcel.prot_flags != 0u32 {
+        return Result.Err(BinderError.InvalidProtFlags);
+    }
+    let Option.Some(app) = local_pkg_perm.lookup_installed_app(reg, caller_app_id) else {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    };
+    if local_pkg_perm.installed_app_keystore_revoke_pending(&app) {
+        return Result.Err(BinderError.UnauthorizedCaller);
+    }
+    if picker_caps.len() != parcel.cap_count {
+        return Result.Err(BinderError.CapCannotGrant);
+    }
+    let mut target_ok = false;
+    let mut ti: usize = 0usize;
+    while ti < MAX_BINDER_SERVICES {
+        if router.services[ti].active {
+            let tgt = router.services[ti];
+            if tgt.handle == parcel.target_handle {
+                if tgt.dead {
+                    return Result.Err(BinderError.ServiceDead);
+                }
+                if tgt.handle_epoch != parcel.target_epoch {
+                    return Result.Err(BinderError.ServiceStaleEpoch);
+                }
+                target_ok = true;
+                break;
+            }
+        }
+        ti = ti + 1usize;
+    }
+    if !target_ok {
+        return Result.Err(BinderError.ServiceNotFound);
+    }
+    let mut c: usize = 0usize;
+    while c < parcel.cap_count {
+        let cap = picker_caps[c];
+        let cid = parcel.cap_ids[c];
+        let cep = parcel.cap_epochs[c];
+        if local_pkg_perm.picker_cap_id(&cap) != cid {
+            return Result.Err(BinderError.CapCannotGrant);
+        }
+        let mut prev: usize = 0usize;
+        while prev < c {
+            if parcel.cap_ids[prev] == cid {
+                return Result.Err(BinderError.DuplicateCapId);
+            }
+            prev = prev + 1usize;
+        }
+        validate_cap_grant(router, caller_domain, cid, cep)?;
+        let Option.Some(cs) = find_cap_slot_checked(router, cid) else {
+            return Result.Err(BinderError.CapNotFound);
+        };
+        if router.caps[cs].owner_app_id != 0u32 && router.caps[cs].owner_app_id != caller_app_id {
+            return Result.Err(BinderError.CapCannotGrant);
+        }
+        if parcel.is_ashmem {
+            let combined_prot = router.caps[cs].granted_prot | parcel.prot_flags;
+            validate_ashmem_prot(combined_prot)?;
+        }
+        let inode_id = local_pkg_perm.picker_cap_inode_id(&cap);
+        let need_write = parcel.is_ashmem && ((parcel.prot_flags & PROT_WRITE) != 0u32);
+        if !local_pkg_perm.authorize_picker_table_access(pickers, reg, caller_app_id, cap, inode_id, need_write) {
+            return Result.Err(BinderError.CapCannotGrant);
+        }
+        c = c + 1usize;
+    }
+    if required_perm != 0u32 {
+        if !local_pkg_perm.check_or_consume_perm(perms, reg, caller_app_id, perm_lease_id, required_perm, app_state) {
+            return Result.Err(BinderError.UnauthorizedCaller);
+        }
+    }
+    return transact_parcel_core(router, caller_domain, caller_app_id, true, parcel);
 }

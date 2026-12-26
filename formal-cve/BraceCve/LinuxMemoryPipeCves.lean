@@ -2002,4 +2002,422 @@ theorem brace_cve_2024_1086_lookup_rejects_gen_zero (t : EpochRuleTable) (idx : 
     lookupRule t { index := idx, gen := 0 } = none := by
   simp [lookupRule]
 
+def unixPeerSentinel : BitVec 8 := 0xFF#8
+def maxUnixSocks : Nat := 8
+
+structure UnixSockSlot where
+  active : Bool
+  ofdId : BitVec 64
+  peerId : BitVec 64
+  peerIdx : BitVec 8
+deriving DecidableEq
+
+structure UnixSockTable where
+  socks : Nat -> UnixSockSlot
+
+def resolveUnixPeer (t : UnixSockTable) (si : Nat) : Option Nat :=
+  if si >= maxUnixSocks then none
+  else
+    let s := t.socks si
+    if !s.active then none
+    else
+      let peer := s.peerIdx.toNat
+      if peer >= maxUnixSocks || peer == si then none
+      else
+        let p := t.socks peer
+        if !p.active || p.ofdId != s.peerId || s.peerId == 0#64 then none
+        else some peer
+
+def closeUnixSock (t : UnixSockTable) (si : Nat) : UnixSockTable :=
+  { socks := fun idx =>
+      if idx == si then
+        { active := false, ofdId := 0#64, peerId := 0#64, peerIdx := unixPeerSentinel }
+      else
+        let cur := t.socks idx
+        if cur.peerIdx == BitVec.ofNat 8 si then
+          { cur with peerIdx := unixPeerSentinel }
+        else
+          cur }
+
+theorem brace_immune_unix_peer_rejects_sentinel_0xff (t : UnixSockTable) (si : Nat)
+    (hsent : (t.socks si).peerIdx = unixPeerSentinel) :
+    resolveUnixPeer t si = none := by
+  unfold resolveUnixPeer
+  split
+  · rfl
+  · dsimp only
+    split
+    · rfl
+    · have htoNat : (t.socks si).peerIdx.toNat = 255 := by
+        rw [hsent]; decide
+      have hge : 255 >= maxUnixSocks := by decide
+      simp [htoNat, hge]
+
+theorem brace_immune_unix_peer_rejects_self_loop (t : UnixSockTable) (si : Nat)
+    (hsi : si < maxUnixSocks) (hself : (t.socks si).peerIdx = BitVec.ofNat 8 si) :
+    resolveUnixPeer t si = none := by
+  unfold resolveUnixPeer
+  have hnotge : ¬ (si >= maxUnixSocks) := by omega
+  simp only [hnotge, ite_false]
+  split
+  · rfl
+  · have hlt256 : si < 256 := by unfold maxUnixSocks at hsi; omega
+    have htoNat : (t.socks si).peerIdx.toNat = si := by
+      rw [hself, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt256]
+    simp [htoNat]
+
+theorem brace_immune_unix_peer_rejects_stale_ofd_tag (t : UnixSockTable) (si peer : Nat)
+    (hsi : si < maxUnixSocks) (hp : peer < maxUnixSocks) (hne : peer ≠ si)
+    (hidx : (t.socks si).peerIdx = BitVec.ofNat 8 peer)
+    (hstale : (t.socks peer).ofdId ≠ (t.socks si).peerId) :
+    resolveUnixPeer t si = none := by
+  unfold resolveUnixPeer
+  have hnotge : ¬ (si >= maxUnixSocks) := by omega
+  simp only [hnotge, ite_false]
+  split
+  · rfl
+  · have hlt256 : peer < 256 := by unfold maxUnixSocks at hp; omega
+    have htoNat : (t.socks si).peerIdx.toNat = peer := by
+      rw [hidx, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt256]
+    have hnotgep : ¬ (peer >= maxUnixSocks) := by omega
+    have hbne : (peer == si) = false := beq_eq_false_iff_ne.mpr hne
+    have hofd : ((t.socks peer).ofdId != (t.socks si).peerId) = true := bne_iff_ne.mpr hstale
+    simp [htoNat, hnotgep, hbne, hofd]
+
+theorem brace_immune_unix_close_clears_peer_backrefs (t : UnixSockTable) (si other : Nat)
+    (hne : other ≠ si) (hpoint : (t.socks other).peerIdx = BitVec.ofNat 8 si) :
+    ((closeUnixSock t si).socks other).peerIdx = unixPeerSentinel ∧
+    resolveUnixPeer (closeUnixSock t si) other = none := by
+  have hidx : ((closeUnixSock t si).socks other).peerIdx = unixPeerSentinel := by
+    simp [closeUnixSock, hne, hpoint]
+  exact ⟨hidx, brace_immune_unix_peer_rejects_sentinel_0xff (closeUnixSock t si) other hidx⟩
+
+def fSealSeal : BitVec 32 := 1#32
+def fSealShrink : BitVec 32 := 2#32
+def fSealGrow : BitVec 32 := 4#32
+def fSealWrite : BitVec 32 := 8#32
+def fSealExec : BitVec 32 := 16#32
+def mfdSealsAll : BitVec 32 := 0x1F#32
+
+structure MemfdEntry where
+  active : Bool
+  allowSealing : Bool
+  seals : BitVec 32
+  execAllowed : Bool
+  backingObjId : BitVec 64
+deriving DecidableEq
+
+structure MemfdFd where
+  active : Bool
+  memfdIdx : Option Nat
+deriving DecidableEq
+
+structure MemfdTable where
+  maxFds : Nat
+  maxMemfds : Nat
+  fds : Nat -> MemfdFd
+  memfds : Nat -> MemfdEntry
+
+def memfdAddSeals (m : MemfdEntry) (newSeals : BitVec 32) : Option MemfdEntry :=
+  if !m.active || !m.allowSealing || ((m.seals &&& fSealSeal) != 0#32) then none
+  else if (newSeals &&& (~~~mfdSealsAll)) != 0#32 then none
+  else
+    let combined := m.seals ||| newSeals
+    let execOk := if (combined &&& fSealExec) != 0#32 then false else m.execAllowed
+    some { m with seals := combined, execAllowed := execOk }
+
+def memfdWriteAllowed (m : MemfdEntry) : Bool :=
+  m.active && ((m.seals &&& (fSealWrite ||| fSealShrink)) == 0#32)
+
+def memfdExecAllowed (m : MemfdEntry) : Bool :=
+  m.active && m.execAllowed && ((m.seals &&& fSealExec) == 0#32)
+
+def hasOtherMemfdRef (t : MemfdTable) (closedFd mIdx : Nat) : Bool :=
+  (List.range t.maxFds).any (fun j => j != closedFd && (t.fds j).active && (t.fds j).memfdIdx == some mIdx)
+
+def closeMemfdFd (t : MemfdTable) (fd : Nat) : MemfdTable :=
+  if fd >= t.maxFds || !(t.fds fd).active then t
+  else
+    let mOpt := (t.fds fd).memfdIdx
+    let fds' : Nat -> MemfdFd := fun j => if j == fd then { active := false, memfdIdx := none } else t.fds j
+    match mOpt with
+    | none => { t with fds := fds' }
+    | some mi =>
+      if mi >= t.maxMemfds then { t with fds := fds' }
+      else if hasOtherMemfdRef t fd mi then { t with fds := fds' }
+      else
+        let memfds' : Nat -> MemfdEntry := fun k => if k == mi then { t.memfds k with active := false } else t.memfds k
+        { t with fds := fds', memfds := memfds' }
+
+theorem brace_immune_memfd_rejects_seal_after_f_seal_seal (m : MemfdEntry) (newSeals : BitVec 32)
+    (hsealed : (m.seals &&& fSealSeal) ≠ 0#32) :
+    memfdAddSeals m newSeals = none := by
+  have hne : ((m.seals &&& fSealSeal) != 0#32) = true := bne_iff_ne.mpr hsealed
+  simp [memfdAddSeals, hne]
+
+theorem brace_immune_memfd_rejects_unknown_seal_bits (m : MemfdEntry) (newSeals : BitVec 32)
+    (hbad : (newSeals &&& (~~~mfdSealsAll)) ≠ 0#32) :
+    memfdAddSeals m newSeals = none := by
+  unfold memfdAddSeals
+  split
+  · rfl
+  · simp [hbad]
+
+theorem brace_immune_memfd_rejects_write_when_sealed (m : MemfdEntry)
+    (hw : (m.seals &&& (fSealWrite ||| fSealShrink)) ≠ 0#32) :
+    memfdWriteAllowed m = false := by
+  have hbeq : ((m.seals &&& (fSealWrite ||| fSealShrink)) == 0#32) = false := beq_eq_false_iff_ne.mpr hw
+  simp [memfdWriteAllowed, hbeq]
+
+theorem brace_immune_memfd_seal_exec_blocks_exec (m m' : MemfdEntry) (newSeals : BitVec 32)
+    (hadd : memfdAddSeals m newSeals = some m')
+    (hex : (newSeals &&& fSealExec) ≠ 0#32) :
+    m'.execAllowed = false ∧ memfdExecAllowed m' = false := by
+  unfold memfdAddSeals at hadd
+  split at hadd
+  · contradiction
+  · split at hadd
+    · contradiction
+    · cases hadd
+      have hcomb : ((m.seals ||| newSeals) &&& fSealExec) ≠ 0#32 := by
+        intro hzero
+        apply hex
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        have hz := congrArg (fun x => x.getLsbD i) hzero
+        simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_zero] at hz ⊢
+        by_cases hfe : fSealExec.getLsbD i = true
+        · have hz' : (m.seals.getLsbD i || newSeals.getLsbD i) = false := by
+            rw [hfe, Bool.and_true] at hz
+            exact hz
+          have hns : newSeals.getLsbD i = false := (Bool.or_eq_false_iff.mp hz').2
+          simp [hfe, hns]
+        · have hfeF : fSealExec.getLsbD i = false := Bool.eq_false_iff.mpr hfe
+          simp [hfeF]
+      have hne : (((m.seals ||| newSeals) &&& fSealExec) != 0#32) = true := bne_iff_ne.mpr hcomb
+      have hbeq : (((m.seals ||| newSeals) &&& fSealExec) == 0#32) = false := beq_eq_false_iff_ne.mpr hcomb
+      simp [hne, memfdExecAllowed, hbeq]
+
+theorem brace_immune_memfd_close_preserves_when_dup_alive (t : MemfdTable) (fd1 fd2 mi : Nat)
+    (hfd1 : fd1 < t.maxFds) (hfd2 : fd2 < t.maxFds) (hne : fd1 ≠ fd2)
+    (hact1 : (t.fds fd1).active = true) (hact2 : (t.fds fd2).active = true)
+    (hm1 : (t.fds fd1).memfdIdx = some mi) (hm2 : (t.fds fd2).memfdIdx = some mi)
+    (hmi : mi < t.maxMemfds) (hmact : (t.memfds mi).active = true) :
+    ((closeMemfdFd t fd1).memfds mi).active = true ∧
+    ((closeMemfdFd t fd1).fds fd2).active = true := by
+  have hother : hasOtherMemfdRef t fd1 mi = true := by
+    unfold hasOtherMemfdRef
+    apply List.any_eq_true.mpr
+    refine ⟨fd2, List.mem_range.mpr hfd2, ?_⟩
+    have hbne : (fd2 != fd1) = true := bne_iff_ne.mpr hne.symm
+    simp [hbne, hact2, hm2]
+  have hnotge1 : ¬ (fd1 >= t.maxFds) := by omega
+  have hnotge2 : ¬ (mi >= t.maxMemfds) := by omega
+  unfold closeMemfdFd
+  simp [hnotge1, hact1, hm1, hnotge2, hother, hmact, hne.symm, hact2]
+
+def maxEpollInstances : Nat := 4
+
+structure EpollNode where
+  active : Bool
+  ofdId : BitVec 64
+  watches : List (BitVec 64)
+deriving DecidableEq
+
+structure EpollGraph where
+  nodes : Nat -> EpollNode
+  ofdRefs : BitVec 64 -> Nat
+
+def epollReachable (g : EpollGraph) : Nat -> BitVec 64 -> BitVec 64 -> Bool
+  | 0, _, _ => false
+  | fuel + 1, curOfd, targetOfd =>
+    if curOfd == targetOfd then true
+    else
+      (List.range maxEpollInstances).any (fun s =>
+        let nd := g.nodes s
+        nd.active && (nd.ofdId == curOfd) &&
+        nd.watches.any (fun w => epollReachable g fuel w targetOfd))
+
+def epollWouldCycle (g : EpollGraph) (epOfd targetOfd : BitVec 64) : Bool :=
+  epollReachable g maxEpollInstances targetOfd epOfd
+
+def epollCtlAdd (g : EpollGraph) (epIdx : Nat) (targetOfd : BitVec 64) : Option EpollGraph :=
+  if epIdx >= maxEpollInstances then none
+  else
+    let nd := g.nodes epIdx
+    if !nd.active then none
+    else if epollWouldCycle g nd.ofdId targetOfd then none
+    else if nd.watches.contains targetOfd then none
+    else
+      some { g with nodes := fun i => if i == epIdx then { nd with watches := targetOfd :: nd.watches } else g.nodes i }
+
+def epollCloseFd (g : EpollGraph) (ofdId : BitVec 64) : EpollGraph :=
+  if g.ofdRefs ofdId <= 1 then
+    { ofdRefs := fun x => if x == ofdId then 0 else g.ofdRefs x
+      nodes := fun i =>
+        let nd := g.nodes i
+        { nd with watches := nd.watches.filter (fun w => w != ofdId) } }
+  else
+    { g with ofdRefs := fun x => if x == ofdId then g.ofdRefs x - 1 else g.ofdRefs x }
+
+theorem brace_immune_epoll_rejects_self_watch (g : EpollGraph) (epIdx : Nat)
+    (hidx : epIdx < maxEpollInstances) :
+    epollCtlAdd g epIdx (g.nodes epIdx).ofdId = none := by
+  unfold epollCtlAdd epollWouldCycle
+  have hnotge : ¬ (epIdx >= maxEpollInstances) := by omega
+  simp only [hnotge, ite_false]
+  split
+  · rfl
+  · have hcyc : epollReachable g maxEpollInstances (g.nodes epIdx).ofdId (g.nodes epIdx).ofdId = true := by
+      unfold maxEpollInstances epollReachable
+      simp
+    simp [hcyc]
+
+theorem brace_immune_epoll_rejects_two_hop_cycle (g : EpollGraph) (epA epB : Nat)
+    (ha : epA < maxEpollInstances) (hb : epB < maxEpollInstances)
+    (hactA : (g.nodes epA).active = true) (hactB : (g.nodes epB).active = true)
+    (hwatch : (g.nodes epB).ofdId ∈ (g.nodes epA).watches) :
+    epollCtlAdd g epB (g.nodes epA).ofdId = none := by
+  unfold epollCtlAdd epollWouldCycle
+  have hnotge : ¬ (epB >= maxEpollInstances) := by omega
+  simp only [hnotge, hactB, Bool.not_true, Bool.false_eq_true, ite_false]
+  have hreach : epollReachable g maxEpollInstances (g.nodes epA).ofdId (g.nodes epB).ofdId = true := by
+    unfold maxEpollInstances epollReachable
+    by_cases heq : (g.nodes epA).ofdId == (g.nodes epB).ofdId
+    · simp [heq]
+    · simp only [heq]
+      apply List.any_eq_true.mpr
+      refine ⟨epA, List.mem_range.mpr ha, ?_⟩
+      simp only [beq_self_eq_true, hactA, Bool.true_and]
+      apply List.any_eq_true.mpr
+      refine ⟨(g.nodes epB).ofdId, hwatch, ?_⟩
+      simp [epollReachable]
+  simp [hreach]
+
+theorem brace_immune_epoll_rejects_would_cycle (g : EpollGraph) (epIdx : Nat) (targetOfd : BitVec 64)
+    (hcyc : epollWouldCycle g (g.nodes epIdx).ofdId targetOfd = true) :
+    epollCtlAdd g epIdx targetOfd = none := by
+  unfold epollCtlAdd
+  split
+  · rfl
+  · dsimp only
+    split
+    · rfl
+    · simp
+
+theorem brace_immune_epoll_dup_close_preserves_watch (g : EpollGraph) (ofdId : BitVec 64) (epIdx : Nat)
+    (hdup : g.ofdRefs ofdId >= 2) :
+    (epollCloseFd g ofdId).nodes epIdx = g.nodes epIdx ∧
+    (epollCloseFd g ofdId).ofdRefs ofdId = g.ofdRefs ofdId - 1 := by
+  have hnotle : ¬ (g.ofdRefs ofdId <= 1) := by omega
+  simp [epollCloseFd, hnotle]
+
+def ptyBufCap : Nat := 1024
+
+structure PtyState where
+  active : Bool
+  m2sLen : Nat
+  s2mLen : Nat
+  echo : Bool
+  canonical : Bool
+  lineReady : Bool
+  m2sBuf : Nat -> BitVec 8
+  s2mBuf : Nat -> BitVec 8
+
+def ptyInv (p : PtyState) : Prop :=
+  p.m2sLen <= ptyBufCap ∧ p.s2mLen <= ptyBufCap
+
+def ptyWriteMasterByte (p : PtyState) (ch : BitVec 8) : Option PtyState :=
+  if !p.active then none
+  else if p.m2sLen >= ptyBufCap then none
+  else if p.echo && (p.s2mLen >= ptyBufCap) then none
+  else
+    let m2s' : Nat -> BitVec 8 := fun i => if i == p.m2sLen then ch else p.m2sBuf i
+    let s2m' : Nat -> BitVec 8 := if p.echo then (fun i => if i == p.s2mLen then ch else p.s2mBuf i) else p.s2mBuf
+    let s2mLen' := if p.echo then p.s2mLen + 1 else p.s2mLen
+    let lr' := if !p.canonical || ch == 10#8 then true else p.lineReady
+    some {
+      p with
+      m2sLen := p.m2sLen + 1
+      s2mLen := s2mLen'
+      lineReady := lr'
+      m2sBuf := m2s'
+      s2mBuf := s2m'
+    }
+
+def ptyReadMaster (p : PtyState) (reqLen : Nat) : Option (PtyState × Nat) :=
+  if !p.active || p.s2mLen == 0 || reqLen == 0 then none
+  else
+    let toRead := min reqLen p.s2mLen
+    let rem := p.s2mLen - toRead
+    let s2m' : Nat -> BitVec 8 := fun i => if i < rem then p.s2mBuf (toRead + i) else 0#8
+    some ({ p with s2mLen := rem, s2mBuf := s2m' }, toRead)
+
+theorem brace_immune_pty_inactive_rejects_io (p : PtyState) (ch : BitVec 8) (reqLen : Nat)
+    (hinact : p.active = false) :
+    ptyWriteMasterByte p ch = none ∧ ptyReadMaster p reqLen = none := by
+  simp [ptyWriteMasterByte, ptyReadMaster, hinact]
+
+theorem brace_immune_pty_full_m2s_rejects_write (p : PtyState) (ch : BitVec 8)
+    (hfull : p.m2sLen >= ptyBufCap) :
+    ptyWriteMasterByte p ch = none := by
+  unfold ptyWriteMasterByte
+  split
+  · rfl
+  · simp
+
+theorem brace_immune_pty_echo_full_s2m_rejects_write (p : PtyState) (ch : BitVec 8)
+    (hecho : p.echo = true) (hfull : p.s2mLen >= ptyBufCap) :
+    ptyWriteMasterByte p ch = none := by
+  unfold ptyWriteMasterByte
+  split
+  · rfl
+  · split
+    · rfl
+    · simp [hecho, hfull]
+
+theorem brace_immune_pty_write_preserves_inv (p p' : PtyState) (ch : BitVec 8)
+    (hinv : ptyInv p) (hw : ptyWriteMasterByte p ch = some p') :
+    ptyInv p' := by
+  unfold ptyWriteMasterByte at hw
+  split at hw
+  · contradiction
+  · split at hw
+    · contradiction
+    · split at hw
+      · contradiction
+      · rename_i hm hs
+        have hlt : p.m2sLen < ptyBufCap := by omega
+        rcases Option.some.inj hw with rfl
+        refine ⟨hlt, ?_⟩
+        cases he : p.echo
+        · simp [hinv.2]
+        · simp only [he, Bool.true_and, decide_eq_true_eq] at hs
+          simp only [ite_true]
+          omega
+
+theorem brace_immune_pty_read_master_drains_and_bounds (p p' : PtyState) (reqLen toRead : Nat)
+    (hinv : ptyInv p) (hr : ptyReadMaster p reqLen = some (p', toRead)) :
+    ptyInv p' ∧ p'.s2mLen + toRead = p.s2mLen ∧ toRead > 0 ∧ p'.s2mLen < p.s2mLen := by
+  unfold ptyReadMaster at hr
+  split at hr
+  · contradiction
+  · rename_i hok
+    simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, not_or] at hok
+    rcases hok with ⟨⟨_, hnz⟩, hrnz⟩
+    have hpair := Option.some.inj hr
+    have hm2s : p'.m2sLen = p.m2sLen := (congrArg (fun x => x.1.m2sLen) hpair).symm
+    have hp' : p'.s2mLen = p.s2mLen - min reqLen p.s2mLen := by
+      have hf := congrArg (fun x => x.1.s2mLen) hpair
+      exact hf.symm
+    have htr : toRead = min reqLen p.s2mLen := by
+      have hs := congrArg Prod.snd hpair
+      exact hs.symm
+    unfold ptyInv
+    rw [hm2s, hp', htr]
+    have hpos : min reqLen p.s2mLen > 0 := Nat.lt_min.mpr ⟨by omega, by omega⟩
+    have hle : min reqLen p.s2mLen <= p.s2mLen := Nat.min_le_right reqLen p.s2mLen
+    have hbound : p.s2mLen <= ptyBufCap := hinv.2
+    refine ⟨⟨hinv.1, by omega⟩, by omega, hpos, by omega⟩
+
 end BraceCve

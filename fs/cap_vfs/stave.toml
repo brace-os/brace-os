@@ -1,2 +1,5 @@
 name = "cap_vfs"
 kind = "lib"
+
+[dependencies]
+cow_flash = { path = "../cow_flash" }

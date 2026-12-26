@@ -85,6 +85,12 @@ def isValidLockState (lockState : Nat) : Bool :=
 def isValidPurposeMask (mask : Nat) : Bool :=
   mask != 0 && ((mask &&& keyPurposeAll) == mask)
 
+def isValidAlgPurpose (algId purpose : Nat) : Bool :=
+  if !isValidPurposeMask purpose then false
+  else if algId == keyAlgCnsa2Aes256Gcm then (purpose &&& keyPurposeSign) == 0
+  else if algId == keyAlgCnsa2MlDsa87 then purpose == keyPurposeSign
+  else false
+
 def authorizeKeyCap (lockState : Nat) (slot : KeySlot) (cap : KeyCap) : Bool :=
   slot.occupied &&
   isAllowedCnsa2KeyAlg slot.algId &&
@@ -92,11 +98,14 @@ def authorizeKeyCap (lockState : Nat) (slot : KeySlot) (cap : KeyCap) : Bool :=
   (lockState != lockStateEmergencyWiped) &&
   (!(lockState != lockStateUnlocked && slot.isCredentialEncrypted)) &&
   (cap.slotIdx < maxKeySlots) &&
+  (cap.capGen != 0) &&
   (cap.capGen == slot.capGen) &&
   (cap.ownerDomain == slot.ownerDomain) &&
   isValidPurposeMask slot.allowedPurpose &&
   isValidPurposeMask cap.reqPurpose &&
-  ((cap.reqPurpose &&& slot.allowedPurpose) == cap.reqPurpose)
+  ((cap.reqPurpose &&& slot.allowedPurpose) == cap.reqPurpose) &&
+  isValidAlgPurpose slot.algId slot.allowedPurpose &&
+  isValidAlgPurpose slot.algId cap.reqPurpose
 
 def authorizeVaultCap (lockState : Nat) (vault : List KeySlot) (cap : KeyCap) : Bool :=
   if cap.slotIdx < maxKeySlots then
@@ -113,9 +122,12 @@ def mintKeyCap (lockState slotIdx : Nat) (slot : KeySlot) (reqPurpose : Nat) : O
      (lockState != lockStateEmergencyWiped) &&
      (!(lockState != lockStateUnlocked && slot.isCredentialEncrypted)) &&
      (slotIdx < maxKeySlots) &&
+     (slot.capGen != 0) &&
      isValidPurposeMask slot.allowedPurpose &&
      isValidPurposeMask reqPurpose &&
-     ((reqPurpose &&& slot.allowedPurpose) == reqPurpose) then
+     ((reqPurpose &&& slot.allowedPurpose) == reqPurpose) &&
+     isValidAlgPurpose slot.algId slot.allowedPurpose &&
+     isValidAlgPurpose slot.algId reqPurpose then
     some {
       slotIdx := slotIdx
       capGen := slot.capGen
@@ -159,13 +171,15 @@ def sealWithSlot (lockState : Nat) (slot : KeySlot) (cap : KeyCap) (algId : Nat)
     .error .invalidLockState
   else if cap.slotIdx >= maxKeySlots then
     .error .slotOutOfBounds
-  else if cap.capGen != slot.capGen then
+  else if cap.capGen == 0 || cap.capGen != slot.capGen then
     .error .staleCapGen
   else if cap.ownerDomain != slot.ownerDomain then
     .error .crossDomain
   else if !isValidPurposeMask slot.allowedPurpose || !isValidPurposeMask cap.reqPurpose then
     .error .invalidPurpose
   else if (cap.reqPurpose &&& slot.allowedPurpose) != cap.reqPurpose then
+    .error .purposeMismatch
+  else if !isValidAlgPurpose slot.algId slot.allowedPurpose || !isValidAlgPurpose slot.algId cap.reqPurpose then
     .error .purposeMismatch
   else
     .ok ()
@@ -217,6 +231,43 @@ theorem keyAlgCnsa2_distinct :
     keyAlgCnsa2Aes256Gcm ≠ keyAlgCnsa2MlDsa87 := by
   decide
 
+theorem isValidAlgPurpose_subset {algId subP supP : Nat}
+    (hsubNz : subP ≠ 0)
+    (hsub : (subP &&& supP) = subP)
+    (hsup : isValidAlgPurpose algId supP = true) :
+    isValidAlgPurpose algId subP = true := by
+  unfold isValidAlgPurpose at hsup ⊢
+  by_cases hmask : isValidPurposeMask supP = true
+  · have hsubM : isValidPurposeMask subP = true := isValidPurposeMask_subset hsubNz hsub hmask
+    simp only [hmask, hsubM, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hsup ⊢
+    by_cases hAes : algId = keyAlgCnsa2Aes256Gcm
+    · simp only [hAes, beq_self_eq_true, ↓reduceIte, beq_iff_eq] at hsup ⊢
+      apply Nat.eq_of_testBit_eq
+      intro i
+      simp only [Nat.testBit_and, Nat.zero_testBit]
+      have hs := congrArg (fun x => Nat.testBit x i) hsub
+      simp only [Nat.testBit_and] at hs
+      have hm := congrArg (fun x => Nat.testBit x i) hsup
+      simp only [Nat.testBit_and, Nat.zero_testBit] at hm
+      cases hbi : subP.testBit i
+      · simp
+      · rw [hbi] at hs
+        simp only [Bool.true_and] at hs
+        rw [hs] at hm
+        exact hm
+    · have hAesB : (algId == keyAlgCnsa2Aes256Gcm) = false := beq_false_of_ne hAes
+      simp only [hAesB, Bool.false_eq_true, ↓reduceIte] at hsup ⊢
+      by_cases hDsa : algId = keyAlgCnsa2MlDsa87
+      · simp only [hDsa, beq_self_eq_true, ↓reduceIte, beq_iff_eq] at hsup ⊢
+        subst hsup
+        have hle : subP ≤ keyPurposeSign := by
+          rw [← hsub]
+          exact Nat.and_le_right
+        unfold keyPurposeSign at hle ⊢
+        omega
+      · simp [beq_false_of_ne hDsa] at hsup
+  · simp [hmask] at hsup
+
 theorem authorizeKeyCap_eq_true_iff (lockState : Nat) (slot : KeySlot) (cap : KeyCap) :
     authorizeKeyCap lockState slot cap = true ↔
       slot.occupied = true ∧
@@ -225,20 +276,23 @@ theorem authorizeKeyCap_eq_true_iff (lockState : Nat) (slot : KeySlot) (cap : Ke
       lockState ≠ lockStateEmergencyWiped ∧
       ¬(lockState ≠ lockStateUnlocked ∧ slot.isCredentialEncrypted = true) ∧
       cap.slotIdx < maxKeySlots ∧
+      cap.capGen ≠ 0 ∧
       cap.capGen = slot.capGen ∧
       cap.ownerDomain = slot.ownerDomain ∧
       isValidPurposeMask slot.allowedPurpose = true ∧
       isValidPurposeMask cap.reqPurpose = true ∧
-      (cap.reqPurpose &&& slot.allowedPurpose) = cap.reqPurpose := by
+      (cap.reqPurpose &&& slot.allowedPurpose) = cap.reqPurpose ∧
+      isValidAlgPurpose slot.algId slot.allowedPurpose = true ∧
+      isValidAlgPurpose slot.algId cap.reqPurpose = true := by
   simp only [authorizeKeyCap, Bool.and_eq_true, Bool.not_eq_true', Bool.and_eq_false_iff,
     bne_iff_ne, beq_iff_eq, decide_eq_true_eq, and_assoc]
   constructor
-  · rintro ⟨hocc, halg, hvalid, hnw, hce, hidx, hgen, hdom, hslp, hrqp, hmask⟩
-    refine ⟨hocc, halg, hvalid, hnw, ?_, hidx, hgen, hdom, hslp, hrqp, hmask⟩
+  · rintro ⟨hocc, halg, hvalid, hnw, hce, hidx, hnz, hgen, hdom, hslp, hrqp, hmask, hap1, hap2⟩
+    refine ⟨hocc, halg, hvalid, hnw, ?_, hidx, hnz, hgen, hdom, hslp, hrqp, hmask, hap1, hap2⟩
     rintro ⟨hnu, hcet⟩
     simp [hnu, hcet] at hce
-  · rintro ⟨hocc, halg, hvalid, hnw, hce, hidx, hgen, hdom, hslp, hrqp, hmask⟩
-    refine ⟨hocc, halg, hvalid, hnw, ?_, hidx, hgen, hdom, hslp, hrqp, hmask⟩
+  · rintro ⟨hocc, halg, hvalid, hnw, hce, hidx, hnz, hgen, hdom, hslp, hrqp, hmask, hap1, hap2⟩
+    refine ⟨hocc, halg, hvalid, hnw, ?_, hidx, hnz, hgen, hdom, hslp, hrqp, hmask, hap1, hap2⟩
     cases hb : (lockState != lockStateUnlocked)
     · left; rfl
     · right
@@ -246,6 +300,16 @@ theorem authorizeKeyCap_eq_true_iff (lockState : Nat) (slot : KeySlot) (cap : Ke
       cases hcet : slot.isCredentialEncrypted
       · rfl
       · exact False.elim (hce ⟨hnu, hcet⟩)
+
+theorem authorizeKeyCap_rejects_zero_capGen (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
+    (hz : cap.capGen = 0) :
+    authorizeKeyCap lockState slot cap = false := by
+  simp [authorizeKeyCap, hz]
+
+theorem authorizeKeyCap_rejects_alg_purpose_mismatch (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
+    (hmis : isValidAlgPurpose slot.algId cap.reqPurpose = false) :
+    authorizeKeyCap lockState slot cap = false := by
+  simp [authorizeKeyCap, hmis]
 
 theorem authorizeKeyCap_rejects_non_cnsa2_alg (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
     (h : isAllowedCnsa2KeyAlg slot.algId = false) :
@@ -406,9 +470,9 @@ theorem authorizeKeyCap_narrow_purpose (lockState : Nat) (slot : KeySlot) (cap :
     (hsub : (subP &&& cap.reqPurpose) = subP) :
     authorizeKeyCap lockState slot { cap with reqPurpose := subP } = true := by
   rw [authorizeKeyCap_eq_true_iff] at hauth ⊢
-  rcases hauth with ⟨hocc, halg, hvalid, hnw, hbfu, hidx, hgen, hdom, hslp, hrqp, hmask⟩
-  refine ⟨hocc, halg, hvalid, hnw, hbfu, hidx, hgen, hdom, hslp,
-    isValidPurposeMask_subset hsubNz hsub hrqp, ?_⟩
+  rcases hauth with ⟨hocc, halg, hvalid, hnw, hbfu, hidx, hnz, hgen, hdom, hslp, hrqp, hmask, hap1, hap2⟩
+  refine ⟨hocc, halg, hvalid, hnw, hbfu, hidx, hnz, hgen, hdom, hslp,
+    isValidPurposeMask_subset hsubNz hsub hrqp, ?_, hap1, isValidAlgPurpose_subset hsubNz hsub hap2⟩
   apply Nat.eq_of_testBit_eq
   intro i
   simp only [Nat.testBit_and]
@@ -1440,7 +1504,7 @@ theorem sealWithSlot_ok_implies_cnsa2
           by_cases hidx : cap.slotIdx ≥ maxKeySlots
           · simp [hidx] at h
           · simp only [hidx, ↓reduceIte] at h
-            by_cases hgen : (cap.capGen != slot.capGen) = true
+            by_cases hgen : (cap.capGen == 0 || cap.capGen != slot.capGen) = true
             · simp [hgen] at h
             · simp only [hgen, Bool.false_eq_true, ↓reduceIte] at h
               by_cases hdom : (cap.ownerDomain != slot.ownerDomain) = true
@@ -1452,23 +1516,31 @@ theorem sealWithSlot_ok_implies_cnsa2
                 · simp only [hpur, Bool.false_eq_true, ↓reduceIte] at h
                   by_cases hmask : ((cap.reqPurpose &&& slot.allowedPurpose) != cap.reqPurpose) = true
                   · simp [hmask] at h
-                  · simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, not_or, bne_iff_ne] at hls hgen hdom hpur hmask
-                    have hlsV : isValidLockState lockState = true := by
-                      cases hv : isValidLockState lockState <;> simp_all
-                    have hspV : isValidPurposeMask slot.allowedPurpose = true := by
-                      cases hv : isValidPurposeMask slot.allowedPurpose <;> simp_all
-                    have hrpV : isValidPurposeMask cap.reqPurpose = true := by
-                      cases hv : isValidPurposeMask cap.reqPurpose <;> simp_all
-                    have hgenEq : cap.capGen = slot.capGen := Decidable.of_not_not hgen
-                    have hdomEq : cap.ownerDomain = slot.ownerDomain := Decidable.of_not_not hdom
-                    have hmaskEq : (cap.reqPurpose &&& slot.allowedPurpose) = cap.reqPurpose :=
-                      Decidable.of_not_not hmask
-                    have hlt : cap.slotIdx < maxKeySlots := Nat.lt_of_not_ge hidx
-                    refine ⟨ha, hsa, ?_⟩
-                    rw [authorizeKeyCap_eq_true_iff]
-                    refine ⟨hocc, hsa, hlsV, hls.1.2, ?_, hlt, hgenEq, hdomEq, hspV, hrpV, hmaskEq⟩
-                    rintro ⟨hnu, hce⟩
-                    exact hls.2 (by simp [hnu, hce])
+                  · simp only [hmask, Bool.false_eq_true, ↓reduceIte] at h
+                    by_cases hap : (!isValidAlgPurpose slot.algId slot.allowedPurpose ||
+                                    !isValidAlgPurpose slot.algId cap.reqPurpose) = true
+                    · simp [hap] at h
+                    · simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, not_or, bne_iff_ne] at hls hgen hdom hpur hmask hap
+                      have hlsV : isValidLockState lockState = true := by
+                        cases hv : isValidLockState lockState <;> simp_all
+                      have hspV : isValidPurposeMask slot.allowedPurpose = true := by
+                        cases hv : isValidPurposeMask slot.allowedPurpose <;> simp_all
+                      have hrpV : isValidPurposeMask cap.reqPurpose = true := by
+                        cases hv : isValidPurposeMask cap.reqPurpose <;> simp_all
+                      have hap1 : isValidAlgPurpose slot.algId slot.allowedPurpose = true := by
+                        cases hv : isValidAlgPurpose slot.algId slot.allowedPurpose <;> simp_all
+                      have hap2 : isValidAlgPurpose slot.algId cap.reqPurpose = true := by
+                        cases hv : isValidAlgPurpose slot.algId cap.reqPurpose <;> simp_all
+                      have hgenEq : cap.capGen = slot.capGen := Decidable.of_not_not hgen.2
+                      have hdomEq : cap.ownerDomain = slot.ownerDomain := Decidable.of_not_not hdom
+                      have hmaskEq : (cap.reqPurpose &&& slot.allowedPurpose) = cap.reqPurpose :=
+                        Decidable.of_not_not hmask
+                      have hlt : cap.slotIdx < maxKeySlots := Nat.lt_of_not_ge hidx
+                      refine ⟨ha, hsa, ?_⟩
+                      rw [authorizeKeyCap_eq_true_iff]
+                      refine ⟨hocc, hsa, hlsV, hls.1.2, ?_, hlt, hgen.1, hgenEq, hdomEq, hspV, hrpV, hmaskEq, hap1, hap2⟩
+                      rintro ⟨hnu, hce⟩
+                      exact hls.2 (by simp [hnu, hce])
     · simp [ha, hsa] at h
   · simp [ha] at h
 
@@ -1548,5 +1620,328 @@ theorem sealWithSlot_rejects_legacy_ed25519
     (lockState : Nat) (slot : KeySlot) (cap : KeyCap) :
     sealWithSlot lockState slot cap keyAlgLegacyEd25519 = .error .classicalCryptoForbidden :=
   sealWithSlot_rejects_non_cnsa2_req_alg _ _ _ _ (by decide)
+
+def isValidAlgPurpose32 (algId purpose : BitVec 32) : Bool :=
+  let maskOk := (purpose != 0#32) && ((purpose &&& BitVec.ofNat 32 keyPurposeAll) == purpose)
+  if !maskOk then false
+  else if algId == BitVec.ofNat 32 keyAlgCnsa2Aes256Gcm then
+    (purpose &&& BitVec.ofNat 32 keyPurposeSign) == 0#32
+  else if algId == BitVec.ofNat 32 keyAlgCnsa2MlDsa87 then
+    purpose == BitVec.ofNat 32 keyPurposeSign
+  else
+    false
+
+def createKeySlotStrict (capGen ownerDomain : Nat) (allowedPurpose algId : BitVec 32)
+    (isCE : Bool) (w0 w1 w2 w3 : BitVec 64) : Except KeyError KeySlot :=
+  if !isAllowedCnsa2KeyAlg algId.toNat then
+    .error .classicalCryptoForbidden
+  else if ownerDomain == 0 || (w0 ||| w1 ||| w2 ||| w3) == 0#64 then
+    .error .invalidPurpose
+  else if !isValidPurposeMask allowedPurpose.toNat then
+    .error .invalidPurpose
+  else if !isValidAlgPurpose32 algId allowedPurpose then
+    .error .purposeMismatch
+  else
+    .ok {
+      occupied := true
+      capGen := capGen
+      ownerDomain := ownerDomain
+      allowedPurpose := allowedPurpose.toNat
+      isCredentialEncrypted := isCE
+      algId := algId.toNat
+      keyW0 := w0
+      keyW1 := w1
+      keyW2 := w2
+      keyW3 := w3
+    }
+
+def mintAeadNonceStrict (lockState : Nat) (slot : KeySlot) (cap : KeyCap) (ctr : BitVec 32) :
+    Except KeyError (BitVec 32) :=
+  if !authorizeKeyCap lockState slot cap then
+    .error .purposeMismatch
+  else if slot.algId != keyAlgCnsa2Aes256Gcm then
+    .error .purposeMismatch
+  else if ctr.toNat ≥ maxNonceCounter then
+    .error .nonceExhausted
+  else
+    .ok ctr
+
+def aes256GcmMaxPtLen : Nat := 68719476704
+
+inductive FbeResult where
+  | ok (authOk : Bool) (out : List (BitVec 8))
+  | err (code : KeyError) (zeroedOut : List (BitVec 8))
+deriving DecidableEq, Repr
+
+def sealFbeDekChecked (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
+    (isCe : Bool) (dekPt : List (BitVec 8)) (outLen : Nat)
+    (aeadSeal : KeySlot → List (BitVec 8) → List (BitVec 8) × List (BitVec 8)) :
+    Except KeyError (List (BitVec 8) × List (BitVec 8)) :=
+  if lockState == lockStateEmergencyWiped then .error .invalidLockState
+  else if !authorizeKeyCap lockState slot cap then .error .purposeMismatch
+  else if slot.algId != keyAlgCnsa2Aes256Gcm then .error .purposeMismatch
+  else if isCe && (lockState == lockStateBfu || lockState == lockStateScreenLocked) then
+    .error .invalidLockState
+  else if isCe != slot.isCredentialEncrypted then .error .purposeMismatch
+  else if dekPt.length == 0 || outLen != dekPt.length || dekPt.length > aes256GcmMaxPtLen then
+    .error .invalidPurpose
+  else .ok (aeadSeal slot dekPt)
+
+def openFbeDekChecked (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
+    (nonce : AeadNonce96) (isCe : Bool) (dekCt tag expectedTag : List (BitVec 8))
+    (outInit : List (BitVec 8)) (aeadDec : KeySlot → List (BitVec 8) → List (BitVec 8)) :
+    FbeResult :=
+  let scrubbed := List.replicate outInit.length (0#8)
+  if lockState == lockStateEmergencyWiped then .err .invalidLockState scrubbed
+  else if !slot.occupied then .err .slotUnoccupied scrubbed
+  else if !authorizeKeyCap lockState slot cap then .err .purposeMismatch scrubbed
+  else if slot.algId != keyAlgCnsa2Aes256Gcm then .err .purposeMismatch scrubbed
+  else if isCe && (lockState == lockStateBfu || lockState == lockStateScreenLocked) then
+    .err .invalidLockState scrubbed
+  else if isCe != slot.isCredentialEncrypted then .err .purposeMismatch scrubbed
+  else if nonce.slotIdx != cap.slotIdx then .err .slotOutOfBounds scrubbed
+  else if dekCt.length == 0 || outInit.length != dekCt.length ||
+          dekCt.length > aes256GcmMaxPtLen || tag.length != 16 then
+    .err .invalidPurpose scrubbed
+  else if !ctTagEq16 expectedTag tag then .ok false scrubbed
+  else .ok true (aeadDec slot dekCt)
+
+structure VolatileScrubState where
+  rawBytes : List (BitVec 8)
+  dcCivacDone : Bool
+  dsbIshDone : Bool
+  compilerFenceDone : Bool
+deriving DecidableEq, Repr
+
+def zeroRangeBytes : List (BitVec 8) → Nat → Nat → Nat → List (BitVec 8)
+  | [], _, _, _ => []
+  | b :: rest, idx, off, len =>
+      (if off ≤ idx && idx < off + len then 0#8 else b) :: zeroRangeBytes rest (idx + 1) off len
+
+theorem zeroRangeBytes_length (xs : List (BitVec 8)) (idx off len : Nat) :
+    (zeroRangeBytes xs idx off len).length = xs.length := by
+  induction xs generalizing idx with
+  | nil => rfl
+  | cons _ _ ih => simp [zeroRangeBytes, ih]
+
+theorem zeroRangeBytes_getElem_zero (xs : List (BitVec 8)) (idx off len i : Nat)
+    (hi : i < (zeroRangeBytes xs idx off len).length)
+    (hlo : off ≤ idx + i) (hhi : idx + i < off + len) :
+    (zeroRangeBytes xs idx off len)[i]'hi = 0#8 := by
+  induction xs generalizing idx i with
+  | nil => cases hi
+  | cons b rest ih =>
+    cases i with
+    | zero =>
+      simp only [Nat.add_zero] at hlo hhi
+      simp [zeroRangeBytes, hlo, hhi]
+    | succ j =>
+      simp only [zeroRangeBytes, List.getElem_cons_succ]
+      apply ih
+      · omega
+      · omega
+
+def scrubRawRangeChecked (st : VolatileScrubState) (off len : Nat) : Option VolatileScrubState :=
+  if off + len > st.rawBytes.length then none
+  else
+    some {
+      rawBytes := zeroRangeBytes st.rawBytes 0 off len
+      dcCivacDone := true
+      dsbIshDone := true
+      compilerFenceDone := true
+    }
+
+theorem keystore_rejects_mldsa87_for_fbe_wrap (capGen ownerDomain : Nat)
+    (isCE : Bool) (w0 w1 w2 w3 : BitVec 64) :
+    createKeySlotStrict capGen ownerDomain (BitVec.ofNat 32 keyPurposeFbeWrap)
+      (BitVec.ofNat 32 keyAlgCnsa2MlDsa87) isCE w0 w1 w2 w3 = .error .purposeMismatch ∨
+    createKeySlotStrict capGen ownerDomain (BitVec.ofNat 32 keyPurposeFbeWrap)
+      (BitVec.ofNat 32 keyAlgCnsa2MlDsa87) isCE w0 w1 w2 w3 = .error .invalidPurpose := by
+  have hAlg : isAllowedCnsa2KeyAlg (BitVec.ofNat 32 keyAlgCnsa2MlDsa87).toNat = true := by decide
+  have hPurp : isValidPurposeMask (BitVec.ofNat 32 keyPurposeFbeWrap).toNat = true := by decide
+  have hApF : isValidAlgPurpose32 (BitVec.ofNat 32 keyAlgCnsa2MlDsa87)
+      (BitVec.ofNat 32 keyPurposeFbeWrap) = false := by decide
+  change isAllowedCnsa2KeyAlg (keyAlgCnsa2MlDsa87 % 4294967296) = true at hAlg
+  change isValidPurposeMask (keyPurposeFbeWrap % 4294967296) = true at hPurp
+  unfold createKeySlotStrict
+  by_cases hwk : (ownerDomain == 0 || (w0 ||| w1 ||| w2 ||| w3) == 0#64) = true
+  · right; simp [hAlg, hwk]
+  · left; simp [hAlg, hPurp, hApF, hwk]
+
+theorem keystore_rejects_mldsa87_for_seal_aead :
+    isValidAlgPurpose32 (BitVec.ofNat 32 keyAlgCnsa2MlDsa87) (BitVec.ofNat 32 keyPurposeSealAead) = false := by
+  decide
+
+theorem keystore_rejects_aes256gcm_for_sign :
+    isValidAlgPurpose32 (BitVec.ofNat 32 keyAlgCnsa2Aes256Gcm) (BitVec.ofNat 32 keyPurposeSign) = false := by
+  decide
+
+theorem keystore_mint_nonce_rejects_mldsa87 (lockState : Nat) (slot : KeySlot) (cap : KeyCap) (ctr : BitVec 32)
+    (halg : slot.algId = keyAlgCnsa2MlDsa87) :
+    mintAeadNonceStrict lockState slot cap ctr = .error .purposeMismatch := by
+  unfold mintAeadNonceStrict
+  simp [halg, keyAlgCnsa2MlDsa87, keyAlgCnsa2Aes256Gcm]
+
+theorem sealFbeDek_rejects_ce_de_class_mismatch (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
+    (isCe : Bool) (dekPt : List (BitVec 8)) (outLen : Nat)
+    (aeadSeal : KeySlot → List (BitVec 8) → List (BitVec 8) × List (BitVec 8))
+    (hmis : isCe ≠ slot.isCredentialEncrypted) :
+    ∃ err, sealFbeDekChecked lockState slot cap isCe dekPt outLen aeadSeal = .error err := by
+  unfold sealFbeDekChecked
+  split
+  · exact ⟨_, rfl⟩
+  · split
+    · exact ⟨_, rfl⟩
+    · split
+      · exact ⟨_, rfl⟩
+      · split
+        · exact ⟨_, rfl⟩
+        · simp [hmis]
+
+theorem sealFbeDek_rejects_bfu_ce_key (slot : KeySlot) (cap : KeyCap)
+    (dekPt : List (BitVec 8)) (outLen : Nat)
+    (aeadSeal : KeySlot → List (BitVec 8) → List (BitVec 8) × List (BitVec 8)) :
+    ∃ err, sealFbeDekChecked lockStateBfu slot cap true dekPt outLen aeadSeal = .error err := by
+  unfold sealFbeDekChecked
+  simp [lockStateBfu, lockStateEmergencyWiped]
+  split
+  · exact ⟨_, rfl⟩
+  · split
+    · exact ⟨_, rfl⟩
+    · exact ⟨_, rfl⟩
+
+theorem openFbeDek_rejects_bad_tag_and_zeroizes_dek (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
+    (nonce : AeadNonce96) (isCe : Bool) (dekCt tag expectedTag outInit : List (BitVec 8))
+    (aeadDec : KeySlot → List (BitVec 8) → List (BitVec 8))
+    (hne : tag ≠ expectedTag) :
+    ∃ zout,
+      (openFbeDekChecked lockState slot cap nonce isCe dekCt tag expectedTag outInit aeadDec =
+        .ok false zout ∨
+       ∃ code, openFbeDekChecked lockState slot cap nonce isCe dekCt tag expectedTag outInit aeadDec =
+        .err code zout) ∧
+      zout = List.replicate outInit.length 0#8 ∧
+      (∀ b ∈ zout, b = 0#8) := by
+  have htagF : ctTagEq16 expectedTag tag = false := by
+    cases hb : ctTagEq16 expectedTag tag with
+    | false => rfl
+    | true =>
+      have heq := ((ctTagEq16_eq_true_iff expectedTag tag).mp hb).2
+      exact absurd heq.symm hne
+  refine ⟨List.replicate outInit.length 0#8, ?_, rfl, fun b hb => List.eq_of_mem_replicate hb⟩
+  unfold openFbeDekChecked
+  dsimp only
+  split
+  · exact .inr ⟨_, rfl⟩
+  · split
+    · exact .inr ⟨_, rfl⟩
+    · split
+      · exact .inr ⟨_, rfl⟩
+      · split
+        · exact .inr ⟨_, rfl⟩
+        · split
+          · exact .inr ⟨_, rfl⟩
+          · split
+            · exact .inr ⟨_, rfl⟩
+            · split
+              · exact .inr ⟨_, rfl⟩
+              · split
+                · exact .inr ⟨_, rfl⟩
+                · left; simp [htagF]
+
+theorem openFbeDek_rejects_nonce_slot_mismatch (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
+    (nonce : AeadNonce96) (isCe : Bool) (dekCt tag expectedTag outInit : List (BitVec 8))
+    (aeadDec : KeySlot → List (BitVec 8) → List (BitVec 8))
+    (hmis : nonce.slotIdx ≠ cap.slotIdx) :
+    ∃ code zout,
+      openFbeDekChecked lockState slot cap nonce isCe dekCt tag expectedTag outInit aeadDec =
+        .err code zout ∧
+      zout = List.replicate outInit.length 0#8 := by
+  unfold openFbeDekChecked
+  dsimp only
+  split
+  · exact ⟨_, _, rfl, rfl⟩
+  · split
+    · exact ⟨_, _, rfl, rfl⟩
+    · split
+      · exact ⟨_, _, rfl, rfl⟩
+      · split
+        · exact ⟨_, _, rfl, rfl⟩
+        · split
+          · exact ⟨_, _, rfl, rfl⟩
+          · split
+            · exact ⟨_, _, rfl, rfl⟩
+            · simp [hmis]
+
+theorem openFbeDek_rejects_revoked_slot (lockState : Nat) (slot : KeySlot) (cap : KeyCap)
+    (nonce : AeadNonce96) (isCe : Bool) (dekCt tag expectedTag outInit : List (BitVec 8))
+    (aeadDec : KeySlot → List (BitVec 8) → List (BitVec 8)) :
+    ∃ code zout,
+      openFbeDekChecked lockState (wipeSlot slot) cap nonce isCe dekCt tag expectedTag outInit aeadDec =
+        .err code zout := by
+  unfold openFbeDekChecked
+  have hocc : (wipeSlot slot).occupied = false := (wipeSlot_clears_metadata slot).1
+  dsimp only
+  split
+  · exact ⟨_, _, rfl⟩
+  · simp [hocc]
+
+inductive LockTransitionError where
+  | emergencyWiped
+  | invalidLockTransition
+  | authRequired
+deriving DecidableEq, Repr
+
+def isValidLockTransition (cur next : LockState) : Bool :=
+  match cur, next with
+  | .emergencyWiped, _ => false
+  | _, .emergencyWiped => true
+  | .bfu, .unlocked => true
+  | .unlocked, .unlocked => true
+  | .unlocked, .screenLocked => true
+  | .screenLocked, .unlocked => true
+  | .screenLocked, .screenLocked => true
+  | .bfu, .bfu => true
+  | _, _ => false
+
+def transitionLockStateChecked (cur next : LockState) (unlockVerified : Bool) :
+    Except LockTransitionError LockState :=
+  match cur, next with
+  | .emergencyWiped, _ => .error .emergencyWiped
+  | _, .emergencyWiped => .ok .emergencyWiped
+  | _, _ =>
+    if !isValidLockTransition cur next then .error .invalidLockTransition
+    else if next == .unlocked && cur != .unlocked && !unlockVerified then .error .authRequired
+    else .ok next
+
+theorem transitionLockStateChecked_emergencyWiped_fails_closed (next : LockState) (uv : Bool) :
+    transitionLockStateChecked .emergencyWiped next uv = .error .emergencyWiped := by
+  cases next <;> rfl
+
+theorem transitionLockStateChecked_rejects_unverified_unlock (cur : LockState)
+    (hLocked : cur = .bfu ∨ cur = .screenLocked) :
+    transitionLockStateChecked cur .unlocked false = .error .authRequired := by
+  rcases hLocked with rfl | rfl <;> rfl
+
+theorem transitionLockStateChecked_rejects_invalid_transition (uv : Bool) :
+    transitionLockStateChecked .bfu .screenLocked uv = .error .invalidLockTransition ∧
+    transitionLockStateChecked .unlocked .bfu uv = .error .invalidLockTransition ∧
+    transitionLockStateChecked .screenLocked .bfu uv = .error .invalidLockTransition := by
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem scrubRawRangeChecked_zeroes_target_and_issues_barriers
+    (st st' : VolatileScrubState) (off len : Nat)
+    (h : scrubRawRangeChecked st off len = some st') :
+    st'.dcCivacDone = true ∧
+    st'.dsbIshDone = true ∧
+    st'.compilerFenceDone = true ∧
+    st'.rawBytes.length = st.rawBytes.length ∧
+    ∀ i (hi : i < st'.rawBytes.length), off ≤ i → i < off + len → st'.rawBytes[i]'hi = 0#8 := by
+  unfold scrubRawRangeChecked at h
+  split at h
+  · contradiction
+  · cases h
+    refine ⟨rfl, rfl, rfl, zeroRangeBytes_length _ _ _ _, ?_⟩
+    intro i hi hlo hhi
+    exact zeroRangeBytes_getElem_zero st.rawBytes 0 off len i hi (by omega) (by omega)
 
 end BraceSec

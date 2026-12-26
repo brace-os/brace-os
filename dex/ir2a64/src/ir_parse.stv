@@ -1,0 +1,2168 @@
+import dex_verify;
+
+pub const MAX_TYPES: usize = 64usize;
+pub const MAX_SITES: usize = 64usize;
+pub const MAX_FUNCS: usize = 32usize;
+pub const MAX_BLOCKS: usize = 64usize;
+pub const MAX_INSNS: usize = 256usize;
+pub const MAX_SSA_VALS: usize = 256usize;
+pub const MAX_BLOCK_PARAMS: usize = 8usize;
+pub const MAX_CALL_ARGS: usize = 8usize;
+pub const MAX_SWITCH_CASES: usize = 8usize;
+pub const MAX_EXTRA_OPNDS: usize = 256usize;
+pub const MAX_EDGE_ARGS: usize = 512usize;
+
+pub const TY_NONE: u8 = 0u8;
+pub const TY_U8: u8 = 1u8;
+pub const TY_U16: u8 = 2u8;
+pub const TY_U32: u8 = 3u8;
+pub const TY_U64: u8 = 4u8;
+pub const TY_USIZE: u8 = 5u8;
+pub const TY_I8: u8 = 6u8;
+pub const TY_I16: u8 = 7u8;
+pub const TY_I32: u8 = 8u8;
+pub const TY_I64: u8 = 9u8;
+pub const TY_BOOL: u8 = 10u8;
+pub const TY_PTR: u8 = 11u8;
+pub const TY_REF: u8 = 12u8;
+pub const TY_SLICE: u8 = 13u8;
+pub const TY_STR: u8 = 14u8;
+pub const TY_FNTYPE: u8 = 15u8;
+pub const TY_OTHER: u8 = 16u8;
+
+pub const OPND_NONE: u8 = 0u8;
+pub const OPND_VAL: u8 = 1u8;
+pub const OPND_IMM: u8 = 2u8;
+pub const OPND_FN: u8 = 3u8;
+pub const OPND_STR: u8 = 4u8;
+pub const OPND_TID: u8 = 5u8;
+
+pub const IOP_SLOT: u8 = 1u8;
+pub const IOP_ADD_WRAP: u8 = 2u8;
+pub const IOP_SUB_WRAP: u8 = 3u8;
+pub const IOP_MUL_WRAP: u8 = 4u8;
+pub const IOP_SHL_WRAP: u8 = 5u8;
+pub const IOP_SHR_WRAP: u8 = 6u8;
+pub const IOP_AND: u8 = 7u8;
+pub const IOP_OR: u8 = 8u8;
+pub const IOP_XOR: u8 = 9u8;
+pub const IOP_DIV: u8 = 10u8;
+pub const IOP_REM: u8 = 11u8;
+pub const IOP_CAST_WRAP: u8 = 12u8;
+pub const IOP_EQ: u8 = 13u8;
+pub const IOP_NE: u8 = 14u8;
+pub const IOP_LT: u8 = 15u8;
+pub const IOP_LE: u8 = 16u8;
+pub const IOP_GT: u8 = 17u8;
+pub const IOP_GE: u8 = 18u8;
+pub const IOP_LOAD: u8 = 19u8;
+pub const IOP_STORE: u8 = 20u8;
+pub const IOP_SLICE_LEN: u8 = 21u8;
+pub const IOP_SLICE_PTR: u8 = 22u8;
+pub const IOP_ADDR_ELEM: u8 = 23u8;
+pub const IOP_CHECK_BOUNDS: u8 = 24u8;
+pub const IOP_CALL: u8 = 25u8;
+pub const IOP_CALL_IND: u8 = 26u8;
+
+pub const TERM_NONE: u8 = 0u8;
+pub const TERM_BR: u8 = 1u8;
+pub const TERM_CBR: u8 = 2u8;
+pub const TERM_SWITCH: u8 = 3u8;
+pub const TERM_RET: u8 = 4u8;
+pub const TERM_RET_VOID: u8 = 5u8;
+pub const TERM_UNREACHABLE: u8 = 6u8;
+
+pub enum IrParseError {
+    EmptyInput,
+    MissingTrailingNewline,
+    CarriageReturn,
+    BlankLine,
+    CommentForbidden,
+    TrailingWhitespace,
+    BadHeader,
+    SectionOrder,
+    NonDenseId,
+    DuplicateKey,
+    BadType,
+    TooManyTypes,
+    TooManyFuncs,
+    TooManyBlocks,
+    TooManyInsns,
+    TooManySsaVals,
+    TooManyArgs,
+    BadFnHeader,
+    UnclosedFnBody,
+    BadBlockHeader,
+    MissingTerminator,
+    InvalidOpcode,
+    InvalidOperand,
+    BadCbrSyntax,
+    BadSwitchSyntax,
+    BadBranchTarget,
+    ArityMismatch,
+    SlotNotPrefixB0,
+    UndefOrNonDomVal,
+    TypeMismatch,
+}
+
+impl Copy for IrParseError {}
+
+pub struct IrTypeInfo {
+    pub kind: u8,
+    pub inner_tid: u16,
+    pub is_mut: bool,
+    pub is_signed: bool,
+    pub bits: u8,
+    pub elem_bytes: u8,
+    pub size_bytes: u32,
+    pub array_len: u32,
+    pub is_fat: bool,
+    pub fn_ret_tid: u16,
+    pub fn_param_count: u8,
+    pub fn_param_tids: [u16; 8],
+}
+
+impl Copy for IrTypeInfo {}
+
+pub struct IrFnHeader {
+    pub fn_id: u32,
+    pub param_tids: [u16; 8],
+    pub param_len: u8,
+    pub has_ret: bool,
+    pub ret_tid: u16,
+    pub has_body: bool,
+    pub body_start: usize,
+    pub body_end: usize,
+    pub is_safepoint: bool,
+}
+
+impl Copy for IrFnHeader {}
+
+pub struct IrModuleMeta {
+    pub decl_count: usize,
+    pub types: [IrTypeInfo; 64],
+    pub type_len: usize,
+    pub str_count: usize,
+    pub site_count: usize,
+    pub static_count: usize,
+    pub has_main: bool,
+    pub main_fn_idx: usize,
+    pub fns: [IrFnHeader; 32],
+    pub fn_len: usize,
+}
+
+pub struct IrOpnd {
+    pub kind: u8,
+    pub val: i64,
+}
+
+impl Copy for IrOpnd {}
+
+pub struct IrInsn {
+    pub op: u8,
+    pub has_res: bool,
+    pub dst_val: u16,
+    pub res_tid: u16,
+    pub opnds: [IrOpnd; 4],
+    pub opnd_len: u8,
+    pub extra_start: u16,
+    pub extra_len: u8,
+}
+
+impl Copy for IrInsn {}
+
+pub struct IrBlock {
+    pub param_vals: [u16; 8],
+    pub param_tids: [u16; 8],
+    pub param_len: u8,
+    pub insn_start: u16,
+    pub insn_len: u16,
+    pub term_op: u8,
+    pub term_cond: IrOpnd,
+    pub succ_blocks: [u16; 8],
+    pub succ_count: u8,
+    pub switch_keys: [i64; 8],
+    pub edge_args_start: [u16; 8],
+    pub edge_args_len: [u8; 8],
+}
+
+impl Copy for IrBlock {}
+
+pub struct IrFunc {
+    pub fn_idx: usize,
+    pub param_len: u8,
+    pub has_ret: bool,
+    pub ret_tid: u16,
+    pub blocks: [IrBlock; 64],
+    pub block_len: usize,
+    pub insns: [IrInsn; 256],
+    pub insn_len: usize,
+    pub extra_opnds: [IrOpnd; 256],
+    pub extra_len: usize,
+    pub edge_args: [IrOpnd; 512],
+    pub edge_args_len: usize,
+    pub val_tids: [u16; 256],
+    pub val_def_blk: [u16; 256],
+    pub val_def_pos: [i16; 256],
+    pub val_len: usize,
+}
+
+fn empty_type_info() -> IrTypeInfo {
+    return IrTypeInfo.{
+        kind: TY_NONE,
+        inner_tid: 0u16,
+        is_mut: false,
+        is_signed: false,
+        bits: 0u8,
+        elem_bytes: 0u8,
+        size_bytes: 0u32,
+        array_len: 0u32,
+        is_fat: false,
+        fn_ret_tid: 0u16,
+        fn_param_count: 0u8,
+        fn_param_tids: [0u16; 8],
+    };
+}
+
+fn empty_fn_header() -> IrFnHeader {
+    return IrFnHeader.{
+        fn_id: 0u32,
+        param_tids: [0u16; 8],
+        param_len: 0u8,
+        has_ret: false,
+        ret_tid: 0u16,
+        has_body: false,
+        body_start: 0usize,
+        body_end: 0usize,
+        is_safepoint: false,
+    };
+}
+
+pub fn new_module_meta() -> IrModuleMeta {
+    return IrModuleMeta.{
+        decl_count: 0usize,
+        types: [empty_type_info(); 64],
+        type_len: 0usize,
+        str_count: 0usize,
+        site_count: 0usize,
+        static_count: 0usize,
+        has_main: false,
+        main_fn_idx: 0usize,
+        fns: [empty_fn_header(); 32],
+        fn_len: 0usize,
+    };
+}
+
+fn empty_opnd() -> IrOpnd {
+    return IrOpnd.{ kind: OPND_NONE, val: 0i64 };
+}
+
+fn empty_insn() -> IrInsn {
+    return IrInsn.{
+        op: 0u8,
+        has_res: false,
+        dst_val: 0u16,
+        res_tid: 0u16,
+        opnds: [empty_opnd(); 4],
+        opnd_len: 0u8,
+        extra_start: 0u16,
+        extra_len: 0u8,
+    };
+}
+
+fn empty_block() -> IrBlock {
+    return IrBlock.{
+        param_vals: [0u16; 8],
+        param_tids: [0u16; 8],
+        param_len: 0u8,
+        insn_start: 0u16,
+        insn_len: 0u16,
+        term_op: TERM_NONE,
+        term_cond: empty_opnd(),
+        succ_blocks: [0u16; 8],
+        succ_count: 0u8,
+        switch_keys: [0i64; 8],
+        edge_args_start: [0u16; 8],
+        edge_args_len: [0u8; 8],
+    };
+}
+
+pub fn new_ir_func() -> IrFunc {
+    return IrFunc.{
+        fn_idx: 0usize,
+        param_len: 0u8,
+        has_ret: false,
+        ret_tid: 0u16,
+        blocks: [empty_block(); 64],
+        block_len: 0usize,
+        insns: [empty_insn(); 256],
+        insn_len: 0usize,
+        extra_opnds: [empty_opnd(); 256],
+        extra_len: 0usize,
+        edge_args: [empty_opnd(); 512],
+        edge_args_len: 0usize,
+        val_tids: [0u16; 256],
+        val_def_blk: [0u16; 256],
+        val_def_pos: [0i16; 256],
+        val_len: 0usize,
+    };
+}
+
+pub fn reset_ir_func(f: &mut IrFunc, fn_idx: usize, param_len: u8, has_ret: bool, ret_tid: u16) {
+    f.fn_idx = fn_idx;
+    f.param_len = param_len;
+    f.has_ret = has_ret;
+    f.ret_tid = ret_tid;
+    f.block_len = 0usize;
+    f.insn_len = 0usize;
+    f.extra_len = 0usize;
+    f.edge_args_len = 0usize;
+    f.val_len = 0usize;
+}
+
+fn slice_eq_ascii(bytes: &[u8], start: usize, end: usize, lit: &[u8]) -> bool {
+    if start > end || end > bytes.len() {
+        return false;
+    }
+    if end - start != lit.len() {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < lit.len() {
+        if bytes[start + i] != lit[i] {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+fn slice_starts_with(bytes: &[u8], start: usize, end: usize, prefix: &[u8]) -> bool {
+    if start > end || end > bytes.len() {
+        return false;
+    }
+    if end - start < prefix.len() {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < prefix.len() {
+        if bytes[start + i] != prefix[i] {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+fn trim_bounds(bytes: &[u8], s: usize, e: usize) -> (usize, usize) {
+    let mut a = s;
+    let mut b = e;
+    while a < b && bytes[a] == 32u8 {
+        a = a + 1usize;
+    }
+    while b > a && bytes[b - 1usize] == 32u8 {
+        b = b - 1usize;
+    }
+    return (a, b);
+}
+
+fn find_byte(bytes: &[u8], start: usize, end: usize, target: u8) -> Option<usize> {
+    let mut i = start;
+    while i < end {
+        if bytes[i] == target {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn parse_u64_dec(bytes: &[u8], start: usize, end: usize) -> Option<u64> {
+    if start >= end || end > bytes.len() {
+        return Option.None;
+    }
+    if end - start == 1usize && bytes[start] == 48u8 {
+        return Option.Some(0u64);
+    }
+    if bytes[start] == 48u8 {
+        return Option.None;
+    }
+    let mut acc: u64 = 0u64;
+    let mut i = start;
+    while i < end {
+        let c = bytes[i];
+        if c < 48u8 || c > 57u8 {
+            return Option.None;
+        }
+        let d = (c - 48u8) as u64;
+        if acc > (0xFFFF_FFFF_FFFF_FFFFu64 - d) / 10u64 {
+            return Option.None;
+        }
+        acc = acc * 10u64 + d;
+        i = i + 1usize;
+    }
+    return Option.Some(acc);
+}
+
+fn parse_i64_dec(bytes: &[u8], start: usize, end: usize) -> Option<i64> {
+    if start >= end || end > bytes.len() {
+        return Option.None;
+    }
+    if bytes[start] == 45u8 {
+        if end - start < 2usize {
+            return Option.None;
+        }
+        if bytes[start + 1usize] == 48u8 {
+            return Option.None;
+        }
+        let Option.Some(mag) = parse_u64_dec(bytes, start + 1usize, end) else {
+            return Option.None;
+        };
+        if mag > 0x8000_0000_0000_0000u64 {
+            return Option.None;
+        }
+        if mag == 0x8000_0000_0000_0000u64 {
+            return Option.Some(0x8000_0000_0000_0000u64 as% i64);
+        }
+        return Option.Some(0i64 - (mag as% i64));
+    }
+    let Option.Some(uval) = parse_u64_dec(bytes, start, end) else {
+        return Option.None;
+    };
+    if uval > 0x7FFF_FFFF_FFFF_FFFFu64 {
+        return Option.None;
+    }
+    return Option.Some(uval as% i64);
+}
+
+fn parse_hex_u64(bytes: &[u8], start: usize, end: usize) -> Option<u64> {
+    if end <= start || end > bytes.len() {
+        return Option.None;
+    }
+    let len = end - start;
+    if len != 6usize && len != 10usize && len != 18usize {
+        return Option.None;
+    }
+    if bytes[start] != 48u8 || bytes[start + 1usize] != 120u8 {
+        return Option.None;
+    }
+    let mut acc: u64 = 0u64;
+    let mut i = start + 2usize;
+    while i < end {
+        let c = bytes[i];
+        let mut nib: u64 = 0u64;
+        if c >= 48u8 && c <= 57u8 {
+            nib = (c - 48u8) as u64;
+        } else if c >= 97u8 && c <= 102u8 {
+            nib = (10u8 + (c - 97u8)) as u64;
+        } else {
+            return Option.None;
+        }
+        acc = (acc << 4u64) | nib;
+        i = i + 1usize;
+    }
+    return Option.Some(acc);
+}
+
+fn parse_prefixed_id(bytes: &[u8], start: usize, end: usize, prefix: u8) -> Option<u32> {
+    if end <= start + 1usize || end > bytes.len() {
+        return Option.None;
+    }
+    if bytes[start] != prefix {
+        return Option.None;
+    }
+    let Option.Some(v) = parse_u64_dec(bytes, start + 1usize, end) else {
+        return Option.None;
+    };
+    if v > 0xFFFF_FFFFu64 {
+        return Option.None;
+    }
+    return Option.Some(v as% u32);
+}
+
+fn next_token(bytes: &[u8], cursor: &mut usize, end: usize) -> Option<(usize, usize)> {
+    while *cursor < end && bytes[*cursor] == 32u8 {
+        *cursor = *cursor + 1usize;
+    }
+    if *cursor >= end {
+        return Option.None;
+    }
+    let ts = *cursor;
+    while *cursor < end && bytes[*cursor] != 32u8 {
+        *cursor = *cursor + 1usize;
+    }
+    return Option.Some((ts, *cursor));
+}
+
+fn find_fn_idx(meta: &IrModuleMeta, fn_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < meta.fn_len {
+        if meta.fns[i].fn_id == fn_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn is_sized_tid(meta: &IrModuleMeta, tid: u16) -> bool {
+    let idx = tid as usize;
+    if idx >= meta.type_len {
+        return false;
+    }
+    let k = meta.types[idx].kind;
+    return k != TY_NONE && k != TY_SLICE && k != TY_STR;
+}
+
+pub fn type_is_64(meta: &IrModuleMeta, tid: u16) -> bool {
+    let idx = tid as usize;
+    if idx >= meta.type_len {
+        return false;
+    }
+    return meta.types[idx].bits == 64u8;
+}
+
+pub fn type_bits(meta: &IrModuleMeta, tid: u16) -> u8 {
+    let idx = tid as usize;
+    if idx >= meta.type_len {
+        return 32u8;
+    }
+    return meta.types[idx].bits;
+}
+
+pub fn type_is_signed(meta: &IrModuleMeta, tid: u16) -> bool {
+    let idx = tid as usize;
+    if idx >= meta.type_len {
+        return false;
+    }
+    return meta.types[idx].is_signed;
+}
+
+pub fn type_is_int(meta: &IrModuleMeta, tid: u16) -> bool {
+    let idx = tid as usize;
+    if idx >= meta.type_len {
+        return false;
+    }
+    let k = meta.types[idx].kind;
+    return k >= TY_U8 && k <= TY_I64;
+}
+
+pub fn type_is_bool(meta: &IrModuleMeta, tid: u16) -> bool {
+    let idx = tid as usize;
+    if idx >= meta.type_len {
+        return false;
+    }
+    return meta.types[idx].kind == TY_BOOL;
+}
+
+pub fn type_elem_bytes(meta: &IrModuleMeta, tid: u16) -> u8 {
+    let idx = tid as usize;
+    if idx >= meta.type_len {
+        return 4u8;
+    }
+    return meta.types[idx].elem_bytes;
+}
+
+pub fn type_size_bytes(meta: &IrModuleMeta, tid: u16) -> u32 {
+    let idx = tid as usize;
+    if idx >= meta.type_len {
+        return 8u32;
+    }
+    let sz = meta.types[idx].size_bytes;
+    return if sz == 0u32 then 8u32 else sz;
+}
+
+fn align_up_u32(v: u32, al: u32) -> u32 {
+    if al <= 1u32 {
+        return v;
+    }
+    return (v + (al - 1u32)) & ~(al - 1u32);
+}
+
+fn parse_type_def(bytes: &[u8], start: usize, end: usize, meta: &mut IrModuleMeta) -> Result<IrTypeInfo, IrParseError> {
+    let mut cur = start;
+    let Option.Some((h0, h1)) = next_token(bytes, &mut cur, end) else {
+        return Result.Err(IrParseError.BadType);
+    };
+    let mut info = empty_type_info();
+    if slice_eq_ascii(bytes, h0, h1, b"int") {
+        let Option.Some((s0, s1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        let Option.Some((w0, w1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if next_token(bytes, &mut cur, end).is_some() {
+            return Result.Err(IrParseError.BadType);
+        }
+        let mut is_signed = false;
+        if slice_eq_ascii(bytes, s0, s1, b"s") {
+            is_signed = true;
+        } else if !slice_eq_ascii(bytes, s0, s1, b"u") {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.is_signed = is_signed;
+        if slice_eq_ascii(bytes, w0, w1, b"8") {
+            info.kind = if is_signed then TY_I8 else TY_U8;
+            info.bits = 8u8;
+            info.elem_bytes = 1u8;
+            info.size_bytes = 1u32;
+        } else if slice_eq_ascii(bytes, w0, w1, b"16") {
+            info.kind = if is_signed then TY_I16 else TY_U16;
+            info.bits = 16u8;
+            info.elem_bytes = 2u8;
+            info.size_bytes = 2u32;
+        } else if slice_eq_ascii(bytes, w0, w1, b"32") {
+            info.kind = if is_signed then TY_I32 else TY_U32;
+            info.bits = 32u8;
+            info.elem_bytes = 4u8;
+            info.size_bytes = 4u32;
+        } else if slice_eq_ascii(bytes, w0, w1, b"64") {
+            info.kind = if is_signed then TY_I64 else TY_U64;
+            info.bits = 64u8;
+            info.elem_bytes = 8u8;
+            info.size_bytes = 8u32;
+        } else if slice_eq_ascii(bytes, w0, w1, b"size") && !is_signed {
+            info.kind = TY_USIZE;
+            info.bits = 64u8;
+            info.elem_bytes = 8u8;
+            info.size_bytes = 8u32;
+        } else {
+            return Result.Err(IrParseError.BadType);
+        }
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"bool") {
+        if next_token(bytes, &mut cur, end).is_some() {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.kind = TY_BOOL;
+        info.bits = 8u8;
+        info.elem_bytes = 1u8;
+        info.size_bytes = 1u32;
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"str") {
+        if next_token(bytes, &mut cur, end).is_some() {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.kind = TY_STR;
+        info.is_fat = true;
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"char") {
+        if next_token(bytes, &mut cur, end).is_some() {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.kind = TY_U32;
+        info.bits = 32u8;
+        info.elem_bytes = 4u8;
+        info.size_bytes = 4u32;
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"slice") {
+        let Option.Some((t0, t1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        let Option.Some(inner) = parse_prefixed_id(bytes, t0, t1, 116u8) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if (inner as usize) >= meta.type_len {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.kind = TY_SLICE;
+        info.inner_tid = inner as% u16;
+        info.elem_bytes = meta.types[inner as usize].elem_bytes;
+        info.is_fat = true;
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"ref") {
+        let Option.Some((t0, t1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        let mut is_mut = false;
+        let mut ts = t0;
+        let mut te = t1;
+        if slice_eq_ascii(bytes, t0, t1, b"mut") {
+            is_mut = true;
+            let Option.Some((u0, u1)) = next_token(bytes, &mut cur, end) else {
+                return Result.Err(IrParseError.BadType);
+            };
+            ts = u0;
+            te = u1;
+        }
+        if next_token(bytes, &mut cur, end).is_some() {
+            return Result.Err(IrParseError.BadType);
+        }
+        let Option.Some(inner) = parse_prefixed_id(bytes, ts, te, 116u8) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if (inner as usize) >= meta.type_len {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.kind = TY_REF;
+        info.is_mut = is_mut;
+        info.inner_tid = inner as% u16;
+        info.bits = 64u8;
+        info.elem_bytes = meta.types[inner as usize].elem_bytes;
+        info.is_fat = meta.types[inner as usize].is_fat;
+        info.size_bytes = if info.is_fat then 16u32 else 8u32;
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"ptr") {
+        let Option.Some((m0, m1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        let mut is_mut = false;
+        if slice_eq_ascii(bytes, m0, m1, b"mut") {
+            is_mut = true;
+        } else if !slice_eq_ascii(bytes, m0, m1, b"const") {
+            return Result.Err(IrParseError.BadType);
+        }
+        let Option.Some((t0, t1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if next_token(bytes, &mut cur, end).is_some() {
+            return Result.Err(IrParseError.BadType);
+        }
+        let Option.Some(inner) = parse_prefixed_id(bytes, t0, t1, 116u8) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if (inner as usize) >= meta.type_len {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.kind = TY_PTR;
+        info.is_mut = is_mut;
+        info.inner_tid = inner as% u16;
+        info.bits = 64u8;
+        info.elem_bytes = meta.types[inner as usize].elem_bytes;
+        info.is_fat = meta.types[inner as usize].is_fat;
+        info.size_bytes = if info.is_fat then 16u32 else 8u32;
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"fntype") {
+        info.kind = TY_FNTYPE;
+        info.bits = 64u8;
+        info.elem_bytes = 8u8;
+        info.size_bytes = 8u32;
+        let mut saw_arrow = false;
+        while true {
+            let Option.Some((t0, t1)) = next_token(bytes, &mut cur, end) else {
+                break;
+            };
+            if slice_eq_ascii(bytes, t0, t1, b"->") {
+                saw_arrow = true;
+                break;
+            }
+            let Option.Some(pt) = parse_prefixed_id(bytes, t0, t1, 116u8) else {
+                return Result.Err(IrParseError.BadType);
+            };
+            if (pt as usize) >= meta.type_len || (info.fn_param_count as usize) >= MAX_CALL_ARGS {
+                return Result.Err(IrParseError.BadType);
+            }
+            info.fn_param_tids[info.fn_param_count as usize] = pt as% u16;
+            info.fn_param_count = info.fn_param_count + 1u8;
+        }
+        if !saw_arrow {
+            return Result.Err(IrParseError.BadType);
+        }
+        let Option.Some((r0, r1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        let Option.Some(rt) = parse_prefixed_id(bytes, r0, r1, 116u8) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if (rt as usize) >= meta.type_len {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.fn_ret_tid = rt as% u16;
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"adt") {
+        let Option.Some((d0, d1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        let Option.Some(did) = parse_prefixed_id(bytes, d0, d1, 100u8) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if (did as usize) >= meta.decl_count {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.kind = TY_OTHER;
+        info.bits = 64u8;
+        info.elem_bytes = 8u8;
+        info.size_bytes = 8u32;
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"tuple") {
+        info.kind = TY_OTHER;
+        info.bits = 64u8;
+        info.elem_bytes = 8u8;
+        let mut total_sz: u32 = 0u32;
+        let mut max_al: u32 = 1u32;
+        while true {
+            let Option.Some((t0, t1)) = next_token(bytes, &mut cur, end) else {
+                break;
+            };
+            let Option.Some(mt) = parse_prefixed_id(bytes, t0, t1, 116u8) else {
+                return Result.Err(IrParseError.BadType);
+            };
+            if (mt as usize) >= meta.type_len || !is_sized_tid(meta, mt as% u16) {
+                return Result.Err(IrParseError.BadType);
+            }
+            let msz = type_size_bytes(meta, mt as% u16);
+            let mal = if msz >= 8u32 then 8u32 else if msz >= 4u32 then 4u32 else if msz >= 2u32 then 2u32 else 1u32;
+            total_sz = align_up_u32(total_sz, mal);
+            if msz > 65536u32 - total_sz {
+                return Result.Err(IrParseError.BadType);
+            }
+            total_sz = total_sz + msz;
+            if mal > max_al {
+                max_al = mal;
+            }
+        }
+        info.size_bytes = align_up_u32(total_sz, max_al);
+        return Result.Ok(info);
+    }
+    if slice_eq_ascii(bytes, h0, h1, b"array") {
+        let Option.Some((t0, t1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        let Option.Some(inner) = parse_prefixed_id(bytes, t0, t1, 116u8) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if (inner as usize) >= meta.type_len || !is_sized_tid(meta, inner as% u16) {
+            return Result.Err(IrParseError.BadType);
+        }
+        let Option.Some((k0, k1)) = next_token(bytes, &mut cur, end) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        let Option.Some(cnt64) = parse_u64_dec(bytes, k0, k1) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if next_token(bytes, &mut cur, end).is_some() || cnt64 > 65536u64 {
+            return Result.Err(IrParseError.BadType);
+        }
+        let esz = type_size_bytes(meta, inner as% u16);
+        let cnt = cnt64 as% u32;
+        if cnt > 0u32 && esz > 65536u32 / cnt {
+            return Result.Err(IrParseError.BadType);
+        }
+        info.kind = TY_OTHER;
+        info.inner_tid = inner as% u16;
+        info.bits = 64u8;
+        info.elem_bytes = meta.types[inner as usize].elem_bytes;
+        info.array_len = cnt;
+        info.size_bytes = if cnt == 0u32 then 8u32 else cnt * esz;
+        return Result.Ok(info);
+    }
+    return Result.Err(IrParseError.BadType);
+}
+
+fn parse_shape_line(bytes: &[u8], start: usize, end: usize, meta: &mut IrModuleMeta) -> Result<(), IrParseError> {
+    let mut cur = start;
+    let Option.Some((t0, t1)) = next_token(bytes, &mut cur, end) else {
+        return Result.Err(IrParseError.BadType);
+    };
+    let Option.Some(tid_u32) = parse_prefixed_id(bytes, t0, t1, 116u8) else {
+        return Result.Err(IrParseError.BadType);
+    };
+    let tid = tid_u32 as usize;
+    if tid >= meta.type_len {
+        return Result.Err(IrParseError.BadType);
+    }
+    let Option.Some((k0, k1)) = next_token(bytes, &mut cur, end) else {
+        return Result.Err(IrParseError.BadType);
+    };
+    let is_enum = slice_eq_ascii(bytes, k0, k1, b"enum");
+    if !is_enum && !slice_eq_ascii(bytes, k0, k1, b"struct") {
+        return Result.Err(IrParseError.BadType);
+    }
+    let mut total_sz: u32 = 0u32;
+    let mut max_al: u32 = 1u32;
+    let mut cur_var_sz: u32 = 0u32;
+    let mut cur_var_al: u32 = 1u32;
+    let mut max_var_sz: u32 = 0u32;
+    while true {
+        let Option.Some((f0, f1)) = next_token(bytes, &mut cur, end) else {
+            break;
+        };
+        if is_enum && slice_eq_ascii(bytes, f0, f1, b"|") {
+            let aligned_var = align_up_u32(cur_var_sz, cur_var_al);
+            if aligned_var > max_var_sz {
+                max_var_sz = aligned_var;
+            }
+            cur_var_sz = 0u32;
+            cur_var_al = 1u32;
+            continue;
+        }
+        let Option.Some(ft) = parse_prefixed_id(bytes, f0, f1, 116u8) else {
+            return Result.Err(IrParseError.BadType);
+        };
+        if (ft as usize) >= meta.type_len {
+            return Result.Err(IrParseError.BadType);
+        }
+        let fsz = type_size_bytes(meta, ft as% u16);
+        let fal = if fsz >= 8u32 then 8u32 else if fsz >= 4u32 then 4u32 else if fsz >= 2u32 then 2u32 else 1u32;
+        if is_enum {
+            cur_var_sz = align_up_u32(cur_var_sz, fal);
+            if fsz > 65536u32 - cur_var_sz {
+                return Result.Err(IrParseError.BadType);
+            }
+            cur_var_sz = cur_var_sz + fsz;
+            if fal > cur_var_al {
+                cur_var_al = fal;
+            }
+        } else {
+            total_sz = align_up_u32(total_sz, fal);
+            if fsz > 65536u32 - total_sz {
+                return Result.Err(IrParseError.BadType);
+            }
+            total_sz = total_sz + fsz;
+            if fal > max_al {
+                max_al = fal;
+            }
+        }
+    }
+    if is_enum {
+        let aligned_var = align_up_u32(cur_var_sz, cur_var_al);
+        if aligned_var > max_var_sz {
+            max_var_sz = aligned_var;
+        }
+        meta.types[tid].size_bytes = 8u32 + align_up_u32(max_var_sz, 8u32);
+    } else {
+        let final_sz = align_up_u32(total_sz, max_al);
+        meta.types[tid].size_bytes = if final_sz == 0u32 then 8u32 else final_sz;
+    }
+    let mut ti: usize = 0usize;
+    while ti < meta.type_len {
+        if meta.types[ti].kind == TY_OTHER && meta.types[ti].array_len > 0u32 && (meta.types[ti].inner_tid as usize) == tid {
+            let esz = meta.types[tid].size_bytes;
+            if esz > 65536u32 / meta.types[ti].array_len {
+                return Result.Err(IrParseError.BadType);
+            }
+            meta.types[ti].size_bytes = meta.types[ti].array_len * esz;
+        }
+        ti = ti + 1usize;
+    }
+    return Result.Ok(());
+}
+
+fn parse_fn_header_line(
+    bytes: &[u8],
+    ls: usize,
+    le: usize,
+    meta: &IrModuleMeta,
+) -> Result<IrFnHeader, IrParseError> {
+    let mut cur = ls + 3usize;
+    let Option.Some((id0, id1)) = next_token(bytes, &mut cur, le) else {
+        return Result.Err(IrParseError.BadFnHeader);
+    };
+    let Option.Some(fn_id) = parse_prefixed_id(bytes, id0, id1, 64u8) else {
+        return Result.Err(IrParseError.BadFnHeader);
+    };
+    if meta.fn_len > 0usize && fn_id <= meta.fns[meta.fn_len - 1usize].fn_id {
+        return Result.Err(IrParseError.NonDenseId);
+    }
+    while cur < le && bytes[cur] == 32u8 {
+        cur = cur + 1usize;
+    }
+    let Option.Some(lp) = find_byte(bytes, cur, le, 40u8) else {
+        return Result.Err(IrParseError.BadFnHeader);
+    };
+    if lp == cur {
+        return Result.Err(IrParseError.BadFnHeader);
+    }
+    let is_safepoint_name = slice_eq_ascii(bytes, cur, lp, b"dex.safepoint_poll")
+        || slice_eq_ascii(bytes, cur, lp, b"safepoint_poll");
+    let mut j = cur;
+    while j < lp {
+        let ch = bytes[j];
+        if ch == 60u8 || ch == 62u8 || ch == 32u8 {
+            return Result.Err(IrParseError.BadFnHeader);
+        }
+        j = j + 1usize;
+    }
+    let Option.Some(rp) = find_byte(bytes, lp + 1usize, le, 41u8) else {
+        return Result.Err(IrParseError.BadFnHeader);
+    };
+    let mut hdr = empty_fn_header();
+    hdr.fn_id = fn_id;
+    let (ps, pe) = trim_bounds(bytes, lp + 1usize, rp);
+    if ps < pe {
+        let mut pcur = ps;
+        while pcur < pe {
+            let next_c = find_byte(bytes, pcur, pe, 44u8);
+            let item_end = match next_c {
+                Option.Some(ci) => ci,
+                Option.None => pe,
+            };
+            let (is, ie) = trim_bounds(bytes, pcur, item_end);
+            let Option.Some(pt) = parse_prefixed_id(bytes, is, ie, 116u8) else {
+                return Result.Err(IrParseError.BadFnHeader);
+            };
+            if !is_sized_tid(meta, pt as% u16) || (hdr.param_len as usize) >= MAX_CALL_ARGS {
+                return Result.Err(IrParseError.BadType);
+            }
+            hdr.param_tids[hdr.param_len as usize] = pt as% u16;
+            hdr.param_len = hdr.param_len + 1u8;
+            match next_c {
+                Option.Some(ci) => { pcur = ci + 1usize; }
+                Option.None => { break; }
+            }
+        }
+    }
+    let mut rcur = rp + 1usize;
+    let Option.Some((t0, t1)) = next_token(bytes, &mut rcur, le) else {
+        return Result.Ok(hdr);
+    };
+    let mut tok0 = t0;
+    let mut tok1 = t1;
+    if slice_eq_ascii(bytes, tok0, tok1, b"->") {
+        let Option.Some((r0, r1)) = next_token(bytes, &mut rcur, le) else {
+            return Result.Err(IrParseError.BadFnHeader);
+        };
+        let Option.Some(rt) = parse_prefixed_id(bytes, r0, r1, 116u8) else {
+            return Result.Err(IrParseError.BadFnHeader);
+        };
+        if !is_sized_tid(meta, rt as% u16) {
+            return Result.Err(IrParseError.BadType);
+        }
+        hdr.has_ret = true;
+        hdr.ret_tid = rt as% u16;
+        let Option.Some((n0, n1)) = next_token(bytes, &mut rcur, le) else {
+            return Result.Ok(hdr);
+        };
+        tok0 = n0;
+        tok1 = n1;
+    }
+    while true {
+        if slice_eq_ascii(bytes, tok0, tok1, b"{") {
+            if next_token(bytes, &mut rcur, le).is_some() {
+                return Result.Err(IrParseError.BadFnHeader);
+            }
+            hdr.has_body = true;
+            hdr.is_safepoint = is_safepoint_name && hdr.param_len == 0u8 && !hdr.has_ret;
+            return Result.Ok(hdr);
+        }
+        if slice_eq_ascii(bytes, tok0, tok1, b"site") {
+            let Option.Some((s0, s1)) = next_token(bytes, &mut rcur, le) else {
+                return Result.Err(IrParseError.BadFnHeader);
+            };
+            let Option.Some(srow) = parse_u64_dec(bytes, s0, s1) else {
+                return Result.Err(IrParseError.BadFnHeader);
+            };
+            if (srow as usize) >= meta.site_count {
+                return Result.Err(IrParseError.BadFnHeader);
+            }
+        }
+        let Option.Some((n0, n1)) = next_token(bytes, &mut rcur, le) else {
+            break;
+        };
+        tok0 = n0;
+        tok1 = n1;
+    }
+    return Result.Ok(hdr);
+}
+
+pub fn parse_module_meta(ir_bytes: &[u8], meta: &mut IrModuleMeta) -> Result<(), IrParseError> {
+    if ir_bytes.len() == 0usize {
+        return Result.Err(IrParseError.EmptyInput);
+    }
+    if ir_bytes[ir_bytes.len() - 1usize] != 10u8 {
+        return Result.Err(IrParseError.MissingTrailingNewline);
+    }
+    let mut i: usize = 0usize;
+    while i < ir_bytes.len() {
+        if ir_bytes[i] == 13u8 {
+            return Result.Err(IrParseError.CarriageReturn);
+        }
+        i = i + 1usize;
+    }
+
+    let mut pos: usize = 0usize;
+    let mut line_idx: usize = 0usize;
+    let mut section: u8 = 0u8;
+    let mut in_fn_body = false;
+    let mut main_fn_id: u32 = 0u32;
+
+    while pos < ir_bytes.len() {
+        let Option.Some(nl) = find_byte(ir_bytes, pos, ir_bytes.len(), 10u8) else {
+            return Result.Err(IrParseError.MissingTrailingNewline);
+        };
+        let ls = pos;
+        let le = nl;
+        pos = nl + 1usize;
+        if ls == le {
+            return Result.Err(IrParseError.BlankLine);
+        }
+        if ir_bytes[le - 1usize] == 32u8 || ir_bytes[le - 1usize] == 9u8 {
+            return Result.Err(IrParseError.TrailingWhitespace);
+        }
+        let (ts, _) = trim_bounds(ir_bytes, ls, le);
+        if ts < le && ir_bytes[ts] == 35u8 {
+            return Result.Err(IrParseError.CommentForbidden);
+        }
+
+        if line_idx == 0usize {
+            if !slice_eq_ascii(ir_bytes, ls, le, b"stave.ir 4 \"aarch64-linux\" release lowered") {
+                return Result.Err(IrParseError.BadHeader);
+            }
+            section = 1u8;
+            line_idx = line_idx + 1usize;
+            continue;
+        }
+        line_idx = line_idx + 1usize;
+
+        if in_fn_body {
+            if slice_eq_ascii(ir_bytes, ls, le, b"}") {
+                meta.fns[meta.fn_len - 1usize].body_end = ls;
+                in_fn_body = false;
+            }
+            continue;
+        }
+
+        if slice_starts_with(ir_bytes, ls, le, b"decl ") {
+            if section > 2u8 {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+            section = 2u8;
+            let mut cur = ls + 5usize;
+            let Option.Some((d0, d1)) = next_token(ir_bytes, &mut cur, le) else {
+                return Result.Err(IrParseError.SectionOrder);
+            };
+            let Option.Some(did) = parse_prefixed_id(ir_bytes, d0, d1, 100u8) else {
+                return Result.Err(IrParseError.NonDenseId);
+            };
+            if (did as usize) != meta.decl_count {
+                return Result.Err(IrParseError.NonDenseId);
+            }
+            meta.decl_count = meta.decl_count + 1usize;
+        } else if slice_starts_with(ir_bytes, ls, le, b"type ") {
+            if section > 3u8 {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+            section = 3u8;
+            let mut cur = ls + 5usize;
+            let Option.Some((t0, t1)) = next_token(ir_bytes, &mut cur, le) else {
+                return Result.Err(IrParseError.BadType);
+            };
+            let Option.Some(tid) = parse_prefixed_id(ir_bytes, t0, t1, 116u8) else {
+                return Result.Err(IrParseError.BadType);
+            };
+            if (tid as usize) != meta.type_len {
+                return Result.Err(IrParseError.NonDenseId);
+            }
+            if meta.type_len >= MAX_TYPES {
+                return Result.Err(IrParseError.TooManyTypes);
+            }
+            let info = parse_type_def(ir_bytes, cur, le, meta)?;
+            meta.types[meta.type_len] = info;
+            meta.type_len = meta.type_len + 1usize;
+        } else if slice_starts_with(ir_bytes, ls, le, b"shape ") {
+            if section > 4u8 {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+            section = 4u8;
+            parse_shape_line(ir_bytes, ls + 6usize, le, meta)?;
+        } else if slice_starts_with(ir_bytes, ls, le, b"str ") {
+            if section > 5u8 {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+            section = 5u8;
+            let mut cur = ls + 4usize;
+            let Option.Some((s0, s1)) = next_token(ir_bytes, &mut cur, le) else {
+                return Result.Err(IrParseError.NonDenseId);
+            };
+            let Option.Some(sid) = parse_prefixed_id(ir_bytes, s0, s1, 115u8) else {
+                return Result.Err(IrParseError.NonDenseId);
+            };
+            if (sid as usize) != meta.str_count {
+                return Result.Err(IrParseError.NonDenseId);
+            }
+            meta.str_count = meta.str_count + 1usize;
+        } else if slice_starts_with(ir_bytes, ls, le, b"site ") {
+            if section > 6u8 {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+            section = 6u8;
+            let mut cur = ls + 5usize;
+            let Option.Some((r0, r1)) = next_token(ir_bytes, &mut cur, le) else {
+                return Result.Err(IrParseError.NonDenseId);
+            };
+            let Option.Some(row) = parse_u64_dec(ir_bytes, r0, r1) else {
+                return Result.Err(IrParseError.NonDenseId);
+            };
+            if (row as usize) != meta.site_count {
+                return Result.Err(IrParseError.NonDenseId);
+            }
+            meta.site_count = meta.site_count + 1usize;
+        } else if slice_starts_with(ir_bytes, ls, le, b"static ") {
+            if section > 7u8 {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+            section = 7u8;
+            let mut cur = ls + 7usize;
+            let Option.Some((r0, r1)) = next_token(ir_bytes, &mut cur, le) else {
+                return Result.Err(IrParseError.NonDenseId);
+            };
+            let Option.Some(sid) = parse_u64_dec(ir_bytes, r0, r1) else {
+                return Result.Err(IrParseError.NonDenseId);
+            };
+            if (sid as usize) != meta.static_count {
+                return Result.Err(IrParseError.NonDenseId);
+            }
+            meta.static_count = meta.static_count + 1usize;
+        } else if slice_starts_with(ir_bytes, ls, le, b"data ") || slice_starts_with(ir_bytes, ls, le, b"ref ") {
+            if section != 7u8 {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+        } else if slice_starts_with(ir_bytes, ls, le, b"main ") {
+            if section > 8u8 || meta.has_main {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+            section = 8u8;
+            let Option.Some(fid) = parse_prefixed_id(ir_bytes, ls + 5usize, le, 64u8) else {
+                return Result.Err(IrParseError.BadFnHeader);
+            };
+            meta.has_main = true;
+            main_fn_id = fid;
+        } else if slice_starts_with(ir_bytes, ls, le, b"cell ") {
+            if section > 8u8 {
+                return Result.Err(IrParseError.SectionOrder);
+            }
+            section = 8u8;
+        } else if slice_starts_with(ir_bytes, ls, le, b"fn ") {
+            section = 10u8;
+            if meta.fn_len >= MAX_FUNCS {
+                return Result.Err(IrParseError.TooManyFuncs);
+            }
+            let mut hdr = parse_fn_header_line(ir_bytes, ls, le, meta)?;
+            if hdr.has_body {
+                hdr.body_start = pos;
+                in_fn_body = true;
+            }
+            meta.fns[meta.fn_len] = hdr;
+            meta.fn_len = meta.fn_len + 1usize;
+        } else {
+            return Result.Err(IrParseError.SectionOrder);
+        }
+    }
+
+    if in_fn_body || meta.fn_len == 0usize {
+        return Result.Err(IrParseError.UnclosedFnBody);
+    }
+    if meta.has_main {
+        let Option.Some(mi) = find_fn_idx(meta, main_fn_id) else {
+            return Result.Err(IrParseError.BadFnHeader);
+        };
+        meta.main_fn_idx = mi;
+    }
+    return Result.Ok(());
+}
+
+fn check_opnd_dom(op: IrOpnd, blk: usize, pos: i16, f: &IrFunc, dom: &[u64; 64]) -> bool {
+    if op.kind != OPND_VAL {
+        return true;
+    }
+    let vid = op.val as% usize;
+    if vid >= f.val_len {
+        return false;
+    }
+    let dblk = f.val_def_blk[vid] as usize;
+    let dpos = f.val_def_pos[vid];
+    if dblk == blk {
+        return dpos < pos;
+    }
+    return (dom[blk] & (1u64 << (dblk as u64))) != 0u64;
+}
+
+fn parse_operand(
+    bytes: &[u8],
+    s: usize,
+    e: usize,
+    meta: &IrModuleMeta,
+    f: &IrFunc,
+) -> Result<IrOpnd, IrParseError> {
+    if s >= e || e > bytes.len() {
+        return Result.Err(IrParseError.InvalidOperand);
+    }
+    let mut k = s;
+    while k < e {
+        if bytes[k] == 58u8 {
+            return Result.Err(IrParseError.InvalidOperand);
+        }
+        k = k + 1usize;
+    }
+    if bytes[s] == 37u8 {
+        let Option.Some(v) = parse_prefixed_id(bytes, s, e, 37u8) else {
+            return Result.Err(IrParseError.InvalidOperand);
+        };
+        if (v as usize) >= f.val_len {
+            return Result.Err(IrParseError.UndefOrNonDomVal);
+        }
+        return Result.Ok(IrOpnd.{ kind: OPND_VAL, val: v as i64 });
+    }
+    if bytes[s] == 64u8 {
+        let Option.Some(fid) = parse_prefixed_id(bytes, s, e, 64u8) else {
+            return Result.Err(IrParseError.InvalidOperand);
+        };
+        let Option.Some(fidx) = find_fn_idx(meta, fid) else {
+            return Result.Err(IrParseError.InvalidOperand);
+        };
+        return Result.Ok(IrOpnd.{ kind: OPND_FN, val: fidx as% i64 });
+    }
+    if bytes[s] == 115u8 {
+        let Option.Some(sid) = parse_prefixed_id(bytes, s, e, 115u8) else {
+            return Result.Err(IrParseError.InvalidOperand);
+        };
+        if (sid as usize) >= meta.str_count {
+            return Result.Err(IrParseError.InvalidOperand);
+        }
+        return Result.Ok(IrOpnd.{ kind: OPND_STR, val: sid as i64 });
+    }
+    if bytes[s] == 116u8 {
+        let Option.Some(tid) = parse_prefixed_id(bytes, s, e, 116u8) else {
+            return Result.Err(IrParseError.InvalidOperand);
+        };
+        if (tid as usize) >= meta.type_len {
+            return Result.Err(IrParseError.InvalidOperand);
+        }
+        return Result.Ok(IrOpnd.{ kind: OPND_TID, val: tid as i64 });
+    }
+    if e - s >= 2usize && bytes[s] == 48u8 && bytes[s + 1usize] == 120u8 {
+        let Option.Some(hx) = parse_hex_u64(bytes, s, e) else {
+            return Result.Err(IrParseError.InvalidOperand);
+        };
+        return Result.Ok(IrOpnd.{ kind: OPND_IMM, val: hx as% i64 });
+    }
+    let Option.Some(iv) = parse_i64_dec(bytes, s, e) else {
+        return Result.Err(IrParseError.InvalidOperand);
+    };
+    return Result.Ok(IrOpnd.{ kind: OPND_IMM, val: iv });
+}
+
+fn is_val_or_imm(op: IrOpnd) -> bool {
+    return op.kind == OPND_VAL || op.kind == OPND_IMM;
+}
+
+fn next_switch_arm(bytes: &[u8], cursor: &mut usize, end: usize) -> Option<(usize, usize)> {
+    while *cursor < end && bytes[*cursor] == 32u8 {
+        *cursor = *cursor + 1usize;
+    }
+    if *cursor >= end {
+        return Option.None;
+    }
+    let ts = *cursor;
+    let mut in_paren = false;
+    while *cursor < end {
+        let ch = bytes[*cursor];
+        if ch == 40u8 {
+            in_paren = true;
+        } else if ch == 41u8 {
+            *cursor = *cursor + 1usize;
+            return Option.Some((ts, *cursor));
+        } else if ch == 32u8 && !in_paren {
+            break;
+        }
+        *cursor = *cursor + 1usize;
+    }
+    return Option.Some((ts, *cursor));
+}
+
+fn parse_target_chunk(
+    bytes: &[u8],
+    s: usize,
+    e: usize,
+    meta: &IrModuleMeta,
+    f: &mut IrFunc,
+) -> Result<(u16, u16, u8), IrParseError> {
+    let Option.Some(lp) = find_byte(bytes, s, e, 40u8) else {
+        return Result.Err(IrParseError.BadBranchTarget);
+    };
+    if e == 0usize || bytes[e - 1usize] != 41u8 {
+        return Result.Err(IrParseError.BadBranchTarget);
+    }
+    let Option.Some(bid) = parse_prefixed_id(bytes, s, lp, 98u8) else {
+        return Result.Err(IrParseError.BadBranchTarget);
+    };
+    if (bid as usize) >= MAX_BLOCKS {
+        return Result.Err(IrParseError.TooManyBlocks);
+    }
+    let arg_start = f.edge_args_len;
+    let (as0, ae0) = trim_bounds(bytes, lp + 1usize, e - 1usize);
+    let mut count: u8 = 0u8;
+    if as0 < ae0 {
+        let mut cur = as0;
+        while cur < ae0 {
+            let next_c = find_byte(bytes, cur, ae0, 44u8);
+            let iend = match next_c {
+                Option.Some(ci) => ci,
+                Option.None => ae0,
+            };
+            let (is, ie) = trim_bounds(bytes, cur, iend);
+            let op = parse_operand(bytes, is, ie, meta, f)?;
+            if !is_val_or_imm(op) {
+                return Result.Err(IrParseError.InvalidOperand);
+            }
+            if f.edge_args_len >= MAX_EDGE_ARGS || (count as usize) >= MAX_BLOCK_PARAMS {
+                return Result.Err(IrParseError.TooManyArgs);
+            }
+            f.edge_args[f.edge_args_len] = op;
+            f.edge_args_len = f.edge_args_len + 1usize;
+            count = count + 1u8;
+            match next_c {
+                Option.Some(ci) => { cur = ci + 1usize; }
+                Option.None => { break; }
+            }
+        }
+    }
+    return Result.Ok((bid as% u16, arg_start as% u16, count));
+}
+
+fn decode_val_opcode(bytes: &[u8], s: usize, e: usize) -> Option<u8> {
+    if slice_eq_ascii(bytes, s, e, b"slot") { return Option.Some(IOP_SLOT); }
+    if slice_eq_ascii(bytes, s, e, b"add.wrap") { return Option.Some(IOP_ADD_WRAP); }
+    if slice_eq_ascii(bytes, s, e, b"sub.wrap") { return Option.Some(IOP_SUB_WRAP); }
+    if slice_eq_ascii(bytes, s, e, b"mul.wrap") { return Option.Some(IOP_MUL_WRAP); }
+    if slice_eq_ascii(bytes, s, e, b"shl.wrap") { return Option.Some(IOP_SHL_WRAP); }
+    if slice_eq_ascii(bytes, s, e, b"shr.wrap") { return Option.Some(IOP_SHR_WRAP); }
+    if slice_eq_ascii(bytes, s, e, b"and") { return Option.Some(IOP_AND); }
+    if slice_eq_ascii(bytes, s, e, b"or") { return Option.Some(IOP_OR); }
+    if slice_eq_ascii(bytes, s, e, b"xor") { return Option.Some(IOP_XOR); }
+    if slice_eq_ascii(bytes, s, e, b"div") { return Option.Some(IOP_DIV); }
+    if slice_eq_ascii(bytes, s, e, b"rem") { return Option.Some(IOP_REM); }
+    if slice_eq_ascii(bytes, s, e, b"cast.wrap") { return Option.Some(IOP_CAST_WRAP); }
+    if slice_eq_ascii(bytes, s, e, b"eq") { return Option.Some(IOP_EQ); }
+    if slice_eq_ascii(bytes, s, e, b"ne") { return Option.Some(IOP_NE); }
+    if slice_eq_ascii(bytes, s, e, b"lt") { return Option.Some(IOP_LT); }
+    if slice_eq_ascii(bytes, s, e, b"le") { return Option.Some(IOP_LE); }
+    if slice_eq_ascii(bytes, s, e, b"gt") { return Option.Some(IOP_GT); }
+    if slice_eq_ascii(bytes, s, e, b"ge") { return Option.Some(IOP_GE); }
+    if slice_eq_ascii(bytes, s, e, b"load") { return Option.Some(IOP_LOAD); }
+    if slice_eq_ascii(bytes, s, e, b"slice.len") { return Option.Some(IOP_SLICE_LEN); }
+    if slice_eq_ascii(bytes, s, e, b"slice.ptr") { return Option.Some(IOP_SLICE_PTR); }
+    if slice_eq_ascii(bytes, s, e, b"addr.elem") { return Option.Some(IOP_ADDR_ELEM); }
+    if slice_eq_ascii(bytes, s, e, b"call") { return Option.Some(IOP_CALL); }
+    if slice_eq_ascii(bytes, s, e, b"call.ind") { return Option.Some(IOP_CALL_IND); }
+    return Option.None;
+}
+
+fn push_insn_opnd(
+    ins: &mut IrInsn,
+    op: IrOpnd,
+    f: &mut IrFunc,
+) -> Result<(), IrParseError> {
+    if (ins.opnd_len as usize) < 4usize {
+        ins.opnds[ins.opnd_len as usize] = op;
+        ins.opnd_len = ins.opnd_len + 1u8;
+        return Result.Ok(());
+    }
+    if f.extra_len >= MAX_EXTRA_OPNDS {
+        return Result.Err(IrParseError.TooManyArgs);
+    }
+    if ins.extra_len == 0u8 {
+        ins.extra_start = f.extra_len as% u16;
+    }
+    f.extra_opnds[f.extra_len] = op;
+    f.extra_len = f.extra_len + 1usize;
+    ins.extra_len = ins.extra_len + 1u8;
+    return Result.Ok(());
+}
+
+fn check_no_double_spaces(bytes: &[u8], s: usize, e: usize) -> bool {
+    let mut i = s;
+    while i + 1usize < e {
+        if bytes[i] == 32u8 && bytes[i + 1usize] == 32u8 {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+fn strip_site_suffix(bytes: &[u8], s: usize, e: usize, meta: &IrModuleMeta) -> Result<usize, IrParseError> {
+    let mut last_sp = e;
+    while last_sp > s && bytes[last_sp - 1usize] != 32u8 {
+        last_sp = last_sp - 1usize;
+    }
+    if last_sp > s && bytes[last_sp] == 33u8 {
+        let Option.Some(row) = parse_u64_dec(bytes, last_sp + 1usize, e) else {
+            return Result.Err(IrParseError.InvalidOperand);
+        };
+        if (row as usize) >= meta.site_count {
+            return Result.Err(IrParseError.InvalidOperand);
+        }
+        return Result.Ok(last_sp - 1usize);
+    }
+    return Result.Ok(e);
+}
+
+fn parse_block_header(
+    bytes: &[u8],
+    ls: usize,
+    le: usize,
+    meta: &IrModuleMeta,
+    f: &mut IrFunc,
+) -> Result<(), IrParseError> {
+    let Option.Some(lp) = find_byte(bytes, ls, le, 40u8) else {
+        return Result.Err(IrParseError.BadBlockHeader);
+    };
+    if le < 3usize || bytes[le - 2usize] != 41u8 || bytes[le - 1usize] != 58u8 {
+        return Result.Err(IrParseError.BadBlockHeader);
+    }
+    let Option.Some(bid) = parse_prefixed_id(bytes, ls, lp, 98u8) else {
+        return Result.Err(IrParseError.BadBlockHeader);
+    };
+    if (bid as usize) != f.block_len {
+        return Result.Err(IrParseError.NonDenseId);
+    }
+    if f.block_len >= MAX_BLOCKS || f.block_len >= dex_verify.MAX_BASIC_BLOCKS {
+        return Result.Err(IrParseError.TooManyBlocks);
+    }
+    let mut blk = empty_block();
+    blk.insn_start = f.insn_len as% u16;
+    let (ps, pe) = trim_bounds(bytes, lp + 1usize, le - 2usize);
+    if ps < pe {
+        let mut pcur = ps;
+        while pcur < pe {
+            let next_c = find_byte(bytes, pcur, pe, 44u8);
+            let iend = match next_c {
+                Option.Some(ci) => ci,
+                Option.None => pe,
+            };
+            let (is, ie) = trim_bounds(bytes, pcur, iend);
+            let Option.Some(colon) = find_byte(bytes, is, ie, 58u8) else {
+                return Result.Err(IrParseError.BadBlockHeader);
+            };
+            let (vs, ve) = trim_bounds(bytes, is, colon);
+            let (ts, te) = trim_bounds(bytes, colon + 1usize, ie);
+            let Option.Some(vid) = parse_prefixed_id(bytes, vs, ve, 37u8) else {
+                return Result.Err(IrParseError.BadBlockHeader);
+            };
+            let Option.Some(tid) = parse_prefixed_id(bytes, ts, te, 116u8) else {
+                return Result.Err(IrParseError.BadBlockHeader);
+            };
+            if (vid as usize) != f.val_len {
+                return Result.Err(IrParseError.NonDenseId);
+            }
+            if f.val_len >= MAX_SSA_VALS {
+                return Result.Err(IrParseError.TooManySsaVals);
+            }
+            if (tid as usize) >= meta.type_len || !is_sized_tid(meta, tid as% u16) {
+                return Result.Err(IrParseError.BadType);
+            }
+            if (blk.param_len as usize) >= MAX_BLOCK_PARAMS {
+                return Result.Err(IrParseError.TooManyArgs);
+            }
+            f.val_tids[f.val_len] = tid as% u16;
+            f.val_def_blk[f.val_len] = f.block_len as% u16;
+            f.val_def_pos[f.val_len] = -1i16;
+            f.val_len = f.val_len + 1usize;
+            blk.param_vals[blk.param_len as usize] = vid as% u16;
+            blk.param_tids[blk.param_len as usize] = tid as% u16;
+            blk.param_len = blk.param_len + 1u8;
+            match next_c {
+                Option.Some(ci) => { pcur = ci + 1usize; }
+                Option.None => { break; }
+            }
+        }
+    }
+    f.blocks[f.block_len] = blk;
+    f.block_len = f.block_len + 1usize;
+    return Result.Ok(());
+}
+
+fn parse_terminator(
+    bytes: &[u8],
+    cs: usize,
+    ce: usize,
+    meta: &IrModuleMeta,
+    f: &mut IrFunc,
+    blk_idx: usize,
+    fn_hdr: &IrFnHeader,
+) -> Result<(), IrParseError> {
+    let mut cur = cs;
+    let Option.Some((op0, op1)) = next_token(bytes, &mut cur, ce) else {
+        return Result.Err(IrParseError.MissingTerminator);
+    };
+    if slice_eq_ascii(bytes, op0, op1, b"br") {
+        let (ts, te) = trim_bounds(bytes, cur, ce);
+        let (tgt, astart, alen) = parse_target_chunk(bytes, ts, te, meta, f)?;
+        f.blocks[blk_idx].term_op = TERM_BR;
+        f.blocks[blk_idx].succ_blocks[0] = tgt;
+        f.blocks[blk_idx].edge_args_start[0] = astart;
+        f.blocks[blk_idx].edge_args_len[0] = alen;
+        f.blocks[blk_idx].succ_count = 1u8;
+        return Result.Ok(());
+    }
+    if slice_eq_ascii(bytes, op0, op1, b"cbr") {
+        let Option.Some((c0, c1)) = next_token(bytes, &mut cur, ce) else {
+            return Result.Err(IrParseError.BadCbrSyntax);
+        };
+        let cond = parse_operand(bytes, c0, c1, meta, f)?;
+        if cond.kind != OPND_VAL || !type_is_bool(meta, f.val_tids[cond.val as% usize]) {
+            return Result.Err(IrParseError.TypeMismatch);
+        }
+        while cur < ce && bytes[cur] == 32u8 {
+            cur = cur + 1usize;
+        }
+        let Option.Some(rp1) = find_byte(bytes, cur, ce, 41u8) else {
+            return Result.Err(IrParseError.BadCbrSyntax);
+        };
+        if rp1 + 2usize >= ce || bytes[rp1 + 1usize] != 32u8 {
+            return Result.Err(IrParseError.BadCbrSyntax);
+        }
+        let (t_blk, t_as, t_al) = parse_target_chunk(bytes, cur, rp1 + 1usize, meta, f)?;
+        let (fs, fe) = trim_bounds(bytes, rp1 + 2usize, ce);
+        if fs < fe && bytes[fs] == 44u8 {
+            return Result.Err(IrParseError.BadCbrSyntax);
+        }
+        let (f_blk, f_as, f_al) = parse_target_chunk(bytes, fs, fe, meta, f)?;
+        f.blocks[blk_idx].term_op = TERM_CBR;
+        f.blocks[blk_idx].term_cond = cond;
+        f.blocks[blk_idx].succ_blocks[0] = t_blk;
+        f.blocks[blk_idx].edge_args_start[0] = t_as;
+        f.blocks[blk_idx].edge_args_len[0] = t_al;
+        f.blocks[blk_idx].succ_blocks[1] = f_blk;
+        f.blocks[blk_idx].edge_args_start[1] = f_as;
+        f.blocks[blk_idx].edge_args_len[1] = f_al;
+        f.blocks[blk_idx].succ_count = 2u8;
+        return Result.Ok(());
+    }
+    if slice_eq_ascii(bytes, op0, op1, b"switch") {
+        let Option.Some((s0, s1)) = next_token(bytes, &mut cur, ce) else {
+            return Result.Err(IrParseError.BadSwitchSyntax);
+        };
+        let scrut = parse_operand(bytes, s0, s1, meta, f)?;
+        if scrut.kind == OPND_VAL && !type_is_int(meta, f.val_tids[scrut.val as% usize]) {
+            return Result.Err(IrParseError.TypeMismatch);
+        }
+        f.blocks[blk_idx].term_op = TERM_SWITCH;
+        f.blocks[blk_idx].term_cond = scrut;
+        let mut saw_default = false;
+        let mut cases: usize = 0usize;
+        while true {
+            let Option.Some((k0, k1)) = next_switch_arm(bytes, &mut cur, ce) else {
+                break;
+            };
+            let Option.Some(col) = find_byte(bytes, k0, k1, 58u8) else {
+                return Result.Err(IrParseError.BadSwitchSyntax);
+            };
+            let (tgt, astart, alen) = parse_target_chunk(bytes, col + 1usize, k1, meta, f)?;
+            if slice_eq_ascii(bytes, k0, col, b"_") {
+                if saw_default {
+                    return Result.Err(IrParseError.BadSwitchSyntax);
+                }
+                saw_default = true;
+                f.blocks[blk_idx].succ_blocks[7] = tgt;
+                f.blocks[blk_idx].edge_args_start[7] = astart;
+                f.blocks[blk_idx].edge_args_len[7] = alen;
+            } else {
+                if cases >= 7usize {
+                    return Result.Err(IrParseError.TooManyArgs);
+                }
+                let Option.Some(kv) = parse_i64_dec(bytes, k0, col) else {
+                    return Result.Err(IrParseError.BadSwitchSyntax);
+                };
+                f.blocks[blk_idx].switch_keys[cases] = kv;
+                f.blocks[blk_idx].succ_blocks[cases] = tgt;
+                f.blocks[blk_idx].edge_args_start[cases] = astart;
+                f.blocks[blk_idx].edge_args_len[cases] = alen;
+                cases = cases + 1usize;
+            }
+        }
+        if !saw_default {
+            return Result.Err(IrParseError.BadSwitchSyntax);
+        }
+        f.blocks[blk_idx].succ_count = cases as% u8;
+        return Result.Ok(());
+    }
+    if slice_eq_ascii(bytes, op0, op1, b"ret") {
+        let next_tok = next_token(bytes, &mut cur, ce);
+        match next_tok {
+            Option.None => {
+                if fn_hdr.has_ret {
+                    return Result.Err(IrParseError.TypeMismatch);
+                }
+                f.blocks[blk_idx].term_op = TERM_RET_VOID;
+                return Result.Ok(());
+            }
+            Option.Some((r0, r1)) => {
+                if !fn_hdr.has_ret || next_token(bytes, &mut cur, ce).is_some() {
+                    return Result.Err(IrParseError.TypeMismatch);
+                }
+                let rv = parse_operand(bytes, r0, r1, meta, f)?;
+                if !is_val_or_imm(rv) {
+                    return Result.Err(IrParseError.InvalidOperand);
+                }
+                f.blocks[blk_idx].term_op = TERM_RET;
+                f.blocks[blk_idx].term_cond = rv;
+                return Result.Ok(());
+            }
+        }
+    }
+    if slice_eq_ascii(bytes, op0, op1, b"unreachable") {
+        if next_token(bytes, &mut cur, ce).is_some() {
+            return Result.Err(IrParseError.InvalidOpcode);
+        }
+        f.blocks[blk_idx].term_op = TERM_UNREACHABLE;
+        return Result.Ok(());
+    }
+    return Result.Err(IrParseError.InvalidOpcode);
+}
+
+fn check_op_arity(op: u8, n: usize) -> bool {
+    if op == IOP_SLOT {
+        return n == 0usize;
+    }
+    if op == IOP_CAST_WRAP || op == IOP_LOAD || op == IOP_SLICE_LEN || op == IOP_SLICE_PTR {
+        return n == 1usize;
+    }
+    if op == IOP_CALL || op == IOP_CALL_IND {
+        return n >= 1usize;
+    }
+    return n == 2usize;
+}
+
+pub fn parse_fn_body(
+    bytes: &[u8],
+    meta: &IrModuleMeta,
+    fn_idx: usize,
+    f: &mut IrFunc,
+) -> Result<(), IrParseError> {
+    if fn_idx >= meta.fn_len {
+        return Result.Err(IrParseError.BadFnHeader);
+    }
+    let hdr = meta.fns[fn_idx];
+    if !hdr.has_body {
+        return Result.Err(IrParseError.BadFnHeader);
+    }
+    reset_ir_func(f, fn_idx, hdr.param_len, hdr.has_ret, hdr.ret_tid);
+    let mut pos = hdr.body_start;
+    let end = hdr.body_end;
+    let mut seen_non_slot_b0 = false;
+
+    while pos < end {
+        let Option.Some(nl) = find_byte(bytes, pos, end, 10u8) else {
+            return Result.Err(IrParseError.UnclosedFnBody);
+        };
+        let ls = pos;
+        let le = nl;
+        pos = nl + 1usize;
+        if ls == le {
+            return Result.Err(IrParseError.BlankLine);
+        }
+        if bytes[le - 1usize] == 32u8 || bytes[le - 1usize] == 9u8 {
+            return Result.Err(IrParseError.TrailingWhitespace);
+        }
+        if bytes[ls] == 98u8 {
+            if f.block_len > 0usize && f.blocks[f.block_len - 1usize].term_op == TERM_NONE {
+                return Result.Err(IrParseError.MissingTerminator);
+            }
+            parse_block_header(bytes, ls, le, meta, f)?;
+            continue;
+        }
+        if f.block_len == 0usize {
+            return Result.Err(IrParseError.BadBlockHeader);
+        }
+        let bidx = f.block_len - 1usize;
+        if f.blocks[bidx].term_op != TERM_NONE {
+            return Result.Err(IrParseError.MissingTerminator);
+        }
+        if le - ls < 3usize || bytes[ls] != 32u8 || bytes[ls + 1usize] != 32u8 || bytes[ls + 2usize] == 32u8 {
+            return Result.Err(IrParseError.BadBlockHeader);
+        }
+        let cs = ls + 2usize;
+        if !check_no_double_spaces(bytes, cs, le) {
+            return Result.Err(IrParseError.TrailingWhitespace);
+        }
+        let ce = strip_site_suffix(bytes, cs, le, meta)?;
+
+        let mut peek_cur = cs;
+        let Option.Some((t0s, t0e)) = next_token(bytes, &mut peek_cur, ce) else {
+            return Result.Err(IrParseError.InvalidOpcode);
+        };
+        if slice_eq_ascii(bytes, t0s, t0e, b"br")
+            || slice_eq_ascii(bytes, t0s, t0e, b"cbr")
+            || slice_eq_ascii(bytes, t0s, t0e, b"switch")
+            || slice_eq_ascii(bytes, t0s, t0e, b"ret")
+            || slice_eq_ascii(bytes, t0s, t0e, b"unreachable") {
+            parse_terminator(bytes, cs, ce, meta, f, bidx, &hdr)?;
+            continue;
+        }
+
+        if f.insn_len >= MAX_INSNS {
+            return Result.Err(IrParseError.TooManyInsns);
+        }
+        let mut ins = empty_insn();
+        if bytes[t0s] == 37u8 {
+            let Option.Some(dst) = parse_prefixed_id(bytes, t0s, t0e, 37u8) else {
+                return Result.Err(IrParseError.InvalidOperand);
+            };
+            if (dst as usize) != f.val_len {
+                return Result.Err(IrParseError.NonDenseId);
+            }
+            if f.val_len >= MAX_SSA_VALS {
+                return Result.Err(IrParseError.TooManySsaVals);
+            }
+            let Option.Some((eq0, eq1)) = next_token(bytes, &mut peek_cur, ce) else {
+                return Result.Err(IrParseError.InvalidOpcode);
+            };
+            if !slice_eq_ascii(bytes, eq0, eq1, b"=") {
+                return Result.Err(IrParseError.InvalidOpcode);
+            }
+            let Option.Some((o0, o1)) = next_token(bytes, &mut peek_cur, ce) else {
+                return Result.Err(IrParseError.InvalidOpcode);
+            };
+            let Option.Some(op_code) = decode_val_opcode(bytes, o0, o1) else {
+                return Result.Err(IrParseError.InvalidOpcode);
+            };
+            if op_code == IOP_SLOT {
+                if bidx != 0usize || seen_non_slot_b0 {
+                    return Result.Err(IrParseError.SlotNotPrefixB0);
+                }
+            } else if bidx == 0usize {
+                seen_non_slot_b0 = true;
+            }
+            let Option.Some((r0, r1)) = next_token(bytes, &mut peek_cur, ce) else {
+                return Result.Err(IrParseError.BadType);
+            };
+            let Option.Some(rtid) = parse_prefixed_id(bytes, r0, r1, 116u8) else {
+                return Result.Err(IrParseError.BadType);
+            };
+            if (rtid as usize) >= meta.type_len || !is_sized_tid(meta, rtid as% u16) {
+                return Result.Err(IrParseError.BadType);
+            }
+            if op_code == IOP_SLOT {
+                let rk = meta.types[rtid as usize].kind;
+                if rk != TY_REF || !meta.types[rtid as usize].is_mut {
+                    return Result.Err(IrParseError.TypeMismatch);
+                }
+            }
+            ins.op = op_code;
+            ins.has_res = true;
+            ins.dst_val = dst as% u16;
+            ins.res_tid = rtid as% u16;
+            let mut n_opnds: usize = 0usize;
+            while true {
+                let Option.Some((a0, a1)) = next_token(bytes, &mut peek_cur, ce) else {
+                    break;
+                };
+                let opnd = parse_operand(bytes, a0, a1, meta, f)?;
+                push_insn_opnd(&mut ins, opnd, f)?;
+                n_opnds = n_opnds + 1usize;
+            }
+            if !check_op_arity(op_code, n_opnds) {
+                return Result.Err(IrParseError.ArityMismatch);
+            }
+            let mut oi: usize = 0usize;
+            while oi < n_opnds {
+                let aop = if oi < 4usize then ins.opnds[oi] else f.extra_opnds[(ins.extra_start as usize) + (oi - 4usize)];
+                if op_code == IOP_CALL && oi == 0usize {
+                    if aop.kind != OPND_FN {
+                        return Result.Err(IrParseError.InvalidOperand);
+                    }
+                } else if !is_val_or_imm(aop) {
+                    return Result.Err(IrParseError.InvalidOperand);
+                }
+                oi = oi + 1usize;
+            }
+            if op_code == IOP_CALL {
+                let callee_op = ins.opnds[0];
+                if callee_op.kind != OPND_FN {
+                    return Result.Err(IrParseError.InvalidOperand);
+                }
+                let chdr = meta.fns[callee_op.val as% usize];
+                if !chdr.has_ret || (chdr.param_len as usize) != n_opnds - 1usize {
+                    return Result.Err(IrParseError.ArityMismatch);
+                }
+            }
+            if op_code == IOP_CALL_IND {
+                let fv = ins.opnds[0];
+                if fv.kind != OPND_VAL || meta.types[f.val_tids[fv.val as% usize] as usize].kind != TY_FNTYPE {
+                    return Result.Err(IrParseError.TypeMismatch);
+                }
+                let ft = meta.types[f.val_tids[fv.val as% usize] as usize];
+                if (ft.fn_param_count as usize) != n_opnds - 1usize {
+                    return Result.Err(IrParseError.ArityMismatch);
+                }
+            }
+            f.val_tids[f.val_len] = rtid as% u16;
+            f.val_def_blk[f.val_len] = bidx as% u16;
+            f.val_def_pos[f.val_len] = f.blocks[bidx].insn_len as% i16;
+            f.val_len = f.val_len + 1usize;
+        } else {
+            if bidx == 0usize {
+                seen_non_slot_b0 = true;
+            }
+            let mut eff_op: u8 = 0u8;
+            if slice_eq_ascii(bytes, t0s, t0e, b"store") {
+                eff_op = IOP_STORE;
+            } else if slice_eq_ascii(bytes, t0s, t0e, b"check.bounds") {
+                eff_op = IOP_CHECK_BOUNDS;
+            } else if slice_eq_ascii(bytes, t0s, t0e, b"call") {
+                eff_op = IOP_CALL;
+            } else {
+                return Result.Err(IrParseError.InvalidOpcode);
+            }
+            let Option.Some((u0, u1)) = next_token(bytes, &mut peek_cur, ce) else {
+                return Result.Err(IrParseError.BadType);
+            };
+            if !slice_eq_ascii(bytes, u0, u1, b"()") {
+                return Result.Err(IrParseError.BadType);
+            }
+            ins.op = eff_op;
+            ins.has_res = false;
+            let mut n_opnds: usize = 0usize;
+            while true {
+                let Option.Some((a0, a1)) = next_token(bytes, &mut peek_cur, ce) else {
+                    break;
+                };
+                let opnd = parse_operand(bytes, a0, a1, meta, f)?;
+                push_insn_opnd(&mut ins, opnd, f)?;
+                n_opnds = n_opnds + 1usize;
+            }
+            if !check_op_arity(eff_op, n_opnds) {
+                return Result.Err(IrParseError.ArityMismatch);
+            }
+            let mut oi: usize = 0usize;
+            while oi < n_opnds {
+                let aop = if oi < 4usize then ins.opnds[oi] else f.extra_opnds[(ins.extra_start as usize) + (oi - 4usize)];
+                if eff_op == IOP_CALL && oi == 0usize {
+                    if aop.kind != OPND_FN {
+                        return Result.Err(IrParseError.InvalidOperand);
+                    }
+                } else if !is_val_or_imm(aop) {
+                    return Result.Err(IrParseError.InvalidOperand);
+                }
+                oi = oi + 1usize;
+            }
+            if eff_op == IOP_CALL {
+                let callee_op = ins.opnds[0];
+                if callee_op.kind != OPND_FN {
+                    return Result.Err(IrParseError.InvalidOperand);
+                }
+                let chdr = meta.fns[callee_op.val as% usize];
+                if chdr.has_ret || (chdr.param_len as usize) != n_opnds - 1usize {
+                    return Result.Err(IrParseError.ArityMismatch);
+                }
+            }
+        }
+        f.insns[f.insn_len] = ins;
+        f.insn_len = f.insn_len + 1usize;
+        f.blocks[bidx].insn_len = f.blocks[bidx].insn_len + 1u16;
+    }
+
+    if f.block_len == 0usize {
+        return Result.Err(IrParseError.BadBlockHeader);
+    }
+    if f.blocks[f.block_len - 1usize].term_op == TERM_NONE {
+        return Result.Err(IrParseError.MissingTerminator);
+    }
+    if f.blocks[0].param_len != hdr.param_len {
+        return Result.Err(IrParseError.ArityMismatch);
+    }
+    let mut pi: usize = 0usize;
+    while pi < (hdr.param_len as usize) {
+        if f.blocks[0].param_tids[pi] != hdr.param_tids[pi] {
+            return Result.Err(IrParseError.TypeMismatch);
+        }
+        pi = pi + 1usize;
+    }
+
+    let mut bi: usize = 0usize;
+    while bi < f.block_len {
+        let blk = f.blocks[bi];
+        if blk.term_op == TERM_BR {
+            let tgt = blk.succ_blocks[0] as usize;
+            if tgt == 0usize || tgt >= f.block_len {
+                return Result.Err(IrParseError.BadBranchTarget);
+            }
+            if blk.edge_args_len[0] != f.blocks[tgt].param_len {
+                return Result.Err(IrParseError.ArityMismatch);
+            }
+        } else if blk.term_op == TERM_CBR {
+            let mut si: usize = 0usize;
+            while si < 2usize {
+                let tgt = blk.succ_blocks[si] as usize;
+                if tgt == 0usize || tgt >= f.block_len {
+                    return Result.Err(IrParseError.BadBranchTarget);
+                }
+                if blk.edge_args_len[si] != f.blocks[tgt].param_len {
+                    return Result.Err(IrParseError.ArityMismatch);
+                }
+                si = si + 1usize;
+            }
+        } else if blk.term_op == TERM_SWITCH {
+            let mut ci: usize = 0usize;
+            while ci < (blk.succ_count as usize) {
+                let tgt = blk.succ_blocks[ci] as usize;
+                if tgt == 0usize || tgt >= f.block_len {
+                    return Result.Err(IrParseError.BadBranchTarget);
+                }
+                if blk.edge_args_len[ci] != f.blocks[tgt].param_len {
+                    return Result.Err(IrParseError.ArityMismatch);
+                }
+                ci = ci + 1usize;
+            }
+            let def_tgt = blk.succ_blocks[7] as usize;
+            if def_tgt == 0usize || def_tgt >= f.block_len {
+                return Result.Err(IrParseError.BadBranchTarget);
+            }
+            if blk.edge_args_len[7] != f.blocks[def_tgt].param_len {
+                return Result.Err(IrParseError.ArityMismatch);
+            }
+        }
+        bi = bi + 1usize;
+    }
+
+    let mut preds = [0u64; 64];
+    let mut ri: usize = 0usize;
+    while ri < f.block_len {
+        let b = f.blocks[ri];
+        let bit = 1u64 << (ri as u64);
+        if b.term_op == TERM_BR {
+            preds[b.succ_blocks[0] as usize] = preds[b.succ_blocks[0] as usize] | bit;
+        } else if b.term_op == TERM_CBR {
+            preds[b.succ_blocks[0] as usize] = preds[b.succ_blocks[0] as usize] | bit;
+            preds[b.succ_blocks[1] as usize] = preds[b.succ_blocks[1] as usize] | bit;
+        } else if b.term_op == TERM_SWITCH {
+            let mut ci: usize = 0usize;
+            while ci < (b.succ_count as usize) {
+                preds[b.succ_blocks[ci] as usize] = preds[b.succ_blocks[ci] as usize] | bit;
+                ci = ci + 1usize;
+            }
+            preds[b.succ_blocks[7] as usize] = preds[b.succ_blocks[7] as usize] | bit;
+        }
+        ri = ri + 1usize;
+    }
+
+    let mut reach: u64 = 1u64;
+    let mut rchanged = true;
+    while rchanged {
+        rchanged = false;
+        let mut bk: usize = 0usize;
+        while bk < f.block_len {
+            if (reach & (1u64 << (bk as u64))) != 0u64 {
+                let b = f.blocks[bk];
+                let nsucc: usize = if b.term_op == TERM_BR then 1usize else if b.term_op == TERM_CBR then 2usize else if b.term_op == TERM_SWITCH then (b.succ_count as usize) else 0usize;
+                let mut si: usize = 0usize;
+                while si < nsucc {
+                    let tbit = 1u64 << (b.succ_blocks[si] as u64);
+                    if (reach & tbit) == 0u64 {
+                        reach = reach | tbit;
+                        rchanged = true;
+                    }
+                    si = si + 1usize;
+                }
+                if b.term_op == TERM_SWITCH {
+                    let dbit = 1u64 << (b.succ_blocks[7] as u64);
+                    if (reach & dbit) == 0u64 {
+                        reach = reach | dbit;
+                        rchanged = true;
+                    }
+                }
+            }
+            bk = bk + 1usize;
+        }
+    }
+    let mut rk: usize = 0usize;
+    while rk < f.block_len {
+        if (reach & (1u64 << (rk as u64))) == 0u64 {
+            return Result.Err(IrParseError.BadBranchTarget);
+        }
+        rk = rk + 1usize;
+    }
+
+    let all_mask: u64 = if f.block_len == 64usize then 0xFFFF_FFFF_FFFF_FFFFu64 else (1u64 << (f.block_len as u64)) - 1u64;
+    let mut dom = [0u64; 64];
+    dom[0] = 1u64;
+    let mut di: usize = 1usize;
+    while di < f.block_len {
+        dom[di] = all_mask;
+        di = di + 1usize;
+    }
+    let mut dchanged = true;
+    while dchanged {
+        dchanged = false;
+        let mut bk: usize = 1usize;
+        while bk < f.block_len {
+            let pmask = preds[bk];
+            let mut inter = all_mask;
+            let mut pi2: usize = 0usize;
+            while pi2 < f.block_len {
+                if (pmask & (1u64 << (pi2 as u64))) != 0u64 {
+                    inter = inter & dom[pi2];
+                }
+                pi2 = pi2 + 1usize;
+            }
+            let new_dom = inter | (1u64 << (bk as u64));
+            if new_dom != dom[bk] {
+                dom[bk] = new_dom;
+                dchanged = true;
+            }
+            bk = bk + 1usize;
+        }
+    }
+
+    let mut dbk: usize = 0usize;
+    while dbk < f.block_len {
+        let blk = f.blocks[dbk];
+        let istart = blk.insn_start as usize;
+        let ilen = blk.insn_len as usize;
+        let mut ip: usize = 0usize;
+        while ip < ilen {
+            let ins = f.insns[istart + ip];
+            let mut oi: usize = 0usize;
+            while oi < (ins.opnd_len as usize) {
+                if !check_opnd_dom(ins.opnds[oi], dbk, ip as% i16, f, &dom) {
+                    return Result.Err(IrParseError.UndefOrNonDomVal);
+                }
+                oi = oi + 1usize;
+            }
+            let mut ei: usize = 0usize;
+            while ei < (ins.extra_len as usize) {
+                if !check_opnd_dom(f.extra_opnds[(ins.extra_start as usize) + ei], dbk, ip as% i16, f, &dom) {
+                    return Result.Err(IrParseError.UndefOrNonDomVal);
+                }
+                ei = ei + 1usize;
+            }
+            ip = ip + 1usize;
+        }
+        let tpos = ilen as% i16;
+        if blk.term_op == TERM_CBR || blk.term_op == TERM_SWITCH || blk.term_op == TERM_RET {
+            if !check_opnd_dom(blk.term_cond, dbk, tpos, f, &dom) {
+                return Result.Err(IrParseError.UndefOrNonDomVal);
+            }
+        }
+        let n_edges: usize = if blk.term_op == TERM_BR then 1usize else if blk.term_op == TERM_CBR then 2usize else if blk.term_op == TERM_SWITCH then (blk.succ_count as usize) else 0usize;
+        let mut ei2: usize = 0usize;
+        while ei2 < n_edges {
+            let estart = blk.edge_args_start[ei2] as usize;
+            let elen = blk.edge_args_len[ei2] as usize;
+            let mut ai: usize = 0usize;
+            while ai < elen {
+                if !check_opnd_dom(f.edge_args[estart + ai], dbk, tpos, f, &dom) {
+                    return Result.Err(IrParseError.UndefOrNonDomVal);
+                }
+                ai = ai + 1usize;
+            }
+            ei2 = ei2 + 1usize;
+        }
+        if blk.term_op == TERM_SWITCH {
+            let estart = blk.edge_args_start[7] as usize;
+            let elen = blk.edge_args_len[7] as usize;
+            let mut ai: usize = 0usize;
+            while ai < elen {
+                if !check_opnd_dom(f.edge_args[estart + ai], dbk, tpos, f, &dom) {
+                    return Result.Err(IrParseError.UndefOrNonDomVal);
+                }
+                ai = ai + 1usize;
+            }
+        }
+        dbk = dbk + 1usize;
+    }
+
+    return Result.Ok(());
+}

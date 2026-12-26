@@ -961,9 +961,9 @@ def check_03_noncoherent_dma(cvac_desc=True, bar_mid="dsb_oshst", cvac_head_mode
     return bfs_explore(init, step, forbidden)
 
 
-def check_04_icache(dc_cvau=True, dsb_after_cvau=True, ic_ivau=True, dsb_after_ivau=True, isb_p0=True, isb_p1=True):
+def check_04_icache(dc_cvau=True, dsb_after_cvau=True, ic_ivau=True, dsb_after_ivau=True, isb_p0=True, isb_p1=True, idc=False):
     p0_ops = ["str_code"]
-    if dc_cvau:
+    if dc_cvau and not idc:
         p0_ops.append("dc_cvau")
     if dsb_after_cvau:
         p0_ops.append("dsb_ish_1")
@@ -985,7 +985,9 @@ def check_04_icache(dc_cvau=True, dsb_after_cvau=True, ic_ivau=True, dsb_after_i
         pou, dcache, d_dirty, sb_code, ic0, ic1, pf0, pf1, pend_cvau, pend_ivau, ready, pc0, pc1, p1_r_ready, p0_f, p1_f = s
 
         if sb_code == 1:
-            yield ("SB:drain(code->dcache)", (pou, 1, 1, 0, ic0, ic1, pf0, pf1, pend_cvau, pend_ivau, ready, pc0, pc1, p1_r_ready, p0_f, p1_f))
+            next_pou = 1 if idc else pou
+            next_dirty = 0 if idc else 1
+            yield ("SB:drain(code->dcache)", (next_pou, 1, next_dirty, 0, ic0, ic1, pf0, pf1, pend_cvau, pend_ivau, ready, pc0, pc1, p1_r_ready, p0_f, p1_f))
 
         if ic0 == -1:
             yield (f"IC0:refill({pou})", (pou, dcache, d_dirty, sb_code, pou, ic1, pf0, pf1, pend_cvau, pend_ivau, ready, pc0, pc1, p1_r_ready, p0_f, p1_f))
@@ -1146,7 +1148,7 @@ def check_05_bbm(do_break=True, dsb_ishst=True, do_tlbi=True, dsb_ish=True, isb_
     return bfs_explore(init, step, forbidden)
 
 
-def check_06_gicv3(write_icenabler=True, icenabler_val=2, bar="dsb_sy", poll_rwp=True, rwp_mask_bit31=True):
+def check_06_gicv3(write_icenabler=True, icenabler_val=2, bar="dsb_sy", poll_rwp=True, rwp_mask_bit31=True, eoimode1=False, write_dir=False):
     if bar not in ("dsb_sy", "dsb_ish", "dmb_sy", "none"):
         raise ValueError(f"unknown gicv3 barrier '{bar}'")
 
@@ -1158,43 +1160,49 @@ def check_06_gicv3(write_icenabler=True, icenabler_val=2, bar="dsb_sy", poll_rwp
     if poll_rwp:
         ops.append("poll_rwp")
     ops.append("eoir1")
+    if write_dir:
+        ops.append("dir")
     ops = tuple(ops)
 
-    init = (1, None, 1, 0, 0, 0, 0, 0, None)
+    init = (1, None, 1, 0, 0, 0, 0, 0, None, 1, 0)
 
     def step(s):
-        gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0, eoi_ack, storm, p1_en = s
+        gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0, eoi_ack, storm, p1_en, active_irq, dup_dir = s
 
         if mmio_buf is not None:
             if mmio_buf & 2:
-                yield ("BUS:deliver_ICENABLER(W1C_bit1)", (gicd_en, None, line_hi, 1, 1, pc0, eoi_ack, storm, p1_en))
+                yield ("BUS:deliver_ICENABLER(W1C_bit1)", (gicd_en, None, line_hi, 1, 1, pc0, eoi_ack, storm, p1_en, active_irq, dup_dir))
             else:
-                yield ("BUS:deliver_ICENABLER(noop_0)", (gicd_en, None, line_hi, 0, 0, pc0, eoi_ack, storm, p1_en))
+                yield ("BUS:deliver_ICENABLER(noop_0)", (gicd_en, None, line_hi, 0, 0, pc0, eoi_ack, storm, p1_en, active_irq, dup_dir))
 
         if dis_pend == 1:
-            yield ("GICD:apply_disable_RWP0", (0, mmio_buf, line_hi, 0, 0, pc0, eoi_ack, storm, p1_en))
+            yield ("GICD:apply_disable_RWP0", (0, mmio_buf, line_hi, 0, 0, pc0, eoi_ack, storm, p1_en, active_irq, dup_dir))
 
         if pc0 < len(ops):
             op = ops[pc0]
             if op == "icenabler":
-                yield (f"P0:STR(GICD_ICENABLER1={icenabler_val})", (gicd_en, icenabler_val, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en))
+                yield (f"P0:STR(GICD_ICENABLER1={icenabler_val})", (gicd_en, icenabler_val, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en, active_irq, dup_dir))
             elif op == "dsb_sy":
                 if mmio_buf is None:
-                    yield ("P0:DSB_SY", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en))
+                    yield ("P0:DSB_SY", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en, active_irq, dup_dir))
             elif op in ("dsb_ish", "dmb_sy"):
-                yield (f"P0:{op.upper()}", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en))
+                yield (f"P0:{op.upper()}", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en, active_irq, dup_dir))
             elif op == "poll_rwp":
                 if (not rwp_mask_bit31) or (rwp == 0):
-                    yield ("P0:POLL(RWP==0)", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en))
+                    yield ("P0:POLL(RWP==0)", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en, active_irq, dup_dir))
             elif op == "eoir1":
                 new_storm = 1 if (line_hi == 1 and gicd_en == 1) else storm
-                yield (f"P0:EOIR1(storm={new_storm})", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, 33, new_storm, p1_en))
+                next_active = active_irq if eoimode1 else 0
+                yield (f"P0:EOIR1(storm={new_storm})", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, 33, new_storm, p1_en, next_active, dup_dir))
+            elif op == "dir":
+                next_dup = 1 if (not eoimode1 or active_irq == 0) else dup_dir
+                yield ("P0:DIR_EL1", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0 + 1, eoi_ack, storm, p1_en, 0, next_dup))
 
         if eoi_ack == 33 and p1_en is None:
-            yield (f"P1:LDR(gicd_en)={gicd_en}", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0, eoi_ack, storm, gicd_en))
+            yield (f"P1:LDR(gicd_en)={gicd_en}", (gicd_en, mmio_buf, line_hi, rwp, dis_pend, pc0, eoi_ack, storm, gicd_en, active_irq, dup_dir))
 
     def forbidden(s):
-        return s[7] == 1 or (s[6] == 33 and s[8] == 1)
+        return s[7] == 1 or (s[6] == 33 and s[8] == 1) or (s[5] == len(ops) and s[9] == 1) or s[10] == 1
 
     return bfs_explore(init, step, forbidden)
 
@@ -1961,9 +1969,12 @@ def main():
         (
             "04_icache_elf_load_sync",
             lambda: check_04_icache(**derive_04_args(asts["04_icache_elf_load_sync.litmus"])),
-            [],
+            [
+                ("pos_idc1_with_dsb_ish", lambda: check_04_icache(False, True, True, True, True, True, idc=True)),
+            ],
             [
                 ("mut_no_dc_cvau", lambda: check_04_icache(False, True, True, True, True, True)),
+                ("mut_idc1_no_dsb_ish", lambda: check_04_icache(False, False, True, True, True, True, idc=True)),
                 ("mut_no_ic_ivau", lambda: check_04_icache(True, True, False, True, True, True)),
                 ("mut_no_dsb_after_cvau", lambda: check_04_icache(True, False, True, True, True, True)),
                 ("mut_no_dsb_after_ivau", lambda: check_04_icache(True, True, True, False, True, True)),
@@ -1987,7 +1998,9 @@ def main():
         (
             "06_gicv3_icenabler_rwp_eoir",
             lambda: check_06_gicv3(**derive_06_args(asts["06_gicv3_icenabler_rwp_eoir.litmus"])),
-            [],
+            [
+                ("pos_eoimode1_with_dir", lambda: check_06_gicv3(True, 2, "dsb_sy", True, True, eoimode1=True, write_dir=True)),
+            ],
             [
                 ("mut_w1c_write_zero", lambda: check_06_gicv3(True, 0, "dsb_sy", True, True)),
                 ("mut_no_icenabler", lambda: check_06_gicv3(False, 2, "dsb_sy", True, True)),
@@ -1996,6 +2009,8 @@ def main():
                 ("mut_dsb_ish_only", lambda: check_06_gicv3(True, 2, "dsb_ish", True, True)),
                 ("mut_no_rwp_poll", lambda: check_06_gicv3(True, 2, "dsb_sy", False, True)),
                 ("mut_no_rwp_bit31_mask", lambda: check_06_gicv3(True, 2, "dsb_sy", True, False)),
+                ("mut_eoimode1_no_dir", lambda: check_06_gicv3(True, 2, "dsb_sy", True, True, eoimode1=True, write_dir=False)),
+                ("mut_eoimode0_dup_dir", lambda: check_06_gicv3(True, 2, "dsb_sy", True, True, eoimode1=False, write_dir=True)),
             ],
         ),
         (

@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceUx
 
 def zWallpaper : Nat := 0
@@ -6,7 +8,7 @@ def zAppPopover : Nat := 200
 def zSplitDivider : Nat := 300
 def zImeKeyboard : Nat := 400
 def zQuickSettings : Nat := 500
-def zSystemPermission : Nat := 550
+def zSystemPermission : Nat := 600
 def zSystemHud : Nat := 1000
 def zHardwareOverlay : Nat := 1100
 
@@ -35,9 +37,9 @@ inductive CallerRole where
 
 def registerSurfaceZ (role : CallerRole) (requestedZ : Nat) : Option Nat :=
   match role with
-  | .systemCompositor => some requestedZ
-  | .nativeApp => if requestedZ < zSystemHud then some requestedZ else none
-  | .waylandClient => if requestedZ < zSystemHud then some requestedZ else none
+  | .systemCompositor => if requestedZ ≤ zHardwareOverlay then some requestedZ else none
+  | .nativeApp => if requestedZ < zSplitDivider then some requestedZ else none
+  | .waylandClient => if requestedZ < zSplitDivider then some requestedZ else none
 
 structure SensorPrivacyFlags where
   cameraActive : Bool
@@ -154,15 +156,24 @@ def privacyDotTopmostOwner
   else
     none
 
+theorem registerSurfaceZ_rejects_nonSystem_ge_divider
+    (role : CallerRole) (requestedZ : Nat)
+    (hNonSys : role ≠ .systemCompositor)
+    (hGe : requestedZ ≥ zSplitDivider) :
+    registerSurfaceZ role requestedZ = none := by
+  cases role with
+  | systemCompositor => exact False.elim (hNonSys rfl)
+  | nativeApp => simp [registerSurfaceZ]; unfold zSplitDivider at *; omega
+  | waylandClient => simp [registerSurfaceZ]; unfold zSplitDivider at *; omega
+
 theorem registerSurfaceZ_rejects_nonSystem_ge_hud
     (role : CallerRole) (requestedZ : Nat)
     (hNonSys : role ≠ .systemCompositor)
     (hGe : requestedZ ≥ zSystemHud) :
     registerSurfaceZ role requestedZ = none := by
-  cases role with
-  | systemCompositor => exact False.elim (hNonSys rfl)
-  | nativeApp => simp [registerSurfaceZ]; omega
-  | waylandClient => simp [registerSurfaceZ]; omega
+  apply registerSurfaceZ_rejects_nonSystem_ge_divider role requestedZ hNonSys
+  unfold zSplitDivider zSystemHud at *
+  omega
 
 theorem registerSurfaceZ_nativeApp_rejects_ge_hud
     (requestedZ : Nat) (hGe : requestedZ ≥ zSystemHud) :
@@ -174,23 +185,28 @@ theorem registerSurfaceZ_waylandClient_rejects_ge_hud
     registerSurfaceZ .waylandClient requestedZ = none :=
   registerSurfaceZ_rejects_nonSystem_ge_hud .waylandClient requestedZ (by decide) hGe
 
-theorem registerSurfaceZ_accepts_nonSystem_below_hud
-    (role : CallerRole) (requestedZ : Nat) (hLt : requestedZ < zSystemHud) :
+theorem registerSurfaceZ_accepts_below_divider
+    (role : CallerRole) (requestedZ : Nat) (hLt : requestedZ < zSplitDivider) :
     registerSurfaceZ role requestedZ = some requestedZ := by
   cases role with
-  | systemCompositor => rfl
+  | systemCompositor =>
+    have hLe : requestedZ ≤ zHardwareOverlay := by
+      unfold zSplitDivider zHardwareOverlay at *
+      omega
+    simp [registerSurfaceZ, hLe]
   | nativeApp => simp [registerSurfaceZ, hLt]
   | waylandClient => simp [registerSurfaceZ, hLt]
 
-theorem registerSurfaceZ_systemCompositor_accepts_hud (requestedZ : Nat) :
-    registerSurfaceZ .systemCompositor requestedZ = some requestedZ :=
-  rfl
+theorem registerSurfaceZ_systemCompositor_accepts_le_hwOverlay
+    (requestedZ : Nat) (hLe : requestedZ ≤ zHardwareOverlay) :
+    registerSurfaceZ .systemCompositor requestedZ = some requestedZ := by
+  simp [registerSurfaceZ, hLe]
 
-theorem registerSurfaceZ_some_implies_lt_hud_of_nonSystem
+theorem registerSurfaceZ_some_implies_lt_divider_of_nonSystem
     (role : CallerRole) (requestedZ grantedZ : Nat)
     (hNonSys : role ≠ .systemCompositor)
     (hReg : registerSurfaceZ role requestedZ = some grantedZ) :
-    grantedZ < zSystemHud := by
+    grantedZ < zSplitDivider := by
   cases role with
   | systemCompositor => exact False.elim (hNonSys rfl)
   | nativeApp =>
@@ -199,6 +215,15 @@ theorem registerSurfaceZ_some_implies_lt_hud_of_nonSystem
   | waylandClient =>
     simp [registerSurfaceZ] at hReg
     omega
+
+theorem registerSurfaceZ_some_implies_lt_hud_of_nonSystem
+    (role : CallerRole) (requestedZ grantedZ : Nat)
+    (hNonSys : role ≠ .systemCompositor)
+    (hReg : registerSurfaceZ role requestedZ = some grantedZ) :
+    grantedZ < zSystemHud := by
+  have hDiv := registerSurfaceZ_some_implies_lt_divider_of_nonSystem role requestedZ grantedZ hNonSys hReg
+  unfold zSplitDivider zSystemHud at *
+  omega
 
 theorem anyPrivacyActive_true_of_any_sensor
     (f : SensorPrivacyFlags)
@@ -268,11 +293,11 @@ theorem pickTopmost_eq_acc_of_all_lt
     intro x hx
     exact hAll x (by simp [hx])
 
-theorem validLayerRegistration_nonSystem_lt_hud
+theorem validLayerRegistration_nonSystem_lt_divider
     (l : SurfaceLayer)
     (hNonSys : l.owner ≠ .systemCompositor)
     (hValid : validLayerRegistration l = true) :
-    l.zOrder < zSystemHud := by
+    l.zOrder < zSplitDivider := by
   unfold validLayerRegistration at hValid
   cases hReg : registerSurfaceZ l.owner l.zOrder with
   | none => simp [hReg] at hValid
@@ -281,6 +306,15 @@ theorem validLayerRegistration_nonSystem_lt_hud
     | systemCompositor => exact False.elim (hNonSys hRole)
     | nativeApp => simp [hRole, registerSurfaceZ] at hReg; exact hReg.1
     | waylandClient => simp [hRole, registerSurfaceZ] at hReg; exact hReg.1
+
+theorem validLayerRegistration_nonSystem_lt_hud
+    (l : SurfaceLayer)
+    (hNonSys : l.owner ≠ .systemCompositor)
+    (hValid : validLayerRegistration l = true) :
+    l.zOrder < zSystemHud := by
+  have hDiv := validLayerRegistration_nonSystem_lt_divider l hNonSys hValid
+  unfold zSplitDivider zSystemHud at *
+  omega
 
 theorem privacyDotOwner_none_for_zero_area_dot
     (sensors : SensorPrivacyFlags) (dotRect : ScreenRect) (appLayers : List SurfaceLayer)
@@ -986,6 +1020,134 @@ theorem witness_bank_otp_lockscreen_redaction :
       (redactForLockScreen .biometricPending otp).visibleAppLabel = "System Notification" ∧
       (redactForLockScreen .biometricPending otp).visibleSummary = "Protected notification" ∧
       (redactForLockScreen .unlocked otp).visiblePrivateBody = "OTP code 482910" := by
+  decide
+
+structure PromptLifecycleStateB where
+  visible : Bool
+  promptGeneration : BitVec 64
+  promptTextHash : BitVec 64
+  unoccludedDwellMs : BitVec 32
+  occludingOverlayCount : BitVec 32
+  deriving DecidableEq
+
+def promptLifecycleShowB (gen hash : BitVec 64) : PromptLifecycleStateB :=
+  { visible := true
+    promptGeneration := gen
+    promptTextHash := hash
+    unoccludedDwellMs := BitVec.ofNat 32 0
+    occludingOverlayCount := BitVec.ofNat 32 0 }
+
+def promptLifecycleTickB (st : PromptLifecycleStateB) (dtMs : BitVec 32) : PromptLifecycleStateB :=
+  if !st.visible || st.occludingOverlayCount != BitVec.ofNat 32 0 then
+    { st with unoccludedDwellMs := BitVec.ofNat 32 0 }
+  else
+    let nextDwell :=
+      if st.unoccludedDwellMs.toNat + dtMs.toNat ≥ 4294967296 then BitVec.ofNat 32 4294967295
+      else st.unoccludedDwellMs + dtMs
+    { st with unoccludedDwellMs := nextDwell }
+
+def promptLifecycleOnOverlayAppearB (st : PromptLifecycleStateB) : PromptLifecycleStateB :=
+  let nextOcc :=
+    if st.occludingOverlayCount.toNat ≥ 4294967295 then st.occludingOverlayCount
+    else st.occludingOverlayCount + BitVec.ofNat 32 1
+  { st with unoccludedDwellMs := BitVec.ofNat 32 0, occludingOverlayCount := nextOcc }
+
+def promptLifecycleOnOverlayClearB (st : PromptLifecycleStateB) : PromptLifecycleStateB :=
+  let nextOcc :=
+    if st.occludingOverlayCount.toNat > 0 then st.occludingOverlayCount - BitVec.ofNat 32 1
+    else BitVec.ofNat 32 0
+  { st with unoccludedDwellMs := BitVec.ofNat 32 0, occludingOverlayCount := nextOcc }
+
+def promptLifecycleOnTextChangeB (st : PromptLifecycleStateB) (newHash : BitVec 64) : PromptLifecycleStateB :=
+  { st with
+    promptGeneration := st.promptGeneration + BitVec.ofNat 64 1
+    promptTextHash := newHash
+    unoccludedDwellMs := BitVec.ofNat 32 0 }
+
+def validatePermissionTapBoundB
+    (st : PromptLifecycleStateB) (expectedGen expectedHash : BitVec 64)
+    (check : PromptTapCheck) (minDwellMs : Nat) : Bool :=
+  let effDwell := if minDwellMs < minPromptDwellMs then minPromptDwellMs else minDwellMs
+  st.visible &&
+    st.occludingOverlayCount == BitVec.ofNat 32 0 &&
+    st.promptGeneration == expectedGen &&
+    st.promptTextHash == expectedHash &&
+    st.unoccludedDwellMs.toNat ≥ effDwell &&
+    validatePermissionTap check &&
+    check.unoccludedDwellMs ≥ effDwell
+
+theorem promptLifecycle_exploit_overlay_or_hash_swap_rejected :
+    let s0 := promptLifecycleShowB (BitVec.ofNat 64 1) (BitVec.ofNat 64 0xABCD)
+    let sDwell := promptLifecycleTickB s0 (BitVec.ofNat 32 500)
+    let sOcc := promptLifecycleOnOverlayClearB (promptLifecycleOnOverlayAppearB sDwell)
+    let sSwap := promptLifecycleOnTextChangeB sDwell (BitVec.ofNat 64 0xDEAD)
+    let fakeCheck : PromptTapCheck :=
+      { occludingOverlayCount := 0
+        unoccludedDwellMs := 500
+        isSynthetic := false
+        tapInAcceptBtn := true }
+    sOcc.unoccludedDwellMs = BitVec.ofNat 32 0 ∧
+      validatePermissionTapBoundB sOcc (BitVec.ofNat 64 1) (BitVec.ofNat 64 0xABCD) fakeCheck 250 = false ∧
+      sSwap.unoccludedDwellMs = BitVec.ofNat 32 0 ∧
+      validatePermissionTapBoundB sSwap (BitVec.ofNat 64 1) (BitVec.ofNat 64 0xABCD) fakeCheck 250 = false := by
+  decide
+
+def toggleQuickTileHw1Tap (kind : QuickTileKind) (state : QuickTileHardwareState) : QuickTileHardwareState :=
+  let nextEnabled := if kind == .radioSandboxKillSwitch then true else !state.enabled
+  match kind with
+  | .radioSandboxKillSwitch => { enabled := true, radioPowered := false, dmaDetached := true }
+  | .airplane => { enabled := nextEnabled, radioPowered := !nextEnabled, dmaDetached := nextEnabled }
+  | .wifi => { enabled := nextEnabled, radioPowered := nextEnabled, dmaDetached := !nextEnabled }
+  | .bluetooth => { enabled := nextEnabled, radioPowered := nextEnabled, dmaDetached := !nextEnabled }
+  | .cellular => { enabled := nextEnabled, radioPowered := nextEnabled, dmaDetached := !nextEnabled }
+  | .animSpeed => { enabled := nextEnabled, radioPowered := state.radioPowered, dmaDetached := state.dmaDetached }
+
+def toggleQuickTileHwInterlocked (kind : QuickTileKind) (state : QuickTileHardwareState) (killSwitchEngaged : Bool) : QuickTileHardwareState :=
+  if killSwitchEngaged then
+    match kind with
+    | .wifi | .bluetooth | .cellular => { enabled := false, radioPowered := false, dmaDetached := true }
+    | .airplane => { enabled := !state.enabled, radioPowered := false, dmaDetached := true }
+    | _ => toggleQuickTileHw1Tap kind state
+  else
+    toggleQuickTileHw1Tap kind state
+
+def rearmControllerAfterAuthenticatedUser
+    (rc : RadioControllerState) (role : CallerRole) (authenticated : Bool) (dwellMs : Nat) : RadioControllerState :=
+  if role == .systemCompositor && authenticated && dwellMs ≥ minPromptDwellMs then
+    { rc with killSwitchLatched := false }
+  else
+    rc
+
+def setBtDesired (rc : RadioControllerState) (want : Bool) : RadioControllerState :=
+  if rc.killSwitchLatched || rc.airplaneEnabled then
+    { rc with btDesired := false, radioPowered := false, dmaDetached := true }
+  else
+    let anyOn := rc.wifiDesired || want || rc.cellDesired
+    { rc with btDesired := want, radioPowered := anyOn, dmaDetached := !anyOn }
+
+def setCellDesired (rc : RadioControllerState) (want : Bool) : RadioControllerState :=
+  if rc.killSwitchLatched || rc.airplaneEnabled then
+    { rc with cellDesired := false, radioPowered := false, dmaDetached := true }
+  else
+    let anyOn := rc.wifiDesired || rc.btDesired || want
+    { rc with cellDesired := want, radioPowered := anyOn, dmaDetached := !anyOn }
+
+def setAirplaneEnabled (rc : RadioControllerState) (enabled : Bool) : RadioControllerState :=
+  if rc.killSwitchLatched then
+    { rc with wifiDesired := false, btDesired := false, cellDesired := false, airplaneEnabled := enabled, radioPowered := false, dmaDetached := true }
+  else if enabled then
+    { rc with wifiDesired := false, btDesired := false, cellDesired := false, airplaneEnabled := true, radioPowered := false, dmaDetached := true }
+  else
+    let anyOn := rc.wifiDesired || rc.btDesired || rc.cellDesired
+    { rc with airplaneEnabled := false, radioPowered := anyOn, dmaDetached := !anyOn }
+
+theorem trackB_secure_hud_exploit_rejections :
+    registerSurfaceZ .nativeApp zSplitDivider = none ∧
+      registerSurfaceZ .waylandClient zImeKeyboard = none ∧
+      (toggleQuickTileHwInterlocked .airplane { enabled := true, radioPowered := false, dmaDetached := true } true).radioPowered = false ∧
+      (toggleQuickTileHwInterlocked .airplane { enabled := true, radioPowered := false, dmaDetached := true } true).dmaDetached = true ∧
+      (rearmControllerAfterAuthenticatedUser (applyControllerKillSwitch { wifiDesired := true, btDesired := false, cellDesired := false, airplaneEnabled := false, killSwitchLatched := false, radioPowered := true, dmaDetached := false }) .systemCompositor false 500).killSwitchLatched = true ∧
+      (rearmControllerAfterAuthenticatedUser (applyControllerKillSwitch { wifiDesired := true, btDesired := false, cellDesired := false, airplaneEnabled := false, killSwitchLatched := false, radioPowered := true, dmaDetached := false }) .systemCompositor true 100).killSwitchLatched = true := by
   decide
 
 end BraceUx

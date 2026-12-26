@@ -441,24 +441,68 @@ def render_entry_s():
         "    add x7, x7, :lo12:__brace_l1_pt",
         "    adrp x8, __brace_l2_pt",
         "    add x8, x8, :lo12:__brace_l2_pt",
-        "    mov x9, 0x0405",
+        "    mov x9, 0x0409",
         "    movk x9, 0x0060, lsl 48",
         "    str x9, [x7, 0]",
         "    orr x9, x8, 3",
         "    str x9, [x7, 8]",
-        "    mov x9, 0x40000000",
-        "    mov x12, 0x200000",
-        "    mov x10, 0x0701",
+        "    adrp x9, __brace_l3_pt0",
+        "    add x9, x9, :lo12:__brace_l3_pt0",
+        "    orr x10, x9, 3",
+        "    str x10, [x8, 0]",
+        "    adrp x15, __brace_l3_pt1",
+        "    add x15, x15, :lo12:__brace_l3_pt1",
+        "    orr x10, x15, 3",
+        "    str x10, [x8, 8]",
+        "    adrp x16, __brace_mem_layout",
+        "    add x16, x16, :lo12:__brace_mem_layout",
+        "    ldp x19, x20, [x16, 0]",
+        "    ldp x21, x22, [x16, 16]",
+        "    ldp x23, x24, [x16, 32]",
+        "    mov x25, 0x0783",
+        "    movk x25, 0x0060, lsl 48",
+        "    mov x26, 0x0783",
+        "    movk x26, 0x0040, lsl 48",
+        "    mov x27, 0x0703",
+        "    movk x27, 0x0060, lsl 48",
+        "    mov x15, x9",
+        "    mov x9, 0",
+        "    movk x9, 0x4000, lsl 16",
+        "    mov x12, 0x1000",
         "    mov x13, 0",
-        ".L_l2_wb:",
-        "    orr x14, x9, x10",
-        "    str x14, [x8, x13, lsl 3]",
+        ".L_l3_loop:",
+        "    mov x14, xzr",
+        "    cmp x9, x19",
+        "    b.lo .L_chk_rx",
+        "    cmp x9, x20",
+        "    b.hs .L_chk_rx",
+        "    orr x14, x9, x25",
+        "    b .L_l3_store",
+        ".L_chk_rx:",
+        "    cmp x9, x21",
+        "    b.lo .L_chk_rw",
+        "    cmp x9, x22",
+        "    b.hs .L_chk_rw",
+        "    orr x14, x9, x26",
+        "    b .L_l3_store",
+        ".L_chk_rw:",
+        "    cmp x9, x23",
+        "    b.lo .L_l3_store",
+        "    cmp x9, x24",
+        "    b.hs .L_l3_store",
+        "    orr x14, x9, x27",
+        ".L_l3_store:",
+        "    str x14, [x15, x13, lsl 3]",
         "    add x9, x9, x12",
         "    add x13, x13, 1",
-        "    cmp x13, 31",
-        "    b.lo .L_l2_wb",
-        "    mov x10, 0x0709",
+        "    cmp x13, 1024",
+        "    b.lo .L_l3_loop",
+        "    mov x9, 0",
+        "    movk x9, 0x43e0, lsl 16",
+        "    mov x12, 0x200000",
+        "    mov x10, 0x0705",
         "    movk x10, 0x0060, lsl 48",
+        "    mov x13, 31",
         ".L_l2_nc:",
         "    orr x14, x9, x10",
         "    str x14, [x8, x13, lsl 3]",
@@ -466,8 +510,7 @@ def render_entry_s():
         "    add x13, x13, 1",
         "    cmp x13, 256",
         "    b.lo .L_l2_nc",
-        "    mov x11, 0x00ff",
-        "    movk x11, 0x0044, lsl 16",
+        "    mov x11, 0x44ff",
         "    msr mair_el1, x11",
         "    mov x11, 0x3519",
         "    movk x11, 0x0080, lsl 16",
@@ -479,7 +522,7 @@ def render_entry_s():
         "    dsb ish",
         "    isb",
         "    mov x11, 0x1805",
-        "    movk x11, 0x3050, lsl 16",
+        "    movk x11, 0x3058, lsl 16",
         "    msr sctlr_el1, x11",
         "    isb",
         "    adrp x5, __brace_tls",
@@ -492,12 +535,21 @@ def render_entry_s():
         ".L_park:",
         "    wfe",
         "    b .L_park",
+        '.section .rodata.brace_boot, "a", %progbits',
+        ".balign 8",
+        ".global __brace_mem_layout",
+        "__brace_mem_layout:",
+        "    .quad 0, 0, 0, 0, 0, 0",
         '.section .bss.brace_boot, "aw", %nobits',
         ".balign 4096",
         "__brace_bss_start:",
         "__brace_l1_pt:",
         "    .skip 4096",
         "__brace_l2_pt:",
+        "    .skip 4096",
+        "__brace_l3_pt0:",
+        "    .skip 4096",
+        "__brace_l3_pt1:",
         "    .skip 4096",
         "__brace_tls:",
         "    .skip 4096",
@@ -1035,11 +1087,34 @@ def patch_elf_entry_and_verify_wx(elf_path, entry_sym="__brace_asm_boot"):
         raise RuntimeError("expected ELF64 little-endian binary")
     _, e_phoff, e_shoff = struct.unpack_from("<QQQ", data, 24)
     e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHHHH", data, 54)
+    ro_segs = []
+    rx_segs = []
+    rw_segs = []
+    load_segs = []
     for i in range(e_phnum):
         off = e_phoff + i * e_phentsize
-        p_type, p_flags = struct.unpack_from("<II", data, off)
-        if p_type == PT_LOAD and (p_flags & PF_W) and (p_flags & PF_X):
+        p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz, _ = struct.unpack_from("<IIQQQQQQ", data, off)
+        if p_type != PT_LOAD or p_memsz == 0:
+            continue
+        if (p_flags & PF_W) and (p_flags & PF_X):
             raise RuntimeError(f"W^X violation in PT_LOAD segment {i}")
+        s_pg = p_vaddr & ~0xFFF
+        e_pg = (p_vaddr + p_memsz + 0xFFF) & ~0xFFF
+        if s_pg < 0x40000000 or e_pg > 0x40400000:
+            raise RuntimeError(f"PT_LOAD segment {i} outside 4MiB L3 window: [0x{s_pg:x}, 0x{e_pg:x})")
+        load_segs.append((i, p_flags, p_offset, p_vaddr, p_filesz, s_pg, e_pg))
+        if p_flags & PF_X:
+            rx_segs.append((s_pg, e_pg))
+        elif p_flags & PF_W:
+            rw_segs.append((s_pg, e_pg))
+        else:
+            ro_segs.append((s_pg, e_pg))
+    if len(ro_segs) != 1 or len(rx_segs) != 1 or len(rw_segs) != 1:
+        raise RuntimeError(f"unexpected PT_LOAD W^X segment counts: ro={len(ro_segs)} rx={len(rx_segs)} rw={len(rw_segs)}")
+    all_pg = sorted([ro_segs[0], rx_segs[0], rw_segs[0]])
+    for idx in range(len(all_pg) - 1):
+        if all_pg[idx][1] > all_pg[idx + 1][0]:
+            raise RuntimeError(f"W^X 4KiB page overlap between PT_LOAD segments: {all_pg[idx]} vs {all_pg[idx + 1]}")
     sec_list = []
     symtab = None
     for i in range(e_shnum):
@@ -1053,6 +1128,7 @@ def patch_elf_entry_and_verify_wx(elf_path, entry_sym="__brace_asm_boot"):
     strtab_off = sec_list[symtab[6]][4]
     cnt = divmod(symtab[5], symtab[9])[0]
     entry_addr = None
+    layout_addr = None
     for i in range(cnt):
         off = symtab[4] + i * symtab[9]
         st_name, _, _, _, st_value, _ = struct.unpack_from("<IBBHQQ", data, off)
@@ -1060,9 +1136,30 @@ def patch_elf_entry_and_verify_wx(elf_path, entry_sym="__brace_asm_boot"):
         name = data[strtab_off + st_name:end].decode("utf-8", errors="replace")
         if name == entry_sym:
             entry_addr = st_value
-            break
+        elif name == "__brace_mem_layout":
+            layout_addr = st_value
     if entry_addr is None:
         raise RuntimeError(f"missing symbol {entry_sym} in ELF")
+    if layout_addr is None:
+        raise RuntimeError("missing symbol __brace_mem_layout in ELF")
+    layout_off = None
+    for _, _, p_offset, p_vaddr, p_filesz, _, _ in load_segs:
+        if p_vaddr <= layout_addr and layout_addr + 48 <= p_vaddr + p_filesz:
+            layout_off = p_offset + (layout_addr - p_vaddr)
+            break
+    if layout_off is None:
+        raise RuntimeError("__brace_mem_layout is not file-backed in any PT_LOAD segment")
+    struct.pack_into(
+        "<6Q",
+        data,
+        layout_off,
+        ro_segs[0][0],
+        ro_segs[0][1],
+        rx_segs[0][0],
+        rx_segs[0][1],
+        rw_segs[0][0],
+        rw_segs[0][1],
+    )
     struct.pack_into("<Q", data, 24, entry_addr)
     with open(elf_path, "wb") as fh:
         fh.write(data)

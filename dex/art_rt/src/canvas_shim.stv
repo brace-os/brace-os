@@ -1,0 +1,399 @@
+import brace_shell;
+import brace_shell.compositor_blit;
+import brace_shell.wl_shm;
+import dex2ir.dex_lower;
+import gfx2d;
+import ramfb;
+
+pub enum ArtCanvasError {
+    InvalidGeometry,
+    UnauthorizedZLevel,
+    PoolError,
+    SurfaceError,
+    BufferOverflow,
+    CompositeFailed,
+}
+
+impl Copy for ArtCanvasError {}
+
+pub struct ArtCanvasSurface {
+    active: bool,
+    domain_id: u32,
+    wl_surface_id: u32,
+    shell_surface_id: u32,
+    pool_id: u32,
+    buffer_id: u32,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    pool_word_off: usize,
+    draw_count: u32,
+}
+
+impl Copy for ArtCanvasSurface {}
+
+pub fn art_canvas_active(canvas: &ArtCanvasSurface) -> bool {
+    return canvas.active;
+}
+
+pub fn art_canvas_draw_count(canvas: &ArtCanvasSurface) -> u32 {
+    return canvas.draw_count;
+}
+
+fn argb_to_color(argb: u32) -> gfx2d.Color {
+    return gfx2d.rgba(
+        ((argb >> 16u32) & 0xFFu32) as% u8,
+        ((argb >> 8u32) & 0xFFu32) as% u8,
+        (argb & 0xFFu32) as% u8,
+        ((argb >> 24u32) & 0xFFu32) as% u8,
+    );
+}
+
+fn canvas_spec(canvas: &ArtCanvasSurface) -> gfx2d.SurfaceSpec {
+    return gfx2d.surface_full(canvas.width, canvas.height, canvas.stride_bytes / 4u32, 256u32);
+}
+
+fn canvas_word_slice_len(canvas: &ArtCanvasSurface) -> Option<usize> {
+    if canvas.width == 0u32 || canvas.height == 0u32 || (canvas.stride_bytes & 3u32) != 0u32 {
+        return Option.None;
+    }
+    let stride_px = canvas.stride_bytes / 4u32;
+    if stride_px < canvas.width {
+        return Option.None;
+    }
+    let h_sz = canvas.height as usize;
+    let s_sz = stride_px as usize;
+    if h_sz > 0xFFFF_FFFFusize / s_sz {
+        return Option.None;
+    }
+    return Option.Some(h_sz * s_sz);
+}
+
+pub fn art_canvas_create(
+    ws: &mut brace_shell.ShellWorkspace,
+    wl: &mut wl_shm.WlShmServerState,
+    domain_id: u32,
+    wl_surface_id: u32,
+    pool_id: u32,
+    buffer_id: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    z_order: u32,
+    pool_arena_base_paddr: u64,
+    pool_word_off: usize,
+    pool_arena_words: usize,
+    cap_id: u64,
+    backing_obj_id: u64,
+    gen_epoch: u64,
+) -> Result<ArtCanvasSurface, ArtCanvasError> {
+    if domain_id == 0u32 || z_order >= brace_shell.Z_SPLIT_DIVIDER {
+        return Result.Err(ArtCanvasError.UnauthorizedZLevel);
+    }
+    if width == 0u32 || height == 0u32 || width > 4096u32 || height > 4096u32 {
+        return Result.Err(ArtCanvasError.InvalidGeometry);
+    }
+    let sw = brace_shell.shell_screen_w(ws);
+    let sh = brace_shell.shell_screen_h(ws);
+    if x > sw || width > sw - x || y > sh || height > sh - y {
+        return Result.Err(ArtCanvasError.InvalidGeometry);
+    }
+    let stride_bytes = width * 4u32;
+    let words_needed = (width as usize) * (height as usize);
+    if pool_word_off > pool_arena_words || words_needed > pool_arena_words - pool_word_off {
+        return Result.Err(ArtCanvasError.BufferOverflow);
+    }
+    let byte_len = (words_needed as u64) * 4u64;
+    let pool_paddr = pool_arena_base_paddr + ((pool_word_off as u64) * 4u64);
+
+    let mut created_domain = false;
+    if !brace_shell.shell_is_domain_active(ws, domain_id) {
+        match brace_shell.register_domain(ws, domain_id, cap_id, 1u32) {
+            Result.Ok(_) => { created_domain = true; }
+            Result.Err(_) => { return Result.Err(ArtCanvasError.SurfaceError); }
+        }
+    }
+
+    let memfd = wl_shm.MemfdBacking.{
+        valid: true,
+        revoked: false,
+        domain_id: domain_id,
+        cap_id: cap_id,
+        backing_obj_id: backing_obj_id,
+        pool_paddr: pool_paddr,
+        pool_bytes: byte_len,
+        gen_epoch: gen_epoch,
+    };
+    match wl_shm.wl_register_memfd_pool(wl, domain_id, pool_id, memfd) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            if created_domain {
+                let _ = brace_shell.teardown_domain_isolated(ws, domain_id);
+            }
+            return Result.Err(ArtCanvasError.PoolError);
+        }
+    }
+    match wl_shm.wl_create_shm_buffer(
+        wl,
+        domain_id,
+        pool_id,
+        buffer_id,
+        0u32,
+        width,
+        height,
+        stride_bytes,
+        wl_shm.WL_SHM_FORMAT_XRGB8888,
+    ) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            let _ = wl_shm.wl_destroy_shm_pool(wl, domain_id, pool_id);
+            if created_domain {
+                let _ = brace_shell.teardown_domain_isolated(ws, domain_id);
+            }
+            return Result.Err(ArtCanvasError.PoolError);
+        }
+    }
+    match wl_shm.wl_create_surface(wl, ws, domain_id, wl_surface_id, x, y, z_order) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            let _ = wl_shm.wl_destroy_shm_buffer(wl, domain_id, buffer_id);
+            let _ = wl_shm.wl_destroy_shm_pool(wl, domain_id, pool_id);
+            if created_domain {
+                let _ = brace_shell.teardown_domain_isolated(ws, domain_id);
+            }
+            return Result.Err(ArtCanvasError.SurfaceError);
+        }
+    }
+    match wl_shm.wl_attach_surface_buffer(wl, domain_id, wl_surface_id, buffer_id, 0i32, 0i32) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {
+            let _ = wl_shm.wl_destroy_surface(wl, ws, domain_id, wl_surface_id);
+            let _ = wl_shm.wl_destroy_shm_buffer(wl, domain_id, buffer_id);
+            let _ = wl_shm.wl_destroy_shm_pool(wl, domain_id, pool_id);
+            if created_domain {
+                let _ = brace_shell.teardown_domain_isolated(ws, domain_id);
+            }
+            return Result.Err(ArtCanvasError.SurfaceError);
+        }
+    }
+    let mut shell_id: u32 = 0u32;
+    match wl_shm.wl_commit_surface(wl, ws, domain_id, wl_surface_id) {
+        Result.Ok(sid) => { shell_id = sid; }
+        Result.Err(_) => {
+            let _ = wl_shm.wl_destroy_surface(wl, ws, domain_id, wl_surface_id);
+            let _ = wl_shm.wl_destroy_shm_buffer(wl, domain_id, buffer_id);
+            let _ = wl_shm.wl_destroy_shm_pool(wl, domain_id, pool_id);
+            if created_domain {
+                let _ = brace_shell.teardown_domain_isolated(ws, domain_id);
+            }
+            return Result.Err(ArtCanvasError.SurfaceError);
+        }
+    }
+
+    return Result.Ok(ArtCanvasSurface.{
+        active: true,
+        domain_id: domain_id,
+        wl_surface_id: wl_surface_id,
+        shell_surface_id: shell_id,
+        pool_id: pool_id,
+        buffer_id: buffer_id,
+        width: width,
+        height: height,
+        stride_bytes: stride_bytes,
+        pool_word_off: pool_word_off,
+        draw_count: 0u32,
+    });
+}
+
+pub fn art_canvas_clear(canvas: &mut ArtCanvasSurface, pool_arena: &mut [u32], argb: u32) -> bool {
+    if !canvas.active {
+        return false;
+    }
+    let Option.Some(wlen) = canvas_word_slice_len(canvas) else {
+        return false;
+    };
+    if canvas.pool_word_off > pool_arena.len() || wlen > pool_arena.len() - canvas.pool_word_off {
+        return false;
+    }
+    let end = canvas.pool_word_off + wlen;
+    let mut zi = canvas.pool_word_off;
+    while zi < end {
+        pool_arena[zi] = 0u32;
+        zi = zi + 1usize;
+    }
+    let col = argb_to_color(argb);
+    if col.a > 0u8 {
+        let cspec = canvas_spec(canvas);
+        gfx2d.clear_surface(&mut pool_arena[canvas.pool_word_off..end], cspec, col);
+    }
+    canvas.draw_count = canvas.draw_count +% 1u32;
+    return true;
+}
+
+pub fn art_canvas_draw_rect(
+    canvas: &mut ArtCanvasSurface,
+    pool_arena: &mut [u32],
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    radius: i32,
+    argb: u32,
+) -> bool {
+    if !canvas.active {
+        return false;
+    }
+    let Option.Some(wlen) = canvas_word_slice_len(canvas) else {
+        return false;
+    };
+    if canvas.pool_word_off > pool_arena.len() || wlen > pool_arena.len() - canvas.pool_word_off {
+        return false;
+    }
+    let end = canvas.pool_word_off + wlen;
+    let cspec = canvas_spec(canvas);
+    let r = gfx2d.rect_i32(x, y, w, h);
+    gfx2d.fill_rrect_aa(&mut pool_arena[canvas.pool_word_off..end], cspec, r, radius, argb_to_color(argb));
+    canvas.draw_count = canvas.draw_count +% 1u32;
+    return true;
+}
+
+pub fn art_canvas_stroke_rect(
+    canvas: &mut ArtCanvasSurface,
+    pool_arena: &mut [u32],
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    radius: i32,
+    thickness: i32,
+    argb: u32,
+) -> bool {
+    if !canvas.active {
+        return false;
+    }
+    let Option.Some(wlen) = canvas_word_slice_len(canvas) else {
+        return false;
+    };
+    if canvas.pool_word_off > pool_arena.len() || wlen > pool_arena.len() - canvas.pool_word_off {
+        return false;
+    }
+    let end = canvas.pool_word_off + wlen;
+    let cspec = canvas_spec(canvas);
+    let r = gfx2d.rect_i32(x, y, w, h);
+    gfx2d.stroke_rrect_aa(&mut pool_arena[canvas.pool_word_off..end], cspec, r, radius, thickness, argb_to_color(argb));
+    canvas.draw_count = canvas.draw_count +% 1u32;
+    return true;
+}
+
+pub fn art_canvas_draw_line_path(
+    canvas: &mut ArtCanvasSurface,
+    pool_arena: &mut [u32],
+    ax: i32,
+    ay: i32,
+    bx: i32,
+    by: i32,
+    half_width_px: i32,
+    argb: u32,
+) -> bool {
+    if !canvas.active || half_width_px <= 0i32 {
+        return false;
+    }
+    let Option.Some(wlen) = canvas_word_slice_len(canvas) else {
+        return false;
+    };
+    if canvas.pool_word_off > pool_arena.len() || wlen > pool_arena.len() - canvas.pool_word_off {
+        return false;
+    }
+    let fb = &mut pool_arena[canvas.pool_word_off..(canvas.pool_word_off + wlen)];
+    let col = argb_to_color(argb);
+    let stride_px = (canvas.stride_bytes / 4u32) as usize;
+    let hw_q8 = (half_width_px as i64) * 256i64;
+    let ax_q8 = (ax as i64) * 256i64 + 128i64;
+    let ay_q8 = (ay as i64) * 256i64 + 128i64;
+    let bx_q8 = (bx as i64) * 256i64 + 128i64;
+    let by_q8 = (by as i64) * 256i64 + 128i64;
+    let mut y: u32 = 0u32;
+    while y < canvas.height {
+        let py_q8 = (y as i64) * 256i64 + 128i64;
+        let mut x: u32 = 0u32;
+        while x < canvas.width {
+            let px_q8 = (x as i64) * 256i64 + 128i64;
+            let dist = gfx2d.sdf_segment_q8(px_q8, py_q8, ax_q8, ay_q8, bx_q8, by_q8) - hw_q8;
+            let cov = gfx2d.coverage_from_sdf_q8(dist);
+            if cov > 0u8 {
+                let a = (((col.a as u32) * (cov as u32) + 127u32) / 255u32) as% u8;
+                if a > 0u8 {
+                    let idx = (y as usize) * stride_px + (x as usize);
+                    if idx < fb.len() {
+                        fb[idx] = gfx2d.blend_over_xrgb(gfx2d.with_alpha(col, a), fb[idx]);
+                    }
+                }
+            }
+            x = x + 1u32;
+        }
+        y = y + 1u32;
+    }
+    canvas.draw_count = canvas.draw_count +% 1u32;
+    return true;
+}
+
+pub fn art_canvas_exec_cmd_log(
+    canvas: &mut ArtCanvasSurface,
+    pool_arena: &mut [u32],
+    log: &dex_lower.CanvasCmdLog,
+) -> bool {
+    if !canvas.active || log.overflow || log.len > dex_lower.MAX_CANVAS_CMDS {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < log.len {
+        let c = log.cmds[i];
+        if c.op == dex_lower.GFX_CMD_CLEAR {
+            if !art_canvas_clear(canvas, pool_arena, c.argb) { return false; }
+        } else if c.op == dex_lower.GFX_CMD_FILL_RECT {
+            if !art_canvas_draw_rect(canvas, pool_arena, c.a0, c.a1, c.a2, c.a3, 4i32, c.argb) { return false; }
+        } else if c.op == dex_lower.GFX_CMD_STROKE_RECT {
+            if !art_canvas_stroke_rect(canvas, pool_arena, c.a0, c.a1, c.a2, c.a3, 4i32, 2i32, c.argb) { return false; }
+        } else if c.op == dex_lower.GFX_CMD_DRAW_LINE {
+            if !art_canvas_draw_line_path(canvas, pool_arena, c.a0, c.a1, c.a2, c.a3, 1i32, c.argb) { return false; }
+        } else {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn art_canvas_present_to_ramfb(
+    canvas: &ArtCanvasSurface,
+    ws: &mut brace_shell.ShellWorkspace,
+    wl: &mut wl_shm.WlShmServerState,
+    pool_arena: &[u32],
+    pool_arena_base_paddr: u64,
+    fb_info: ramfb.SimpleFbInfo,
+    fb_pixels: &mut [u32],
+    bg_xrgb: u32,
+    hud_privacy_visible: bool,
+) -> Result<compositor_blit.CompositeReport, ArtCanvasError> {
+    if !canvas.active {
+        return Result.Err(ArtCanvasError.SurfaceError);
+    }
+    match wl_shm.wl_commit_surface(wl, ws, canvas.domain_id, canvas.wl_surface_id) {
+        Result.Ok(_) => {}
+        Result.Err(_) => { return Result.Err(ArtCanvasError.SurfaceError); }
+    }
+    match compositor_blit.composite_workspace_to_ramfb(
+        ws,
+        wl,
+        pool_arena,
+        pool_arena_base_paddr,
+        fb_info,
+        fb_pixels,
+        bg_xrgb,
+        hud_privacy_visible,
+    ) {
+        Result.Ok(rep) => { return Result.Ok(rep); }
+        Result.Err(_) => { return Result.Err(ArtCanvasError.CompositeFailed); }
+    }
+}

@@ -1,0 +1,385 @@
+import ir2a64.ir_parse;
+
+pub const MAX_SPILL_SLOTS: usize = 64usize;
+pub const MAX_STACK_SLOTS: usize = 64usize;
+pub const MAX_CALL_SITES: usize = 256usize;
+pub const NUM_ALLOC_REGS: usize = 16usize;
+pub const NUM_CALLER_SAVED: usize = 7usize;
+
+pub const LOC_NONE: u8 = 0u8;
+pub const LOC_REG: u8 = 1u8;
+pub const LOC_SPILL: u8 = 2u8;
+
+pub enum RegAllocError {
+    TooManySsaVals,
+    SpillOverflow,
+    TooManyStackSlots,
+    TooManyCalls,
+    InvalidFunc,
+}
+
+impl Copy for RegAllocError {}
+
+pub struct ValHome {
+    pub kind: u8,
+    pub hw_reg: u8,
+    pub spill_slot: u16,
+    pub is_stack_slot: bool,
+    pub stack_slot_idx: u16,
+}
+
+impl Copy for ValHome {}
+
+pub struct RegAllocPlan {
+    pub homes: [ValHome; 256],
+    pub val_len: usize,
+    pub spill_count: u16,
+    pub stack_slot_count: u16,
+    pub stack_slot_offsets: [u32; 64],
+    pub stack_slot_bytes: [u32; 64],
+    pub total_slot_bytes: u32,
+    pub callee_saved_mask: u16,
+}
+
+fn empty_home() -> ValHome {
+    return ValHome.{
+        kind: LOC_NONE,
+        hw_reg: 0u8,
+        spill_slot: 0u16,
+        is_stack_slot: false,
+        stack_slot_idx: 0u16,
+    };
+}
+
+pub fn new_reg_alloc_plan() -> RegAllocPlan {
+    return RegAllocPlan.{
+        homes: [empty_home(); 256],
+        val_len: 0usize,
+        spill_count: 0u16,
+        stack_slot_count: 0u16,
+        stack_slot_offsets: [0u32; 64],
+        stack_slot_bytes: [0u32; 64],
+        total_slot_bytes: 0u32,
+        callee_saved_mask: 0u16,
+    };
+}
+
+fn phys_reg_for_pool_idx(idx: usize) -> u8 {
+    if idx == 0usize { return 9u8; }
+    if idx == 1usize { return 10u8; }
+    if idx == 2usize { return 11u8; }
+    if idx == 3usize { return 12u8; }
+    if idx == 4usize { return 13u8; }
+    if idx == 5usize { return 14u8; }
+    if idx == 6usize { return 15u8; }
+    if idx == 7usize { return 19u8; }
+    if idx == 8usize { return 20u8; }
+    if idx == 9usize { return 21u8; }
+    if idx == 10usize { return 22u8; }
+    if idx == 11usize { return 23u8; }
+    if idx == 12usize { return 24u8; }
+    if idx == 13usize { return 25u8; }
+    if idx == 14usize { return 26u8; }
+    return 27u8;
+}
+
+fn record_use_pos(op: ir_parse.IrOpnd, pos: u32, last_use: &mut [u32; 256], val_len: usize) {
+    if op.kind != ir_parse.OPND_VAL {
+        return;
+    }
+    let vid = op.val as% usize;
+    if vid < val_len && pos > last_use[vid] {
+        last_use[vid] = pos;
+    }
+}
+
+fn push_call_pos(call_pos: &mut [u32; 256], call_len: &mut usize, pos: u32) -> Result<(), RegAllocError> {
+    if *call_len >= MAX_CALL_SITES {
+        return Result.Err(RegAllocError.TooManyCalls);
+    }
+    call_pos[*call_len] = pos;
+    *call_len = *call_len + 1usize;
+    return Result.Ok(());
+}
+
+pub fn allocate_registers(
+    f: &ir_parse.IrFunc,
+    meta: &ir_parse.IrModuleMeta,
+    plan: &mut RegAllocPlan,
+) -> Result<(), RegAllocError> {
+    if f.val_len > ir_parse.MAX_SSA_VALS {
+        return Result.Err(RegAllocError.TooManySsaVals);
+    }
+    if f.block_len == 0usize || f.block_len > ir_parse.MAX_BLOCKS {
+        return Result.Err(RegAllocError.InvalidFunc);
+    }
+
+    plan.val_len = f.val_len;
+    plan.spill_count = 0u16;
+    plan.stack_slot_count = 0u16;
+    plan.total_slot_bytes = 0u32;
+    plan.callee_saved_mask = 0u16;
+
+    let mut i: usize = 0usize;
+    while i < f.val_len {
+        plan.homes[i] = empty_home();
+        i = i + 1usize;
+    }
+
+    let mut def_pos = [0u32; 256];
+    let mut last_use = [0u32; 256];
+    let mut blk_start_pos = [0u32; 64];
+    let mut blk_end_pos = [0u32; 64];
+    let mut call_pos = [0u32; 256];
+    let mut call_len: usize = 0usize;
+
+    let mut cur_pos: u32 = 0u32;
+    let mut bi: usize = 0usize;
+    while bi < f.block_len {
+        let blk = f.blocks[bi];
+        blk_start_pos[bi] = cur_pos;
+        let mut pi: usize = 0usize;
+        while pi < (blk.param_len as usize) {
+            let vid = blk.param_vals[pi] as usize;
+            if vid < f.val_len {
+                def_pos[vid] = cur_pos;
+                last_use[vid] = cur_pos;
+            }
+            pi = pi + 1usize;
+        }
+        cur_pos = cur_pos + 1u32;
+
+        let istart = blk.insn_start as usize;
+        let ilen = blk.insn_len as usize;
+        let mut ip: usize = 0usize;
+        while ip < ilen {
+            let ins = f.insns[istart + ip];
+            let mut oi: usize = 0usize;
+            while oi < (ins.opnd_len as usize) {
+                record_use_pos(ins.opnds[oi], cur_pos, &mut last_use, f.val_len);
+                oi = oi + 1usize;
+            }
+            let mut ei: usize = 0usize;
+            while ei < (ins.extra_len as usize) {
+                record_use_pos(f.extra_opnds[(ins.extra_start as usize) + ei], cur_pos, &mut last_use, f.val_len);
+                ei = ei + 1usize;
+            }
+            if ins.op == ir_parse.IOP_CALL || ins.op == ir_parse.IOP_CALL_IND {
+                push_call_pos(&mut call_pos, &mut call_len, cur_pos)?;
+            }
+            if ins.has_res {
+                let dvid = ins.dst_val as usize;
+                if dvid < f.val_len {
+                    def_pos[dvid] = cur_pos;
+                    last_use[dvid] = cur_pos;
+                    if ins.op == ir_parse.IOP_SLOT {
+                        if (plan.stack_slot_count as usize) >= MAX_STACK_SLOTS {
+                            return Result.Err(RegAllocError.TooManyStackSlots);
+                        }
+                        let ptr_tid = ins.res_tid as usize;
+                        let mut slot_sz: u32 = 8u32;
+                        if ptr_tid < meta.type_len {
+                            let inner = meta.types[ptr_tid].inner_tid;
+                            let raw_sz = ir_parse.type_size_bytes(meta, inner);
+                            slot_sz = (raw_sz + 7u32) & ~7u32;
+                            if slot_sz < 8u32 {
+                                slot_sz = 8u32;
+                            }
+                        }
+                        if slot_sz > 4096u32 - plan.total_slot_bytes {
+                            return Result.Err(RegAllocError.TooManyStackSlots);
+                        }
+                        let sidx = plan.stack_slot_count as usize;
+                        plan.stack_slot_offsets[sidx] = plan.total_slot_bytes;
+                        plan.stack_slot_bytes[sidx] = slot_sz;
+                        plan.total_slot_bytes = plan.total_slot_bytes + slot_sz;
+                        plan.homes[dvid].is_stack_slot = true;
+                        plan.homes[dvid].stack_slot_idx = plan.stack_slot_count;
+                        plan.stack_slot_count = plan.stack_slot_count + 1u16;
+                    }
+                }
+            }
+            cur_pos = cur_pos + 1u32;
+            ip = ip + 1usize;
+        }
+
+        if blk.term_op == ir_parse.TERM_CBR || blk.term_op == ir_parse.TERM_SWITCH || blk.term_op == ir_parse.TERM_RET {
+            record_use_pos(blk.term_cond, cur_pos, &mut last_use, f.val_len);
+        }
+        let n_edges: usize = if blk.term_op == ir_parse.TERM_BR then 1usize else if blk.term_op == ir_parse.TERM_CBR then 2usize else if blk.term_op == ir_parse.TERM_SWITCH then (blk.succ_count as usize) else 0usize;
+        let mut ei2: usize = 0usize;
+        while ei2 < n_edges {
+            let estart = blk.edge_args_start[ei2] as usize;
+            let elen = blk.edge_args_len[ei2] as usize;
+            let mut ai: usize = 0usize;
+            while ai < elen {
+                record_use_pos(f.edge_args[estart + ai], cur_pos, &mut last_use, f.val_len);
+                ai = ai + 1usize;
+            }
+            if (blk.succ_blocks[ei2] as usize) <= bi {
+                push_call_pos(&mut call_pos, &mut call_len, cur_pos)?;
+            }
+            ei2 = ei2 + 1usize;
+        }
+        if blk.term_op == ir_parse.TERM_SWITCH {
+            let estart = blk.edge_args_start[7] as usize;
+            let elen = blk.edge_args_len[7] as usize;
+            let mut ai: usize = 0usize;
+            while ai < elen {
+                record_use_pos(f.edge_args[estart + ai], cur_pos, &mut last_use, f.val_len);
+                ai = ai + 1usize;
+            }
+            if (blk.succ_blocks[7] as usize) <= bi {
+                push_call_pos(&mut call_pos, &mut call_len, cur_pos)?;
+            }
+        }
+        blk_end_pos[bi] = cur_pos;
+        cur_pos = cur_pos + 1u32;
+        bi = bi + 1usize;
+    }
+
+    let mut pass: usize = 0usize;
+    while pass < 2usize {
+        let mut b2: usize = 0usize;
+        while b2 < f.block_len {
+            let blk = f.blocks[b2];
+            let n_edges: usize = if blk.term_op == ir_parse.TERM_BR then 1usize else if blk.term_op == ir_parse.TERM_CBR then 2usize else if blk.term_op == ir_parse.TERM_SWITCH then (blk.succ_count as usize) else 0usize;
+            let mut ei2: usize = 0usize;
+            while ei2 < n_edges {
+                let tgt = blk.succ_blocks[ei2] as usize;
+                if tgt <= b2 {
+                    let mut v: usize = 0usize;
+                    while v < f.val_len {
+                        if def_pos[v] < blk_end_pos[b2] && last_use[v] >= blk_start_pos[tgt] {
+                            if blk_end_pos[b2] > last_use[v] {
+                                last_use[v] = blk_end_pos[b2];
+                            }
+                        }
+                        v = v + 1usize;
+                    }
+                }
+                ei2 = ei2 + 1usize;
+            }
+            if blk.term_op == ir_parse.TERM_SWITCH {
+                let tgt = blk.succ_blocks[7] as usize;
+                if tgt <= b2 {
+                    let mut v: usize = 0usize;
+                    while v < f.val_len {
+                        if def_pos[v] < blk_end_pos[b2] && last_use[v] >= blk_start_pos[tgt] {
+                            if blk_end_pos[b2] > last_use[v] {
+                                last_use[v] = blk_end_pos[b2];
+                            }
+                        }
+                        v = v + 1usize;
+                    }
+                }
+            }
+            b2 = b2 + 1usize;
+        }
+        pass = pass + 1usize;
+    }
+
+    let mut crosses_call = [false; 256];
+    let mut vi: usize = 0usize;
+    while vi < f.val_len {
+        let mut ci: usize = 0usize;
+        while ci < call_len {
+            if def_pos[vi] < call_pos[ci] && last_use[vi] >= call_pos[ci] {
+                crosses_call[vi] = true;
+                break;
+            }
+            ci = ci + 1usize;
+        }
+        vi = vi + 1usize;
+    }
+
+    let mut order = [0usize; 256];
+    let mut oi2: usize = 0usize;
+    while oi2 < f.val_len {
+        order[oi2] = oi2;
+        oi2 = oi2 + 1usize;
+    }
+    let mut s_i: usize = 1usize;
+    while s_i < f.val_len {
+        let key = order[s_i];
+        let mut j = s_i;
+        while j > 0usize && def_pos[order[j - 1usize]] > def_pos[key] {
+            order[j] = order[j - 1usize];
+            j = j - 1usize;
+        }
+        order[j] = key;
+        s_i = s_i + 1usize;
+    }
+
+    let mut reg_owner = [256usize; 16];
+    let mut step: usize = 0usize;
+    while step < f.val_len {
+        let vid = order[step];
+        let dpos = def_pos[vid];
+
+        let mut r: usize = 0usize;
+        while r < NUM_ALLOC_REGS {
+            let owner = reg_owner[r];
+            if owner < f.val_len && last_use[owner] < dpos {
+                reg_owner[r] = 256usize;
+            }
+            r = r + 1usize;
+        }
+
+        let start_r: usize = if crosses_call[vid] then NUM_CALLER_SAVED else 0usize;
+        let mut chosen: usize = NUM_ALLOC_REGS;
+        let mut sr = start_r;
+        while sr < NUM_ALLOC_REGS {
+            if reg_owner[sr] >= f.val_len {
+                chosen = sr;
+                break;
+            }
+            sr = sr + 1usize;
+        }
+
+        if chosen < NUM_ALLOC_REGS {
+            reg_owner[chosen] = vid;
+            plan.homes[vid].kind = LOC_REG;
+            plan.homes[vid].hw_reg = phys_reg_for_pool_idx(chosen);
+            if chosen >= NUM_CALLER_SAVED {
+                plan.callee_saved_mask = plan.callee_saved_mask | (1u16 << ((chosen - NUM_CALLER_SAVED) as% u16));
+            }
+        } else {
+            let mut best_r: usize = NUM_ALLOC_REGS;
+            let mut best_end: u32 = last_use[vid];
+            let mut sr2 = start_r;
+            while sr2 < NUM_ALLOC_REGS {
+                let owner = reg_owner[sr2];
+                if owner < f.val_len && last_use[owner] > best_end {
+                    best_end = last_use[owner];
+                    best_r = sr2;
+                }
+                sr2 = sr2 + 1usize;
+            }
+            if (plan.spill_count as usize) >= MAX_SPILL_SLOTS {
+                return Result.Err(RegAllocError.SpillOverflow);
+            }
+            let slot = plan.spill_count;
+            plan.spill_count = plan.spill_count + 1u16;
+            if best_r < NUM_ALLOC_REGS {
+                let victim = reg_owner[best_r];
+                plan.homes[victim].kind = LOC_SPILL;
+                plan.homes[victim].hw_reg = 0u8;
+                plan.homes[victim].spill_slot = slot;
+                reg_owner[best_r] = vid;
+                plan.homes[vid].kind = LOC_REG;
+                plan.homes[vid].hw_reg = phys_reg_for_pool_idx(best_r);
+                if best_r >= NUM_CALLER_SAVED {
+                    plan.callee_saved_mask = plan.callee_saved_mask | (1u16 << ((best_r - NUM_CALLER_SAVED) as% u16));
+                }
+            } else {
+                plan.homes[vid].kind = LOC_SPILL;
+                plan.homes[vid].hw_reg = 0u8;
+                plan.homes[vid].spill_slot = slot;
+            }
+        }
+        step = step + 1usize;
+    }
+
+    return Result.Ok(());
+}

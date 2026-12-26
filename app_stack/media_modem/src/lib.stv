@@ -26,8 +26,14 @@ pub const MAX_GPU_RESETS_BEFORE_QUARANTINE: u32 = 3u32;
 pub const QMI_TLV_HDR_LEN: usize = 3usize;
 pub const MAX_QMI_TLVS: usize = 254usize;
 pub const QMI_VALID_FLAGS_MASK: u8 = 0x07u8;
+pub const DEVICE_LOCK_BFU: u32 = 0u32;
+pub const DEVICE_LOCK_UNLOCKED: u32 = 1u32;
+pub const DEVICE_LOCK_SCREEN_LOCKED: u32 = 2u32;
+pub const DEVICE_LOCK_EMERGENCY_WIPED: u32 = 3u32;
 
 const EXPECTED_FOREGROUND_STATE: u32 = 1u32;
+const MAX_GPU_HISTORY: usize = 64usize;
+const QMI_NAS_EMERGENCY_MSG_MAX: u16 = 0x001Fu16;
 const MAX_U32_VAL: u32 = 0xFFFF_FFFFu32;
 const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
 
@@ -85,6 +91,7 @@ pub enum QmiError {
     TooManyTlvs,
     InvalidTlvType,
     DuplicateTlvType,
+    BlockedWhileLocked,
 }
 
 impl Copy for QmiError {}
@@ -147,6 +154,11 @@ impl Copy for GpuTdrOutcome {}
 
 pub struct GpuSchedulerTable {
     contexts: [GpuContextState; 8],
+    history_ids: [u32; 64],
+    history_resets: [u32; 64],
+    history_stalled: [u32; 64],
+    history_quarantined: [bool; 64],
+    history_count: usize,
     total_resets: u64,
 }
 
@@ -225,6 +237,9 @@ pub fn audio_ring_read_slot(ring: &AudioMixerRing, idx: usize) -> Option<AudioRi
     let slot: AudioRingSlot = ring.slots[idx];
     barriers.dmb_ishld();
     let seq_after: u64 = ring.published_seq;
+    if slot.seq == 0u64 {
+        return Option.None;
+    }
     if slot.seq > seq_before {
         return Option.None;
     }
@@ -341,6 +356,18 @@ pub fn mic_gate_set_lifecycle_state(gate: &mut MicGateState, lifecycle_state: u3
     gate.lifecycle_state = lifecycle_state;
     gate.latch_generation = gate.latch_generation +% 1u64;
     barriers.dmb_ishst();
+}
+
+pub fn mic_gate_set_lifecycle_state_attested(
+    gate: &mut MicGateState,
+    lifecycle_state: u32,
+    compositor_attested: bool
+) -> bool {
+    if lifecycle_state == EXPECTED_FOREGROUND_STATE && !compositor_attested {
+        return false;
+    }
+    mic_gate_set_lifecycle_state(gate, lifecycle_state);
+    return true;
 }
 
 pub fn mic_gate_is_kill_latched(gate: &MicGateState) -> bool {
@@ -585,8 +612,55 @@ pub fn gpu_scheduler_new() -> GpuSchedulerTable {
     };
     return GpuSchedulerTable.{
         contexts: [empty; 8],
+        history_ids: [0u32; 64],
+        history_resets: [0u32; 64],
+        history_stalled: [0u32; 64],
+        history_quarantined: [false; 64],
+        history_count: 0usize,
         total_resets: 0u64,
     };
+}
+
+fn find_gpu_history_idx(table: &GpuSchedulerTable, context_id: u32) -> usize {
+    let mut i: usize = 0usize;
+    while i < table.history_count && i < MAX_GPU_HISTORY {
+        if table.history_ids[i] == context_id {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    return MAX_GPU_HISTORY;
+}
+
+fn upsert_gpu_history(
+    table: &mut GpuSchedulerTable,
+    context_id: u32,
+    stalled_ms: u32,
+    reset_count: u32,
+    quarantined: bool
+) {
+    if context_id == 0u32 {
+        return;
+    }
+    let idx: usize = find_gpu_history_idx(table, context_id);
+    if idx < MAX_GPU_HISTORY {
+        table.history_stalled[idx] = stalled_ms;
+        if reset_count > table.history_resets[idx] {
+            table.history_resets[idx] = reset_count;
+        }
+        if quarantined || table.history_resets[idx] >= MAX_GPU_RESETS_BEFORE_QUARANTINE {
+            table.history_quarantined[idx] = true;
+        }
+        return;
+    }
+    if table.history_count < MAX_GPU_HISTORY {
+        let pos: usize = table.history_count;
+        table.history_ids[pos] = context_id;
+        table.history_stalled[pos] = stalled_ms;
+        table.history_resets[pos] = reset_count;
+        table.history_quarantined[pos] = quarantined || reset_count >= MAX_GPU_RESETS_BEFORE_QUARANTINE;
+        table.history_count = pos + 1usize;
+    }
 }
 
 pub fn gpu_context_activate(table: &mut GpuSchedulerTable, ctx_idx: usize, context_id: u32) -> Result<(), TdrError> {
@@ -611,10 +685,27 @@ pub fn gpu_context_activate(table: &mut GpuSchedulerTable, ctx_idx: usize, conte
         }
         i = i + 1usize;
     }
+    let hist_idx: usize = find_gpu_history_idx(table, context_id);
+    if hist_idx < MAX_GPU_HISTORY {
+        if table.history_quarantined[hist_idx] || table.history_resets[hist_idx] >= MAX_GPU_RESETS_BEFORE_QUARANTINE {
+            return Result.Err(TdrError.ContextQuarantined);
+        }
+    }
     let prev: GpuContextState = table.contexts[ctx_idx];
+    if prev.context_id != 0u32 && prev.context_id != context_id {
+        upsert_gpu_history(table, prev.context_id, prev.stalled_ms, prev.reset_count, prev.quarantined);
+    }
     let same_ctx: bool = prev.context_id == context_id;
-    let carry_resets: u32 = if same_ctx then prev.reset_count else 0u32;
-    let carry_stalled: u32 = if same_ctx then prev.stalled_ms else 0u32;
+    let mut carry_resets: u32 = if same_ctx then prev.reset_count else 0u32;
+    let mut carry_stalled: u32 = if same_ctx then prev.stalled_ms else 0u32;
+    if hist_idx < MAX_GPU_HISTORY {
+        if table.history_resets[hist_idx] > carry_resets {
+            carry_resets = table.history_resets[hist_idx];
+        }
+        if table.history_stalled[hist_idx] > carry_stalled {
+            carry_stalled = table.history_stalled[hist_idx];
+        }
+    }
     table.contexts[ctx_idx] = GpuContextState.{
         context_id: context_id,
         active: true,
@@ -689,6 +780,7 @@ pub fn step_gpu_tdr_watchdog(
         table.contexts[ctx_idx].healthy = false;
         table.contexts[ctx_idx].quarantined = now_quarantined;
         table.total_resets = table.total_resets +% 1u64;
+        upsert_gpu_history(table, expected_context_id, 0u32, next_resets, now_quarantined);
         let after_siblings: u64 = gpu_sibling_checksum(table, ctx_idx);
         return Result.Ok(GpuTdrOutcome.{
             target_reset: true,
@@ -702,12 +794,21 @@ pub fn step_gpu_tdr_watchdog(
     if next_stalled > 0u32 {
         table.contexts[ctx_idx].healthy = false;
     }
+    let resets_after: u32 = table.contexts[ctx_idx].reset_count;
+    let quarantined_after: bool = table.contexts[ctx_idx].quarantined;
+    upsert_gpu_history(
+        table,
+        expected_context_id,
+        next_stalled,
+        resets_after,
+        quarantined_after
+    );
     let after_siblings: u64 = gpu_sibling_checksum(table, ctx_idx);
     return Result.Ok(GpuTdrOutcome.{
         target_reset: false,
         stalled_ms_after: next_stalled,
-        reset_count_after: table.contexts[ctx_idx].reset_count,
-        quarantined_after: table.contexts[ctx_idx].quarantined,
+        reset_count_after: resets_after,
+        quarantined_after: quarantined_after,
         siblings_untouched: before_siblings == after_siblings,
     });
 }
@@ -839,6 +940,92 @@ pub fn filter_and_copy_qmi_packet(
         frame_len: 0u16,
     };
     match parse_and_filter_qmi_packet(buf, pkt_len) {
+        Result.Ok(s) => {
+            summary = s;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut i: usize = 0usize;
+    while i < pkt_len {
+        out_buf[i] = buf[i];
+        i = i + 1usize;
+    }
+    while i < QMI_MAX_PACKET_BYTES {
+        out_buf[i] = 0u8;
+        i = i + 1usize;
+    }
+    return Result.Ok(summary);
+}
+
+pub fn is_qmi_allowed_for_lock_state(
+    svc_id: u8,
+    msg_id: u16,
+    lock_state: u32,
+    emergency_call_active: bool
+) -> bool {
+    if !is_qmi_msg_id_allowed(svc_id, msg_id) {
+        return false;
+    }
+    if lock_state == DEVICE_LOCK_UNLOCKED {
+        return true;
+    }
+    if svc_id == QMI_SVC_WDS || svc_id == QMI_SVC_UIM {
+        return false;
+    }
+    if svc_id == QMI_SVC_NAS {
+        return emergency_call_active && msg_id <= QMI_NAS_EMERGENCY_MSG_MAX;
+    }
+    return false;
+}
+
+pub fn parse_and_filter_qmi_packet_for_lock_state(
+    buf: &[u8; 2048],
+    pkt_len: usize,
+    lock_state: u32,
+    emergency_call_active: bool
+) -> Result<QmiPacketSummary, QmiError> {
+    let mut summary = QmiPacketSummary.{
+        service_id: 0u8,
+        txn_id: 0u16,
+        msg_id: 0u16,
+        flags: 0u8,
+        tlv_count: 0u16,
+        payload_len: 0u16,
+        frame_len: 0u16,
+    };
+    match parse_and_filter_qmi_packet(buf, pkt_len) {
+        Result.Ok(s) => {
+            summary = s;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !is_qmi_allowed_for_lock_state(summary.service_id, summary.msg_id, lock_state, emergency_call_active) {
+        return Result.Err(QmiError.BlockedWhileLocked);
+    }
+    return Result.Ok(summary);
+}
+
+pub fn filter_and_copy_qmi_packet_for_lock_state(
+    buf: &[u8; 2048],
+    pkt_len: usize,
+    out_buf: &mut [u8; 2048],
+    lock_state: u32,
+    emergency_call_active: bool
+) -> Result<QmiPacketSummary, QmiError> {
+    let mut summary = QmiPacketSummary.{
+        service_id: 0u8,
+        txn_id: 0u16,
+        msg_id: 0u16,
+        flags: 0u8,
+        tlv_count: 0u16,
+        payload_len: 0u16,
+        frame_len: 0u16,
+    };
+    match parse_and_filter_qmi_packet_for_lock_state(buf, pkt_len, lock_state, emergency_call_active) {
         Result.Ok(s) => {
             summary = s;
         }

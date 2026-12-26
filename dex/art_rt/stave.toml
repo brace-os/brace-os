@@ -3,3 +3,10 @@ kind = "lib"
 
 [dependencies]
 hal = { path = "../../kernel/hal" }
+dex_verify = { path = "../dex_verify" }
+dex2ir = { path = "../dex2ir" }
+ir2a64 = { path = "../ir2a64" }
+local_pkg_perm = { path = "../../security/local_pkg_perm" }
+gfx2d = { path = "../../ui/gfx2d" }
+brace_shell = { path = "../../shell/brace_shell" }
+ramfb = { path = "../../mobile/ramfb" }

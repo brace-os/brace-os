@@ -1,14 +1,43 @@
+import cow_flash;
+
 pub const CAP_VFS_ABI_VERSION: u32 = 1u32;
 
 pub const RIGHT_READ: u32 = 1u32;
 pub const RIGHT_WRITE: u32 = 2u32;
 pub const RIGHT_APPEND: u32 = 4u32;
 pub const RIGHT_EXEC: u32 = 8u32;
-pub const RIGHTS_ALL: u32 = 15u32;
+pub const RIGHT_CREATE: u32 = 16u32;
+pub const RIGHT_UNLINK: u32 = 32u32;
+pub const RIGHT_RENAME: u32 = 64u32;
+pub const RIGHTS_ALL: u32 = 0x7Fu32;
+pub const RIGHTS_RO_BUNDLE: u32 = RIGHT_READ | RIGHT_EXEC;
+pub const RIGHTS_RW_DATA: u32 = RIGHT_READ | RIGHT_WRITE | RIGHT_APPEND | RIGHT_CREATE | RIGHT_UNLINK | RIGHT_RENAME;
 
 pub const MAX_SEGMENT_LEN: usize = 64usize;
+pub const MAX_PATH_DEPTH: usize = 16usize;
 pub const BRFS_BLOCK_BYTES: u64 = 4096u64;
 pub const MAX_FILE_SIZE: u64 = 0xFFFF_FFFF_FFFF_F000u64;
+
+pub const O_RDONLY: u32 = 0u32;
+pub const O_WRONLY: u32 = 1u32;
+pub const O_RDWR: u32 = 2u32;
+pub const O_ACCMODE: u32 = 3u32;
+pub const O_CREAT: u32 = 64u32;
+pub const O_EXCL: u32 = 128u32;
+pub const O_TRUNC: u32 = 512u32;
+pub const O_APPEND: u32 = 1024u32;
+pub const O_DIRECTORY: u32 = 16384u32;
+pub const O_NOFOLLOW: u32 = 32768u32;
+pub const O_CLOEXEC: u32 = 524288u32;
+pub const O_PATH: u32 = 2097152u32;
+pub const AT_REMOVEDIR: u32 = 512u32;
+
+pub const S_IFMT: u32 = 0xF000u32;
+pub const S_IFDIR: u32 = 0x4000u32;
+pub const S_IFREG: u32 = 0x8000u32;
+pub const DT_DIR: u8 = 4u8;
+pub const DT_REG: u8 = 8u8;
+pub const LINUX_STAT_SIZE: usize = 128usize;
 
 const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325u64;
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01B3u64;
@@ -37,6 +66,17 @@ pub enum VfsError {
     SegmentBufferFull,
     OffsetOutOfBounds,
     Overflow,
+    NotFound,
+    NotDirectory,
+    IsDirectory,
+    AlreadyExists,
+    DirectoryNotEmpty,
+    NoSpace,
+    ReadOnlyFilesystem,
+    CorruptMetadata,
+    InvalidFlags,
+    WxViolation,
+    NotMounted,
 }
 
 impl Copy for VfsError {}
@@ -53,6 +93,7 @@ pub struct DirCap {
     pub dir_inode_id: u64,
     pub rights: u32,
     pub max_depth: usize,
+    pub dir_gen: u64,
 }
 
 impl Copy for DirCap {}
@@ -65,7 +106,63 @@ pub struct PathSegment {
 
 impl Copy for PathSegment {}
 
-pub fn empty_path_segment() -> PathSegment {
+pub struct VfsStat {
+    pub inode_id: u64,
+    pub size_bytes: u64,
+    pub dir_gen: u64,
+    pub mode: u32,
+    pub flags: u16,
+    pub is_dir: bool,
+    pub blocks_512: u64,
+}
+
+impl Copy for VfsStat {}
+
+pub struct VfsDirent {
+    pub inode_id: u64,
+    pub dt_type: u8,
+    pub name_len: u8,
+    pub name_bytes: [u8; 64],
+}
+
+impl Copy for VfsDirent {}
+
+pub struct VfsOpenResult {
+    pub is_dir: bool,
+    pub inode_id: u64,
+    pub size_bytes: u64,
+    pub mode: u32,
+    pub flags: u16,
+    pub file_cap: FileCap,
+    pub dir_cap: DirCap,
+}
+
+impl Copy for VfsOpenResult {}
+
+struct ParentLeaf {
+    parent_inode: u64,
+    leaf: PathSegment,
+    depth: usize,
+    any_readonly_dir: bool,
+}
+
+impl Copy for ParentLeaf {}
+
+struct WalkResult {
+    inode_id: u64,
+    depth: usize,
+    any_readonly_dir: bool,
+}
+
+impl Copy for WalkResult {}
+
+pub fn rights_wx_safe(rights: u32) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    let has_w: bool = (rights & RIGHT_WRITE) != 0u32;
+    let has_x: bool = (rights & RIGHT_EXEC) != 0u32;
+    return !(has_w && has_x);
+}
+
+pub fn empty_path_segment() -> PathSegment without(unsafe, alloc, rec, lock, io, block, park) {
     return PathSegment.{
         len: 0u8,
         bytes: [0u8; 64],
@@ -73,12 +170,24 @@ pub fn empty_path_segment() -> PathSegment {
     };
 }
 
-pub fn attenuate_file_cap(parent: FileCap, requested_rights: u32) -> Result<FileCap, VfsError> {
+pub fn empty_vfs_dirent() -> VfsDirent without(unsafe, alloc, rec, lock, io, block, park) {
+    return VfsDirent.{
+        inode_id: 0u64,
+        dt_type: 0u8,
+        name_len: 0u8,
+        name_bytes: [0u8; 64],
+    };
+}
+
+pub fn attenuate_file_cap(parent: FileCap, requested_rights: u32) -> Result<FileCap, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     if (parent.rights & (~RIGHTS_ALL)) != 0u32 {
         return Result.Err(VfsError.UnknownRights);
     }
     if (requested_rights & (~RIGHTS_ALL)) != 0u32 {
         return Result.Err(VfsError.UnknownRights);
+    }
+    if !rights_wx_safe(requested_rights) {
+        return Result.Err(VfsError.WxViolation);
     }
     if (requested_rights & parent.rights) != requested_rights {
         return Result.Err(VfsError.RightsEscalation);
@@ -90,12 +199,15 @@ pub fn attenuate_file_cap(parent: FileCap, requested_rights: u32) -> Result<File
     });
 }
 
-pub fn attenuate_dir_cap(parent: DirCap, requested_rights: u32, requested_max_depth: usize) -> Result<DirCap, VfsError> {
+pub fn attenuate_dir_cap(parent: DirCap, requested_rights: u32, requested_max_depth: usize) -> Result<DirCap, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     if (parent.rights & (~RIGHTS_ALL)) != 0u32 {
         return Result.Err(VfsError.UnknownRights);
     }
     if (requested_rights & (~RIGHTS_ALL)) != 0u32 {
         return Result.Err(VfsError.UnknownRights);
+    }
+    if !rights_wx_safe(requested_rights) {
+        return Result.Err(VfsError.WxViolation);
     }
     if (requested_rights & parent.rights) != requested_rights {
         return Result.Err(VfsError.RightsEscalation);
@@ -107,10 +219,11 @@ pub fn attenuate_dir_cap(parent: DirCap, requested_rights: u32, requested_max_de
         dir_inode_id: parent.dir_inode_id,
         rights: requested_rights,
         max_depth: requested_max_depth,
+        dir_gen: parent.dir_gen,
     });
 }
 
-fn build_path_segment(path_bytes: &[u8], start: usize, end: usize) -> Result<PathSegment, VfsError> {
+fn build_path_segment(path_bytes: &[u8], start: usize, end: usize) -> Result<PathSegment, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     let seg_len: usize = end - start;
     if seg_len > MAX_SEGMENT_LEN {
         return Result.Err(VfsError.SegmentTooLong);
@@ -132,7 +245,7 @@ fn build_path_segment(path_bytes: &[u8], start: usize, end: usize) -> Result<Pat
     });
 }
 
-pub fn resolve_rel_path_no_escape(cap: DirCap, path_bytes: &[u8], out_segments: &mut [PathSegment]) -> Result<usize, VfsError> {
+pub fn resolve_rel_path_no_escape(cap: DirCap, path_bytes: &[u8], out_segments: &mut [PathSegment]) -> Result<usize, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     if (cap.rights & (~RIGHTS_ALL)) != 0u32 {
         return Result.Err(VfsError.UnknownRights);
     }
@@ -202,7 +315,7 @@ pub fn resolve_rel_path_no_escape(cap: DirCap, path_bytes: &[u8], out_segments: 
     return Result.Ok(depth);
 }
 
-pub fn validate_pread_slice(cap: FileCap, current_dir_gen: u64, file_size: u64, offset: u64, len: u64) -> Result<u64, VfsError> {
+pub fn validate_pread_slice(cap: FileCap, current_dir_gen: u64, file_size: u64, offset: u64, len: u64) -> Result<u64, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     if (cap.rights & (~RIGHTS_ALL)) != 0u32 {
         return Result.Err(VfsError.UnknownRights);
     }
@@ -222,7 +335,7 @@ pub fn validate_pread_slice(cap: FileCap, current_dir_gen: u64, file_size: u64, 
     return Result.Ok(offset + len);
 }
 
-pub fn prepare_append_or_pwrite(cap: FileCap, current_dir_gen: u64, file_size: u64, offset: u64, len: u64, is_append: bool) -> Result<u64, VfsError> {
+pub fn prepare_append_or_pwrite(cap: FileCap, current_dir_gen: u64, file_size: u64, offset: u64, len: u64, is_append: bool) -> Result<u64, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     if (cap.rights & (~RIGHTS_ALL)) != 0u32 {
         return Result.Err(VfsError.UnknownRights);
     }
@@ -251,4 +364,918 @@ pub fn prepare_append_or_pwrite(cap: FileCap, current_dir_gen: u64, file_size: u
         return Result.Err(VfsError.Overflow);
     }
     return Result.Ok(offset);
+}
+
+fn map_brfs_err(e: cow_flash.BrfsError) -> VfsError without(unsafe, alloc, rec, lock, io, block, park) {
+    return match e {
+        cow_flash.BrfsError.BadBlockSize => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.BadMagic => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.UnsupportedVersion => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.UncommittedBarrier => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.BadChecksum => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.BadCommitTrailer => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.SplitBrain => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.NoValidSuperblock => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.CorruptInodeTable => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.CorruptDirBlock => VfsError.CorruptMetadata,
+        cow_flash.BrfsError.InvalidInode => VfsError.NotFound,
+        cow_flash.BrfsError.InvalidName => VfsError.InvalidChar,
+        cow_flash.BrfsError.NotFound => VfsError.NotFound,
+        cow_flash.BrfsError.NotDirectory => VfsError.NotDirectory,
+        cow_flash.BrfsError.IsDirectory => VfsError.IsDirectory,
+        cow_flash.BrfsError.AlreadyExists => VfsError.AlreadyExists,
+        cow_flash.BrfsError.DirFull => VfsError.NoSpace,
+        cow_flash.BrfsError.DirNotEmpty => VfsError.DirectoryNotEmpty,
+        cow_flash.BrfsError.TooManyExtents => VfsError.NoSpace,
+        cow_flash.BrfsError.OutOfBounds => VfsError.OffsetOutOfBounds,
+        cow_flash.BrfsError.NoSpace => VfsError.NoSpace,
+        cow_flash.BrfsError.ReadOnlyInode => VfsError.ReadOnlyFilesystem,
+        cow_flash.BrfsError.Overflow => VfsError.Overflow,
+        cow_flash.BrfsError.NotMounted => VfsError.NotMounted,
+    };
+}
+
+fn validate_dir_cap(vol: &cow_flash.BrfsVolume, cap: DirCap) -> Result<cow_flash.BrfsInode, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(VfsError.NotMounted);
+    }
+    if (cap.rights & (~RIGHTS_ALL)) != 0u32 {
+        return Result.Err(VfsError.UnknownRights);
+    }
+    if !rights_wx_safe(cap.rights) {
+        return Result.Err(VfsError.WxViolation);
+    }
+    if (cap.rights & RIGHT_READ) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    let mut ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, cap.dir_inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    if ino.kind != cow_flash.INODE_KIND_DIR {
+        return Result.Err(VfsError.NotDirectory);
+    }
+    if ino.dir_gen != cap.dir_gen {
+        return Result.Err(VfsError.StaleCapability);
+    }
+    return Result.Ok(ino);
+}
+
+pub fn vfs_root_cap(vol: &cow_flash.BrfsVolume, rights: u32, max_depth: usize) -> Result<DirCap, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(VfsError.NotMounted);
+    }
+    let mut root_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, vol.disk_sb.sb.root_inode) {
+        Result.Ok(v) => {
+            root_ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    let cap: DirCap = DirCap.{
+        dir_inode_id: vol.disk_sb.sb.root_inode,
+        rights: rights,
+        max_depth: max_depth,
+        dir_gen: root_ino.dir_gen,
+    };
+    match validate_dir_cap(vol, cap) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    return Result.Ok(cap);
+}
+
+fn walk_segments_checked(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    start_dir: u64,
+    segs: &[PathSegment],
+    count: usize,
+) -> Result<WalkResult, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut cur: u64 = start_dir;
+    let mut any_ro: bool = false;
+    let mut idx: usize = 0usize;
+    while idx < count {
+        let mut dir_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+        match cow_flash.brfs_get_inode(vol, cur) {
+            Result.Ok(v) => {
+                dir_ino = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(map_brfs_err(e));
+            }
+        }
+        if dir_ino.kind != cow_flash.INODE_KIND_DIR {
+            return Result.Err(VfsError.NotDirectory);
+        }
+        if (dir_ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16 {
+            any_ro = true;
+        }
+        let seg: PathSegment = segs[idx];
+        let slen: usize = seg.len as usize;
+        match cow_flash.brfs_image_lookup(vol, image, cur, &seg.bytes[0usize..slen]) {
+            Result.Ok(next_id) => {
+                cur = next_id;
+            }
+            Result.Err(e) => {
+                return Result.Err(map_brfs_err(e));
+            }
+        }
+        idx = idx +% 1usize;
+    }
+    return Result.Ok(WalkResult.{
+        inode_id: cur,
+        depth: count,
+        any_readonly_dir: any_ro,
+    });
+}
+
+fn resolve_in_volume_checked(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: DirCap,
+    rel_path: &[u8],
+    out_segments: &mut [PathSegment],
+) -> Result<WalkResult, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut start_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match validate_dir_cap(vol, cap) {
+        Result.Ok(v) => {
+            start_ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut depth: usize = 0usize;
+    match resolve_rel_path_no_escape(cap, rel_path, out_segments) {
+        Result.Ok(d) => {
+            depth = d;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut wr: WalkResult = WalkResult.{ inode_id: cap.dir_inode_id, depth: 0usize, any_readonly_dir: false };
+    match walk_segments_checked(vol, image, cap.dir_inode_id, out_segments, depth) {
+        Result.Ok(w) => {
+            wr = w;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (start_ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16 {
+        wr.any_readonly_dir = true;
+    }
+    return Result.Ok(wr);
+}
+
+pub fn vfs_resolve_in_volume(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: DirCap,
+    rel_path: &[u8],
+    out_segments: &mut [PathSegment],
+) -> Result<u64, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match resolve_in_volume_checked(vol, image, cap, rel_path, out_segments) {
+        Result.Ok(wr) => {
+            return Result.Ok(wr.inode_id);
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+}
+
+fn path_ends_with_dot_component(path: &[u8]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    let len: usize = path.len();
+    if len == 0usize {
+        return false;
+    }
+    if len == 1usize && path[0] == BYTE_DOT {
+        return true;
+    }
+    if len >= 2usize && path[len - 1usize] == BYTE_DOT && path[len - 2usize] == BYTE_SLASH {
+        return true;
+    }
+    if len == 2usize && path[0] == BYTE_DOT && path[1] == BYTE_DOT {
+        return true;
+    }
+    if len >= 3usize && path[len - 1usize] == BYTE_DOT && path[len - 2usize] == BYTE_DOT && path[len - 3usize] == BYTE_SLASH {
+        return true;
+    }
+    return false;
+}
+
+fn resolve_parent_and_leaf(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: DirCap,
+    rel_path: &[u8],
+) -> Result<ParentLeaf, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut start_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match validate_dir_cap(vol, cap) {
+        Result.Ok(v) => {
+            start_ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if path_ends_with_dot_component(rel_path) {
+        return Result.Err(VfsError.InvalidChar);
+    }
+    let mut segs: [PathSegment; 16] = [empty_path_segment(); 16];
+    let mut depth: usize = 0usize;
+    match resolve_rel_path_no_escape(cap, rel_path, &mut segs) {
+        Result.Ok(d) => {
+            depth = d;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if depth == 0usize {
+        return Result.Err(VfsError.IsDirectory);
+    }
+    let mut wr: WalkResult = WalkResult.{ inode_id: cap.dir_inode_id, depth: 0usize, any_readonly_dir: false };
+    match walk_segments_checked(vol, image, cap.dir_inode_id, &segs, depth - 1usize) {
+        Result.Ok(w) => {
+            wr = w;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut parent_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, wr.inode_id) {
+        Result.Ok(v) => {
+            parent_ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    if parent_ino.kind != cow_flash.INODE_KIND_DIR {
+        return Result.Err(VfsError.NotDirectory);
+    }
+    let any_ro: bool = wr.any_readonly_dir || ((start_ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16) || ((parent_ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16);
+    return Result.Ok(ParentLeaf.{
+        parent_inode: wr.inode_id,
+        leaf: segs[depth - 1usize],
+        depth: depth,
+        any_readonly_dir: any_ro,
+    });
+}
+
+pub fn vfs_derive_subdir_cap(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    root_cap: DirCap,
+    rel_path: &[u8],
+    req_rights: u32,
+    req_max_depth: usize,
+) -> Result<DirCap, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut segs: [PathSegment; 16] = [empty_path_segment(); 16];
+    let mut wr: WalkResult = WalkResult.{ inode_id: 0u64, depth: 0usize, any_readonly_dir: false };
+    match resolve_in_volume_checked(vol, image, root_cap, rel_path, &mut segs) {
+        Result.Ok(w) => {
+            wr = w;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, wr.inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    if ino.kind != cow_flash.INODE_KIND_DIR {
+        return Result.Err(VfsError.NotDirectory);
+    }
+    let rem_depth: usize = root_cap.max_depth - wr.depth;
+    if req_max_depth > rem_depth {
+        return Result.Err(VfsError.DepthLimitExceeded);
+    }
+    let is_ro_dir: bool = wr.any_readonly_dir || ((ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16);
+    if is_ro_dir && (req_rights & (RIGHT_WRITE | RIGHT_APPEND | RIGHT_CREATE | RIGHT_UNLINK | RIGHT_RENAME)) != 0u32 {
+        return Result.Err(VfsError.ReadOnlyFilesystem);
+    }
+    let mut att: DirCap = root_cap;
+    match attenuate_dir_cap(root_cap, req_rights, req_max_depth) {
+        Result.Ok(c) => {
+            att = c;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    return Result.Ok(DirCap.{
+        dir_inode_id: wr.inode_id,
+        rights: att.rights,
+        max_depth: att.max_depth,
+        dir_gen: ino.dir_gen,
+    });
+}
+
+fn inode_to_stat(ino: cow_flash.BrfsInode) -> VfsStat without(unsafe, alloc, rec, lock, io, block, park) {
+    let is_dir: bool = ino.kind == cow_flash.INODE_KIND_DIR;
+    let ifmt: u32 = if is_dir then S_IFDIR else S_IFREG;
+    let full_mode: u32 = ifmt | (ino.mode & 0x0FFFu32);
+    let tail_blk: u64 = if (ino.size_bytes % 512u64) != 0u64 then 1u64 else 0u64;
+    let blocks_512: u64 = if is_dir then cow_flash.BRFS_SECTORS_PER_BLOCK else ((ino.size_bytes / 512u64) + tail_blk);
+    return VfsStat.{
+        inode_id: ino.inode_id,
+        size_bytes: if is_dir then cow_flash.BRFS_BLOCK_BYTES else ino.size_bytes,
+        dir_gen: ino.dir_gen,
+        mode: full_mode,
+        flags: ino.flags,
+        is_dir: is_dir,
+        blocks_512: blocks_512,
+    };
+}
+
+pub fn vfs_fstat(
+    vol: &cow_flash.BrfsVolume,
+    fcap: FileCap,
+    dcap: DirCap,
+    is_dir: bool,
+) -> Result<VfsStat, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(VfsError.NotMounted);
+    }
+    if is_dir {
+        let mut dir_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+        match cow_flash.brfs_get_inode(vol, dcap.dir_inode_id) {
+            Result.Ok(v) => {
+                dir_ino = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(map_brfs_err(e));
+            }
+        }
+        if dir_ino.kind != cow_flash.INODE_KIND_DIR {
+            return Result.Err(VfsError.NotDirectory);
+        }
+        if dir_ino.dir_gen != dcap.dir_gen {
+            return Result.Err(VfsError.StaleCapability);
+        }
+        return Result.Ok(inode_to_stat(dir_ino));
+    }
+    let mut ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, fcap.inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    if ino.kind != cow_flash.INODE_KIND_FILE {
+        return Result.Err(VfsError.IsDirectory);
+    }
+    if ino.dir_gen != fcap.dir_gen {
+        return Result.Err(VfsError.StaleCapability);
+    }
+    return Result.Ok(inode_to_stat(ino));
+}
+
+pub fn vfs_statat(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: DirCap,
+    rel_path: &[u8],
+) -> Result<VfsStat, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut segs: [PathSegment; 16] = [empty_path_segment(); 16];
+    let mut target_id: u64 = 0u64;
+    match vfs_resolve_in_volume(vol, image, cap, rel_path, &mut segs) {
+        Result.Ok(id) => {
+            target_id = id;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, target_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    return Result.Ok(inode_to_stat(ino));
+}
+
+pub fn vfs_fill_linux_stat_buf(st: VfsStat, out_buf: &mut [u8]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    if out_buf.len() < LINUX_STAT_SIZE {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < LINUX_STAT_SIZE {
+        out_buf[i] = 0u8;
+        i = i +% 1usize;
+    }
+    let mut k: usize = 0usize;
+    while k < 8usize {
+        let sh: u64 = (k as u64) *% 8u64;
+        out_buf[8usize +% k] = ((st.inode_id >>% sh) & 0xFFu64) as% u8;
+        out_buf[48usize +% k] = ((st.size_bytes >>% sh) & 0xFFu64) as% u8;
+        out_buf[64usize +% k] = ((st.blocks_512 >>% sh) & 0xFFu64) as% u8;
+        k = k +% 1usize;
+    }
+    out_buf[16usize] = (st.mode & 0xFFu32) as% u8;
+    out_buf[17usize] = ((st.mode >>% 8u32) & 0xFFu32) as% u8;
+    out_buf[18usize] = ((st.mode >>% 16u32) & 0xFFu32) as% u8;
+    out_buf[19usize] = ((st.mode >>% 24u32) & 0xFFu32) as% u8;
+    out_buf[20usize] = 1u8;
+    out_buf[56usize] = 0u8;
+    out_buf[57usize] = 16u8;
+    return true;
+}
+
+pub fn vfs_openat(
+    vol: &mut cow_flash.BrfsVolume,
+    image: &mut [u8],
+    cap: DirCap,
+    rel_path: &[u8],
+    flags: u32,
+    mode: u32,
+) -> Result<VfsOpenResult, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match validate_dir_cap(vol, cap) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let accmode: u32 = flags & O_ACCMODE;
+    if accmode == 3u32 {
+        return Result.Err(VfsError.InvalidFlags);
+    }
+    let is_path_only: bool = (flags & O_PATH) != 0u32;
+    let is_write_mode: bool = accmode == O_WRONLY || accmode == O_RDWR;
+    let need_read: bool = !is_path_only && (accmode == O_RDONLY || accmode == O_RDWR);
+    let need_trunc: bool = (flags & O_TRUNC) != 0u32;
+    let need_append: bool = (flags & O_APPEND) != 0u32;
+    let need_write: bool = is_write_mode || need_trunc;
+    let need_creat: bool = (flags & O_CREAT) != 0u32;
+    let need_excl: bool = (flags & O_EXCL) != 0u32;
+    let need_dir: bool = (flags & O_DIRECTORY) != 0u32;
+    if is_path_only && (need_creat || need_trunc || is_write_mode) {
+        return Result.Err(VfsError.InvalidFlags);
+    }
+    if need_read && (cap.rights & RIGHT_READ) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    if need_write && (cap.rights & RIGHT_WRITE) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    if is_write_mode && need_append && (cap.rights & RIGHT_APPEND) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    if need_creat && ((cap.rights & RIGHT_CREATE) == 0u32 || (cap.rights & RIGHT_WRITE) == 0u32) {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    let mut segs: [PathSegment; 16] = [empty_path_segment(); 16];
+    let mut target_id: u64 = 0u64;
+    let mut walked_depth: usize = 0usize;
+    let mut any_ro_dir: bool = false;
+    let mut found: bool = false;
+    match resolve_in_volume_checked(vol, image, cap, rel_path, &mut segs) {
+        Result.Ok(wr) => {
+            target_id = wr.inode_id;
+            walked_depth = wr.depth;
+            any_ro_dir = wr.any_readonly_dir;
+            found = true;
+        }
+        Result.Err(VfsError.NotFound) => {
+            found = false;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !found {
+        if !need_creat {
+            return Result.Err(VfsError.NotFound);
+        }
+        if need_dir {
+            return Result.Err(VfsError.NotDirectory);
+        }
+        let mut pl: ParentLeaf = ParentLeaf.{ parent_inode: 0u64, leaf: empty_path_segment(), depth: 0usize, any_readonly_dir: false };
+        match resolve_parent_and_leaf(vol, image, cap, rel_path) {
+            Result.Ok(v) => {
+                pl = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if pl.any_readonly_dir {
+            return Result.Err(VfsError.ReadOnlyFilesystem);
+        }
+        let llen: usize = pl.leaf.len as usize;
+        match cow_flash.brfs_image_create_file(vol, image, pl.parent_inode, &pl.leaf.bytes[0usize..llen], mode & 0x0FFFu32, 0u16) {
+            Result.Ok(new_id) => {
+                target_id = new_id;
+                walked_depth = pl.depth;
+            }
+            Result.Err(e) => {
+                return Result.Err(map_brfs_err(e));
+            }
+        }
+    } else if need_creat && need_excl {
+        return Result.Err(VfsError.AlreadyExists);
+    }
+    let mut ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, target_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    if ino.kind == cow_flash.INODE_KIND_DIR {
+        if need_write || need_creat {
+            return Result.Err(VfsError.IsDirectory);
+        }
+        let mut dir_rights: u32 = cap.rights;
+        if is_path_only {
+            dir_rights = 0u32;
+        } else if any_ro_dir || ((ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16) {
+            dir_rights = dir_rights & (~RIGHT_WRITE) & (~RIGHT_APPEND) & (~RIGHT_CREATE) & (~RIGHT_UNLINK) & (~RIGHT_RENAME);
+        }
+        let rem_depth: usize = if cap.max_depth >= walked_depth then (cap.max_depth - walked_depth) else 0usize;
+        return Result.Ok(VfsOpenResult.{
+            is_dir: true,
+            inode_id: target_id,
+            size_bytes: cow_flash.BRFS_BLOCK_BYTES,
+            mode: S_IFDIR | (ino.mode & 0x0FFFu32),
+            flags: ino.flags,
+            file_cap: FileCap.{ inode_id: 0u64, rights: 0u32, dir_gen: 0u64 },
+            dir_cap: DirCap.{ dir_inode_id: target_id, rights: dir_rights, max_depth: rem_depth, dir_gen: ino.dir_gen },
+        });
+    }
+    if need_dir {
+        return Result.Err(VfsError.NotDirectory);
+    }
+    if (need_write || need_creat) && (any_ro_dir || ((ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16)) {
+        return Result.Err(VfsError.ReadOnlyFilesystem);
+    }
+    if need_trunc && ino.size_bytes > 0u64 {
+        match cow_flash.brfs_image_truncate(vol, image, target_id, 0u64) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(map_brfs_err(e));
+            }
+        }
+        match cow_flash.brfs_get_inode(vol, target_id) {
+            Result.Ok(v) => {
+                ino = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(map_brfs_err(e));
+            }
+        }
+    }
+    let mut frights: u32 = 0u32;
+    if !is_path_only {
+        if need_read {
+            frights = frights | (cap.rights & RIGHT_READ);
+        }
+        if is_write_mode {
+            frights = frights | (cap.rights & RIGHT_WRITE);
+            if need_append {
+                frights = frights | (cap.rights & RIGHT_APPEND);
+            }
+        } else if !need_trunc {
+            let is_exec_file: bool = ((ino.flags & cow_flash.INODE_FLAG_EXEC) != 0u16) || ((ino.mode & 73u32) != 0u32);
+            if is_exec_file {
+                frights = frights | (cap.rights & RIGHT_EXEC);
+            }
+        }
+    }
+    return Result.Ok(VfsOpenResult.{
+        is_dir: false,
+        inode_id: target_id,
+        size_bytes: ino.size_bytes,
+        mode: S_IFREG | (ino.mode & 0x0FFFu32),
+        flags: ino.flags,
+        file_cap: FileCap.{ inode_id: target_id, rights: frights, dir_gen: ino.dir_gen },
+        dir_cap: DirCap.{ dir_inode_id: 0u64, rights: 0u32, max_depth: 0usize, dir_gen: 0u64 },
+    });
+}
+
+pub fn vfs_pread_file(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: FileCap,
+    offset: u64,
+    out_buf: &mut [u8],
+) -> Result<usize, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(VfsError.NotMounted);
+    }
+    let mut ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, cap.inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    if ino.kind != cow_flash.INODE_KIND_FILE {
+        return Result.Err(VfsError.IsDirectory);
+    }
+    if offset >= ino.size_bytes {
+        if (cap.rights & (~RIGHTS_ALL)) != 0u32 {
+            return Result.Err(VfsError.UnknownRights);
+        }
+        if cap.dir_gen != ino.dir_gen {
+            return Result.Err(VfsError.StaleCapability);
+        }
+        if (cap.rights & RIGHT_READ) != RIGHT_READ {
+            return Result.Err(VfsError.InsufficientRights);
+        }
+        return Result.Ok(0usize);
+    }
+    let avail: u64 = ino.size_bytes - offset;
+    let req: u64 = out_buf.len() as u64;
+    let bounded: u64 = if req < avail then req else avail;
+    match validate_pread_slice(cap, ino.dir_gen, ino.size_bytes, offset, bounded) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    match cow_flash.brfs_image_pread(vol, image, cap.inode_id, offset, &mut out_buf[0usize..(bounded as% usize)]) {
+        Result.Ok(n) => {
+            return Result.Ok(n);
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+}
+
+pub fn vfs_pwrite_file(
+    vol: &mut cow_flash.BrfsVolume,
+    image: &mut [u8],
+    cap: FileCap,
+    offset: u64,
+    data: &[u8],
+    is_append: bool,
+) -> Result<usize, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(VfsError.NotMounted);
+    }
+    let mut ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, cap.inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    if ino.kind != cow_flash.INODE_KIND_FILE {
+        return Result.Err(VfsError.IsDirectory);
+    }
+    if (ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16 {
+        return Result.Err(VfsError.ReadOnlyFilesystem);
+    }
+    let mut write_off: u64 = 0u64;
+    match prepare_append_or_pwrite(cap, ino.dir_gen, ino.size_bytes, offset, data.len() as u64, is_append) {
+        Result.Ok(w) => {
+            write_off = w;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    match cow_flash.brfs_image_pwrite(vol, image, cap.inode_id, write_off, data) {
+        Result.Ok(n) => {
+            return Result.Ok(n);
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+}
+
+pub fn vfs_getdents(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: DirCap,
+    out_entries: &mut [VfsDirent],
+) -> Result<usize, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match validate_dir_cap(vol, cap) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (cap.rights & RIGHT_READ) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    let mut tbl: cow_flash.DirTable = cow_flash.dir_table_new();
+    match cow_flash.brfs_image_read_dir(vol, image, cap.dir_inode_id, &mut tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    let cap_len: usize = out_entries.len();
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < cow_flash.MAX_DIR_ENTRIES && count < cap_len {
+        let ent: cow_flash.DirEntry = tbl.entries[i];
+        if ent.valid {
+            let mut dt: u8 = DT_REG;
+            match cow_flash.brfs_get_inode(vol, ent.inode_id) {
+                Result.Ok(child_ino) => {
+                    if child_ino.kind == cow_flash.INODE_KIND_DIR {
+                        dt = DT_DIR;
+                    }
+                }
+                Result.Err(e) => {
+                    return Result.Err(map_brfs_err(e));
+                }
+            }
+            out_entries[count] = VfsDirent.{
+                inode_id: ent.inode_id,
+                dt_type: dt,
+                name_len: ent.name_len,
+                name_bytes: ent.name_bytes,
+            };
+            count = count +% 1usize;
+        }
+        i = i +% 1usize;
+    }
+    return Result.Ok(count);
+}
+
+pub fn vfs_mkdirat(
+    vol: &mut cow_flash.BrfsVolume,
+    image: &mut [u8],
+    cap: DirCap,
+    rel_path: &[u8],
+    mode: u32,
+) -> Result<u64, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match validate_dir_cap(vol, cap) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (cap.rights & RIGHT_CREATE) == 0u32 || (cap.rights & RIGHT_WRITE) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    let mut pl: ParentLeaf = ParentLeaf.{ parent_inode: 0u64, leaf: empty_path_segment(), depth: 0usize, any_readonly_dir: false };
+    match resolve_parent_and_leaf(vol, image, cap, rel_path) {
+        Result.Ok(v) => {
+            pl = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if pl.any_readonly_dir {
+        return Result.Err(VfsError.ReadOnlyFilesystem);
+    }
+    let llen: usize = pl.leaf.len as usize;
+    match cow_flash.brfs_image_mkdir(vol, image, pl.parent_inode, &pl.leaf.bytes[0usize..llen], mode & 0x0FFFu32, 0u16) {
+        Result.Ok(id) => {
+            return Result.Ok(id);
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+}
+
+pub fn vfs_unlinkat(
+    vol: &mut cow_flash.BrfsVolume,
+    image: &mut [u8],
+    cap: DirCap,
+    rel_path: &[u8],
+    flags: u32,
+) -> Result<(), VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match validate_dir_cap(vol, cap) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (cap.rights & RIGHT_UNLINK) == 0u32 || (cap.rights & RIGHT_WRITE) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    if (flags & (~AT_REMOVEDIR)) != 0u32 {
+        return Result.Err(VfsError.InvalidFlags);
+    }
+    let mut pl: ParentLeaf = ParentLeaf.{ parent_inode: 0u64, leaf: empty_path_segment(), depth: 0usize, any_readonly_dir: false };
+    match resolve_parent_and_leaf(vol, image, cap, rel_path) {
+        Result.Ok(v) => {
+            pl = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if pl.any_readonly_dir {
+        return Result.Err(VfsError.ReadOnlyFilesystem);
+    }
+    let llen: usize = pl.leaf.len as usize;
+    let rm_dir: bool = (flags & AT_REMOVEDIR) != 0u32;
+    match cow_flash.brfs_image_unlink(vol, image, pl.parent_inode, &pl.leaf.bytes[0usize..llen], rm_dir) {
+        Result.Ok(()) => {
+            return Result.Ok(());
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+}
+
+pub fn vfs_renameat(
+    vol: &mut cow_flash.BrfsVolume,
+    image: &mut [u8],
+    src_cap: DirCap,
+    src_rel: &[u8],
+    dst_cap: DirCap,
+    dst_rel: &[u8],
+) -> Result<(), VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match validate_dir_cap(vol, src_cap) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    match validate_dir_cap(vol, dst_cap) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (src_cap.rights & RIGHT_RENAME) == 0u32 || (src_cap.rights & RIGHT_WRITE) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    if (dst_cap.rights & RIGHT_RENAME) == 0u32 || (dst_cap.rights & RIGHT_WRITE) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    let mut src_pl: ParentLeaf = ParentLeaf.{ parent_inode: 0u64, leaf: empty_path_segment(), depth: 0usize, any_readonly_dir: false };
+    match resolve_parent_and_leaf(vol, image, src_cap, src_rel) {
+        Result.Ok(v) => {
+            src_pl = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut dst_pl: ParentLeaf = ParentLeaf.{ parent_inode: 0u64, leaf: empty_path_segment(), depth: 0usize, any_readonly_dir: false };
+    match resolve_parent_and_leaf(vol, image, dst_cap, dst_rel) {
+        Result.Ok(v) => {
+            dst_pl = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if src_pl.any_readonly_dir || dst_pl.any_readonly_dir {
+        return Result.Err(VfsError.ReadOnlyFilesystem);
+    }
+    let slen: usize = src_pl.leaf.len as usize;
+    let dlen: usize = dst_pl.leaf.len as usize;
+    match cow_flash.brfs_image_rename(
+        vol,
+        image,
+        src_pl.parent_inode,
+        &src_pl.leaf.bytes[0usize..slen],
+        dst_pl.parent_inode,
+        &dst_pl.leaf.bytes[0usize..dlen],
+    ) {
+        Result.Ok(()) => {
+            return Result.Ok(());
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
 }

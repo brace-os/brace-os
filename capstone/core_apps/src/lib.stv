@@ -22,6 +22,15 @@ const EMERGENCY_CODE_112: u32 = 112u32;
 const EMERGENCY_CODE_911: u32 = 911u32;
 const EMERGENCY_CODE_999: u32 = 999u32;
 const PERSONAL_PROFILE_ID: u32 = 0u32;
+const LOCK_STATE_BFU: u32 = 0u32;
+const LOCK_STATE_UNLOCKED: u32 = 1u32;
+const LOCK_STATE_SCREEN_LOCKED: u32 = 2u32;
+const LOCK_STATE_EMERGENCY_WIPED: u32 = 3u32;
+const MAX_PICKER_CAPS: usize = 16usize;
+const VIEWER_MAGIC_PDF: u32 = 0x2550_4446u32;
+const VIEWER_MAGIC_PNG: u32 = 0x8950_4E47u32;
+const VIEWER_MAGIC_JPEG_PREFIX: u32 = 0xFFD8_FF00u32;
+const VIEWER_MAGIC_JPEG_MASK: u32 = 0xFFFF_FF00u32;
 
 pub extern "C" fn brace_core_apps_abi_version() -> u32 {
     return CORE_APPS_ABI_VERSION;
@@ -56,12 +65,16 @@ pub enum CoreAppError {
     DialerInvalidTarget,
     DialerCallAlreadyActive,
     DialerSmsPayloadInvalid,
+    DialerUnconfirmed,
+    DialerDwellTooShort,
     CameraWrongApp,
     CameraNotForeground,
     CameraLeaseInactive,
     CameraHudNotVisible,
     CameraHudZOrderTooLow,
+    CameraOverlayOccludesHud,
     CameraInvalidSensor,
+    ViewerWrongApp,
     ViewerNetCapDenied,
     ViewerNetworkRequested,
     ViewerInvalidHandle,
@@ -134,6 +147,8 @@ pub struct SmsRequest {
 impl Copy for SmsRequest {}
 
 pub struct DialerSms {
+    device_lock_state: u32,
+    private_space_locked: bool,
     active_call: bool,
     active_call_is_emergency: bool,
     active_target_code: u32,
@@ -150,6 +165,8 @@ pub struct CameraViewer {
     lease_active: bool,
     hud_visible: bool,
     hud_z_order: u32,
+    max_overlay_z: u32,
+    overlay_occludes_hud: bool,
     active_sensor_id: u32,
     capture_frames: u64,
     blocked_capture_attempts: u64,
@@ -171,6 +188,24 @@ pub struct ViewerOpenRequest {
 }
 
 impl Copy for ViewerOpenRequest {}
+
+pub struct PickerCapEntry {
+    pub picker_handle: u64,
+    pub file_id: u64,
+    pub holder_app_id: u32,
+    pub user_granted: bool,
+    pub read_only: bool,
+    pub single_file: bool,
+    pub revoked: bool,
+    pub active: bool,
+}
+
+impl Copy for PickerCapEntry {}
+
+pub struct PickerCapRegistry {
+    caps: [PickerCapEntry; 16],
+    count: usize,
+}
 
 pub struct FilesClefViewer {
     net_caps: u32,
@@ -668,6 +703,8 @@ pub fn is_emergency_dial_code(code: u32) -> bool without(unsafe, alloc, rec, blo
 }
 
 pub fn dialer_sms_init(dialer: &mut DialerSms) {
+    dialer.device_lock_state = LOCK_STATE_BFU;
+    dialer.private_space_locked = true;
     dialer.active_call = false;
     dialer.active_call_is_emergency = false;
     dialer.active_target_code = 0u32;
@@ -676,6 +713,52 @@ pub fn dialer_sms_init(dialer: &mut DialerSms) {
     dialer.normal_calls_placed = 0u64;
     dialer.sms_sent_count = 0u64;
     dialer.blocked_actions = 0u64;
+}
+
+pub fn dialer_sync_lock_state(
+    dialer: &mut DialerSms,
+    next_lock_state: u32,
+    auth_verified: bool
+) -> Result<(), CoreAppError> {
+    if dialer.device_lock_state == LOCK_STATE_EMERGENCY_WIPED {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerDeviceLocked);
+    }
+    if next_lock_state == LOCK_STATE_UNLOCKED {
+        if !auth_verified {
+            dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+            return Result.Err(CoreAppError.DialerDeviceLocked);
+        }
+        dialer.device_lock_state = LOCK_STATE_UNLOCKED;
+        barriers.compiler_fence();
+        return Result.Ok(());
+    }
+    if next_lock_state == LOCK_STATE_BFU
+        || next_lock_state == LOCK_STATE_SCREEN_LOCKED
+        || next_lock_state == LOCK_STATE_EMERGENCY_WIPED {
+        dialer.device_lock_state = next_lock_state;
+        dialer.private_space_locked = true;
+        barriers.compiler_fence();
+        return Result.Ok(());
+    }
+    return Result.Err(CoreAppError.DialerDeviceLocked);
+}
+
+pub fn dialer_sync_private_space_lock(
+    dialer: &mut DialerSms,
+    locked: bool,
+    auth_verified: bool
+) -> Result<(), CoreAppError> {
+    if locked {
+        dialer.private_space_locked = true;
+        return Result.Ok(());
+    }
+    if dialer.device_lock_state != LOCK_STATE_UNLOCKED || !auth_verified {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerPrivateSpaceLocked);
+    }
+    dialer.private_space_locked = false;
+    return Result.Ok(());
 }
 
 pub fn dialer_active_call(dialer: &DialerSms) -> bool without(unsafe, alloc, rec, block) {
@@ -720,20 +803,30 @@ pub fn authorize_dialer_sms_read(
         dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
         return Result.Err(CoreAppError.DialerWrongApp);
     }
-    if profile_locked && target_is_private {
+    if (profile_locked && target_is_private)
+        || ((dialer.private_space_locked || dialer.device_lock_state != LOCK_STATE_UNLOCKED) && target_is_private) {
         dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
         return Result.Err(CoreAppError.DialerPrivateSpaceLocked);
     }
     return Result.Ok(());
 }
 
-pub fn dialer_place_call(dialer: &mut DialerSms, req: DialRequest) -> Result<bool, CoreAppError> {
+pub fn dialer_place_call_verified(
+    dialer: &mut DialerSms,
+    caller_app_id: u32,
+    req: DialRequest
+) -> Result<bool, CoreAppError> {
+    if caller_app_id != APP_ID_DIALER_SMS {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerWrongApp);
+    }
     if req.target_code == 0u32 {
         dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
         return Result.Err(CoreAppError.DialerInvalidTarget);
     }
     let emergency: bool = is_emergency_dial_code(req.target_code);
-    if !emergency && !req.device_unlocked {
+    let attested_unlocked: bool = dialer.device_lock_state == LOCK_STATE_UNLOCKED;
+    if !emergency && !attested_unlocked {
         dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
         return Result.Err(CoreAppError.DialerDeviceLocked);
     }
@@ -752,16 +845,36 @@ pub fn dialer_place_call(dialer: &mut DialerSms, req: DialRequest) -> Result<boo
     return Result.Ok(emergency);
 }
 
+pub fn dialer_place_call(dialer: &mut DialerSms, req: DialRequest) -> Result<bool, CoreAppError> {
+    return dialer_place_call_verified(dialer, APP_ID_DIALER_SMS, req);
+}
+
 pub fn dialer_hangup(dialer: &mut DialerSms) {
     dialer.active_call = false;
     dialer.active_call_is_emergency = false;
     dialer.active_target_code = 0u32;
 }
 
-pub fn dialer_send_sms(dialer: &mut DialerSms, req: SmsRequest) -> Result<(), CoreAppError> {
-    if !req.device_unlocked {
+pub fn dialer_send_sms_verified(
+    dialer: &mut DialerSms,
+    caller_app_id: u32,
+    req: SmsRequest,
+    target_is_private: bool,
+    user_confirmed: bool,
+    physical_confirm: bool,
+    confirm_dwell_ms: u32
+) -> Result<(), CoreAppError> {
+    if caller_app_id != APP_ID_DIALER_SMS {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerWrongApp);
+    }
+    if dialer.device_lock_state != LOCK_STATE_UNLOCKED {
         dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
         return Result.Err(CoreAppError.DialerDeviceLocked);
+    }
+    if dialer.private_space_locked && target_is_private {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerPrivateSpaceLocked);
     }
     if req.recipient_id == 0u32 {
         dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
@@ -771,8 +884,28 @@ pub fn dialer_send_sms(dialer: &mut DialerSms, req: SmsRequest) -> Result<(), Co
         dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
         return Result.Err(CoreAppError.DialerSmsPayloadInvalid);
     }
+    if !user_confirmed || !physical_confirm {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerUnconfirmed);
+    }
+    if confirm_dwell_ms < INSTALLER_CONFIRM_DWELL_MS {
+        dialer.blocked_actions = sat_inc_u64(dialer.blocked_actions);
+        return Result.Err(CoreAppError.DialerDwellTooShort);
+    }
     dialer.sms_sent_count = sat_inc_u64(dialer.sms_sent_count);
     return Result.Ok(());
+}
+
+pub fn dialer_send_sms(dialer: &mut DialerSms, req: SmsRequest) -> Result<(), CoreAppError> {
+    return dialer_send_sms_verified(
+        dialer,
+        APP_ID_DIALER_SMS,
+        req,
+        false,
+        true,
+        true,
+        INSTALLER_CONFIRM_DWELL_MS
+    );
 }
 
 pub fn dialer_record_incoming_sms(dialer: &mut DialerSms) {
@@ -785,6 +918,8 @@ pub fn camera_viewer_init(cam: &mut CameraViewer) {
     cam.lease_active = false;
     cam.hud_visible = false;
     cam.hud_z_order = 0u32;
+    cam.max_overlay_z = 0u32;
+    cam.overlay_occludes_hud = false;
     cam.active_sensor_id = 0u32;
     cam.capture_frames = 0u64;
     cam.blocked_capture_attempts = 0u64;
@@ -834,6 +969,9 @@ pub fn camera_check_capture_gate(cam: &CameraViewer) -> Result<(), CoreAppError>
     if cam.hud_z_order < Z_SYSTEM_HUD {
         return Result.Err(CoreAppError.CameraHudZOrderTooLow);
     }
+    if cam.max_overlay_z >= cam.hud_z_order || cam.overlay_occludes_hud {
+        return Result.Err(CoreAppError.CameraOverlayOccludesHud);
+    }
     if cam.active_sensor_id == 0u32 {
         return Result.Err(CoreAppError.CameraInvalidSensor);
     }
@@ -847,14 +985,29 @@ pub fn camera_check_app_capture_gate(cam: &CameraViewer, app_id: u32) -> Result<
     return camera_check_capture_gate(cam);
 }
 
-pub fn camera_open_session(
+pub fn camera_update_overlay_state(
+    cam: &mut CameraViewer,
+    max_overlay_z: u32,
+    overlay_occludes_hud: bool
+) {
+    cam.max_overlay_z = max_overlay_z;
+    cam.overlay_occludes_hud = overlay_occludes_hud;
+    if cam.lease_active && (max_overlay_z >= cam.hud_z_order || overlay_occludes_hud) {
+        cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+    }
+    barriers.compiler_fence();
+}
+
+pub fn camera_open_session_checked(
     cam: &mut CameraViewer,
     app_id: u32,
     sensor_id: u32,
     foreground: bool,
     lease_active: bool,
     hud_visible: bool,
-    hud_z_order: u32
+    hud_z_order: u32,
+    max_overlay_z: u32,
+    overlay_occludes_hud: bool
 ) -> Result<(), CoreAppError> {
     if app_id != APP_ID_CAMERA_VIEWER {
         cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
@@ -876,6 +1029,10 @@ pub fn camera_open_session(
         cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
         return Result.Err(CoreAppError.CameraHudZOrderTooLow);
     }
+    if max_overlay_z >= hud_z_order || overlay_occludes_hud {
+        cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
+        return Result.Err(CoreAppError.CameraOverlayOccludesHud);
+    }
     if sensor_id == 0u32 {
         cam.blocked_capture_attempts = sat_inc_u64(cam.blocked_capture_attempts);
         return Result.Err(CoreAppError.CameraInvalidSensor);
@@ -885,9 +1042,33 @@ pub fn camera_open_session(
     cam.lease_active = true;
     cam.hud_visible = true;
     cam.hud_z_order = hud_z_order;
+    cam.max_overlay_z = max_overlay_z;
+    cam.overlay_occludes_hud = false;
     cam.active_sensor_id = sensor_id;
     barriers.compiler_fence();
     return Result.Ok(());
+}
+
+pub fn camera_open_session(
+    cam: &mut CameraViewer,
+    app_id: u32,
+    sensor_id: u32,
+    foreground: bool,
+    lease_active: bool,
+    hud_visible: bool,
+    hud_z_order: u32
+) -> Result<(), CoreAppError> {
+    return camera_open_session_checked(
+        cam,
+        app_id,
+        sensor_id,
+        foreground,
+        lease_active,
+        hud_visible,
+        hud_z_order,
+        0u32,
+        false
+    );
 }
 
 pub fn camera_capture_frame(cam: &mut CameraViewer, app_id: u32) -> Result<u64, CoreAppError> {
@@ -909,6 +1090,8 @@ pub fn camera_revoke_on_background(cam: &mut CameraViewer) {
     cam.lease_active = false;
     cam.hud_visible = false;
     cam.hud_z_order = 0u32;
+    cam.max_overlay_z = 0u32;
+    cam.overlay_occludes_hud = false;
     cam.active_sensor_id = 0u32;
     barriers.compiler_fence();
     barriers.dsb_ish();
@@ -920,6 +1103,8 @@ pub fn camera_invariants_hold(cam: &CameraViewer) -> bool without(unsafe, alloc,
             && cam.foreground
             && cam.hud_visible
             && cam.hud_z_order >= Z_SYSTEM_HUD
+            && cam.max_overlay_z < cam.hud_z_order
+            && !cam.overlay_occludes_hud
             && cam.active_sensor_id != 0u32;
     }
     return true;
@@ -982,6 +1167,178 @@ pub fn viewer_check_net_access(viewer: &mut FilesClefViewer, requested_net_caps:
     return Result.Ok(());
 }
 
+pub fn is_supported_viewer_magic(magic_header: u32) -> bool without(unsafe, alloc, rec, block) {
+    return magic_header == VIEWER_MAGIC_PDF
+        || magic_header == VIEWER_MAGIC_PNG
+        || (magic_header & VIEWER_MAGIC_JPEG_MASK) == VIEWER_MAGIC_JPEG_PREFIX;
+}
+
+pub fn empty_picker_cap_entry() -> PickerCapEntry without(unsafe, alloc, rec, block) {
+    return PickerCapEntry.{
+        picker_handle: 0u64,
+        file_id: 0u64,
+        holder_app_id: 0u32,
+        user_granted: false,
+        read_only: false,
+        single_file: false,
+        revoked: true,
+        active: false,
+    };
+}
+
+pub fn picker_registry_init(reg: &mut PickerCapRegistry) {
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        reg.caps[i] = empty_picker_cap_entry();
+        i = i + 1usize;
+    }
+    reg.count = 0usize;
+}
+
+pub fn picker_register_cap(
+    reg: &mut PickerCapRegistry,
+    picker_handle: u64,
+    file_id: u64,
+    holder_app_id: u32,
+    user_granted: bool,
+    read_only: bool,
+    single_file: bool
+) -> Result<(), CoreAppError> {
+    if picker_handle == 0u64 || file_id == 0u64 {
+        return Result.Err(CoreAppError.ViewerInvalidHandle);
+    }
+    let mut free_idx: usize = MAX_PICKER_CAPS;
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        if reg.caps[i].active && reg.caps[i].picker_handle == picker_handle {
+            reg.caps[i] = PickerCapEntry.{
+                picker_handle: picker_handle,
+                file_id: file_id,
+                holder_app_id: holder_app_id,
+                user_granted: user_granted,
+                read_only: read_only,
+                single_file: single_file,
+                revoked: false,
+                active: true,
+            };
+            return Result.Ok(());
+        }
+        if !reg.caps[i].active && free_idx == MAX_PICKER_CAPS {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if free_idx >= MAX_PICKER_CAPS {
+        return Result.Err(CoreAppError.ViewerInvalidHandle);
+    }
+    reg.caps[free_idx] = PickerCapEntry.{
+        picker_handle: picker_handle,
+        file_id: file_id,
+        holder_app_id: holder_app_id,
+        user_granted: user_granted,
+        read_only: read_only,
+        single_file: single_file,
+        revoked: false,
+        active: true,
+    };
+    reg.count = reg.count + 1usize;
+    return Result.Ok(());
+}
+
+pub fn picker_revoke_cap(reg: &mut PickerCapRegistry, picker_handle: u64) {
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        if reg.caps[i].active && reg.caps[i].picker_handle == picker_handle {
+            reg.caps[i].revoked = true;
+            reg.caps[i].active = false;
+            if reg.count > 0usize {
+                reg.count = reg.count - 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+}
+
+pub fn viewer_open_file_verified(
+    viewer: &mut FilesClefViewer,
+    reg: &PickerCapRegistry,
+    caller_app_id: u32,
+    req: ViewerOpenRequest,
+    magic_header: u32
+) -> Result<(), CoreAppError> {
+    if caller_app_id != APP_ID_FILES_CLEF_VIEWER {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerWrongApp);
+    }
+    if viewer.net_caps != VIEWER_ALLOWED_NET_CAPS || req.requested_net_caps != VIEWER_ALLOWED_NET_CAPS {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerNetCapDenied);
+    }
+    if req.requested_network {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerNetworkRequested);
+    }
+    if req.picker_handle == 0u64 || req.cap_file_id == 0u64 || req.requested_file_id == 0u64 {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerInvalidHandle);
+    }
+    let mut found_idx: usize = MAX_PICKER_CAPS;
+    let mut i: usize = 0usize;
+    while i < MAX_PICKER_CAPS {
+        if reg.caps[i].active
+            && reg.caps[i].picker_handle == req.picker_handle
+            && reg.caps[i].file_id == req.cap_file_id {
+            found_idx = i;
+            break;
+        }
+        i = i + 1usize;
+    }
+    if found_idx >= MAX_PICKER_CAPS || req.cap_revoked || reg.caps[found_idx].revoked {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerCapRevoked);
+    }
+    let cap: PickerCapEntry = reg.caps[found_idx];
+    if cap.holder_app_id != caller_app_id {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerWrongApp);
+    }
+    if !req.cap_user_granted || !cap.user_granted {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerCapNotGranted);
+    }
+    if !req.read_only || !cap.read_only || req.requested_write {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerWriteDenied);
+    }
+    if !req.single_file || !cap.single_file {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerMultiFileDenied);
+    }
+    if req.requested_file_id != cap.file_id {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerFileMismatch);
+    }
+    if !req.is_pdf_or_image || !is_supported_viewer_magic(magic_header) {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerUnsupportedFormat);
+    }
+    if req.page_count == 0u32 || req.page_count > MAX_VIEWER_PAGES {
+        viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
+        return Result.Err(CoreAppError.ViewerInvalidPageCount);
+    }
+    viewer.net_caps = VIEWER_ALLOWED_NET_CAPS;
+    viewer.picker_handle = req.picker_handle;
+    viewer.file_id = cap.file_id;
+    viewer.read_only = true;
+    viewer.single_file = true;
+    viewer.cap_revoked = false;
+    viewer.page_count = req.page_count;
+    viewer.current_page = 0u32;
+    viewer.pages_rendered = sat_inc_u64(viewer.pages_rendered);
+    barriers.compiler_fence();
+    return Result.Ok(());
+}
+
 pub fn viewer_open_file(viewer: &mut FilesClefViewer, req: ViewerOpenRequest) -> Result<(), CoreAppError> {
     if viewer.net_caps != VIEWER_ALLOWED_NET_CAPS || req.requested_net_caps != VIEWER_ALLOWED_NET_CAPS {
         viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
@@ -991,7 +1348,7 @@ pub fn viewer_open_file(viewer: &mut FilesClefViewer, req: ViewerOpenRequest) ->
         viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
         return Result.Err(CoreAppError.ViewerNetworkRequested);
     }
-    if req.picker_handle == 0u64 {
+    if req.picker_handle == 0u64 || req.cap_file_id == 0u64 || req.requested_file_id == 0u64 {
         viewer.blocked_requests = sat_inc_u64(viewer.blocked_requests);
         return Result.Err(CoreAppError.ViewerInvalidHandle);
     }
@@ -1176,14 +1533,14 @@ pub fn evaluate_install_request(inst: &LocalApkInstaller, req: InstallRequest) -
     let existing_idx: usize = find_installed_app_idx(inst, req.target_app_id);
     if existing_idx < MAX_INSTALLED_APPS {
         let existing: InstalledAppRecord = inst.records[existing_idx];
+        if req.version_code < existing.version_code {
+            return Result.Err(CoreAppError.InstallerVersionDowngrade);
+        }
         if req.signer_digest != existing.signer_digest {
             if !req.clean_data_consent {
                 return Result.Err(CoreAppError.InstallerSignerSwitchRequiresCleanData);
             }
             return Result.Ok(true);
-        }
-        if req.version_code < existing.version_code {
-            return Result.Err(CoreAppError.InstallerVersionDowngrade);
         }
         return Result.Ok(false);
     }

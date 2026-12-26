@@ -13,6 +13,7 @@ private def targetModules : List Name :=
     `BraceSec.KeystoreAeadFbe,
     `BraceSec.Tls13StateMachine,
     `BraceSec.LocalInstallPerm,
+    `BraceSec.LocalPkgInstallProofs,
     `BraceSec.Cnsa2PolicyGuard,
     `BraceSec.Cnsa2Aes256Gcm,
     `BraceSec.Cnsa2Sha384Sha512,

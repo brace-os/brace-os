@@ -11,6 +11,7 @@ pub const EV_KEY: u16 = 0x01u16;
 pub const EV_ABS: u16 = 0x03u16;
 
 pub const SYN_REPORT: u16 = 0x00u16;
+pub const SYN_DROPPED: u16 = 0x03u16;
 pub const BTN_TOUCH: u16 = 0x14Au16;
 
 pub const ABS_X: u16 = 0x00u16;
@@ -116,11 +117,24 @@ pub fn scale_abs_coord(raw: u32, screen_dim: u32) -> u32 {
     return scaled as% u32;
 }
 
+pub fn scale_abs_coord_checked(raw: u32, screen_dim: u32) -> Option<u32> {
+    if screen_dim == 0u32 || raw > ABS_COORD_MAX {
+        return Option.None;
+    }
+    let scaled = ((raw as u64) * (screen_dim as u64)) / ABS_COORD_SPAN;
+    if scaled >= (screen_dim as u64) {
+        return Option.Some(screen_dim - 1u32);
+    }
+    return Option.Some(scaled as% u32);
+}
+
 pub struct TouchSlotState {
     pub active: bool,
     pub pending_down: bool,
     pub pending_up: bool,
+    pub pending_rekey: bool,
     pub dirty_pos: bool,
+    pub bad_coord: bool,
     pub x_raw: u32,
     pub y_raw: u32,
     pub tracking_id: i32,
@@ -133,7 +147,9 @@ pub fn empty_slot_state() -> TouchSlotState {
         active: false,
         pending_down: false,
         pending_up: false,
+        pending_rekey: false,
         dirty_pos: false,
+        bad_coord: false,
         x_raw: 0u32,
         y_raw: 0u32,
         tracking_id: -1i32,
@@ -188,6 +204,22 @@ impl TouchStateMachine {
     }
 
     pub fn apply_event(&mut self, ev: VirtioInputEvent) {
+        if ev.ev_type == EV_SYN && ev.code == SYN_DROPPED {
+            let mut s: usize = 0usize;
+            while s < MAX_TOUCH_SLOTS {
+                if self.slots[s].active {
+                    self.slots[s].pending_up = true;
+                    self.slots[s].pending_down = false;
+                    self.slots[s].pending_rekey = false;
+                    self.slots[s].dirty_pos = false;
+                    self.slots[s].bad_coord = false;
+                } else {
+                    self.slots[s] = empty_slot_state();
+                }
+                s = s + 1usize;
+            }
+            return;
+        }
         if ev.ev_type == EV_ABS {
             if ev.code == ABS_MT_SLOT {
                 self.mt_seen = true;
@@ -202,40 +234,73 @@ impl TouchStateMachine {
                 if self.slot_valid {
                     let s = self.active_slot as usize;
                     let tid = ev.value as% i32;
-                    self.slots[s].tracking_id = tid;
                     if tid >= 0i32 {
                         if !self.slots[s].active {
                             self.slots[s].pending_down = true;
+                            self.slots[s].pending_up = false;
+                            self.slots[s].bad_coord = false;
+                        } else if tid != self.slots[s].tracking_id {
+                            self.slots[s].pending_rekey = true;
                         }
-                        self.slots[s].pending_up = false;
-                    } else if self.slots[s].active || self.slots[s].pending_down {
-                        self.slots[s].pending_down = false;
-                        self.slots[s].pending_up = true;
+                        self.slots[s].tracking_id = tid;
+                    } else {
+                        self.slots[s].tracking_id = -1i32;
+                        if self.slots[s].active {
+                            self.slots[s].pending_down = false;
+                            self.slots[s].pending_rekey = false;
+                            self.slots[s].pending_up = true;
+                        } else {
+                            self.slots[s].pending_down = false;
+                            self.slots[s].pending_up = false;
+                            self.slots[s].pending_rekey = false;
+                            self.slots[s].dirty_pos = false;
+                            self.slots[s].bad_coord = false;
+                        }
                     }
                 }
             } else if ev.code == ABS_MT_POSITION_X {
                 self.mt_seen = true;
                 if self.slot_valid {
                     let s = self.active_slot as usize;
-                    self.slots[s].x_raw = ev.value;
-                    self.slots[s].dirty_pos = true;
+                    if ev.value > ABS_COORD_MAX {
+                        self.slots[s].bad_coord = true;
+                        self.slots[s].dirty_pos = false;
+                    } else {
+                        self.slots[s].x_raw = ev.value;
+                        self.slots[s].dirty_pos = true;
+                    }
                 }
             } else if ev.code == ABS_MT_POSITION_Y {
                 self.mt_seen = true;
                 if self.slot_valid {
                     let s = self.active_slot as usize;
-                    self.slots[s].y_raw = ev.value;
-                    self.slots[s].dirty_pos = true;
+                    if ev.value > ABS_COORD_MAX {
+                        self.slots[s].bad_coord = true;
+                        self.slots[s].dirty_pos = false;
+                    } else {
+                        self.slots[s].y_raw = ev.value;
+                        self.slots[s].dirty_pos = true;
+                    }
                 }
             } else if ev.code == ABS_X {
                 if !self.mt_seen {
-                    self.slots[0].x_raw = ev.value;
-                    self.slots[0].dirty_pos = true;
+                    if ev.value > ABS_COORD_MAX {
+                        self.slots[0].bad_coord = true;
+                        self.slots[0].dirty_pos = false;
+                    } else {
+                        self.slots[0].x_raw = ev.value;
+                        self.slots[0].dirty_pos = true;
+                    }
                 }
             } else if ev.code == ABS_Y {
                 if !self.mt_seen {
-                    self.slots[0].y_raw = ev.value;
-                    self.slots[0].dirty_pos = true;
+                    if ev.value > ABS_COORD_MAX {
+                        self.slots[0].bad_coord = true;
+                        self.slots[0].dirty_pos = false;
+                    } else {
+                        self.slots[0].y_raw = ev.value;
+                        self.slots[0].dirty_pos = true;
+                    }
                 }
             }
         } else if ev.ev_type == EV_KEY {
@@ -243,26 +308,79 @@ impl TouchStateMachine {
                 if ev.value != 0u32 {
                     if !self.slots[0].active {
                         self.slots[0].pending_down = true;
+                        self.slots[0].bad_coord = false;
                     }
                     self.slots[0].pending_up = false;
-                } else if self.slots[0].active || self.slots[0].pending_down {
+                } else if self.slots[0].active {
                     self.slots[0].pending_down = false;
                     self.slots[0].pending_up = true;
+                } else {
+                    self.slots[0].pending_down = false;
+                    self.slots[0].pending_up = false;
+                    self.slots[0].dirty_pos = false;
+                    self.slots[0].bad_coord = false;
                 }
             }
         }
     }
 
     pub fn flush_frame(&mut self, timestamp_ns: u64, out: &mut [TouchEvent]) -> u32 {
+        if self.screen_w == 0u32 || self.screen_h == 0u32 {
+            return 0u32;
+        }
         let cap = out.len();
         let mut emitted: usize = 0usize;
         let mut deferred_slot: bool = false;
         let mut s: usize = 0usize;
         while s < MAX_TOUCH_SLOTS {
+            if self.slots[s].bad_coord {
+                self.slots[s].pending_down = false;
+                self.slots[s].pending_rekey = false;
+                self.slots[s].dirty_pos = false;
+                self.slots[s].bad_coord = false;
+            }
+            if self.slots[s].active && self.slots[s].pending_rekey {
+                if emitted < cap {
+                    let Option.Some(x_px) = scale_abs_coord_checked(self.slots[s].x_raw, self.screen_w) else {
+                        self.slots[s].pending_rekey = false;
+                        s = s + 1usize;
+                        continue;
+                    };
+                    let Option.Some(y_px) = scale_abs_coord_checked(self.slots[s].y_raw, self.screen_h) else {
+                        self.slots[s].pending_rekey = false;
+                        s = s + 1usize;
+                        continue;
+                    };
+                    out[emitted] = TouchEvent.{
+                        kind: TOUCH_UP,
+                        slot: s as% u32,
+                        x_px: x_px,
+                        y_px: y_px,
+                        timestamp_ns: timestamp_ns,
+                    };
+                    emitted = emitted + 1usize;
+                    self.slots[s].active = false;
+                    self.slots[s].pending_rekey = false;
+                    self.slots[s].pending_down = true;
+                    self.pending_frame = true;
+                } else {
+                    deferred_slot = true;
+                }
+            }
             if self.slots[s].pending_down {
                 if emitted < cap {
-                    let x_px = scale_abs_coord(self.slots[s].x_raw, self.screen_w);
-                    let y_px = scale_abs_coord(self.slots[s].y_raw, self.screen_h);
+                    let Option.Some(x_px) = scale_abs_coord_checked(self.slots[s].x_raw, self.screen_w) else {
+                        self.slots[s].pending_down = false;
+                        self.slots[s].dirty_pos = false;
+                        s = s + 1usize;
+                        continue;
+                    };
+                    let Option.Some(y_px) = scale_abs_coord_checked(self.slots[s].y_raw, self.screen_h) else {
+                        self.slots[s].pending_down = false;
+                        self.slots[s].dirty_pos = false;
+                        s = s + 1usize;
+                        continue;
+                    };
                     out[emitted] = TouchEvent.{
                         kind: TOUCH_DOWN,
                         slot: s as% u32,
@@ -294,6 +412,7 @@ impl TouchStateMachine {
                     self.slots[s].active = false;
                     self.slots[s].pending_down = false;
                     self.slots[s].pending_up = false;
+                    self.slots[s].pending_rekey = false;
                     self.slots[s].dirty_pos = false;
                     self.slots[s].tracking_id = -1i32;
                     self.pending_frame = true;
@@ -302,8 +421,16 @@ impl TouchStateMachine {
                 }
             } else if self.slots[s].active && self.slots[s].dirty_pos {
                 if emitted < cap {
-                    let x_px = scale_abs_coord(self.slots[s].x_raw, self.screen_w);
-                    let y_px = scale_abs_coord(self.slots[s].y_raw, self.screen_h);
+                    let Option.Some(x_px) = scale_abs_coord_checked(self.slots[s].x_raw, self.screen_w) else {
+                        self.slots[s].dirty_pos = false;
+                        s = s + 1usize;
+                        continue;
+                    };
+                    let Option.Some(y_px) = scale_abs_coord_checked(self.slots[s].y_raw, self.screen_h) else {
+                        self.slots[s].dirty_pos = false;
+                        s = s + 1usize;
+                        continue;
+                    };
                     out[emitted] = TouchEvent.{
                         kind: TOUCH_MOTION,
                         slot: s as% u32,
@@ -354,6 +481,7 @@ pub fn tier_b_event_drain(
     requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
     requires(n <= cap && events.len() >= (cap as usize))
     requires(out_raw.len() >= (n as usize)) {
+    barriers.dmb_ishld();
     let mask = cap - 1u32;
     let mut i: u32 = 0u32;
     while i < n {
@@ -376,6 +504,10 @@ pub fn tier_b_event_drain_dma(
     requires(cap >= 2u32 && (cap & (cap - 1u32)) == 0u32)
     requires(n <= cap)
     requires(out_raw.len() >= (n as usize)) {
+    if (cap as usize) > events.size() / VIRTIO_INPUT_EVENT_BYTES {
+        return Result.Err(mmio.MmioError.OutOfBounds);
+    }
+    barriers.dmb_oshld();
     let mask = cap - 1u32;
     let mut i: u32 = 0u32;
     while i < n {

@@ -12,6 +12,7 @@ pub const PASSKEY_COSE_ALG_ML_DSA_87: i32 = -50i32;
 
 pub const MAX_DICT_ENTRIES: usize = 64usize;
 pub const MAX_PASSKEY_RECORDS: usize = 16usize;
+pub const MAX_USED_CHALLENGES: usize = 256usize;
 const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
 
 pub extern "C" fn brace_trusted_ime_passkey_abi_version() -> u32 {
@@ -24,6 +25,9 @@ pub enum ImeError {
     UntrustedSurface,
     ClipboardSnoopingForbidden,
     AccessibilityLeakForbidden,
+    StorageWriteForbidden,
+    LogExportForbidden,
+    SharedMemEgressForbidden,
     SandboxNotIsolated,
     InvalidFieldKind,
     InvalidTargetDomain,
@@ -46,6 +50,10 @@ pub enum PasskeyError {
     SandboxViolation,
     OriginMismatch,
     SignerMismatch,
+    InsecureOrigin,
+    ChallengeReplayed,
+    SignCountRegression,
+    ChallengeStoreFull,
     WindowUnfocused,
     TapjackDwellTooShort,
     OverlayObscured,
@@ -64,7 +72,11 @@ pub struct ImeSandboxPolicy {
     pub ipc_escape_allowed: bool,
     pub trusted_surface: bool,
     pub clipboard_snooping_allowed: bool,
+    pub clipboard_write_allowed: bool,
     pub accessibility_leak_allowed: bool,
+    pub storage_write_allowed: bool,
+    pub log_export_allowed: bool,
+    pub shared_mem_egress_allowed: bool,
     pub isolated_uid: bool,
 }
 
@@ -92,7 +104,9 @@ pub struct PasskeyCredential {
     pub cred_id: u64,
     pub rp_id_hash: u64,
     pub app_signer_hash: u64,
+    pub requires_user_verification: bool,
     pub user_verified: bool,
+    pub sign_count: u32,
     pub revoked: bool,
     pub valid: bool,
 }
@@ -102,8 +116,15 @@ impl Copy for PasskeyCredential {}
 pub struct AutofillRequest {
     pub target_rp_id_hash: u64,
     pub caller_signer_hash: u64,
+    pub origin_is_https: bool,
+    pub challenge: u64,
+    pub sign_count: u32,
+    pub cose_alg_id: i32,
+    pub now_ms: u64,
+    pub last_unobscured_focus_ms: u64,
     pub dwell_ms: u32,
     pub user_gesture_confirmed: bool,
+    pub user_verified: bool,
     pub overlay_obscured: bool,
     pub window_focused: bool,
     pub sandbox: ImeSandboxPolicy,
@@ -131,6 +152,8 @@ pub struct TrustedImeState {
 pub struct PasskeyStore {
     records: [PasskeyCredential; 16],
     count: usize,
+    used_challenges: [u64; 256],
+    used_challenge_count: usize,
     blocked_origin_attempts: u64,
     blocked_dwell_attempts: u64,
     blocked_unfocused_attempts: u64,
@@ -138,6 +161,7 @@ pub struct PasskeyStore {
     blocked_auth_attempts: u64,
     blocked_revoked_attempts: u64,
     blocked_missing_attempts: u64,
+    blocked_replay_attempts: u64,
     successful_fills: u64,
 }
 
@@ -238,7 +262,11 @@ pub fn default_ime_sandbox_policy() -> ImeSandboxPolicy {
         ipc_escape_allowed: false,
         trusted_surface: true,
         clipboard_snooping_allowed: false,
+        clipboard_write_allowed: false,
         accessibility_leak_allowed: false,
+        storage_write_allowed: false,
+        log_export_allowed: false,
+        shared_mem_egress_allowed: false,
         isolated_uid: true,
     };
 }
@@ -266,7 +294,9 @@ pub fn empty_passkey_credential() -> PasskeyCredential {
         cred_id: 0u64,
         rp_id_hash: 0u64,
         app_signer_hash: 0u64,
+        requires_user_verification: true,
         user_verified: false,
+        sign_count: 0u32,
         revoked: true,
         valid: false,
     };
@@ -287,11 +317,20 @@ pub fn validate_ime_sandbox(policy: ImeSandboxPolicy) -> Result<(), ImeError> {
     if policy.ipc_escape_allowed {
         return Result.Err(ImeError.CrossAppIpcEscape);
     }
-    if policy.clipboard_snooping_allowed {
+    if policy.clipboard_snooping_allowed || policy.clipboard_write_allowed {
         return Result.Err(ImeError.ClipboardSnoopingForbidden);
     }
     if policy.accessibility_leak_allowed {
         return Result.Err(ImeError.AccessibilityLeakForbidden);
+    }
+    if policy.storage_write_allowed {
+        return Result.Err(ImeError.StorageWriteForbidden);
+    }
+    if policy.log_export_allowed {
+        return Result.Err(ImeError.LogExportForbidden);
+    }
+    if policy.shared_mem_egress_allowed {
+        return Result.Err(ImeError.SharedMemEgressForbidden);
     }
     if !policy.isolated_uid {
         return Result.Err(ImeError.SandboxNotIsolated);
@@ -438,7 +477,7 @@ pub fn ime_attach_focus_with_opt_in(
 }
 
 pub fn ime_attach_focus(state: &mut TrustedImeState, policy: ImeSandboxPolicy, target_domain: u32, field_kind: u32, session_id: u64) -> Result<(), ImeError> {
-    return ime_attach_focus_with_opt_in(state, policy, target_domain, field_kind, session_id, true);
+    return ime_attach_focus_with_opt_in(state, policy, target_domain, field_kind, session_id, false);
 }
 
 pub fn ime_push_char(state: &mut TrustedImeState, codepoint: u32) -> Result<usize, ImeError> {
@@ -446,6 +485,7 @@ pub fn ime_push_char(state: &mut TrustedImeState, codepoint: u32) -> Result<usiz
         Result.Ok(_) => {}
         Result.Err(err) => {
             record_sandbox_denial(state, err);
+            ime_lose_focus(state);
             return Result.Err(err);
         }
     }
@@ -453,9 +493,11 @@ pub fn ime_push_char(state: &mut TrustedImeState, codepoint: u32) -> Result<usiz
         return Result.Err(ImeError.NotFocused);
     }
     if state.focus.target_domain == 0u32 {
+        ime_lose_focus(state);
         return Result.Err(ImeError.InvalidTargetDomain);
     }
     if !is_valid_field_kind(state.focus.field_kind) {
+        ime_lose_focus(state);
         return Result.Err(ImeError.InvalidFieldKind);
     }
     if state.buffer_len >= MAX_IME_BUFFER_CHARS {
@@ -474,6 +516,7 @@ pub fn ime_record_dictionary_word(state: &mut TrustedImeState, word_hash: u64) -
         Result.Ok(_) => {}
         Result.Err(err) => {
             record_sandbox_denial(state, err);
+            ime_lose_focus(state);
             return Result.Err(err);
         }
     }
@@ -481,6 +524,7 @@ pub fn ime_record_dictionary_word(state: &mut TrustedImeState, word_hash: u64) -
         return Result.Err(ImeError.NotFocused);
     }
     if state.focus.target_domain == 0u32 {
+        ime_lose_focus(state);
         return Result.Err(ImeError.InvalidTargetDomain);
     }
     if word_hash == 0u64 {
@@ -516,6 +560,7 @@ pub fn ime_send_ipc_to_app(state: &mut TrustedImeState, dest_domain: u32) -> Res
         Result.Ok(_) => {}
         Result.Err(err) => {
             record_sandbox_denial(state, err);
+            ime_lose_focus(state);
             return Result.Err(err);
         }
     }
@@ -524,6 +569,7 @@ pub fn ime_send_ipc_to_app(state: &mut TrustedImeState, dest_domain: u32) -> Res
     }
     if dest_domain == 0u32 || dest_domain != state.focus.target_domain {
         state.blocked_ipc_attempts = sat_inc_u64(state.blocked_ipc_attempts);
+        ime_lose_focus(state);
         return Result.Err(ImeError.CrossAppIpcEscape);
     }
     return Result.Ok(());
@@ -556,6 +602,12 @@ pub fn passkey_store_init(store: &mut PasskeyStore) {
         i = i + 1usize;
     }
     store.count = 0usize;
+    let mut c: usize = 0usize;
+    while c < MAX_USED_CHALLENGES {
+        store.used_challenges[c] = 0u64;
+        c = c + 1usize;
+    }
+    store.used_challenge_count = 0usize;
     store.blocked_origin_attempts = 0u64;
     store.blocked_dwell_attempts = 0u64;
     store.blocked_unfocused_attempts = 0u64;
@@ -563,6 +615,7 @@ pub fn passkey_store_init(store: &mut PasskeyStore) {
     store.blocked_auth_attempts = 0u64;
     store.blocked_revoked_attempts = 0u64;
     store.blocked_missing_attempts = 0u64;
+    store.blocked_replay_attempts = 0u64;
     store.successful_fills = 0u64;
     barriers.compiler_fence();
     barriers.dsb_ish();
@@ -603,7 +656,9 @@ pub fn passkey_register(store: &mut PasskeyStore, cred_id: u64, rp_id_hash: u64,
         cred_id: cred_id,
         rp_id_hash: rp_id_hash,
         app_signer_hash: app_signer_hash,
-        user_verified: true,
+        requires_user_verification: true,
+        user_verified: user_verified,
+        sign_count: 0u32,
         revoked: false,
         valid: true,
     };
@@ -671,11 +726,20 @@ pub fn verify_autofill_gate(cred: PasskeyCredential, req: AutofillRequest) -> Re
             return Result.Err(PasskeyError.SandboxViolation);
         }
     }
+    match verify_passkey_cose_alg_cnsa2(req.cose_alg_id) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
     if !cred.valid {
         return Result.Err(PasskeyError.RecordNotFound);
     }
     if cred.revoked {
         return Result.Err(PasskeyError.CredentialRevoked);
+    }
+    if !req.origin_is_https {
+        return Result.Err(PasskeyError.InsecureOrigin);
     }
     if cred.rp_id_hash == 0u64 || req.target_rp_id_hash == 0u64 {
         return Result.Err(PasskeyError.InvalidOrigin);
@@ -689,7 +753,13 @@ pub fn verify_autofill_gate(cred: PasskeyCredential, req: AutofillRequest) -> Re
     if req.caller_signer_hash != cred.app_signer_hash {
         return Result.Err(PasskeyError.SignerMismatch);
     }
-    if !cred.user_verified {
+    if req.challenge == 0u64 {
+        return Result.Err(PasskeyError.ChallengeReplayed);
+    }
+    if req.sign_count <= cred.sign_count {
+        return Result.Err(PasskeyError.SignCountRegression);
+    }
+    if !cred.user_verified || (cred.requires_user_verification && !req.user_verified) {
         return Result.Err(PasskeyError.UserVerificationRequired);
     }
     if !req.window_focused {
@@ -704,7 +774,25 @@ pub fn verify_autofill_gate(cred: PasskeyCredential, req: AutofillRequest) -> Re
     if req.dwell_ms < AUTOFILL_MIN_DWELL_MS {
         return Result.Err(PasskeyError.TapjackDwellTooShort);
     }
+    if req.now_ms < req.last_unobscured_focus_ms {
+        return Result.Err(PasskeyError.TapjackDwellTooShort);
+    }
+    let derived_dwell_ms: u64 = req.now_ms - req.last_unobscured_focus_ms;
+    if derived_dwell_ms < (AUTOFILL_MIN_DWELL_MS as u64) || (req.dwell_ms as u64) > derived_dwell_ms {
+        return Result.Err(PasskeyError.TapjackDwellTooShort);
+    }
     return Result.Ok(());
+}
+
+fn is_challenge_used(store: &PasskeyStore, challenge: u64) -> bool {
+    let mut i: usize = 0usize;
+    while i < store.used_challenge_count && i < MAX_USED_CHALLENGES {
+        if store.used_challenges[i] == challenge {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
 }
 
 pub fn passkey_authorize_autofill(store: &mut PasskeyStore, cred_id: u64, req: AutofillRequest) -> Result<u64, PasskeyError> {
@@ -720,9 +808,21 @@ pub fn passkey_authorize_autofill(store: &mut PasskeyStore, cred_id: u64, req: A
         store.blocked_missing_attempts = sat_inc_u64(store.blocked_missing_attempts);
         return Result.Err(PasskeyError.RecordNotFound);
     }
+    if req.challenge == 0u64 || is_challenge_used(store, req.challenge) {
+        store.blocked_replay_attempts = sat_inc_u64(store.blocked_replay_attempts);
+        return Result.Err(PasskeyError.ChallengeReplayed);
+    }
+    if store.used_challenge_count >= MAX_USED_CHALLENGES {
+        store.blocked_replay_attempts = sat_inc_u64(store.blocked_replay_attempts);
+        return Result.Err(PasskeyError.ChallengeStoreFull);
+    }
     let cred: PasskeyCredential = store.records[found_idx];
     match verify_autofill_gate(cred, req) {
         Result.Ok(_) => {
+            let ch_slot: usize = store.used_challenge_count;
+            store.used_challenges[ch_slot] = req.challenge;
+            store.used_challenge_count = ch_slot + 1usize;
+            store.records[found_idx].sign_count = req.sign_count;
             store.successful_fills = sat_inc_u64(store.successful_fills);
             barriers.compiler_fence();
             return Result.Ok(cred.cred_id);
@@ -739,6 +839,9 @@ pub fn passkey_authorize_autofill(store: &mut PasskeyStore, cred_id: u64, req: A
                     store.blocked_origin_attempts = sat_inc_u64(store.blocked_origin_attempts);
                 }
                 PasskeyError.InvalidSigner => {
+                    store.blocked_origin_attempts = sat_inc_u64(store.blocked_origin_attempts);
+                }
+                PasskeyError.InsecureOrigin => {
                     store.blocked_origin_attempts = sat_inc_u64(store.blocked_origin_attempts);
                 }
                 PasskeyError.TapjackDwellTooShort => {
@@ -759,6 +862,12 @@ pub fn passkey_authorize_autofill(store: &mut PasskeyStore, cred_id: u64, req: A
                 PasskeyError.UserGestureMissing => {
                     store.blocked_auth_attempts = sat_inc_u64(store.blocked_auth_attempts);
                 }
+                PasskeyError.ChallengeReplayed => {
+                    store.blocked_replay_attempts = sat_inc_u64(store.blocked_replay_attempts);
+                }
+                PasskeyError.SignCountRegression => {
+                    store.blocked_replay_attempts = sat_inc_u64(store.blocked_replay_attempts);
+                }
                 PasskeyError.CredentialRevoked => {
                     store.blocked_revoked_attempts = sat_inc_u64(store.blocked_revoked_attempts);
                 }
@@ -770,4 +879,24 @@ pub fn passkey_authorize_autofill(store: &mut PasskeyStore, cred_id: u64, req: A
             return Result.Err(err);
         }
     }
+}
+
+pub fn passkey_authorize_autofill_bound(
+    store: &mut PasskeyStore,
+    ime: &TrustedImeState,
+    cred_id: u64,
+    req: AutofillRequest
+) -> Result<u64, PasskeyError> {
+    match validate_ime_sandbox(ime.sandbox) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            store.blocked_sandbox_attempts = sat_inc_u64(store.blocked_sandbox_attempts);
+            return Result.Err(PasskeyError.SandboxViolation);
+        }
+    }
+    if !ime.focus.focused {
+        store.blocked_unfocused_attempts = sat_inc_u64(store.blocked_unfocused_attempts);
+        return Result.Err(PasskeyError.WindowUnfocused);
+    }
+    return passkey_authorize_autofill(store, cred_id, req);
 }

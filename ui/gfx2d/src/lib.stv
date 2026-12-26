@@ -98,7 +98,7 @@ pub fn surface_full(width: u32, height: u32, stride: u32, scale_q8: u32) -> Surf
     let w_i = if width > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else width as% i32;
     let h_i = if height > 0x7FFF_FFFFu32 then 0x7FFF_FFFFi32 else height as% i32;
     let s = if stride < width then width else stride;
-    let sc = if scale_q8 == 0u32 then 256u32 else scale_q8;
+    let sc = if scale_q8 == 0u32 then 256u32 else (if scale_q8 > 65536u32 then 65536u32 else scale_q8);
     return SurfaceSpec.{
         width: width,
         height: height,
@@ -150,10 +150,10 @@ pub fn rect_contains_pt(r: RectI32, px: i32, py: i32) -> bool {
 }
 
 pub fn scale_dp(surf: SurfaceSpec, dp: i32) -> i32 {
-    let sc = if surf.scale_q8 == 0u32 then 256i64 else surf.scale_q8 as i64;
+    let sc = if surf.scale_q8 == 0u32 then 256i64 else (if surf.scale_q8 > 65536u32 then 65536i64 else surf.scale_q8 as i64);
     let prod = (dp as i64) * sc;
     let rounded = if prod >= 0i64 then (prod + 128i64) / 256i64 else (prod - 128i64) / 256i64;
-    return rounded as% i32;
+    return clamp_i64(rounded, -2147483648i64, 2147483647i64) as% i32;
 }
 
 fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {

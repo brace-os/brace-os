@@ -1,4 +1,5 @@
 import hal.barriers;
+import hal.hw_state;
 
 pub const KEYSTORE_CRYPTO_ABI_VERSION: u32 = 2u32;
 
@@ -208,6 +209,19 @@ pub fn is_valid_purpose_mask(purpose: u32) -> bool {
     return purpose != 0u32 && (purpose & (~KEY_PURPOSE_ALL)) == 0u32;
 }
 
+pub fn is_valid_alg_purpose(alg_id: u32, purpose: u32) -> bool {
+    if !is_valid_purpose_mask(purpose) {
+        return false;
+    }
+    if alg_id == KEY_ALG_CNSA2_AES_256_GCM {
+        return (purpose & KEY_PURPOSE_SIGN) == 0u32;
+    }
+    if alg_id == KEY_ALG_CNSA2_ML_DSA_87 {
+        return purpose == KEY_PURPOSE_SIGN;
+    }
+    return false;
+}
+
 fn is_valid_lock_transition(cur_state: u32, next_state: u32) -> bool {
     if next_state == LOCK_STATE_EMERGENCY_WIPED {
         return true;
@@ -262,6 +276,9 @@ fn authorize_slot_check(lock_state: u32, slot: &KeySlot, cap: KeyCap, req_purpos
         return Result.Err(KeyError.PurposeMismatch);
     }
     if (req_purpose & cap.allowed_purpose) != req_purpose || (req_purpose & slot.allowed_purpose) != req_purpose {
+        return Result.Err(KeyError.PurposeMismatch);
+    }
+    if !is_valid_alg_purpose(slot.alg_id, cap.allowed_purpose) || !is_valid_alg_purpose(slot.alg_id, req_purpose) {
         return Result.Err(KeyError.PurposeMismatch);
     }
     return Result.Ok(cap.slot_idx);
@@ -387,6 +404,9 @@ pub fn create_key_slot_with_alg(
     if !is_valid_purpose_mask(allowed_purpose) {
         return Result.Err(KeyError.InvalidPurpose);
     }
+    if !is_valid_alg_purpose(alg_id, allowed_purpose) {
+        return Result.Err(KeyError.PurposeMismatch);
+    }
     let mut free_idx: usize = MAX_KEY_SLOTS;
     let mut i: usize = 0usize;
     while i < MAX_KEY_SLOTS {
@@ -453,8 +473,11 @@ pub fn revoke_key_slot(vault: &mut KeystoreVault, slot_idx: usize) -> Result<u32
     let prev_gen: u32 = vault.slots[slot_idx].cap_gen;
     let prev_nonce: u32 = vault.slots[slot_idx].nonce_counter;
     let next_gen: u32 = if prev_gen < MAX_CAP_GEN then prev_gen + 1u32 else MAX_CAP_GEN;
+    let slot_base: usize = (&vault.slots[slot_idx] as *const KeySlot) as usize;
+    let _ = hw_state.scrub_raw_range_checked(slot_base, 0usize, size_of::<KeySlot>());
     vault.slots[slot_idx] = empty_key_slot(next_gen, prev_nonce);
     barriers.compiler_fence();
+    barriers.dc_civac_ref(&vault.slots[slot_idx], 64usize);
     barriers.dsb_ish();
     return Result.Ok(next_gen);
 }
@@ -500,6 +523,9 @@ pub fn mint_aead_nonce_96(vault: &mut KeystoreVault, cap: KeyCap) -> Result<Aead
             return Result.Err(e);
         }
     }
+    if vault.slots[slot_idx].alg_id != KEY_ALG_CNSA2_AES_256_GCM {
+        return Result.Err(KeyError.PurposeMismatch);
+    }
     let ctr: u32 = vault.slots[slot_idx].nonce_counter;
     if ctr >= MAX_NONCE_COUNTER {
         return Result.Err(KeyError.NonceExhausted);
@@ -531,12 +557,15 @@ pub fn emergency_wipe_vault(vault: &mut KeystoreVault) {
     while i < MAX_KEY_SLOTS {
         let prev_gen: u32 = vault.slots[i].cap_gen;
         let next_gen: u32 = if prev_gen < MAX_CAP_GEN then prev_gen + 1u32 else MAX_CAP_GEN;
+        let slot_base: usize = (&vault.slots[i] as *const KeySlot) as usize;
+        let _ = hw_state.scrub_raw_range_checked(slot_base, 0usize, size_of::<KeySlot>());
         vault.slots[i] = empty_key_slot(next_gen, MAX_NONCE_COUNTER);
         i = i + 1usize;
     }
     vault.initialized = true;
     vault.lock_state = LOCK_STATE_EMERGENCY_WIPED;
     barriers.compiler_fence();
+    barriers.dc_civac_ref(vault, 64usize);
     barriers.dsb_ish();
 }
 
@@ -575,7 +604,16 @@ pub fn transition_lock_state(vault: &mut KeystoreVault, next_state: u32, unlock_
     return Result.Ok(next_state);
 }
 
-pub fn seal_fbe_dek(vault: &mut KeystoreVault, wrap_cap: KeyCap, is_ce: bool, nonce_out: &mut AeadNonce96) -> Result<(), KeyError> {
+pub fn seal_fbe_dek(
+    vault: &mut KeystoreVault,
+    wrap_cap: KeyCap,
+    is_ce: bool,
+    aad: &[u8],
+    dek_pt: &[u8],
+    wrapped_ct_out: &mut [u8],
+    nonce_out: &mut AeadNonce96,
+    tag_out: &mut [u8; 16]
+) -> Result<(), KeyError> {
     if vault.lock_state == LOCK_STATE_EMERGENCY_WIPED {
         return Result.Err(KeyError.EmergencyWiped);
     }
@@ -597,6 +635,9 @@ pub fn seal_fbe_dek(vault: &mut KeystoreVault, wrap_cap: KeyCap, is_ce: bool, no
             return Result.Err(e);
         }
     }
+    if vault.slots[slot_idx].alg_id != KEY_ALG_CNSA2_AES_256_GCM {
+        return Result.Err(KeyError.PurposeMismatch);
+    }
     if is_ce && vault.lock_state == LOCK_STATE_BFU {
         return Result.Err(KeyError.BfuBlocksCeKey);
     }
@@ -607,17 +648,87 @@ pub fn seal_fbe_dek(vault: &mut KeystoreVault, wrap_cap: KeyCap, is_ce: bool, no
     if is_ce != slot_is_ce {
         return Result.Err(KeyError.FbeClassMismatch);
     }
+    if dek_pt.len() == 0usize
+        || wrapped_ct_out.len() != dek_pt.len()
+        || (dek_pt.len() as u64) > AES256_GCM_MAX_PT_LEN
+        || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN {
+        return Result.Err(KeyError.BufferLengthMismatch);
+    }
     let ctr: u32 = vault.slots[slot_idx].nonce_counter;
     if ctr >= MAX_NONCE_COUNTER {
         return Result.Err(KeyError.NonceExhausted);
     }
-    vault.slots[slot_idx].nonce_counter = ctr + 1u32;
-    *nonce_out = AeadNonce96.{
+    let minted: AeadNonce96 = AeadNonce96.{
         boot_epoch: vault.boot_epoch,
         counter: ctr,
         slot_idx: slot_idx as% u32,
     };
+    vault.slots[slot_idx].nonce_counter = ctr + 1u32;
+    let mut key_bytes: [u8; 32] = slot_key_to_bytes(&vault.slots[slot_idx]);
+    let nonce_bytes: [u8; 12] = aead_nonce_to_bytes(minted);
+    let mut sealed_ok: bool = false;
+    match aes256_gcm_seal_detached(&key_bytes, &nonce_bytes, aad, dek_pt, wrapped_ct_out) {
+        Option.Some(t) => {
+            *tag_out = t;
+            *nonce_out = minted;
+            sealed_ok = true;
+        }
+        Option.None => {
+            zeroize_slice(wrapped_ct_out);
+            sealed_ok = false;
+        }
+    }
+    zeroize_arr32(&mut key_bytes);
+    if !sealed_ok {
+        return Result.Err(KeyError.BufferLengthMismatch);
+    }
     return Result.Ok(());
+}
+
+pub fn open_fbe_dek(
+    vault: &KeystoreVault,
+    wrap_cap: KeyCap,
+    is_ce: bool,
+    nonce: AeadNonce96,
+    aad: &[u8],
+    wrapped_ct: &[u8],
+    tag: &[u8; 16],
+    dek_pt_out: &mut [u8]
+) -> Result<bool, KeyError> {
+    let mut slot_idx: usize = 0usize;
+    match authorize_key_cap(vault, wrap_cap, KEY_PURPOSE_FBE_WRAP) {
+        Result.Ok(idx) => {
+            slot_idx = idx;
+        }
+        Result.Err(e) => {
+            zeroize_slice(dek_pt_out);
+            return Result.Err(e);
+        }
+    }
+    if vault.slots[slot_idx].alg_id != KEY_ALG_CNSA2_AES_256_GCM {
+        zeroize_slice(dek_pt_out);
+        return Result.Err(KeyError.PurposeMismatch);
+    }
+    if is_ce != vault.slots[slot_idx].is_ce {
+        zeroize_slice(dek_pt_out);
+        return Result.Err(KeyError.FbeClassMismatch);
+    }
+    if nonce.slot_idx != (slot_idx as% u32) {
+        zeroize_slice(dek_pt_out);
+        return Result.Err(KeyError.InvalidSlot);
+    }
+    if wrapped_ct.len() == 0usize
+        || dek_pt_out.len() != wrapped_ct.len()
+        || (wrapped_ct.len() as u64) > AES256_GCM_MAX_PT_LEN
+        || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN {
+        zeroize_slice(dek_pt_out);
+        return Result.Err(KeyError.BufferLengthMismatch);
+    }
+    let mut key_bytes: [u8; 32] = slot_key_to_bytes(&vault.slots[slot_idx]);
+    let nonce_bytes: [u8; 12] = aead_nonce_to_bytes(nonce);
+    let ok: bool = aes256_gcm_open_detached(&key_bytes, &nonce_bytes, aad, wrapped_ct, tag, dek_pt_out);
+    zeroize_arr32(&mut key_bytes);
+    return Result.Ok(ok);
 }
 
 fn load_be_u32_32(buf: &[u8; 32], off: usize) -> u32 {
@@ -670,38 +781,29 @@ fn store_le_u64_32(out: &mut [u8; 32], off: usize, v: u64) {
 }
 
 fn zeroize_slice(buf: &mut [u8]) {
-    let mut i: usize = 0usize;
-    while i < buf.len() {
-        buf[i] = 0u8;
-        i = i + 1usize;
+    if buf.len() == 0usize {
+        return;
     }
+    let base: usize = (&buf[0usize] as *const u8) as usize;
+    let _ = hw_state.scrub_raw_range_checked(base, 0usize, buf.len());
     barriers.compiler_fence();
 }
 
 fn zeroize_arr16(buf: &mut [u8; 16]) {
-    let mut i: usize = 0usize;
-    while i < 16usize {
-        buf[i] = 0u8;
-        i = i + 1usize;
-    }
+    let base: usize = (buf as *const [u8; 16]) as usize;
+    let _ = hw_state.scrub_raw_range_checked(base, 0usize, 16usize);
     barriers.compiler_fence();
 }
 
 fn zeroize_arr32(buf: &mut [u8; 32]) {
-    let mut i: usize = 0usize;
-    while i < 32usize {
-        buf[i] = 0u8;
-        i = i + 1usize;
-    }
+    let base: usize = (buf as *const [u8; 32]) as usize;
+    let _ = hw_state.scrub_raw_range_checked(base, 0usize, 32usize);
     barriers.compiler_fence();
 }
 
 fn zeroize_rk(rk: &mut [u32; 60]) {
-    let mut i: usize = 0usize;
-    while i < AES256_ROUND_KEY_WORDS {
-        rk[i] = 0u32;
-        i = i + 1usize;
-    }
+    let base: usize = (rk as *const [u32; 60]) as usize;
+    let _ = hw_state.scrub_raw_range_checked(base, 0usize, 240usize);
     barriers.compiler_fence();
 }
 
@@ -938,32 +1040,34 @@ pub fn aes256_decrypt_block(key: &[u8; 32], input: &[u8; 16]) -> [u8; 16] {
 fn ghash_mul(x: &[u64; 2], y: &[u64; 2]) -> [u64; 2] {
     let mut z0: u64 = 0u64;
     let mut z1: u64 = 0u64;
-    let mut v0: u64 = y[0usize];
-    let mut v1: u64 = y[1usize];
+    let mut v: [u64; 2] = [y[0usize], y[1usize]];
     let mut i: u64 = 0u64;
     while i < 64u64 {
         let xi: u64 = (x[0usize] >> (63u64 - i)) & 1u64;
         let mask: u64 = 0u64 -% xi;
-        z0 = z0 ^ (v0 & mask);
-        z1 = z1 ^ (v1 & mask);
-        let lsb: u64 = v1 & 1u64;
+        z0 = z0 ^ (v[0usize] & mask);
+        z1 = z1 ^ (v[1usize] & mask);
+        let lsb: u64 = v[1usize] & 1u64;
         let rmask: u64 = 0u64 -% lsb;
-        v1 = (v1 >> 1u64) | (v0 << 63u64);
-        v0 = (v0 >> 1u64) ^ (GHASH_R_HI & rmask);
+        v[1usize] = (v[1usize] >> 1u64) | (v[0usize] << 63u64);
+        v[0usize] = (v[0usize] >> 1u64) ^ (GHASH_R_HI & rmask);
         i = i + 1u64;
     }
     let mut j: u64 = 0u64;
     while j < 64u64 {
         let xi: u64 = (x[1usize] >> (63u64 - j)) & 1u64;
         let mask: u64 = 0u64 -% xi;
-        z0 = z0 ^ (v0 & mask);
-        z1 = z1 ^ (v1 & mask);
-        let lsb: u64 = v1 & 1u64;
+        z0 = z0 ^ (v[0usize] & mask);
+        z1 = z1 ^ (v[1usize] & mask);
+        let lsb: u64 = v[1usize] & 1u64;
         let rmask: u64 = 0u64 -% lsb;
-        v1 = (v1 >> 1u64) | (v0 << 63u64);
-        v0 = (v0 >> 1u64) ^ (GHASH_R_HI & rmask);
+        v[1usize] = (v[1usize] >> 1u64) | (v[0usize] << 63u64);
+        v[0usize] = (v[0usize] >> 1u64) ^ (GHASH_R_HI & rmask);
         j = j + 1u64;
     }
+    let v_base: usize = (&v as *const [u64; 2]) as usize;
+    let _ = hw_state.scrub_raw_range_checked(v_base, 0usize, 16usize);
+    barriers.compiler_fence();
     return [z0, z1];
 }
 
@@ -1059,8 +1163,8 @@ fn gcm_compute_tag(key: &[u8; 32], j0: &[u8; 16], aad: &[u8], ct: &[u8]) -> [u8;
         tag[i] = s[i] ^ mask[i];
         i = i + 1usize;
     }
-    h[0usize] = 0u64;
-    h[1usize] = 0u64;
+    let h_base: usize = (&h as *const [u64; 2]) as usize;
+    let _ = hw_state.scrub_raw_range_checked(h_base, 0usize, 16usize);
     zeroize_arr16(&mut s);
     zeroize_arr16(&mut h_bytes);
     zeroize_arr16(&mut mask);
@@ -1099,6 +1203,7 @@ pub fn aes256_gcm_open_detached(
     pt_out: &mut [u8]
 ) -> bool {
     if pt_out.len() != ct.len() {
+        zeroize_slice(pt_out);
         return false;
     }
     if (ct.len() as u64) > AES256_GCM_MAX_PT_LEN || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN {

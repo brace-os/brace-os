@@ -887,4 +887,86 @@ theorem witness_settings_remote_store_always_denied :
       = .denyRemoteStoreForbidden := by
   decide
 
+inductive DialerLockState where
+  | bfu
+  | unlocked
+  | screenLocked
+  | emergencyWiped
+  deriving DecidableEq
+
+structure DialerSmsState32 where
+  lockState : DialerLockState
+  activeCall : Bool
+  activeCallIsEmergency : Bool
+  activeTargetCode : BitVec 32
+  deriving DecidableEq
+
+def isEmergencyDialCode32 (code : BitVec 32) : Bool :=
+  code == BitVec.ofNat 32 112 || code == BitVec.ofNat 32 911 || code == BitVec.ofNat 32 999
+
+def dialerPlaceCallVerified32
+    (st : DialerSmsState32) (callerAppId targetCode : BitVec 32) : Option (Bool × DialerSmsState32) :=
+  if callerAppId != BitVec.ofNat 32 appIdDialerSms then
+    none
+  else if targetCode == BitVec.ofNat 32 0 then
+    none
+  else
+    let emergency := isEmergencyDialCode32 targetCode
+    if !emergency && st.lockState != .unlocked then
+      none
+    else if st.activeCall && (st.activeCallIsEmergency || !emergency) then
+      none
+    else
+      some (emergency, { st with activeCall := true, activeCallIsEmergency := emergency, activeTargetCode := targetCode })
+
+def dialerSendSmsVerified32
+    (st : DialerSmsState32) (callerAppId targetCode : BitVec 32)
+    (payloadLen : Nat) (userConfirmed physicalConfirm : Bool) (dwellMs : Nat) : Bool :=
+  callerAppId == BitVec.ofNat 32 appIdDialerSms &&
+    st.lockState == .unlocked &&
+    targetCode != BitVec.ofNat 32 0 &&
+    payloadLen > 0 && payloadLen ≤ 160 &&
+    userConfirmed && physicalConfirm && dwellMs ≥ installerConfirmDwellMs
+
+def isSupportedViewerMagic32 (magic : BitVec 32) : Bool :=
+  magic == BitVec.ofNat 32 0x25504446 ||
+    magic == BitVec.ofNat 32 0x89504E47 ||
+    (magic &&& BitVec.ofNat 32 0xFFFFFF00) == BitVec.ofNat 32 0xFFD8FF00
+
+theorem dialerPlaceCallVerified32_rejects_normal_when_wiped_or_locked
+    (st : DialerSmsState32) (callerAppId targetCode : BitVec 32)
+    (hLocked : st.lockState ≠ .unlocked)
+    (hNotEmerg : isEmergencyDialCode32 targetCode = false) :
+    dialerPlaceCallVerified32 st callerAppId targetCode = none := by
+  unfold dialerPlaceCallVerified32
+  by_cases hApp : (callerAppId != BitVec.ofNat 32 appIdDialerSms) = true
+  · simp [hApp]
+  · by_cases hZero : (targetCode == BitVec.ofNat 32 0) = true
+    · simp [hApp, hZero]
+    · simp [hApp, hZero, hNotEmerg, hLocked]
+
+theorem dialerPlaceCallVerified32_protects_active_emergency_call
+    (st : DialerSmsState32) (callerAppId targetCode : BitVec 32)
+    (hAct : st.activeCall = true) (hEmerg : st.activeCallIsEmergency = true) :
+    dialerPlaceCallVerified32 st callerAppId targetCode = none := by
+  unfold dialerPlaceCallVerified32
+  by_cases hApp : (callerAppId != BitVec.ofNat 32 appIdDialerSms) = true
+  · simp [hApp]
+  · by_cases hZero : (targetCode == BitVec.ofNat 32 0) = true
+    · simp [hApp, hZero]
+    · by_cases hLock : ((!isEmergencyDialCode32 targetCode) && st.lockState != .unlocked) = true
+      · simp [hApp, hZero, hLock]
+      · simp [hApp, hZero, hLock, hAct, hEmerg]
+
+theorem trackB_core_apps_exploit_rejections :
+    let wipedDialer : DialerSmsState32 :=
+      { lockState := .emergencyWiped, activeCall := false, activeCallIsEmergency := false, activeTargetCode := BitVec.ofNat 32 0 }
+    dialerPlaceCallVerified32 wipedDialer (BitVec.ofNat 32 appIdDialerSms) (BitVec.ofNat 32 5550100) = none ∧
+      (dialerPlaceCallVerified32 wipedDialer (BitVec.ofNat 32 appIdDialerSms) (BitVec.ofNat 32 112)).isSome = true ∧
+      dialerSendSmsVerified32 wipedDialer (BitVec.ofNat 32 appIdDialerSms) (BitVec.ofNat 32 112) 10 true true 300 = false ∧
+      isSupportedViewerMagic32 (BitVec.ofNat 32 0x7F454C46) = false ∧
+      isSupportedViewerMagic32 (BitVec.ofNat 32 0xFFD8FFE0) = true ∧
+      authorizeLocalApkInstall { validLocalInstallReq with existingAppInstalled := true, newVersionCode := 1, prevVersionCode := 5, newSignerHash := 999, cleanDataConsent := true } = .denyVersionRollback := by
+  decide
+
 end BraceCapstone

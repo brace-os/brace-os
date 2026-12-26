@@ -193,16 +193,20 @@ def foldMerklePath (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
     (blockHash : Digest384) (steps : List MerkleStep) : Digest384 :=
   foldMerkleNodes hashNode (hashLeaf merkleLeafTag blockHash) steps
 
-def foldMerklePathTop (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
+def foldMerkleRev (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
     (blockHash : Digest384) (steps : List MerkleStep) : Digest384 :=
   match steps with
   | [] => hashLeaf merkleLeafTag blockHash
   | step :: rest =>
-    let child := foldMerklePathTop hashLeaf hashNode blockHash rest
+    let child := foldMerkleRev hashLeaf hashNode blockHash rest
     if step.siblingOnRight then
       hashNode merkleNodeRightTag child step.sibling
     else
       hashNode merkleNodeLeftTag step.sibling child
+
+def foldMerklePathTop (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
+    (blockHash : Digest384) (steps : List MerkleStep) : Digest384 :=
+  foldMerklePath hashLeaf hashNode blockHash steps
 
 def verifyMerkleBlock (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
     (rootSignedOk : Bool) (trustedRoot blockHash : Digest384)
@@ -289,12 +293,42 @@ theorem pathMatchesIndex_injective (steps : List MerkleStep) :
         | inr o2 => rw [o1, o2]
     omega
 
-theorem foldMerklePathTop_collision_resistant
+private theorem foldMerkleNodes_snoc (hashNode : NodeHashFn)
+    (cur : Digest384) (steps : List MerkleStep) (s : MerkleStep) :
+    foldMerkleNodes hashNode cur (steps ++ [s]) =
+      if s.siblingOnRight then
+        hashNode merkleNodeRightTag (foldMerkleNodes hashNode cur steps) s.sibling
+      else
+        hashNode merkleNodeLeftTag s.sibling (foldMerkleNodes hashNode cur steps) := by
+  induction steps generalizing cur with
+  | nil => rfl
+  | cons hd tl ih =>
+    simp only [List.cons_append, foldMerkleNodes]
+    exact ih _
+
+theorem foldMerklePath_eq_rev_rev (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
+    (blockHash : Digest384) (rs : List MerkleStep) :
+    foldMerklePath hashLeaf hashNode blockHash rs.reverse =
+      foldMerkleRev hashLeaf hashNode blockHash rs := by
+  unfold foldMerklePath
+  induction rs with
+  | nil => rfl
+  | cons s tl ih =>
+    rw [List.reverse_cons, foldMerkleNodes_snoc, foldMerkleRev, ih]
+
+theorem foldMerklePath_eq_rev (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
+    (blockHash : Digest384) (steps : List MerkleStep) :
+    foldMerklePath hashLeaf hashNode blockHash steps =
+      foldMerkleRev hashLeaf hashNode blockHash steps.reverse := by
+  have h := foldMerklePath_eq_rev_rev hashLeaf hashNode blockHash steps.reverse
+  rwa [List.reverse_reverse] at h
+
+private theorem foldMerkleRev_collision_resistant
     (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
     (hcf : CollisionFree hashLeaf hashNode) :
     ∀ (steps1 steps2 : List MerkleStep) (b1 b2 : Digest384),
-      foldMerklePathTop hashLeaf hashNode b1 steps1 =
-      foldMerklePathTop hashLeaf hashNode b2 steps2 →
+      foldMerkleRev hashLeaf hashNode b1 steps1 =
+      foldMerkleRev hashLeaf hashNode b2 steps2 →
       b1 = b2 ∧ steps1 = steps2 := by
   intro steps1
   induction steps1 with
@@ -302,10 +336,10 @@ theorem foldMerklePathTop_collision_resistant
     intro steps2 b1 b2 heq
     cases steps2 with
     | nil =>
-      unfold foldMerklePathTop at heq
+      unfold foldMerkleRev at heq
       exact ⟨(hcf.1 _ _ _ _ heq).2, rfl⟩
     | cons s2 r2 =>
-      unfold foldMerklePathTop at heq
+      unfold foldMerkleRev at heq
       cases hs2 : s2.siblingOnRight <;> simp [hs2] at heq
       · exact absurd heq (hcf.2.2 _ _ _ _ _)
       · exact absurd heq (hcf.2.2 _ _ _ _ _)
@@ -313,12 +347,12 @@ theorem foldMerklePathTop_collision_resistant
     intro steps2 b1 b2 heq
     cases steps2 with
     | nil =>
-      unfold foldMerklePathTop at heq
+      unfold foldMerkleRev at heq
       cases hs1 : s1.siblingOnRight <;> simp [hs1] at heq
       · exact absurd heq.symm (hcf.2.2 _ _ _ _ _)
       · exact absurd heq.symm (hcf.2.2 _ _ _ _ _)
     | cons s2 r2 =>
-      unfold foldMerklePathTop at heq
+      unfold foldMerkleRev at heq
       cases hs1 : s1.siblingOnRight <;> cases hs2 : s2.siblingOnRight <;>
         simp only [hs1, hs2, ↓reduceIte, Bool.false_eq_true] at heq
       · have hpair := hcf.2.1 _ _ _ _ _ _ heq
@@ -347,6 +381,19 @@ theorem foldMerklePathTop_collision_resistant
           subst hs2
           rw [hpair.2.2]
         exact ⟨hb, by rw [hs, hr]⟩
+
+theorem foldMerklePathTop_collision_resistant
+    (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
+    (hcf : CollisionFree hashLeaf hashNode) :
+    ∀ (steps1 steps2 : List MerkleStep) (b1 b2 : Digest384),
+      foldMerklePathTop hashLeaf hashNode b1 steps1 =
+      foldMerklePathTop hashLeaf hashNode b2 steps2 →
+      b1 = b2 ∧ steps1 = steps2 := by
+  intro steps1 steps2 b1 b2 heq
+  unfold foldMerklePathTop at heq
+  rw [foldMerklePath_eq_rev, foldMerklePath_eq_rev] at heq
+  have ⟨hb, hrev⟩ := foldMerkleRev_collision_resistant hashLeaf hashNode hcf steps1.reverse steps2.reverse b1 b2 heq
+  exact ⟨hb, List.reverse_inj.mp hrev⟩
 
 theorem verifyMerkleBlock_sound_against_tamper
     (hashLeaf : LeafHashFn) (hashNode : NodeHashFn)
@@ -644,6 +691,19 @@ def slotEligible (m : SlotMeta) (hwFuseIdx : Nat) : Bool :=
   decide (m.rollbackIdx ≥ hwFuseIdx) &&
   (m.successful || decide (m.triesRemaining > 0))
 
+def slotCanPromote (m : SlotMeta) (hwFuseIdx : Nat) : Bool :=
+  m.bootable &&
+  m.verified &&
+  decide (m.rollbackIdx ≥ hwFuseIdx)
+
+theorem slotEligible_implies_slotCanPromote (m : SlotMeta) (hwFuseIdx : Nat)
+    (h : slotEligible m hwFuseIdx = true) :
+    slotCanPromote m hwFuseIdx = true := by
+  unfold slotEligible at h
+  unfold slotCanPromote
+  simp only [Bool.and_eq_true] at h ⊢
+  exact h.1
+
 def consumeTry (m : SlotMeta) : SlotMeta :=
   if m.successful then
     m
@@ -686,7 +746,7 @@ def markBootSuccessfulAttested (st : BootState) (postBootHealthy : Bool) : BootS
   else
     let cur := st.activeSlot
     let curMeta := getSlot st cur
-    if slotEligible curMeta st.hwFuseIdx then
+    if slotCanPromote curMeta st.hwFuseIdx then
       let promoted : SlotMeta := { curMeta with successful := true, triesRemaining := maxAbBootTries }
       let nextFuse := Nat.max st.hwFuseIdx curMeta.rollbackIdx
       { setSlot st cur promoted with hwFuseIdx := nextFuse }
@@ -704,6 +764,9 @@ def stageUpdate (st : BootState) (newRollbackIdx : Nat) (verified : Bool) : Boot
   else if newRollbackIdx < st.hwFuseIdx then
     st
   else if newRollbackIdx < (getSlot st st.activeSlot).rollbackIdx then
+    st
+  else if (getSlot st (alternateSlot st.activeSlot)).verified &&
+      newRollbackIdx < (getSlot st (alternateSlot st.activeSlot)).rollbackIdx then
     st
   else if newRollbackIdx > maxU32 then
     st
@@ -1154,16 +1217,18 @@ theorem markBootSuccessful_advances_fuse (st : BootState)
     (helig : slotEligible (getSlot st st.activeSlot) st.hwFuseIdx = true)
     (hgt : (getSlot st st.activeSlot).rollbackIdx > st.hwFuseIdx) :
     (markBootSuccessful st).hwFuseIdx = (getSlot st st.activeSlot).rollbackIdx := by
+  have hcan := slotEligible_implies_slotCanPromote _ _ helig
   unfold markBootSuccessful markBootSuccessfulAttested
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hv, helig]
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hv, hcan]
   exact Nat.max_eq_right (Nat.le_of_lt hgt)
 
 theorem markBootSuccessful_sets_successful (st : BootState)
     (hv : isValidSlot st.activeSlot = true)
     (helig : slotEligible (getSlot st st.activeSlot) st.hwFuseIdx = true) :
     (getSlot (markBootSuccessful st) st.activeSlot).successful = true := by
+  have hcan := slotEligible_implies_slotCanPromote _ _ helig
   unfold markBootSuccessful markBootSuccessfulAttested
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hv, helig]
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hv, hcan]
   have hsame := getSlot_setSlot_same st st.activeSlot
     { getSlot st st.activeSlot with successful := true, triesRemaining := maxAbBootTries } hv
   have hfuse : ∀ (a : BootState) (f : Nat),
@@ -1180,8 +1245,8 @@ theorem markBootSuccessful_noop_on_unverified (st : BootState)
   simp only [Bool.not_true]
   split
   · rfl
-  · have hnel : slotEligible (getSlot st st.activeSlot) st.hwFuseIdx = false := by
-      unfold slotEligible
+  · have hnel : slotCanPromote (getSlot st st.activeSlot) st.hwFuseIdx = false := by
+      unfold slotCanPromote
       simp [hu]
     simp [hnel]
 
@@ -1192,8 +1257,8 @@ theorem markBootSuccessful_noop_on_rollback (st : BootState)
   simp only [Bool.not_true]
   split
   · rfl
-  · have hnel : slotEligible (getSlot st st.activeSlot) st.hwFuseIdx = false := by
-      unfold slotEligible
+  · have hnel : slotCanPromote (getSlot st st.activeSlot) st.hwFuseIdx = false := by
+      unfold slotCanPromote
       have hd : decide ((getSlot st st.activeSlot).rollbackIdx ≥ st.hwFuseIdx) = false :=
         decide_eq_false (Nat.not_le_of_gt hlow)
       simp [hd]
@@ -1217,7 +1282,9 @@ theorem stageUpdate_preserves_fuse (st : BootState) (newRollbackIdx : Nat) (veri
         · rfl
         · split
           · rfl
-          · exact setSlot_preserves_fuse _ _ _
+          · split
+            · rfl
+            · exact setSlot_preserves_fuse _ _ _
 
 theorem stageUpdate_preserves_current_slot (st : BootState) (newRollbackIdx : Nat) (verified : Bool)
     (hv : isValidSlot st.activeSlot = true) :
@@ -1232,10 +1299,12 @@ theorem stageUpdate_preserves_current_slot (st : BootState) (newRollbackIdx : Na
       · rfl
       · split
         · rfl
-        · have hAltVal := alternateSlot_valid st.activeSlot hv
-          have hne := alternateSlot_ne_self st.activeSlot hv
-          exact getSlot_setSlot_other { st with activeSlot := alternateSlot st.activeSlot }
-            (alternateSlot st.activeSlot) st.activeSlot _ hAltVal hv hne
+        · split
+          · rfl
+          · have hAltVal := alternateSlot_valid st.activeSlot hv
+            have hne := alternateSlot_ne_self st.activeSlot hv
+            exact getSlot_setSlot_other { st with activeSlot := alternateSlot st.activeSlot }
+              (alternateSlot st.activeSlot) st.activeSlot _ hAltVal hv hne
 
 theorem stageUpdate_rejects_rollback (st : BootState) (newRollbackIdx : Nat) (verified : Bool)
     (hlow : newRollbackIdx < st.hwFuseIdx) :
@@ -1259,6 +1328,24 @@ theorem stageUpdate_rejects_below_active_rollback (st : BootState) (newRollbackI
       · rfl
       · simp
 
+theorem stageUpdate_rejects_below_target_rollback (st : BootState) (newRollbackIdx : Nat) (verified : Bool)
+    (htgt : (getSlot st (alternateSlot st.activeSlot)).verified = true)
+    (hlow : newRollbackIdx < (getSlot st (alternateSlot st.activeSlot)).rollbackIdx) :
+    stageUpdate st newRollbackIdx verified = st := by
+  unfold stageUpdate
+  by_cases h1 : (!isValidSlot st.activeSlot) = true
+  · simp [h1]
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    by_cases h2 : (!verified) = true
+    · simp [h2]
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      by_cases h3 : newRollbackIdx < st.hwFuseIdx
+      · simp [h3]
+      · simp only [h3, ↓reduceIte]
+        by_cases h4 : newRollbackIdx < (getSlot st st.activeSlot).rollbackIdx
+        · simp [h4]
+        · simp only [h4, ↓reduceIte, htgt, hlow, Bool.true_and, decide_true]
+
 theorem stageUpdate_preserves_u32 (st : BootState) (rb : Nat) (vf : Bool)
     (hst : BootStateU32Valid st) :
     BootStateU32Valid (stageUpdate st rb vf) := by
@@ -1272,11 +1359,13 @@ theorem stageUpdate_preserves_u32 (st : BootState) (rb : Nat) (vf : Bool)
       · exact hst
       · split
         · exact hst
-        · rename_i _ _ _ hle
-          have hrb : rb ≤ maxU32 := Nat.le_of_not_lt hle
-          have hstAlt : BootStateU32Valid { st with activeSlot := alternateSlot st.activeSlot } :=
-            ⟨alternateSlot_valid st.activeSlot hst.1, hst.2.1, hst.2.2.1, hst.2.2.2⟩
-          exact setSlot_preserves_u32 _ _ _ hstAlt ⟨Nat.le_refl _, hrb⟩
+        · split
+          · exact hst
+          · rename_i _ _ _ _ hle
+            have hrb : rb ≤ maxU32 := Nat.le_of_not_lt hle
+            have hstAlt : BootStateU32Valid { st with activeSlot := alternateSlot st.activeSlot } :=
+              ⟨alternateSlot_valid st.activeSlot hst.1, hst.2.1, hst.2.2.1, hst.2.2.2⟩
+            exact setSlot_preserves_u32 _ _ _ hstAlt ⟨Nat.le_refl _, hrb⟩
 
 theorem stepBootOp_fuse_monotonic (st : BootState) (op : BootOp) :
     st.hwFuseIdx ≤ (stepBootOp st op).hwFuseIdx := by
@@ -1866,5 +1955,40 @@ theorem auth_lockout_never_wraps_u64 :
   dsimp only
   simp [attemptPin, satAddU64, pinBackoffSec, shouldAutoWipe, maxU64,
     authPinBackoff10Sec, authPinAutoWipeTries]
+
+structure LmsLeafReplayState64 where
+  keyGen : BitVec 32
+  usedLeafMask : BitVec 64
+  deriving DecidableEq
+
+def verifyLmsLeafFresh64 (st : LmsLeafReplayState64) (leafIdx : Nat) (sigValid : Bool) :
+    Bool × LmsLeafReplayState64 :=
+  if !sigValid || leafIdx ≥ 64 then
+    (false, st)
+  else
+    let bit := (BitVec.ofNat 64 1) <<< leafIdx
+    if (st.usedLeafMask &&& bit) != BitVec.ofNat 64 0 then
+      (false, st)
+    else
+      (true, { st with usedLeafMask := st.usedLeafMask ||| bit })
+
+theorem trackB_verified_boot_exploit_rejections :
+    let freshSt : BootState := {
+      slotAMeta := { bootable := true, verified := true, successful := false, triesRemaining := 3, rollbackIdx := 5 }
+      slotBMeta := { bootable := true, verified := true, successful := false, triesRemaining := 3, rollbackIdx := 8 }
+      activeSlot := slotA
+      hwFuseIdx := 5 }
+    let after3Boots := runBootsState 3 freshSt
+    let promoted := markBootSuccessful after3Boots
+    let rollbackTargetSt := stageUpdate freshSt 6 true
+    let (okLeaf, lms1) := verifyLmsLeafFresh64 { keyGen := BitVec.ofNat 32 1, usedLeafMask := BitVec.ofNat 64 0 } 7 true
+    let (replayLeaf, _) := verifyLmsLeafFresh64 lms1 7 true
+    (getSlot after3Boots slotA).triesRemaining = 0 ∧
+      (getSlot promoted slotA).successful = true ∧
+      (getSlot promoted slotA).triesRemaining = maxAbBootTries ∧
+      rollbackTargetSt = freshSt ∧
+      okLeaf = true ∧
+      replayLeaf = false := by
+  decide
 
 end BracePlatform

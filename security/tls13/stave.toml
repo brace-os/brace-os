@@ -3,3 +3,5 @@ kind = "lib"
 
 [dependencies]
 hal = { path = "../../kernel/hal" }
+keystore_crypto = { path = "../keystore_crypto" }
+local_pkg_perm = { path = "../local_pkg_perm" }

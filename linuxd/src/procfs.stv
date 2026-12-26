@@ -34,6 +34,8 @@ impl Copy for ProcfsError {}
 pub struct MemfdEntry {
     pub active: bool,
     pub sealed: bool,
+    pub allow_sealing: bool,
+    pub seals: u32,
     pub exec_allowed: bool,
     pub size: u64,
     pub backing_obj_id: u64,
@@ -45,6 +47,7 @@ pub struct FdSlot {
     pub active: bool,
     pub cloexec: bool,
     pub is_dev_null: bool,
+    pub acc_mode: u32,
     pub memfd_idx: i32,
 }
 
@@ -57,24 +60,24 @@ pub struct ProcfsState {
 }
 
 pub fn init_procfs() -> ProcfsState {
-    let m0 = MemfdEntry.{ active: false, sealed: false, exec_allowed: false, size: 0u64, backing_obj_id: 0u64 };
-    let f0 = FdSlot.{ active: false, cloexec: false, is_dev_null: false, memfd_idx: -1i32 };
+    let m0 = MemfdEntry.{ active: false, sealed: false, allow_sealing: false, seals: 0u32, exec_allowed: false, size: 0u64, backing_obj_id: 0u64 };
+    let f0 = FdSlot.{ active: false, cloexec: false, is_dev_null: false, acc_mode: nr.O_RDWR, memfd_idx: -1i32 };
     return ProcfsState.{ memfds: [m0; 64], fds: [f0; 256], next_obj_id: 1u64 };
 }
 
 fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
+    let len = a.len();
+    if len != b.len() {
         return false;
     }
-    for i in 0usize..a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
+    let mut diff: u8 = 0u8;
+    for i in 0usize..len {
+        diff = diff | (a[i] ^ b[i]);
     }
-    return true;
+    return diff == 0u8;
 }
 
-fn starts_with(a: &[u8], prefix: &[u8]) -> bool {
+pub fn starts_with(a: &[u8], prefix: &[u8]) -> bool {
     if a.len() < prefix.len() {
         return false;
     }
@@ -168,13 +171,14 @@ pub fn classify_path(path: &[u8]) -> SpecialNode {
 }
 
 impl ProcfsState {
-    fn alloc_fd(&mut self, cloexec: bool, is_dev_null: bool, memfd_idx: i32) -> Result<i32, ProcfsError> {
+    fn alloc_fd(&mut self, cloexec: bool, is_dev_null: bool, acc_mode: u32, memfd_idx: i32) -> Result<i32, ProcfsError> {
         for i in 3usize..MAX_FDS {
             if !self.fds[i].active {
                 self.fds[i] = FdSlot.{
                     active: true,
                     cloexec: cloexec,
                     is_dev_null: is_dev_null,
+                    acc_mode: acc_mode,
                     memfd_idx: memfd_idx,
                 };
                 return Result.Ok(i as% i32);
@@ -195,15 +199,20 @@ impl ProcfsState {
             if !self.memfds[i].active {
                 let obj_id = self.next_obj_id;
                 self.next_obj_id = self.next_obj_id +% 1u64;
+                let noexec = (flags & nr.MFD_NOEXEC_SEAL) != 0u32;
+                let allow_seal = noexec || (flags & nr.MFD_ALLOW_SEALING) != 0u32;
+                let init_seals = if noexec then (nr.F_SEAL_EXEC | nr.F_SEAL_SEAL) else 0u32;
                 self.memfds[i] = MemfdEntry.{
                     active: true,
-                    sealed: (flags & nr.MFD_NOEXEC_SEAL) != 0u32,
-                    exec_allowed: (flags & nr.MFD_NOEXEC_SEAL) == 0u32,
+                    sealed: noexec,
+                    allow_sealing: allow_seal,
+                    seals: init_seals,
+                    exec_allowed: !noexec,
                     size: 0u64,
                     backing_obj_id: obj_id,
                 };
                 let cloexec = (flags & nr.MFD_CLOEXEC) != 0u32;
-                let fd_res = self.alloc_fd(cloexec, false, i as% i32);
+                let fd_res = self.alloc_fd(cloexec, false, nr.O_RDWR, i as% i32);
                 match fd_res {
                     Result.Ok(fd) => {
                         return Result.Ok(fd);
@@ -218,13 +227,54 @@ impl ProcfsState {
         return Result.Err(ProcfsError.TableFull);
     }
 
+    pub fn memfd_add_seals(&mut self, fd: i32, new_seals: u32) -> isize {
+        if fd < 0i32 || (fd as% usize) >= MAX_FDS || !self.fds[fd as% usize].active {
+            return -nr.EBADF;
+        }
+        let m_idx = self.fds[fd as% usize].memfd_idx;
+        if m_idx < 0i32 || (m_idx as% usize) >= MAX_MEMFDS || !self.memfds[m_idx as% usize].active {
+            return -nr.EINVAL;
+        }
+        let mi = m_idx as% usize;
+        if !self.memfds[mi].allow_sealing || (self.memfds[mi].seals & nr.F_SEAL_SEAL) != 0u32 {
+            return -nr.EPERM;
+        }
+        if (new_seals & (~nr.MFD_SEALS_ALL)) != 0u32 {
+            return -nr.EINVAL;
+        }
+        let combined = self.memfds[mi].seals | new_seals;
+        self.memfds[mi].seals = combined;
+        if (combined & (nr.F_SEAL_WRITE | nr.F_SEAL_SHRINK | nr.F_SEAL_GROW | nr.F_SEAL_SEAL)) != 0u32 {
+            self.memfds[mi].sealed = true;
+        }
+        if (combined & nr.F_SEAL_EXEC) != 0u32 {
+            self.memfds[mi].exec_allowed = false;
+        }
+        return 0isize;
+    }
+
+    pub fn memfd_get_seals(&self, fd: i32) -> isize {
+        if fd < 0i32 || (fd as% usize) >= MAX_FDS || !self.fds[fd as% usize].active {
+            return -nr.EBADF;
+        }
+        let m_idx = self.fds[fd as% usize].memfd_idx;
+        if m_idx < 0i32 || (m_idx as% usize) >= MAX_MEMFDS || !self.memfds[m_idx as% usize].active {
+            return -nr.EINVAL;
+        }
+        return self.memfds[m_idx as% usize].seals as% isize;
+    }
+
     pub fn open_dev_null(&mut self, flags: u32) -> Result<i32, ProcfsError> {
         let cloexec = (flags & nr.O_CLOEXEC) != 0u32;
-        return self.alloc_fd(cloexec, true, -1i32);
+        return self.alloc_fd(cloexec, true, flags & nr.O_ACCMODE, -1i32);
     }
 
     pub fn open_generic_fd(&mut self, cloexec: bool) -> Result<i32, ProcfsError> {
-        return self.alloc_fd(cloexec, false, -1i32);
+        return self.alloc_fd(cloexec, false, nr.O_RDWR, -1i32);
+    }
+
+    pub fn procfs_open_fd_with_mode(&mut self, cloexec: bool, acc_mode: u32) -> Result<i32, ProcfsError> {
+        return self.alloc_fd(cloexec, false, acc_mode & nr.O_ACCMODE, -1i32);
     }
 
     pub fn read_cmdline(&self, cmdline: &[u8], out: &mut [u8]) -> Result<usize, ProcfsError> {

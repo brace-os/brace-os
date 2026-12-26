@@ -2,6 +2,8 @@ import Lean
 import Lean.Util.CollectAxioms
 import BraceUx
 
+set_option autoImplicit false
+
 open Lean
 
 namespace BraceUxAxioms
@@ -30,6 +32,8 @@ run_cmd do
         match env.find? name with
         | none => pure ()
         | some ci =>
+          if ci.isUnsafe && !name.isInternal then
+            throwError m!"Disallowed unsafe constant in {modName}: {name}"
           match ci with
           | .opaqueInfo _ =>
             opaqueCount := opaqueCount + 1
@@ -45,7 +49,12 @@ run_cmd do
               usedAxioms := usedAxioms.insert ax
               if !allowedAxioms.contains ax then
                 badAxioms := (name, ax) :: badAxioms
-          | _ => pure ()
+          | _ =>
+            let axs ← Lean.collectAxioms name
+            for ax in axs do
+              usedAxioms := usedAxioms.insert ax
+              if !allowedAxioms.contains ax then
+                badAxioms := (name, ax) :: badAxioms
   if !badAxioms.isEmpty then
     throwError m!"Disallowed axioms found: {badAxioms}"
   if theoremCount < minTheoremFloor then

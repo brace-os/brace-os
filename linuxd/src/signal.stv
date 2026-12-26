@@ -42,6 +42,7 @@ pub enum SigError {
     ExtraContextOverflow,
     BadSveVl,
     NonCanonicalPc,
+    BadStackPtr,
 }
 
 impl Copy for SigError {}
@@ -110,11 +111,16 @@ pub fn untag_user_addr(addr: u64) -> u64 {
 
 pub fn sanitize_el0_pc(pc: u64) -> Result<u64, SigError> {
     let clean = untag_user_addr(pc);
-    if (clean & 3u64) != 0u64 {
+    if clean == 0u64 || (clean & 3u64) != 0u64 || clean >= EL0_USER_LIMIT {
         return Result.Err(SigError.NonCanonicalPc);
     }
-    if clean >= EL0_USER_LIMIT {
-        return Result.Err(SigError.NonCanonicalPc);
+    return Result.Ok(clean);
+}
+
+pub fn sanitize_el0_sp(sp: u64) -> Result<u64, SigError> {
+    let clean = untag_user_addr(sp);
+    if clean == 0u64 || (clean & 15u64) != 0u64 || clean >= EL0_USER_LIMIT {
+        return Result.Err(SigError.BadStackPtr);
     }
     return Result.Ok(clean);
 }
@@ -149,28 +155,98 @@ pub fn build_siginfo_bytes(info: SigInfo, out: &mut [u8]) -> Result<(), SigError
 }
 
 fn validate_sve_header(buf: &[u8], off: usize, rec_size: u32) -> Result<u32, SigError> {
-    if rec_size < SVE_HDR_SIZE || (rec_size as usize) > SVE_MAX_FRAME_BYTES {
-        return Result.Err(SigError.BadRecordSize);
-    }
     let vl = read_le_u16(buf, off + 8usize)? as u32;
     if vl < SVE_VL_MIN || vl > SVE_VL_MAX || (vl & 15u32) != 0u32 {
         return Result.Err(SigError.BadSveVl);
     }
+    let min_sz = SVE_HDR_SIZE + (vl * 32u32);
+    if rec_size < min_sz || (rec_size as usize) > SVE_MAX_FRAME_BYTES {
+        return Result.Err(SigError.BadRecordSize);
+    }
     return Result.Ok(vl);
 }
 
-pub fn validate_reserved_tlvs(
+fn check_std_tlv_record(
     buf: &[u8],
-    frame_pc: u64,
-    frame_pstate: u64,
-    extra_buf: &[u8],
-) -> Result<ValidatedFrame, SigError> {
+    pos: usize,
+    magic: u32,
+    size: u32,
+    has_fpsimd: &mut bool,
+    has_esr: &mut bool,
+    has_sve: &mut bool,
+    sve_vl: &mut u32,
+) -> Result<(), SigError> {
+    if magic == MAGIC_FPSIMD {
+        if *has_fpsimd {
+            return Result.Err(SigError.DuplicateRecord);
+        }
+        if size != FPSIMD_SIZE {
+            return Result.Err(SigError.BadRecordSize);
+        }
+        *has_fpsimd = true;
+        return Result.Ok(());
+    } else if magic == MAGIC_ESR {
+        if *has_esr {
+            return Result.Err(SigError.DuplicateRecord);
+        }
+        if size != ESR_SIZE {
+            return Result.Err(SigError.BadRecordSize);
+        }
+        *has_esr = true;
+        return Result.Ok(());
+    } else if magic == MAGIC_SVE {
+        if *has_sve {
+            return Result.Err(SigError.DuplicateRecord);
+        }
+        *sve_vl = validate_sve_header(buf, pos, size)?;
+        *has_sve = true;
+        return Result.Ok(());
+    }
+    return Result.Err(SigError.UnknownMagic);
+}
+
+fn validate_extra_tlv_stream(buf: &[u8]) -> Result<(), SigError> {
     if (buf.len() & 15usize) != 0usize {
         return Result.Err(SigError.UnalignedFrame);
     }
-    let clean_pc = sanitize_el0_pc(frame_pc)?;
-    let clean_pstate = sanitize_el0_pstate(frame_pstate);
+    let mut has_fpsimd = false;
+    let mut has_esr = false;
+    let mut has_sve = false;
+    let mut sve_vl: u32 = 0u32;
+    let mut pos: usize = 0usize;
+    let mut terminated = false;
+    while pos < buf.len() {
+        if buf.len() - pos < 8usize {
+            return Result.Err(SigError.TruncatedRecord);
+        }
+        let magic = read_le_u32(buf, pos)?;
+        let size = read_le_u32(buf, pos + 4usize)?;
+        if magic == MAGIC_TERMINATOR {
+            if size != 0u32 {
+                return Result.Err(SigError.BadRecordSize);
+            }
+            terminated = true;
+            break;
+        }
+        if size < 8u32 || (size & 15u32) != 0u32 || (size as usize) > buf.len() - pos {
+            return Result.Err(SigError.BadRecordSize);
+        }
+        check_std_tlv_record(buf, pos, magic, size, &mut has_fpsimd, &mut has_esr, &mut has_sve, &mut sve_vl)?;
+        pos = pos + (size as usize);
+    }
+    if !terminated {
+        return Result.Err(SigError.MissingTerminator);
+    }
+    return Result.Ok(());
+}
 
+fn validate_tlv_stream(
+    buf: &[u8],
+    extra_buf: &[u8],
+) -> Result<(bool, bool, bool, bool, u32, usize), SigError> {
+    if (buf.len() & 15usize) != 0usize {
+        return Result.Err(SigError.UnalignedFrame);
+    }
     let mut has_fpsimd = false;
     let mut has_esr = false;
     let mut has_sve = false;
@@ -196,45 +272,29 @@ pub fn validate_reserved_tlvs(
         if size < 8u32 || (size & 15u32) != 0u32 || (size as usize) > buf.len() - pos {
             return Result.Err(SigError.BadRecordSize);
         }
-        if magic == MAGIC_FPSIMD {
-            if has_fpsimd {
-                return Result.Err(SigError.DuplicateRecord);
-            }
-            if size != FPSIMD_SIZE {
-                return Result.Err(SigError.BadRecordSize);
-            }
-            has_fpsimd = true;
-        } else if magic == MAGIC_ESR {
-            if has_esr {
-                return Result.Err(SigError.DuplicateRecord);
-            }
-            if size != ESR_SIZE {
-                return Result.Err(SigError.BadRecordSize);
-            }
-            has_esr = true;
-        } else if magic == MAGIC_SVE {
-            if has_sve {
-                return Result.Err(SigError.DuplicateRecord);
-            }
-            sve_vl = validate_sve_header(buf, pos, size)?;
-            has_sve = true;
-        } else if magic == MAGIC_EXTRA {
+        if magic == MAGIC_EXTRA {
             if has_extra {
                 return Result.Err(SigError.DuplicateRecord);
             }
             if size != EXTRA_SIZE {
                 return Result.Err(SigError.BadRecordSize);
             }
+            let datap = read_le_u64(buf, pos + 8usize)?;
+            let clean_dp = untag_user_addr(datap);
+            if clean_dp == 0u64 || (clean_dp & 15u64) != 0u64 || clean_dp >= EL0_USER_LIMIT {
+                return Result.Err(SigError.ExtraContextOverflow);
+            }
             let extra_size = read_le_u32(buf, pos + 16usize)?;
-            if (extra_size as usize) > SVE_MAX_FRAME_BYTES || (extra_size as usize) > extra_buf.len() {
+            if extra_size == 0u32 || (extra_size as usize) > SVE_MAX_FRAME_BYTES || (extra_size as usize) > extra_buf.len() {
                 return Result.Err(SigError.ExtraContextOverflow);
             }
             if (extra_size & 15u32) != 0u32 {
                 return Result.Err(SigError.UnalignedFrame);
             }
+            validate_extra_tlv_stream(&extra_buf[0usize..(extra_size as usize)])?;
             has_extra = true;
         } else {
-            return Result.Err(SigError.UnknownMagic);
+            check_std_tlv_record(buf, pos, magic, size, &mut has_fpsimd, &mut has_esr, &mut has_sve, &mut sve_vl)?;
         }
         seen = seen + 1usize;
         pos = pos + (size as usize);
@@ -243,6 +303,18 @@ pub fn validate_reserved_tlvs(
     if !terminated {
         return Result.Err(SigError.MissingTerminator);
     }
+    return Result.Ok((has_fpsimd, has_esr, has_sve, has_extra, sve_vl, seen));
+}
+
+pub fn validate_reserved_tlvs(
+    buf: &[u8],
+    frame_pc: u64,
+    frame_pstate: u64,
+    extra_buf: &[u8],
+) -> Result<ValidatedFrame, SigError> {
+    let clean_pc = sanitize_el0_pc(frame_pc)?;
+    let clean_pstate = sanitize_el0_pstate(frame_pstate);
+    let (has_fpsimd, has_esr, has_sve, has_extra, sve_vl, seen) = validate_tlv_stream(buf, extra_buf)?;
     return Result.Ok(ValidatedFrame.{
         has_fpsimd: has_fpsimd,
         has_esr: has_esr,
@@ -269,11 +341,12 @@ pub fn apply_syscall_restart(
         ret == -nr.ERESTARTNOINTR
         || (ret == -nr.ERESTARTSYS && (sa_flags & nr.SA_RESTART) != 0u64);
     if restart_allowed {
+        if regs.pc < 4u64 {
+            return -nr.EFAULT;
+        }
         regs.x0 = saved_x0;
         regs.x8 = saved_x8;
-        if regs.pc >= 4u64 {
-            regs.pc = regs.pc - 4u64;
-        }
+        regs.pc = regs.pc - 4u64;
         return saved_x0 as% isize;
     }
     return -nr.EINTR;
@@ -281,4 +354,28 @@ pub fn apply_syscall_restart(
 
 pub fn read_ucontext_pc(ucontext: &[u8]) -> Result<u64, SigError> {
     return read_le_u64(ucontext, UCONTEXT_PC_OFF);
+}
+
+pub fn read_ucontext_sp(ucontext: &[u8]) -> Result<u64, SigError> {
+    return read_le_u64(ucontext, UCONTEXT_SP_OFF);
+}
+
+pub fn read_ucontext_pstate(ucontext: &[u8]) -> Result<u64, SigError> {
+    return read_le_u64(ucontext, UCONTEXT_PSTATE_OFF);
+}
+
+pub fn validate_rt_sigreturn_ucontext(ucontext: &[u8], extra_buf: &[u8]) -> Result<ValidatedFrame, SigError> {
+    if ucontext.len() < UCONTEXT_RESERVED_OFF + 8usize {
+        return Result.Err(SigError.TruncatedRecord);
+    }
+    let raw_sp = read_ucontext_sp(ucontext)?;
+    let _clean_sp = sanitize_el0_sp(raw_sp)?;
+    let raw_pc = read_ucontext_pc(ucontext)?;
+    let raw_pstate = read_ucontext_pstate(ucontext)?;
+    let max_res = if ucontext.len() - UCONTEXT_RESERVED_OFF < UCONTEXT_RESERVED_SIZE then (ucontext.len() - UCONTEXT_RESERVED_OFF) else UCONTEXT_RESERVED_SIZE;
+    let res_len = max_res & (~15usize);
+    if res_len < 8usize {
+        return Result.Err(SigError.TruncatedRecord);
+    }
+    return validate_reserved_tlvs(&ucontext[UCONTEXT_RESERVED_OFF..(UCONTEXT_RESERVED_OFF + res_len)], raw_pc, raw_pstate, extra_buf);
 }

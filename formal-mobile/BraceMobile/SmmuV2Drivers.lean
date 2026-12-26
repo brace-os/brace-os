@@ -2204,4 +2204,438 @@ theorem witness_bar_alloc_non_pow2_rejected :
     allocBar initBarAllocator 0x3000 0 false = none := by
   decide
 
+def smmuv2Scr0ClientPd : BitVec 32 := 1#32 <<< 0
+def smmuv2Scr0Gfre : BitVec 32 := 1#32 <<< 1
+def smmuv2Scr0Gfie : BitVec 32 := 1#32 <<< 2
+def smmuv2Scr0ExidEnable : BitVec 32 := 1#32 <<< 3
+def smmuv2Scr0Gcfgfre : BitVec 32 := 1#32 <<< 4
+def smmuv2Scr0Gcfgfie : BitVec 32 := 1#32 <<< 5
+def smmuv2Scr0Usfcfg : BitVec 32 := 1#32 <<< 10
+def smmuv2Scr0Smcfcfg : BitVec 32 := 1#32 <<< 21
+def smmuv2Scr0RequiredBits : BitVec 32 :=
+  smmuv2Scr0Gfre ||| smmuv2Scr0Gfie ||| smmuv2Scr0Gcfgfre |||
+  smmuv2Scr0Gcfgfie ||| smmuv2Scr0Usfcfg ||| smmuv2Scr0Smcfcfg
+def smmuv2CbarTypeMask : BitVec 32 := 3#32 <<< 16
+def smmuv2CbarTypeS1TransS2Bypass : BitVec 32 := 1#32 <<< 16
+def smmuv2CbTcrEpd0 : BitVec 32 := 1#32 <<< 7
+def smmuv2CbTcrEpd1 : BitVec 32 := 1#32 <<< 23
+def smmuv2CbSctlrM : BitVec 32 := 1#32 <<< 0
+
+def discoverSmmuV2NumCb (idr1 : BitVec 32) : BitVec 32 :=
+  (idr1 &&& 0xFF#32) + 1#32
+
+def validateScr0NoBypass32 (scr0 : BitVec 32) : Bool :=
+  ((scr0 &&& smmuv2Scr0ClientPd) == 0#32) &&
+  ((scr0 &&& smmuv2Scr0ExidEnable) == 0#32) &&
+  ((scr0 &&& smmuv2Scr0RequiredBits) == smmuv2Scr0RequiredBits)
+
+structure SmmuV2CbHwState where
+  numCb : Nat
+  scr0Configured : Bool
+  gr1Programmed : Bool
+  cbProgrammed : Bool
+  activeS2crBound : Bool
+  sctlr : BitVec 32
+  ttbr0 : BitVec 64
+  ttbr1 : BitVec 64
+  tcr : BitVec 32
+  tlbiFlushedOnReprog : Bool
+deriving DecidableEq, Repr
+
+def smmuv2ProgramGr1Cb (s : SmmuV2CbHwState) (cb : Nat) (cbar : BitVec 32) : Option SmmuV2CbHwState :=
+  if cb >= s.numCb || cb >= 128 then none
+  else if (cbar &&& smmuv2CbarTypeMask) != smmuv2CbarTypeS1TransS2Bypass then none
+  else if s.activeS2crBound then none
+  else some { s with gr1Programmed := true }
+
+def smmuv2ProgramCb (s : SmmuV2CbHwState) (cb : Nat) (ttbr0 : BitVec 64) (tcr sctlr : BitVec 32) :
+    Option SmmuV2CbHwState :=
+  if cb >= s.numCb || cb >= 128 then none
+  else if !s.gr1Programmed || s.activeS2crBound then none
+  else if ttbr0 == 0#64 || ((ttbr0 &&& 0xFFF#64) != 0#64) then none
+  else if ((tcr &&& smmuv2CbTcrEpd1) == 0#32) || ((tcr &&& smmuv2CbTcrEpd0) != 0#32) then none
+  else if (sctlr &&& smmuv2CbSctlrM) == 0#32 then none
+  else
+    let wasEnabled := (s.sctlr &&& smmuv2CbSctlrM) != 0#32
+    some {
+      s with
+      cbProgrammed := true
+      ttbr0 := ttbr0
+      ttbr1 := 0#64
+      tcr := tcr
+      sctlr := sctlr
+      tlbiFlushedOnReprog := if wasEnabled then true else s.tlbiFlushedOnReprog
+    }
+
+theorem smmuv2_idr1_numcb_plus_one_pos (idr1 : BitVec 32) :
+    1 ≤ (discoverSmmuV2NumCb idr1).toNat ∧ (discoverSmmuV2NumCb idr1).toNat ≤ 256 := by
+  unfold discoverSmmuV2NumCb
+  have hmask : (idr1 &&& 0xFF#32).toNat ≤ 255 := by
+    have hlt : (idr1 &&& 0xFF#32).toNat < 256 := by
+      rw [BitVec.toNat_and]
+      have hff : (0xFF#32 : BitVec 32).toNat = 255 := by decide
+      rw [hff]
+      exact Nat.lt_succ_of_le (Nat.and_le_right)
+    omega
+  have hadd : ((idr1 &&& 0xFF#32) + 1#32).toNat = (idr1 &&& 0xFF#32).toNat + 1 := by
+    rw [BitVec.toNat_add]
+    have h1 : (1#32 : BitVec 32).toNat = 1 := by decide
+    rw [h1, Nat.mod_eq_of_lt (by omega)]
+  omega
+
+theorem witness_smmuv2_idr1_numcb_plus_one :
+    discoverSmmuV2NumCb 0#32 = 1#32 ∧ discoverSmmuV2NumCb 0x1F#32 = 32#32 := by
+  decide
+
+theorem smmuv2_scr0_rejects_exidenable (scr0 : BitVec 32)
+    (hexid : (scr0 &&& smmuv2Scr0ExidEnable) ≠ 0#32) :
+    validateScr0NoBypass32 scr0 = false := by
+  have hbeq : ((scr0 &&& smmuv2Scr0ExidEnable) == 0#32) = false := beq_eq_false_iff_ne.mpr hexid
+  simp [validateScr0NoBypass32, hbeq]
+
+theorem smmuv2_scr0_rejects_clientpd (scr0 : BitVec 32)
+    (hcli : (scr0 &&& smmuv2Scr0ClientPd) ≠ 0#32) :
+    validateScr0NoBypass32 scr0 = false := by
+  have hbeq : ((scr0 &&& smmuv2Scr0ClientPd) == 0#32) = false := beq_eq_false_iff_ne.mpr hcli
+  simp [validateScr0NoBypass32, hbeq]
+
+theorem smmuv2_scr0_required_bits_exact :
+    smmuv2Scr0RequiredBits = 0x00200436#32 := by
+  decide
+
+theorem smmuv2_scr0_rejects_missing_gfre_gcfgfre_smcfcfg (scr0 : BitVec 32)
+    (hmiss : (scr0 &&& smmuv2Scr0Gfre) = 0#32 ∨
+      (scr0 &&& smmuv2Scr0Gcfgfre) = 0#32 ∨
+      (scr0 &&& smmuv2Scr0Smcfcfg) = 0#32) :
+    validateScr0NoBypass32 scr0 = false := by
+  unfold validateScr0NoBypass32
+  suffices h : ((scr0 &&& smmuv2Scr0RequiredBits) == smmuv2Scr0RequiredBits) = false by
+    simp [h]
+  apply beq_eq_false_iff_ne.mpr
+  intro heq
+  rcases hmiss with h | h | h
+  · have hm : smmuv2Scr0RequiredBits &&& smmuv2Scr0Gfre = smmuv2Scr0Gfre := by decide
+    have hz : smmuv2Scr0Gfre = 0#32 := by
+      calc smmuv2Scr0Gfre
+          = smmuv2Scr0RequiredBits &&& smmuv2Scr0Gfre := hm.symm
+        _ = (scr0 &&& smmuv2Scr0RequiredBits) &&& smmuv2Scr0Gfre := congrArg (· &&& smmuv2Scr0Gfre) heq.symm
+        _ = (scr0 &&& smmuv2Scr0Gfre) &&& smmuv2Scr0RequiredBits := by
+            apply BitVec.eq_of_toNat_eq
+            simp only [BitVec.toNat_and]
+            rw [Nat.and_assoc, Nat.and_comm smmuv2Scr0RequiredBits.toNat, ← Nat.and_assoc]
+        _ = 0#32 := by rw [h]; decide
+    exact absurd hz (by decide)
+  · have hm : smmuv2Scr0RequiredBits &&& smmuv2Scr0Gcfgfre = smmuv2Scr0Gcfgfre := by decide
+    have hz : smmuv2Scr0Gcfgfre = 0#32 := by
+      calc smmuv2Scr0Gcfgfre
+          = smmuv2Scr0RequiredBits &&& smmuv2Scr0Gcfgfre := hm.symm
+        _ = (scr0 &&& smmuv2Scr0RequiredBits) &&& smmuv2Scr0Gcfgfre := congrArg (· &&& smmuv2Scr0Gcfgfre) heq.symm
+        _ = (scr0 &&& smmuv2Scr0Gcfgfre) &&& smmuv2Scr0RequiredBits := by
+            apply BitVec.eq_of_toNat_eq
+            simp only [BitVec.toNat_and]
+            rw [Nat.and_assoc, Nat.and_comm smmuv2Scr0RequiredBits.toNat, ← Nat.and_assoc]
+        _ = 0#32 := by rw [h]; decide
+    exact absurd hz (by decide)
+  · have hm : smmuv2Scr0RequiredBits &&& smmuv2Scr0Smcfcfg = smmuv2Scr0Smcfcfg := by decide
+    have hz : smmuv2Scr0Smcfcfg = 0#32 := by
+      calc smmuv2Scr0Smcfcfg
+          = smmuv2Scr0RequiredBits &&& smmuv2Scr0Smcfcfg := hm.symm
+        _ = (scr0 &&& smmuv2Scr0RequiredBits) &&& smmuv2Scr0Smcfcfg := congrArg (· &&& smmuv2Scr0Smcfcfg) heq.symm
+        _ = (scr0 &&& smmuv2Scr0Smcfcfg) &&& smmuv2Scr0RequiredBits := by
+            apply BitVec.eq_of_toNat_eq
+            simp only [BitVec.toNat_and]
+            rw [Nat.and_assoc, Nat.and_comm smmuv2Scr0RequiredBits.toNat, ← Nat.and_assoc]
+        _ = 0#32 := by rw [h]; decide
+    exact absurd hz (by decide)
+
+theorem smmuv2_programGr1Cb_rejects_bypass_cbar (s : SmmuV2CbHwState) (cb : Nat) (cbar : BitVec 32)
+    (hbad : (cbar &&& smmuv2CbarTypeMask) ≠ smmuv2CbarTypeS1TransS2Bypass) :
+    smmuv2ProgramGr1Cb s cb cbar = none := by
+  have hne : ((cbar &&& smmuv2CbarTypeMask) != smmuv2CbarTypeS1TransS2Bypass) = true := bne_iff_ne.mpr hbad
+  unfold smmuv2ProgramGr1Cb
+  split
+  · rfl
+  · simp
+
+theorem smmuv2_programCb_rejects_missing_gr1 (s : SmmuV2CbHwState) (cb : Nat)
+    (ttbr0 : BitVec 64) (tcr sctlr : BitVec 32) (hno : s.gr1Programmed = false) :
+    smmuv2ProgramCb s cb ttbr0 tcr sctlr = none := by
+  unfold smmuv2ProgramCb
+  split
+  · rfl
+  · simp [hno]
+
+theorem smmuv2_programCb_rejects_active_s2cr (s : SmmuV2CbHwState) (cb : Nat)
+    (ttbr0 : BitVec 64) (tcr sctlr : BitVec 32) (hact : s.activeS2crBound = true) :
+    smmuv2ProgramCb s cb ttbr0 tcr sctlr = none := by
+  unfold smmuv2ProgramCb
+  split
+  · rfl
+  · simp [hact]
+
+theorem smmuv2_programCb_rejects_ttbr1_enabled (s : SmmuV2CbHwState) (cb : Nat)
+    (ttbr0 : BitVec 64) (tcr sctlr : BitVec 32) (hepd1 : (tcr &&& smmuv2CbTcrEpd1) = 0#32) :
+    smmuv2ProgramCb s cb ttbr0 tcr sctlr = none := by
+  unfold smmuv2ProgramCb
+  split
+  · rfl
+  · split
+    · rfl
+    · split
+      · rfl
+      · simp [hepd1]
+
+theorem smmuv2_programCb_clears_ttbr1_and_flushes_reprog
+    (s s' : SmmuV2CbHwState) (cb : Nat) (ttbr0 : BitVec 64) (tcr sctlr : BitVec 32)
+    (hwas : (s.sctlr &&& smmuv2CbSctlrM) ≠ 0#32)
+    (hprog : smmuv2ProgramCb s cb ttbr0 tcr sctlr = some s') :
+    s'.ttbr1 = 0#64 ∧
+    ((s'.tcr &&& smmuv2CbTcrEpd1) ≠ 0#32) ∧
+    ((s'.tcr &&& smmuv2CbTcrEpd0) = 0#32) ∧
+    s'.tlbiFlushedOnReprog = true := by
+  unfold smmuv2ProgramCb at hprog
+  split at hprog
+  · contradiction
+  · split at hprog
+    · contradiction
+    · split at hprog
+      · contradiction
+      · split at hprog
+        · contradiction
+        · split at hprog
+          · contradiction
+          · rename_i _ _ _ htcr _
+            simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, not_or] at htcr
+            cases hprog
+            have hne : ((s.sctlr &&& smmuv2CbSctlrM) != 0#32) = true := bne_iff_ne.mpr hwas
+            refine ⟨rfl, htcr.1, ?_, by simp [hne]⟩
+            cases Decidable.em ((tcr &&& smmuv2CbTcrEpd0) = 0#32) with
+            | inl h0 => exact h0
+            | inr h0 => exact absurd h0 htcr.2
+
+def xhciTrbTypeLink : BitVec 32 := 6#32
+def xhciTrbTypeMaskShift (ctrl : BitVec 32) : BitVec 32 := (ctrl >>> 10) &&& 0x3F#32
+
+structure XhciProdRing32 where
+  ringLen : BitVec 32
+  enqIdx : BitVec 32
+  deqIdx : BitVec 32
+  enqLap : BitVec 32
+  deqLap : BitVec 32
+deriving DecidableEq, Repr
+
+def xhciInflightTrbs32 (r : XhciProdRing32) : BitVec 32 :=
+  if r.ringLen < 2#32 then 0#32
+  else
+    let linkIdx := r.ringLen - 1#32
+    if r.enqLap == r.deqLap then
+      if r.enqIdx ≥ r.deqIdx then r.enqIdx - r.deqIdx else 0#32
+    else
+      (linkIdx - r.deqIdx) + r.enqIdx
+
+def xhciProdEnqueue32 (r : XhciProdRing32) (trbCtrl : BitVec 32) : Option XhciProdRing32 :=
+  if r.ringLen < 2#32 then none
+  else
+    let linkIdx := r.ringLen - 1#32
+    if r.enqIdx ≥ linkIdx then none
+    else if (r.enqLap != r.deqLap) && ((r.enqLap != r.deqLap + 1#32) || (r.enqIdx ≥ r.deqIdx)) then none
+    else if xhciTrbTypeMaskShift trbCtrl == xhciTrbTypeLink then none
+    else
+      let next := r.enqIdx + 1#32
+      if next == linkIdx then
+        some { r with enqIdx := 0#32, enqLap := r.enqLap + 1#32 }
+      else
+        some { r with enqIdx := next }
+
+def xhciAdvanceDeq32 (r : XhciProdRing32) (count : BitVec 32) : Option XhciProdRing32 :=
+  if r.ringLen < 2#32 then none
+  else if count > xhciInflightTrbs32 r then none
+  else
+    let linkIdx := r.ringLen - 1#32
+    let sum := r.deqIdx + count
+    if sum < linkIdx then
+      some { r with deqIdx := sum }
+    else
+      some { r with deqIdx := sum - linkIdx, deqLap := r.deqLap + 1#32 }
+
+def xhciCaplengthValid (caplen : BitVec 32) (barSize : Nat) : Bool :=
+  (caplen ≥ 0x20#32) && ((caplen &&& 3#32) == 0#32) && (caplen.toNat ≤ barSize)
+
+theorem xhci_prod_ring_rejects_full_lap_wrap (r : XhciProdRing32) (trbCtrl : BitVec 32)
+    (hlap : r.enqLap ≠ r.deqLap) (hfull : r.enqIdx ≥ r.deqIdx) :
+    xhciProdEnqueue32 r trbCtrl = none := by
+  unfold xhciProdEnqueue32
+  split
+  · rfl
+  · dsimp only
+    split
+    · rfl
+    · have hne : (r.enqLap != r.deqLap) = true := bne_iff_ne.mpr hlap
+      have hge : decide (r.enqIdx ≥ r.deqIdx) = true := decide_eq_true hfull
+      simp [hne, hge]
+
+theorem xhci_prod_ring_rejects_direct_link_trb (r : XhciProdRing32) (trbCtrl : BitVec 32)
+    (hlink : xhciTrbTypeMaskShift trbCtrl = xhciTrbTypeLink) :
+    xhciProdEnqueue32 r trbCtrl = none := by
+  unfold xhciProdEnqueue32
+  split
+  · rfl
+  · dsimp only
+    split
+    · rfl
+    · split
+      · rfl
+      · simp [hlink]
+
+theorem xhci_advance_deq_rejects_over_consume (r : XhciProdRing32) (count : BitVec 32)
+    (hover : count > xhciInflightTrbs32 r) :
+    xhciAdvanceDeq32 r count = none := by
+  unfold xhciAdvanceDeq32
+  split
+  · rfl
+  · simp
+
+theorem xhci_probe_rejects_unaligned_caplength (caplen : BitVec 32) (barSize : Nat)
+    (hunalign : (caplen &&& 3#32) ≠ 0#32) :
+    xhciCaplengthValid caplen barSize = false := by
+  have hbeq : ((caplen &&& 3#32) == 0#32) = false := beq_eq_false_iff_ne.mpr hunalign
+  simp [xhciCaplengthValid, hbeq]
+
+inductive DmaCacheMaintOp where
+  | inval
+  | clean
+  | cleanInval
+deriving DecidableEq, Repr
+
+def driverReadCacheMaint : DmaCacheMaintOp := .inval
+
+theorem sdhci_ufs_xhci_read_uses_dc_inval_not_clean_inval :
+    driverReadCacheMaint = DmaCacheMaintOp.inval ∧ driverReadCacheMaint ≠ DmaCacheMaintOp.cleanInval := by
+  decide
+
+def adma2MaxU64 : BitVec 64 := 0xFFFFFFFFFFFFFFFF#64
+
+structure Adma2SegBv64 where
+  tableBaseIova : BitVec 64
+  tableLen : BitVec 64
+  bufIova : BitVec 64
+  bufLen : BitVec 64
+  bufEpoch : BitVec 64
+  segIova : BitVec 64
+  segLen : BitVec 32
+deriving DecidableEq, Repr
+
+def validateAdma2SegBv64 (s : Adma2SegBv64) : Bool :=
+  (s.bufEpoch != 0#64) &&
+  ((s.tableBaseIova &&& 7#64) == 0#64) &&
+  (s.tableLen ≤ (adma2MaxU64 - s.tableBaseIova) / 8#64) &&
+  (s.bufLen ≤ adma2MaxU64 - s.bufIova) &&
+  ((s.segLen &&& 3#32) == 0#32) &&
+  (s.segLen != 0#32) &&
+  ((s.segIova &&& 3#64) == 0#64) &&
+  (s.segIova ≥ s.bufIova) &&
+  (BitVec.zeroExtend 64 s.segLen ≤ adma2MaxU64 - s.segIova) &&
+  (let off := s.segIova - s.bufIova
+   (off ≤ s.bufLen) && (BitVec.zeroExtend 64 s.segLen ≤ s.bufLen - off))
+
+theorem sdhci_adma2_bv64_no_wrap (s : Adma2SegBv64)
+    (h : validateAdma2SegBv64 s = true) :
+    s.bufEpoch ≠ 0#64 ∧
+    (s.segLen &&& 3#32) = 0#32 ∧
+    (s.segIova &&& 3#64) = 0#64 ∧
+    s.bufIova.toNat ≤ s.segIova.toNat ∧
+    s.segIova.toNat + s.segLen.toNat < 2 ^ 64 ∧
+    s.segIova.toNat + s.segLen.toNat ≤ s.bufIova.toNat + s.bufLen.toNat := by
+  unfold validateAdma2SegBv64 at h
+  simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hep, _⟩, _⟩, hbuflen⟩, hsegal⟩, _⟩, hsegia⟩, hge⟩, hnowrap⟩, ⟨hoff, hfit⟩⟩
+  have hmax : adma2MaxU64.toNat = 2 ^ 64 - 1 := by decide
+  change s.bufIova.toNat ≤ s.segIova.toNat at hge
+  have hleMax1 : s.bufIova ≤ adma2MaxU64 := by
+    change s.bufIova.toNat ≤ adma2MaxU64.toNat
+    rw [hmax]
+    exact Nat.le_pred_of_lt s.bufIova.isLt
+  have hsub1 : (adma2MaxU64 - s.bufIova).toNat = adma2MaxU64.toNat - s.bufIova.toNat :=
+    BitVec.toNat_sub_of_le hleMax1
+  change s.bufLen.toNat ≤ (adma2MaxU64 - s.bufIova).toNat at hbuflen
+  rw [hsub1, hmax] at hbuflen
+  have hleMax2 : s.segIova ≤ adma2MaxU64 := by
+    change s.segIova.toNat ≤ adma2MaxU64.toNat
+    rw [hmax]
+    exact Nat.le_pred_of_lt s.segIova.isLt
+  have hsub2 : (adma2MaxU64 - s.segIova).toNat = adma2MaxU64.toNat - s.segIova.toNat :=
+    BitVec.toNat_sub_of_le hleMax2
+  have hze : (BitVec.zeroExtend 64 s.segLen).toNat = s.segLen.toNat := by
+    change (BitVec.setWidth 64 s.segLen).toNat = s.segLen.toNat
+    rw [BitVec.toNat_setWidth]
+    exact Nat.mod_eq_of_lt (Nat.lt_trans s.segLen.isLt (by decide))
+  change (BitVec.zeroExtend 64 s.segLen).toNat ≤ (adma2MaxU64 - s.segIova).toNat at hnowrap
+  rw [hsub2, hmax, hze] at hnowrap
+  have hsubOff : (s.segIova - s.bufIova).toNat = s.segIova.toNat - s.bufIova.toNat :=
+    BitVec.toNat_sub_of_le hge
+  change (s.segIova - s.bufIova).toNat ≤ s.bufLen.toNat at hoff
+  rw [hsubOff] at hoff
+  have hsubRem : (s.bufLen - (s.segIova - s.bufIova)).toNat = s.bufLen.toNat - (s.segIova.toNat - s.bufIova.toNat) := by
+    rw [BitVec.toNat_sub_of_le, hsubOff]
+    change (s.segIova - s.bufIova).toNat ≤ s.bufLen.toNat
+    rw [hsubOff]; exact hoff
+  change (BitVec.zeroExtend 64 s.segLen).toNat ≤ (s.bufLen - (s.segIova - s.bufIova)).toNat at hfit
+  rw [hsubRem, hze] at hfit
+  refine ⟨hep, hsegal, hsegia, hge, by omega, by omega⟩
+
+theorem sdhci_adma2_bv64_rejects_iova_wrap_witness :
+    let badSeg : Adma2SegBv64 := {
+      tableBaseIova := 0x1000#64
+      tableLen := 1#64
+      bufIova := 0x1000#64
+      bufLen := 0x2000#64
+      bufEpoch := 1#64
+      segIova := 0xFFFFFFFFFFFFF000#64
+      segLen := 0x2000#32
+    }
+    validateAdma2SegBv64 badSeg = false := by
+  decide
+
+theorem sdhci_adma2_bv64_rejects_epoch_zero (s : Adma2SegBv64) (hz : s.bufEpoch = 0#64) :
+    validateAdma2SegBv64 s = false := by
+  simp [validateAdma2SegBv64, hz]
+
+theorem sdhci_adma2_bv64_rejects_unaligned_len (s : Adma2SegBv64) (hun : (s.segLen &&& 3#32) ≠ 0#32) :
+    validateAdma2SegBv64 s = false := by
+  have hbeq : ((s.segLen &&& 3#32) == 0#32) = false := beq_eq_false_iff_ne.mpr hun
+  simp [validateAdma2SegBv64, hbeq]
+
+structure UpiuResp32 where
+  txType : BitVec 8
+  flags : BitVec 8
+  taskTag : BitVec 8
+  response : BitVec 8
+  status : BitVec 8
+  residualBe : BitVec 32
+deriving DecidableEq, Repr
+
+def ufsVerifyUpiuResp (wasScsi : Bool) (expectedTag : BitVec 8) (respLen : Nat) (r : UpiuResp32) : Bool :=
+  let expectedTx := if wasScsi then 0x21#8 else 0x20#8
+  (respLen ≥ 20) &&
+  (r.txType == expectedTx) &&
+  (r.taskTag == expectedTag) &&
+  (r.response == 0#8) &&
+  (!wasScsi || (((r.flags &&& 0x60#8) == 0#8) && (r.residualBe == 0#32) && (r.status == 0#8)))
+
+theorem ufs_upiu_rejects_residual_or_overflow (expectedTag : BitVec 8) (respLen : Nat) (r : UpiuResp32)
+    (hbad : (r.flags &&& 0x60#8) ≠ 0#8 ∨ r.residualBe ≠ 0#32) :
+    ufsVerifyUpiuResp true expectedTag respLen r = false := by
+  unfold ufsVerifyUpiuResp
+  rcases hbad with hf | hr
+  · have hbeq : ((r.flags &&& 0x60#8) == 0#8) = false := beq_eq_false_iff_ne.mpr hf
+    simp [hbeq]
+  · have hbeq : (r.residualBe == 0#32) = false := beq_eq_false_iff_ne.mpr hr
+    simp [hbeq]
+
+theorem ufs_upiu_rejects_tag_mismatch (wasScsi : Bool) (expectedTag : BitVec 8) (respLen : Nat) (r : UpiuResp32)
+    (hne : r.taskTag ≠ expectedTag) :
+    ufsVerifyUpiuResp wasScsi expectedTag respLen r = false := by
+  have hbeq : (r.taskTag == expectedTag) = false := beq_eq_false_iff_ne.mpr hne
+  simp [ufsVerifyUpiuResp, hbeq]
+
 end BraceMobile

@@ -104,12 +104,12 @@ pub fn smmu_reclaim_proof_valid(proof: SmmuReclaimProof) -> bool {
     if proof.cfgi_epoch < proof.unmap_epoch || proof.tlbi_epoch < proof.unmap_epoch {
         return false;
     }
-    if proof.has_ats && proof.atc_epoch < proof.unmap_epoch {
+    if proof.has_ats && (proof.atc_epoch <= proof.cfgi_epoch || proof.atc_epoch < proof.unmap_epoch) {
         return false;
     }
     let min_sync = if proof.cfgi_epoch > proof.tlbi_epoch then proof.cfgi_epoch else proof.tlbi_epoch;
     let req_sync = if proof.has_ats && proof.atc_epoch > min_sync then proof.atc_epoch else min_sync;
-    return proof.synced_epoch >= req_sync;
+    return proof.synced_epoch > req_sync;
 }
 
 pub fn mmio_bar_new<const DOM: u32>(

@@ -41,9 +41,11 @@ pub enum TouchError {
     InvalidSlot,
     DuplicateSlot,
     InvalidState,
+    InvalidCoordinate,
     InvalidScreenBounds,
     InvalidFloodLimit,
     IrqFloodDropped,
+    NeedsResync,
     OutputBufferTooSmall,
 }
 
@@ -55,6 +57,7 @@ pub struct TouchDecoder {
     pub max_events_per_tick: u32,
     pub events_this_tick: u32,
     pub dropped_flood_events: u64,
+    pub needs_resync: bool,
     pub slots: [TouchSlotState; 10],
 }
 
@@ -139,12 +142,19 @@ pub fn decoder_init(
         max_events_per_tick: max_events_per_tick,
         events_this_tick: 0u32,
         dropped_flood_events: 0u64,
+        needs_resync: false,
         slots: [empty_slot(); 10],
     });
 }
 
 pub fn begin_tick(dec: &mut TouchDecoder) {
     dec.events_this_tick = 0u32;
+}
+
+pub fn resync_contacts(dec: &mut TouchDecoder) {
+    dec.slots = [empty_slot(); 10];
+    dec.events_this_tick = 0u32;
+    dec.needs_resync = false;
 }
 
 pub fn active_contact_count(dec: &TouchDecoder) -> u32 {
@@ -168,6 +178,9 @@ fn decode_report_inner(
 ) -> Result<usize, TouchError> {
     if dec.screen_w == 0u32 || dec.screen_h == 0u32 {
         return Result.Err(TouchError.InvalidScreenBounds);
+    }
+    if dec.needs_resync {
+        return Result.Err(TouchError.NeedsResync);
     }
     if report.len() < TOUCH_HEADER_BYTES {
         return Result.Err(TouchError.TruncatedReport);
@@ -234,17 +247,40 @@ fn decode_report_inner(
         if (state == CONTACT_STATE_UP || state == CONTACT_STATE_MOTION) && !was_active {
             return Result.Err(TouchError.InvalidState);
         }
+        let mut x_chk: u16 = 0u16;
+        match read_u16_le(report, base + 2usize) {
+            Result.Ok(v) => {
+                x_chk = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let mut y_chk: u16 = 0u16;
+        match read_u16_le(report, base + 4usize) {
+            Result.Ok(v) => {
+                y_chk = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if x_chk == 0xFFFFu16 || y_chk == 0xFFFFu16 {
+            return Result.Err(TouchError.InvalidCoordinate);
+        }
         k = k + 1usize;
     }
 
     let needed_events = (contact_count as% u32) + 1u32;
     if dec.events_this_tick >= dec.max_events_per_tick {
         dec.dropped_flood_events = dec.dropped_flood_events +% (needed_events as u64);
+        dec.needs_resync = true;
         return Result.Err(TouchError.IrqFloodDropped);
     }
     let remaining = dec.max_events_per_tick - dec.events_this_tick;
     if needed_events > remaining {
         dec.dropped_flood_events = dec.dropped_flood_events +% (needed_events as u64);
+        dec.needs_resync = true;
         return Result.Err(TouchError.IrqFloodDropped);
     }
     if out.len() < (needed_events as usize) {

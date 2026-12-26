@@ -1,0 +1,703 @@
+import brace_shell;
+import brace_ui.compositor;
+import brace_ui.ring_proto;
+import brace_ui.wayland_wire;
+import gfx2d;
+import ramfb;
+import virtio_input;
+import wl_shm;
+
+pub const WL_KEYBOARD_EVENT_KEY: u16 = 3u16;
+pub const WL_KEYBOARD_KEY_BYTES: u16 = 24u16;
+pub const DEFAULT_HUD_PILL_W: u32 = 48u32;
+pub const DEFAULT_HUD_PILL_H: u32 = 16u32;
+pub const DEFAULT_HUD_MARGIN: u32 = 8u32;
+
+pub struct CompositeReport {
+    pub surfaces_composited: u32,
+    pub pixels_written: u64,
+    pub hud_drawn: bool,
+    pub hud_z: u32,
+    pub hud_x: u32,
+    pub hud_y: u32,
+    pub hud_w: u32,
+    pub hud_h: u32,
+}
+
+impl Copy for CompositeReport {}
+
+pub struct RoutedTouchEvent {
+    pub delivered: bool,
+    pub target_surface_id: u32,
+    pub target_domain_id: u32,
+    pub wl_surface_id: u32,
+    pub wl_touch_obj: u32,
+    pub local_x_24_8: i32,
+    pub local_y_24_8: i32,
+    pub wire_bytes: usize,
+}
+
+impl Copy for RoutedTouchEvent {}
+
+pub struct RoutedKeyEvent {
+    pub delivered: bool,
+    pub target_surface_id: u32,
+    pub target_domain_id: u32,
+    pub wl_surface_id: u32,
+    pub wl_keyboard_obj: u32,
+    pub key_code: u32,
+    pub state: u32,
+    pub wire_bytes: usize,
+}
+
+impl Copy for RoutedKeyEvent {}
+
+pub fn rects_overlap_u32(
+    ax: u32,
+    ay: u32,
+    aw: u32,
+    ah: u32,
+    bx: u32,
+    by: u32,
+    bw: u32,
+    bh: u32,
+) -> bool {
+    if aw == 0u32 || ah == 0u32 || bw == 0u32 || bh == 0u32 {
+        return false;
+    }
+    let ax0: u64 = ax as u64;
+    let ay0: u64 = ay as u64;
+    let ax1: u64 = ax0 + (aw as u64);
+    let ay1: u64 = ay0 + (ah as u64);
+    let bx0: u64 = bx as u64;
+    let by0: u64 = by as u64;
+    let bx1: u64 = bx0 + (bw as u64);
+    let by1: u64 = by0 + (bh as u64);
+    return ax0 < bx1 && bx0 < ax1 && ay0 < by1 && by0 < ay1;
+}
+
+pub fn compute_privacy_hud_rect(screen_w: u32, screen_h: u32) -> gfx2d.RectI32 {
+    if screen_w == 0u32 || screen_h == 0u32 {
+        return gfx2d.RectI32.{ x: 0i32, y: 0i32, w: 0i32, h: 0i32 };
+    }
+    let hud_w = if screen_w > DEFAULT_HUD_PILL_W then DEFAULT_HUD_PILL_W else screen_w;
+    let hud_h = if screen_h > DEFAULT_HUD_PILL_H then DEFAULT_HUD_PILL_H else screen_h;
+    let margin_x = if screen_w >= hud_w + DEFAULT_HUD_MARGIN then DEFAULT_HUD_MARGIN else 0u32;
+    let margin_y = if screen_h >= hud_h + DEFAULT_HUD_MARGIN then DEFAULT_HUD_MARGIN else 0u32;
+    let hx = screen_w - hud_w - margin_x;
+    let hy = margin_y;
+    return gfx2d.RectI32.{
+        x: hx as% i32,
+        y: hy as% i32,
+        w: hud_w as% i32,
+        h: hud_h as% i32,
+    };
+}
+
+pub fn is_surface_unoccluded(ws: &brace_shell.ShellWorkspace, surface_id: u32) -> bool {
+    let Option.Some(target) = brace_shell.shell_find_surface(ws, surface_id) else {
+        return false;
+    };
+    if !target.active || !brace_shell.shell_is_domain_active(ws, target.domain_id) {
+        return false;
+    }
+    if target.width == 0u32 || target.height == 0u32 {
+        return false;
+    }
+    let sw = brace_shell.shell_screen_w(ws);
+    let sh = brace_shell.shell_screen_h(ws);
+    if target.x >= sw || target.y >= sh {
+        return false;
+    }
+    if target.width > sw - target.x || target.height > sh - target.y {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < brace_shell.MAX_SHELL_SURFACES {
+        match brace_shell.shell_surface_at(ws, i) {
+            Option.Some(other) => {
+                if other.active
+                    && other.surface_id != target.surface_id
+                    && brace_shell.shell_is_domain_active(ws, other.domain_id)
+                    && other.width > 0u32
+                    && other.height > 0u32 {
+                    let higher = other.z_order > target.z_order
+                        || (other.z_order == target.z_order && other.surface_id > target.surface_id);
+                    if higher && rects_overlap_u32(
+                        target.x,
+                        target.y,
+                        target.width,
+                        target.height,
+                        other.x,
+                        other.y,
+                        other.width,
+                        other.height,
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            Option.None => {}
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+pub fn is_surface_unoccluded_with_hud(
+    ws: &brace_shell.ShellWorkspace,
+    surface_id: u32,
+    hud_privacy_visible: bool,
+) -> bool {
+    if !is_surface_unoccluded(ws, surface_id) {
+        return false;
+    }
+    if !hud_privacy_visible {
+        return true;
+    }
+    let Option.Some(target) = brace_shell.shell_find_surface(ws, surface_id) else {
+        return false;
+    };
+    if target.z_order > brace_shell.Z_SYSTEM_HUD {
+        return true;
+    }
+    let hud_r = compute_privacy_hud_rect(
+        brace_shell.shell_screen_w(ws),
+        brace_shell.shell_screen_h(ws),
+    );
+    if hud_r.w > 0i32 && hud_r.h > 0i32 {
+        if rects_overlap_u32(
+            target.x,
+            target.y,
+            target.width,
+            target.height,
+            hud_r.x as% u32,
+            hud_r.y as% u32,
+            hud_r.w as% u32,
+            hud_r.h as% u32,
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn is_domain_top_surface_unoccluded(
+    ws: &brace_shell.ShellWorkspace,
+    domain_id: u32,
+    surface_id: u32,
+) -> bool {
+    let Option.Some(target) = brace_shell.shell_find_surface(ws, surface_id) else {
+        return false;
+    };
+    if target.domain_id != domain_id {
+        return false;
+    }
+    return is_surface_unoccluded(ws, surface_id);
+}
+
+pub fn hit_test_top_surface(
+    ws: &brace_shell.ShellWorkspace,
+    x_px: u32,
+    y_px: u32,
+) -> Option<brace_shell.ShellSurface> {
+    let sw = brace_shell.shell_screen_w(ws);
+    let sh = brace_shell.shell_screen_h(ws);
+    if x_px >= sw || y_px >= sh {
+        return Option.None;
+    }
+    let mut found = false;
+    let mut tie_cross_domain = false;
+    let mut best = brace_shell.ShellSurface.{
+        active: false,
+        surface_id: 0u32,
+        domain_id: 0u32,
+        x: 0u32,
+        y: 0u32,
+        width: 0u32,
+        height: 0u32,
+        stride_bytes: 0u32,
+        z_order: 0u32,
+        opaque: false,
+        dirty: false,
+        backing_obj_id: 0u64,
+    };
+    let mut i: usize = 0usize;
+    while i < brace_shell.MAX_SHELL_SURFACES {
+        match brace_shell.shell_surface_at(ws, i) {
+            Option.Some(s) => {
+                if s.active && brace_shell.shell_is_domain_active(ws, s.domain_id) && s.width > 0u32 && s.height > 0u32 {
+                    let in_x = x_px >= s.x && (x_px - s.x) < s.width;
+                    let in_y = y_px >= s.y && (y_px - s.y) < s.height;
+                    if in_x && in_y {
+                        if !found || s.z_order > best.z_order {
+                            found = true;
+                            best = s;
+                            tie_cross_domain = false;
+                        } else if s.z_order == best.z_order {
+                            if s.domain_id != best.domain_id {
+                                tie_cross_domain = true;
+                            } else if s.surface_id > best.surface_id {
+                                best = s;
+                            }
+                        }
+                    }
+                }
+            }
+            Option.None => {}
+        }
+        i = i + 1usize;
+    }
+    if found && !tie_cross_domain {
+        return Option.Some(best);
+    }
+    return Option.None;
+}
+
+fn collect_sorted_surface_indices(
+    ws: &brace_shell.ShellWorkspace,
+    out_indices: &mut [usize; 32],
+    out_z: &mut [u32; 32],
+    out_sid: &mut [u32; 32],
+) -> usize {
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < brace_shell.MAX_SHELL_SURFACES {
+        match brace_shell.shell_surface_at(ws, i) {
+            Option.Some(s) => {
+                if s.active && brace_shell.shell_is_domain_active(ws, s.domain_id) && s.width > 0u32 && s.height > 0u32 {
+                    let mut pos = count;
+                    while pos > 0usize {
+                        let prev = pos - 1usize;
+                        let swap_needed = out_z[prev] > s.z_order
+                            || (out_z[prev] == s.z_order && out_sid[prev] > s.surface_id);
+                        if !swap_needed {
+                            break;
+                        }
+                        out_indices[pos] = out_indices[prev];
+                        out_z[pos] = out_z[prev];
+                        out_sid[pos] = out_sid[prev];
+                        pos = prev;
+                    }
+                    out_indices[pos] = i;
+                    out_z[pos] = s.z_order;
+                    out_sid[pos] = s.surface_id;
+                    count = count + 1usize;
+                }
+            }
+            Option.None => {}
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+
+pub fn composite_workspace_to_ramfb(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    pool_arena: &[u32],
+    pool_arena_base_paddr: u64,
+    fb_info: ramfb.SimpleFbInfo,
+    fb_pixels: &mut [u32],
+    bg_xrgb: u32,
+    hud_privacy_visible: bool,
+) -> Result<CompositeReport, brace_shell.ShellError> {
+    match ramfb.validate_simple_fb(fb_info) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
+    let fb_stride_px: u32 = fb_info.stride / 4u32;
+    let total_fb_words: usize = (fb_info.height as usize) * (fb_stride_px as usize);
+    if fb_pixels.len() < total_fb_words {
+        return Result.Err(brace_shell.ShellError.InvalidGeometry);
+    }
+    let clear_px = bg_xrgb & 0x00FF_FFFFu32;
+    let mut fy: u32 = 0u32;
+    while fy < fb_info.height {
+        let row_base = (fy as usize) * (fb_stride_px as usize);
+        let mut fx: u32 = 0u32;
+        while fx < fb_info.width {
+            fb_pixels[row_base + (fx as usize)] = clear_px;
+            fx = fx + 1u32;
+        }
+        fy = fy + 1u32;
+    }
+
+    let mut order: [usize; 32] = [0usize; 32];
+    let mut order_z: [u32; 32] = [0u32; 32];
+    let mut order_sid: [u32; 32] = [0u32; 32];
+    let n = collect_sorted_surface_indices(ws, &mut order, &mut order_z, &mut order_sid);
+
+    let mut hud_drawn = false;
+    let mut hud_z = 0u32;
+    let mut hud_x = 0u32;
+    let mut hud_y = 0u32;
+    let mut hud_w = 0u32;
+    let mut hud_h = 0u32;
+
+    let mut composited: u32 = 0u32;
+    let mut pixels_written: u64 = 0u64;
+    let mut k: usize = 0usize;
+    while k < n {
+        let Option.Some(surf) = brace_shell.shell_surface_at(ws, order[k]) else {
+            k = k + 1usize;
+            continue;
+        };
+        if surf.z_order > brace_shell.Z_SYSTEM_HUD && hud_privacy_visible && !hud_drawn {
+            let hud_r = compute_privacy_hud_rect(fb_info.width, fb_info.height);
+            if hud_r.w > 0i32 && hud_r.h > 0i32 {
+                let g_surf = gfx2d.surface_full(fb_info.width, fb_info.height, fb_stride_px, 256u32);
+                let radius = if hud_r.h >= 2i32 then hud_r.h / 2i32 else 0i32;
+                gfx2d.fill_rrect_aa(fb_pixels, g_surf, hud_r, radius, gfx2d.rgb(255u8, 149u8, 0u8));
+                gfx2d.stroke_rrect_aa(fb_pixels, g_surf, hud_r, radius, 1i32, gfx2d.rgb(255u8, 255u8, 255u8));
+                hud_drawn = true;
+                hud_z = brace_shell.Z_SYSTEM_HUD;
+                hud_x = hud_r.x as% u32;
+                hud_y = hud_r.y as% u32;
+                hud_w = hud_r.w as% u32;
+                hud_h = hud_r.h as% u32;
+            }
+        }
+        if surf.x >= fb_info.width || surf.y >= fb_info.height {
+            k = k + 1usize;
+            continue;
+        }
+        let Option.Some(buf) = wl_shm.wl_find_committed_buffer_for_shell_surface(wl, surf.surface_id) else {
+            k = k + 1usize;
+            continue;
+        };
+        if buf.domain_id != surf.domain_id || buf.buf_paddr < pool_arena_base_paddr {
+            k = k + 1usize;
+            continue;
+        }
+        let byte_off = buf.buf_paddr - pool_arena_base_paddr;
+        if (byte_off & 3u64) != 0u64 || (buf.stride & 3u32) != 0u32 {
+            k = k + 1usize;
+            continue;
+        }
+        let word_off_u64 = byte_off / 4u64;
+        if word_off_u64 >= (pool_arena.len() as u64) {
+            k = k + 1usize;
+            continue;
+        }
+        let word_off = word_off_u64 as usize;
+        let src_stride_px = buf.stride / 4u32;
+        if src_stride_px < buf.width {
+            k = k + 1usize;
+            continue;
+        }
+        let max_surf_w = if surf.width < buf.width then surf.width else buf.width;
+        let max_surf_h = if surf.height < buf.height then surf.height else buf.height;
+        let rem_fb_w = fb_info.width - surf.x;
+        let rem_fb_h = fb_info.height - surf.y;
+        let copy_w = if max_surf_w < rem_fb_w then max_surf_w else rem_fb_w;
+        let copy_h = if max_surf_h < rem_fb_h then max_surf_h else rem_fb_h;
+        let is_alpha = buf.format == ring_proto.DRM_FORMAT_ARGB8888 && !surf.opaque;
+
+        let mut row: u32 = 0u32;
+        while row < copy_h {
+            let src_row = word_off + ((row as usize) * (src_stride_px as usize));
+            let dst_row = ((surf.y + row) as usize) * (fb_stride_px as usize) + (surf.x as usize);
+            let mut col: u32 = 0u32;
+            while col < copy_w {
+                let s_idx = src_row + (col as usize);
+                let d_idx = dst_row + (col as usize);
+                if s_idx < pool_arena.len() && d_idx < fb_pixels.len() {
+                    let px = pool_arena[s_idx];
+                    fb_pixels[d_idx] = if is_alpha then compositor.blend_argb8888_over_xrgb8888(px, fb_pixels[d_idx]) else (px & 0x00FF_FFFFu32);
+                    pixels_written = pixels_written +% 1u64;
+                }
+                col = col + 1u32;
+            }
+            row = row + 1u32;
+        }
+        composited = composited +% 1u32;
+        k = k + 1usize;
+    }
+
+    if hud_privacy_visible && !hud_drawn {
+        let hud_r = compute_privacy_hud_rect(fb_info.width, fb_info.height);
+        if hud_r.w > 0i32 && hud_r.h > 0i32 {
+            let g_surf = gfx2d.surface_full(fb_info.width, fb_info.height, fb_stride_px, 256u32);
+            let radius = if hud_r.h >= 2i32 then hud_r.h / 2i32 else 0i32;
+            gfx2d.fill_rrect_aa(fb_pixels, g_surf, hud_r, radius, gfx2d.rgb(255u8, 149u8, 0u8));
+            gfx2d.stroke_rrect_aa(fb_pixels, g_surf, hud_r, radius, 1i32, gfx2d.rgb(255u8, 255u8, 255u8));
+            hud_drawn = true;
+            hud_z = brace_shell.Z_SYSTEM_HUD;
+            hud_x = hud_r.x as% u32;
+            hud_y = hud_r.y as% u32;
+            hud_w = hud_r.w as% u32;
+            hud_h = hud_r.h as% u32;
+        }
+    }
+
+    return Result.Ok(CompositeReport.{
+        surfaces_composited: composited,
+        pixels_written: pixels_written,
+        hud_drawn: hud_drawn,
+        hud_z: hud_z,
+        hud_x: hud_x,
+        hud_y: hud_y,
+        hud_w: hud_w,
+        hud_h: hud_h,
+    });
+}
+
+pub fn composite_workspace_to_simple_fb(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    pool_arena: &[u32],
+    pool_arena_base_paddr: u64,
+    fb: &ramfb.SimpleFb,
+    fb_pixels: &mut [u32],
+    bg_xrgb: u32,
+    hud_privacy_visible: bool,
+) -> Result<CompositeReport, brace_shell.ShellError> {
+    let report = composite_workspace_to_ramfb(
+        ws,
+        wl,
+        pool_arena,
+        pool_arena_base_paddr,
+        fb.info(),
+        fb_pixels,
+        bg_xrgb,
+        hud_privacy_visible,
+    )?;
+    fb.flush_all();
+    return Result.Ok(report);
+}
+
+fn point_in_privacy_hud(ws: &brace_shell.ShellWorkspace, x_px: u32, y_px: u32) -> bool {
+    let hud_r = compute_privacy_hud_rect(
+        brace_shell.shell_screen_w(ws),
+        brace_shell.shell_screen_h(ws),
+    );
+    if hud_r.w <= 0i32 || hud_r.h <= 0i32 {
+        return false;
+    }
+    let hx = hud_r.x as% u32;
+    let hy = hud_r.y as% u32;
+    let hw = hud_r.w as% u32;
+    let hh = hud_r.h as% u32;
+    return x_px >= hx && (x_px - hx) < hw && y_px >= hy && (y_px - hy) < hh;
+}
+
+pub fn route_virtio_touch_to_wayland_with_hud(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    ev: virtio_input.TouchEvent,
+    hud_privacy_visible: bool,
+    target_domain_hint: u32,
+    serial: u32,
+    out_wire: &mut [u8],
+) -> Result<RoutedTouchEvent, brace_shell.ShellError> {
+    if ev.kind == virtio_input.TOUCH_FRAME {
+        let Option.Some(t_obj) = wl_shm.wl_find_domain_touch_obj(wl, target_domain_hint) else {
+            return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+        };
+        match wayland_wire.encode_wl_touch_frame(out_wire, t_obj) {
+            Result.Ok(n) => {
+                return Result.Ok(RoutedTouchEvent.{
+                    delivered: true,
+                    target_surface_id: 0u32,
+                    target_domain_id: target_domain_hint,
+                    wl_surface_id: 0u32,
+                    wl_touch_obj: t_obj,
+                    local_x_24_8: 0i32,
+                    local_y_24_8: 0i32,
+                    wire_bytes: n,
+                });
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    }
+
+    let Option.Some(top) = hit_test_top_surface(ws, ev.x_px, ev.y_px) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    let eff_hud = hud_privacy_visible || brace_shell.shell_prev_privacy(ws);
+    if eff_hud && top.z_order <= brace_shell.Z_SYSTEM_HUD && point_in_privacy_hud(ws, ev.x_px, ev.y_px) {
+        return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);
+    }
+    let Option.Some(entry) = wl_shm.wl_find_surface_by_shell_id(wl, top.surface_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    if entry.domain_id != top.domain_id {
+        return Result.Err(brace_shell.ShellError.SurfaceDomainMismatch);
+    }
+    let wl_surf_id = entry.wl_surface_id;
+    let Option.Some(t_obj) = wl_shm.wl_find_domain_touch_obj(wl, top.domain_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+
+    let local_x = ev.x_px - top.x;
+    let local_y = ev.y_px - top.y;
+    let local_x_24_8: i32 = ((local_x as i64) << 8i64) as% i32;
+    let local_y_24_8: i32 = ((local_y as i64) << 8i64) as% i32;
+    let time_ms: u32 = (ev.timestamp_ns / 1_000_000u64) as% u32;
+    let slot_i32: i32 = ev.slot as% i32;
+
+    let mut written: usize = 0usize;
+    if ev.kind == virtio_input.TOUCH_DOWN {
+        match wayland_wire.encode_wl_touch_down(
+            out_wire,
+            t_obj,
+            serial,
+            time_ms,
+            wl_surf_id,
+            slot_i32,
+            local_x_24_8,
+            local_y_24_8,
+        ) {
+            Result.Ok(n) => {
+                written = n;
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    } else if ev.kind == virtio_input.TOUCH_UP {
+        match wayland_wire.encode_wl_touch_up(out_wire, t_obj, serial, time_ms, slot_i32) {
+            Result.Ok(n) => {
+                written = n;
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    } else if ev.kind == virtio_input.TOUCH_MOTION {
+        match wayland_wire.encode_wl_touch_motion(
+            out_wire,
+            t_obj,
+            time_ms,
+            slot_i32,
+            local_x_24_8,
+            local_y_24_8,
+        ) {
+            Result.Ok(n) => {
+                written = n;
+            }
+            Result.Err(_) => {
+                return Result.Err(brace_shell.ShellError.InvalidGeometry);
+            }
+        }
+    } else {
+        return Result.Err(brace_shell.ShellError.InvalidGeometry);
+    }
+
+    return Result.Ok(RoutedTouchEvent.{
+        delivered: true,
+        target_surface_id: top.surface_id,
+        target_domain_id: top.domain_id,
+        wl_surface_id: wl_surf_id,
+        wl_touch_obj: t_obj,
+        local_x_24_8: local_x_24_8,
+        local_y_24_8: local_y_24_8,
+        wire_bytes: written,
+    });
+}
+
+pub fn route_virtio_touch_to_wayland(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    ev: virtio_input.TouchEvent,
+    _fallback_touch_obj: u32,
+    target_domain_hint: u32,
+    serial: u32,
+    out_wire: &mut [u8],
+) -> Result<RoutedTouchEvent, brace_shell.ShellError> {
+    return route_virtio_touch_to_wayland_with_hud(
+        ws,
+        wl,
+        ev,
+        brace_shell.shell_prev_privacy(ws),
+        target_domain_hint,
+        serial,
+        out_wire,
+    );
+}
+
+pub fn route_virtio_key_to_wayland(
+    ws: &brace_shell.ShellWorkspace,
+    wl: &wl_shm.WlShmServerState,
+    ev: virtio_input.VirtioInputEvent,
+    focus_x_px: u32,
+    focus_y_px: u32,
+    _fallback_kbd_obj: u32,
+    serial: u32,
+    time_ms: u32,
+    out_wire: &mut [u8],
+) -> Result<RoutedKeyEvent, brace_shell.ShellError> {
+    if ev.ev_type != virtio_input.EV_KEY {
+        return Result.Err(brace_shell.ShellError.InvalidGeometry);
+    }
+    if out_wire.len() < (WL_KEYBOARD_KEY_BYTES as usize) {
+        return Result.Err(brace_shell.ShellError.InvalidGeometry);
+    }
+    let Option.Some(top) = hit_test_top_surface(ws, focus_x_px, focus_y_px) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    if brace_shell.shell_prev_privacy(ws) && top.z_order <= brace_shell.Z_SYSTEM_HUD && point_in_privacy_hud(ws, focus_x_px, focus_y_px) {
+        return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);
+    }
+    let Option.Some(entry) = wl_shm.wl_find_surface_by_shell_id(wl, top.surface_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    if entry.domain_id != top.domain_id {
+        return Result.Err(brace_shell.ShellError.SurfaceDomainMismatch);
+    }
+    let wl_surf_id = entry.wl_surface_id;
+    let Option.Some(k_obj) = wl_shm.wl_find_domain_keyboard_obj(wl, top.domain_id) else {
+        return Result.Err(brace_shell.ShellError.SurfaceNotFound);
+    };
+    let key_state: u32 = if ev.value != 0u32 then 1u32 else 0u32;
+    let hdr = wayland_wire.WlHeader.{
+        object_id: k_obj,
+        size_bytes: WL_KEYBOARD_KEY_BYTES,
+        opcode: WL_KEYBOARD_EVENT_KEY,
+    };
+    match wayland_wire.encode_wl_header(out_wire, hdr) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
+    match wayland_wire.write_u32_le(out_wire, 8usize, serial) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
+    match wayland_wire.write_u32_le(out_wire, 12usize, time_ms) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
+    match wayland_wire.write_u32_le(out_wire, 16usize, ev.code as u32) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
+    match wayland_wire.write_u32_le(out_wire, 20usize, key_state) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {
+            return Result.Err(brace_shell.ShellError.InvalidGeometry);
+        }
+    }
+    return Result.Ok(RoutedKeyEvent.{
+        delivered: true,
+        target_surface_id: top.surface_id,
+        target_domain_id: top.domain_id,
+        wl_surface_id: wl_surf_id,
+        wl_keyboard_obj: k_obj,
+        key_code: ev.code as u32,
+        state: key_state,
+        wire_bytes: WL_KEYBOARD_KEY_BYTES as usize,
+    });
+}

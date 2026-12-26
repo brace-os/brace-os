@@ -10,6 +10,7 @@ pub const INTENT_FLAG_ALLOWED_MASK: u32 = INTENT_FLAG_IMMUTABLE;
 
 const MAX_ACTIVE_PASTE_TOKENS: usize = 16usize;
 const MAX_ACTIVE_TX_SNAPS: usize = 16usize;
+const MAX_CONSUMED_INTENTS: usize = 256usize;
 const BROADCAST_DOMAIN: u32 = 0xFFFF_FFFFu32;
 const DEFAULT_TOKEN_SECRET: u64 = 0x51A7_E93C_2B4D_806Fu64;
 const U64_MAX_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
@@ -46,6 +47,7 @@ pub enum DbError {
     InvalidIntentSender,
     InvalidIntentAction,
     InvalidIntentCapId,
+    IntentAlreadyConsumed,
     MutableIntentRejected,
     IntentReceiverMismatch,
     InvalidTargetDomain,
@@ -151,6 +153,9 @@ pub struct IntentCap {
 
 pub struct IntentBroker {
     next_cap_id: u64,
+    consumed_ids: [u64; 256],
+    consumed_head: usize,
+    min_valid_cap_id: u64,
 }
 
 pub struct Transaction {
@@ -610,7 +615,7 @@ pub fn tx_delete_row(
     );
 }
 
-pub fn rollback_tx(tx: &mut Transaction) without(unsafe, alloc, rec, block) {
+fn rollback_tx(tx: &mut Transaction) without(unsafe, alloc, rec, block) {
     clear_tx_writes(tx);
     tx.active = false;
     tx.store_id = 0u64;
@@ -637,34 +642,17 @@ pub fn rollback_tx_on_store(store: &mut MvccStore, tx: &mut Transaction) -> Resu
 fn has_write_conflict(
     store: &MvccStore,
     key: u64,
+    tx_owner_domain: u32,
     base_snap_ts: u64,
 ) -> bool without(unsafe, alloc, rec, block) {
     let mut i: usize = 0usize;
     while i < MAX_DB_ROWS {
         let row = store.rows[i];
-        if row.occupied && row.committed && row.key == key {
+        if row.occupied && row.committed && row.owner_domain == tx_owner_domain && row.key == key {
             if row.created_ts > base_snap_ts {
                 return true;
             }
             if row.deleted_ts != 0u64 && row.deleted_ts > base_snap_ts {
-                return true;
-            }
-        }
-        i = i + 1usize;
-    }
-    return false;
-}
-
-fn has_live_domain_violation(
-    store: &MvccStore,
-    key: u64,
-    tx_owner_domain: u32,
-) -> bool without(unsafe, alloc, rec, block) {
-    let mut i: usize = 0usize;
-    while i < MAX_DB_ROWS {
-        let row = store.rows[i];
-        if row.occupied && row.committed && row.key == key && row.deleted_ts == 0u64 {
-            if row.owner_domain != tx_owner_domain {
                 return true;
             }
         }
@@ -732,15 +720,10 @@ pub fn commit_tx(
     let mut wi: usize = 0usize;
     while wi < tx.write_count {
         let w = tx.writes[wi];
-        if has_write_conflict(store, w.key, tx.base_snap_ts) {
+        if has_write_conflict(store, w.key, tx.owner_domain, tx.base_snap_ts) {
             unregister_active_snap(store, tx.tx_id);
             rollback_tx(tx);
             return Result.Err(DbError.WriteConflict);
-        }
-        if has_live_domain_violation(store, w.key, tx.owner_domain) {
-            unregister_active_snap(store, tx.tx_id);
-            rollback_tx(tx);
-            return Result.Err(DbError.DomainMismatch);
         }
         if !w.is_delete {
             new_slots_needed = new_slots_needed + 1usize;
@@ -770,6 +753,7 @@ pub fn commit_tx(
         while ri < MAX_DB_ROWS {
             if store.rows[ri].occupied
                 && store.rows[ri].committed
+                && store.rows[ri].owner_domain == cur_owner
                 && store.rows[ri].key == w.key
                 && store.rows[ri].deleted_ts == 0u64 {
                 store.rows[ri].deleted_ts = new_ts;
@@ -848,18 +832,17 @@ pub fn snapshot_get_row(
 }
 
 pub fn param_from_untrusted_bytes(bytes: &[u8]) -> Result<ParamValue, DbError> without(unsafe, alloc, rec, block) {
-    if bytes.len() > 8usize {
+    if bytes.len() > 7usize {
         return Result.Err(DbError.ParamTooLong);
     }
-    let mut acc_u64: u64 = 0u64;
+    let mut acc_u64: u64 = 1u64;
     let mut i: usize = 0usize;
     while i < bytes.len() {
-        let shift = (i as u64) * 8u64;
-        acc_u64 = acc_u64 | ((bytes[i] as u64) << shift);
+        acc_u64 = (acc_u64 << 8u64) | (bytes[i] as u64);
         i = i + 1usize;
     }
-    let acc_u32 = (acc_u64 & 0xFFFF_FFFFu64) as% u32;
-    let acc_i64 = acc_u64 as% i64;
+    let acc_u32: u32 = if bytes.len() <= 3usize then (acc_u64 as% u32) else 0u32;
+    let acc_i64: i64 = acc_u64 as% i64;
     return Result.Ok(ParamValue.{
         num_i64: acc_i64,
         num_u64: acc_u64,
@@ -1251,6 +1234,13 @@ pub fn read_clipboard_with_paste_cap(
 
 pub fn intent_broker_init(broker: &mut IntentBroker) without(unsafe, alloc, rec, block) {
     broker.next_cap_id = 1u64;
+    let mut i: usize = 0usize;
+    while i < MAX_CONSUMED_INTENTS {
+        broker.consumed_ids[i] = 0u64;
+        i = i + 1usize;
+    }
+    broker.consumed_head = 0usize;
+    broker.min_valid_cap_id = 1u64;
 }
 
 pub fn mint_immutable_intent_cap(
@@ -1313,7 +1303,33 @@ pub fn validate_immutable_intent_cap(cap: &IntentCap) -> Result<(), DbError> wit
     return Result.Ok(());
 }
 
+fn is_intent_cap_consumed(broker: &IntentBroker, cap_id: u64) -> bool without(unsafe, alloc, rec, block) {
+    if cap_id < broker.min_valid_cap_id {
+        return true;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_CONSUMED_INTENTS {
+        if broker.consumed_ids[i] == cap_id {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn record_consumed_intent_cap(broker: &mut IntentBroker, cap_id: u64) without(unsafe, alloc, rec, block) {
+    let slot: usize = broker.consumed_head;
+    let evicted: u64 = broker.consumed_ids[slot];
+    if evicted != 0u64 && evicted >= broker.min_valid_cap_id {
+        broker.min_valid_cap_id = evicted + 1u64;
+    }
+    broker.consumed_ids[slot] = cap_id;
+    let next: usize = slot + 1usize;
+    broker.consumed_head = if next >= MAX_CONSUMED_INTENTS then 0usize else next;
+}
+
 pub fn dispatch_immutable_intent(
+    broker: &mut IntentBroker,
     cap: IntentCap,
     receiver_domain: u32,
 ) -> Result<u32, DbError> without(unsafe, alloc, rec, block) {
@@ -1324,8 +1340,15 @@ pub fn dispatch_immutable_intent(
         }
         Result.Ok(_) => {}
     }
+    if cap.cap_id >= broker.next_cap_id {
+        return Result.Err(DbError.InvalidIntentCapId);
+    }
+    if is_intent_cap_consumed(broker, cap.cap_id) {
+        return Result.Err(DbError.IntentAlreadyConsumed);
+    }
     if !is_valid_domain(receiver_domain) || cap.target_domain != receiver_domain {
         return Result.Err(DbError.IntentReceiverMismatch);
     }
+    record_consumed_intent_cap(broker, cap.cap_id);
     return Result.Ok(cap.action_id);
 }

@@ -24,6 +24,7 @@ pub const GR1_CBA2R0: usize = 0x800usize;
 pub const CB_SCTLR: usize = 0x00usize;
 pub const CB_TCR2: usize = 0x10usize;
 pub const CB_TTBR0: usize = 0x20usize;
+pub const CB_TTBR1: usize = 0x28usize;
 pub const CB_TCR: usize = 0x30usize;
 pub const CB_MAIR0: usize = 0x38usize;
 pub const CB_FSR: usize = 0x58usize;
@@ -37,6 +38,7 @@ pub const IDR0_SMS: u32 = 1u32 << 27;
 pub const SCR0_CLIENTPD: u32 = 1u32 << 0;
 pub const SCR0_GFRE: u32 = 1u32 << 1;
 pub const SCR0_GFIE: u32 = 1u32 << 2;
+pub const SCR0_EXIDENABLE: u32 = 1u32 << 3;
 pub const SCR0_GCFGFRE: u32 = 1u32 << 4;
 pub const SCR0_GCFGFIE: u32 = 1u32 << 5;
 pub const SCR0_USFCFG: u32 = 1u32 << 10;
@@ -58,6 +60,10 @@ pub const S2CR_CBNDX_MASK: u32 = 0xFFu32;
 
 pub const CBA2R_VA64: u32 = 1u32 << 0;
 pub const CBAR_TYPE_S1_TRANS_S2_BYPASS: u32 = 1u32 << 16;
+pub const CBAR_TYPE_MASK: u32 = 3u32 << 16;
+
+pub const CB_TCR_EPD0: u32 = 1u32 << 7;
+pub const CB_TCR_EPD1: u32 = 1u32 << 23;
 
 pub const CB_SCTLR_M: u32 = 1u32 << 0;
 pub const CB_SCTLR_TRE: u32 = 1u32 << 1;
@@ -134,8 +140,11 @@ pub struct SmmuV2 {
     idr0: u32,
     idr1: u32,
     idr2: u32,
+    scr0_configured: bool,
     smrs: [SmrShadow; 128],
     s2cr_is_fault: [bool; 128],
+    s2cr_cbndx: [u32; 128],
+    cb_gr1_programmed: [bool; 128],
     cb_programmed: [bool; 128],
 }
 
@@ -147,7 +156,7 @@ pub fn discover_geometry(idr0: u32, idr1: u32, idr2: u32) -> SmmuV2Geometry {
     let pagesize: usize = if (idr1 & (1u32 << 31)) != 0u32 then 0x10000usize else 0x1000usize;
     let num_pages_shift = ((idr1 >> 28) & 7u32) + 1u32;
     let num_pages: usize = (1u32 << num_pages_shift) as usize;
-    let num_cb: u32 = idr1 & 0xFFu32;
+    let num_cb: u32 = (idr1 & 0xFFu32) + 1u32;
     let num_smrg: u32 = idr0 & 0xFFu32;
     return SmmuV2Geometry.{
         pagesize: pagesize,
@@ -173,7 +182,7 @@ pub fn encode_smr(id: u32, mask: u32) -> u32 {
 }
 
 pub fn validate_scr0_no_bypass(scr0: u32) -> Result<u32, SmmuV2Error> {
-    if (scr0 & SCR0_CLIENTPD) != 0u32 {
+    if (scr0 & SCR0_CLIENTPD) != 0u32 || (scr0 & SCR0_EXIDENABLE) != 0u32 {
         return Result.Err(SmmuV2Error.BypassForbidden);
     }
     if (scr0 & SCR0_REQUIRED_BITS) != SCR0_REQUIRED_BITS {
@@ -292,8 +301,11 @@ impl SmmuV2 {
             idr0: idr0,
             idr1: idr1,
             idr2: idr2,
+            scr0_configured: false,
             smrs: [empty_smr(); 128],
             s2cr_is_fault: [true; 128],
+            s2cr_cbndx: [0u32; 128],
+            cb_gr1_programmed: [false; 128],
             cb_programmed: [false; 128],
         });
     }
@@ -372,8 +384,8 @@ impl SmmuV2 {
         return Result.Ok(val);
     }
 
-    pub fn configure_scr0(&self, extra_flags: u32) -> Result<u32, SmmuV2Error> {
-        if (extra_flags & SCR0_CLIENTPD) != 0u32 {
+    pub fn configure_scr0(&mut self, extra_flags: u32) -> Result<u32, SmmuV2Error> {
+        if (extra_flags & (SCR0_CLIENTPD | SCR0_EXIDENABLE)) != 0u32 {
             return Result.Err(SmmuV2Error.BypassForbidden);
         }
         let mut cur: u32 = 0u32;
@@ -385,7 +397,7 @@ impl SmmuV2 {
                 return Result.Err(e);
             }
         }
-        let desired = (cur & ~SCR0_CLIENTPD) | SCR0_REQUIRED_BITS | extra_flags;
+        let desired = (cur & ~(SCR0_CLIENTPD | SCR0_EXIDENABLE)) | SCR0_REQUIRED_BITS | extra_flags;
         match validate_scr0_no_bypass(desired) {
             Result.Ok(_) => {}
             Result.Err(e) => {
@@ -399,10 +411,32 @@ impl SmmuV2 {
             }
         }
         barriers.dsb_oshst();
+        match self.tlbi_all_nsnh_and_sync() {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        self.scr0_configured = true;
         return Result.Ok(desired);
     }
 
+    fn cb_has_active_s2cr(&self, cb: u32) -> bool {
+        let limit = if (self.num_smrg as usize) < SMMUV2_MAX_SMRGS then self.num_smrg as usize else SMMUV2_MAX_SMRGS;
+        let mut i: usize = 0usize;
+        while i < limit {
+            if !self.s2cr_is_fault[i] && self.s2cr_cbndx[i] == cb {
+                return true;
+            }
+            i = i + 1usize;
+        }
+        return false;
+    }
+
     pub fn program_smr(&mut self, index: u32, id: u32, mask: u32) -> Result<(), SmmuV2Error> {
+        if !self.scr0_configured {
+            return Result.Err(SmmuV2Error.BypassForbidden);
+        }
         let idx = index as usize;
         if index >= self.num_smrg || idx >= SMMUV2_MAX_SMRGS {
             return Result.Err(SmmuV2Error.SmrOutOfRange);
@@ -462,6 +496,7 @@ impl SmmuV2 {
         }
         barriers.dsb_oshst();
         self.s2cr_is_fault[idx] = true;
+        self.s2cr_cbndx[idx] = 0u32;
         let off = GR0_SMR0 + (idx * 4usize);
         match self.regs.write_u32(off, 0u32) {
             Result.Ok(_) => {}
@@ -471,6 +506,12 @@ impl SmmuV2 {
         }
         self.smrs[idx] = empty_smr();
         barriers.dsb_oshst();
+        match self.tlbi_all_nsnh_and_sync() {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
         return Result.Ok(());
     }
 
@@ -491,6 +532,9 @@ impl SmmuV2 {
     }
 
     pub fn program_s2cr(&mut self, index: u32, s2cr_type: u32, cbndx: u32) -> Result<(), SmmuV2Error> {
+        if !self.scr0_configured {
+            return Result.Err(SmmuV2Error.BypassForbidden);
+        }
         let idx = index as usize;
         if index >= self.num_smrg || idx >= SMMUV2_MAX_SMRGS {
             return Result.Err(SmmuV2Error.SmrOutOfRange);
@@ -511,7 +555,7 @@ impl SmmuV2 {
             if cbndx >= self.num_cb || (cbndx as usize) >= SMMUV2_MAX_CBS {
                 return Result.Err(SmmuV2Error.CbOutOfRange);
             }
-            if !self.cb_programmed[cbndx as usize] {
+            if !self.cb_gr1_programmed[cbndx as usize] || !self.cb_programmed[cbndx as usize] {
                 return Result.Err(SmmuV2Error.CbNotProgrammed);
             }
         }
@@ -525,7 +569,16 @@ impl SmmuV2 {
             }
         }
         self.s2cr_is_fault[idx] = s2cr_type == S2CR_TYPE_FAULT;
+        self.s2cr_cbndx[idx] = eff_cbndx;
         barriers.dsb_oshst();
+        if s2cr_type == S2CR_TYPE_FAULT {
+            match self.tlbi_all_nsnh_and_sync() {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+        }
         return Result.Ok(());
     }
 
@@ -545,9 +598,15 @@ impl SmmuV2 {
         return Result.Ok(val);
     }
 
-    pub fn program_gr1_cb(&self, cb: u32, cbar: u32, cba2r_extra: u32) -> Result<(), SmmuV2Error> {
-        if cb >= self.num_cb {
+    pub fn program_gr1_cb(&mut self, cb: u32, cbar: u32, cba2r_extra: u32) -> Result<(), SmmuV2Error> {
+        if cb >= self.num_cb || (cb as usize) >= SMMUV2_MAX_CBS {
             return Result.Err(SmmuV2Error.CbOutOfRange);
+        }
+        if (cbar & CBAR_TYPE_MASK) != CBAR_TYPE_S1_TRANS_S2_BYPASS {
+            return Result.Err(SmmuV2Error.BypassForbidden);
+        }
+        if self.cb_has_active_s2cr(cb) {
+            return Result.Err(SmmuV2Error.BypassForbidden);
         }
         let mut cba2r_off: usize = 0usize;
         match self.gr1_offset(GR1_CBA2R0 + ((cb as usize) * 4usize)) {
@@ -580,6 +639,7 @@ impl SmmuV2 {
                 return Result.Err(SmmuV2Error.MmioFail);
             }
         }
+        self.cb_gr1_programmed[cb as usize] = true;
         barriers.dsb_oshst();
         return Result.Ok(());
     }
@@ -593,6 +653,21 @@ impl SmmuV2 {
         mair0: u32,
         sctlr: u32,
     ) -> Result<(), SmmuV2Error> {
+        if cb >= self.num_cb || (cb as usize) >= SMMUV2_MAX_CBS {
+            return Result.Err(SmmuV2Error.CbOutOfRange);
+        }
+        if !self.cb_gr1_programmed[cb as usize] {
+            return Result.Err(SmmuV2Error.CbNotProgrammed);
+        }
+        if self.cb_has_active_s2cr(cb) {
+            return Result.Err(SmmuV2Error.BypassForbidden);
+        }
+        if ttbr0 == 0u64 || (ttbr0 & 0xFFFu64) != 0u64 {
+            return Result.Err(SmmuV2Error.BypassForbidden);
+        }
+        if (tcr & CB_TCR_EPD1) == 0u32 || (tcr & CB_TCR_EPD0) != 0u32 {
+            return Result.Err(SmmuV2Error.BypassForbidden);
+        }
         if (sctlr & CB_SCTLR_M) == 0u32 {
             return Result.Err(SmmuV2Error.BypassForbidden);
         }
@@ -600,6 +675,15 @@ impl SmmuV2 {
         match self.cb_offset(cb, CB_TTBR0) {
             Result.Ok(v) => {
                 ttbr0_off = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let mut ttbr1_off: usize = 0usize;
+        match self.cb_offset(cb, CB_TTBR1) {
+            Result.Ok(v) => {
+                ttbr1_off = v;
             }
             Result.Err(e) => {
                 return Result.Err(e);
@@ -650,7 +734,38 @@ impl SmmuV2 {
                 return Result.Err(e);
             }
         }
+        let mut cur_sctlr: u32 = 0u32;
+        match self.regs.read_u32(sctlr_off) {
+            Result.Ok(v) => {
+                cur_sctlr = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(SmmuV2Error.MmioFail);
+            }
+        }
+        if (cur_sctlr & CB_SCTLR_M) != 0u32 {
+            match self.regs.write_u32(sctlr_off, cur_sctlr & ~CB_SCTLR_M) {
+                Result.Ok(_) => {}
+                Result.Err(_) => {
+                    return Result.Err(SmmuV2Error.MmioFail);
+                }
+            }
+            barriers.dsb_oshst();
+            match self.tlbi_all_nsnh_and_sync() {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            self.cb_programmed[cb as usize] = false;
+        }
         match self.regs.write_u64(ttbr0_off, ttbr0) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return Result.Err(SmmuV2Error.MmioFail);
+            }
+        }
+        match self.regs.write_u64(ttbr1_off, 0u64) {
             Result.Ok(_) => {}
             Result.Err(_) => {
                 return Result.Err(SmmuV2Error.MmioFail);
@@ -764,6 +879,12 @@ impl SmmuV2 {
                 }
             }
             barriers.dsb_oshst();
+            match self.tlbi_all_nsnh_and_sync() {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
         }
         return Result.Ok(SmmuV2Fault.{
             sgfsr: sgfsr,
@@ -848,6 +969,12 @@ impl SmmuV2 {
                 }
             }
             barriers.dsb_oshst();
+            match self.tlbi_all_nsnh_and_sync() {
+                Result.Ok(()) => {}
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
         }
         return Result.Ok(CbFault.{ fsr: fsr, far: far, fsynr0: fsynr0 });
     }

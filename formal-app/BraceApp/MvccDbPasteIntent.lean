@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceApp
 
 def dbMagic : BitVec 32 := 0x42524442#32
@@ -1149,6 +1151,115 @@ theorem witness_intent_dual_flag_and_replay_blocked :
      | none => false
      | some (b1, act) =>
        act == 5 && dispatchIntent b1 valid 10 == none) = true := by
+  decide
+
+structure MvccRow64 where
+  key : Nat
+  val : Nat
+  ownerDomain : BitVec 32
+  beginTs : Nat
+  endTs : Nat
+  committed : Bool
+  deriving DecidableEq
+
+structure TxState64 where
+  txId : Nat
+  ownerDomain : BitVec 32
+  baseSnapTs : Nat
+  writes : List (Nat × Nat)
+  active : Bool
+  deriving DecidableEq
+
+structure MvccStore64 where
+  nextCommitTs : Nat
+  activeSnaps : List Nat
+  rows : List MvccRow64
+  deriving DecidableEq
+
+def txEndInf64 : Nat := 18446744073709551615
+
+def hasWriteConflictDomain64 (store : MvccStore64) (ownerDomain : BitVec 32) (key baseSnapTs : Nat) : Bool :=
+  store.rows.any (fun r =>
+    r.committed && r.ownerDomain == ownerDomain && r.key == key &&
+      (r.beginTs > baseSnapTs || (r.endTs != txEndInf64 && r.endTs > baseSnapTs)))
+
+def supersedeOneDomain64 (r : MvccRow64) (ownerDomain : BitVec 32) (key commitTs : Nat) : MvccRow64 :=
+  if r.committed && r.ownerDomain == ownerDomain && r.key == key && r.endTs == txEndInf64 then
+    { r with endTs := commitTs }
+  else
+    r
+
+def commitTxDomain64 (store : MvccStore64) (tx : TxState64) : Option MvccStore64 :=
+  if !tx.active || tx.ownerDomain == BitVec.ofNat 32 0 then
+    none
+  else if tx.writes.any (fun (k, _) => hasWriteConflictDomain64 store tx.ownerDomain k tx.baseSnapTs) then
+    none
+  else
+    let commitTs := store.nextCommitTs
+    let superseded := tx.writes.foldl (fun rs (k, _) =>
+      rs.map (fun r => supersedeOneDomain64 r tx.ownerDomain k commitTs)) store.rows
+    let added := tx.writes.map (fun (k, v) =>
+      { key := k, val := v, ownerDomain := tx.ownerDomain, beginTs := commitTs, endTs := txEndInf64, committed := true })
+    let nextSnaps := store.activeSnaps.filter (fun s => s != tx.baseSnapTs)
+    some { nextCommitTs := commitTs + 1, activeSnaps := nextSnaps, rows := added ++ superseded }
+
+def rollbackTxDomain64 (store : MvccStore64) (tx : TxState64) : MvccStore64 × TxState64 :=
+  let nextSnaps := store.activeSnaps.filter (fun s => s != tx.baseSnapTs)
+  ({ store with activeSnaps := nextSnaps }, { tx with active := false, ownerDomain := BitVec.ofNat 32 0, writes := [] })
+
+def paramFromUntrustedBytesChecked64 (bytes : List UInt8) : Option (BitVec 64) :=
+  if bytes.length > 7 then
+    none
+  else
+    some (BitVec.ofInt 64 (encodeParamBytes bytes))
+
+structure IntentBroker64 where
+  minValidCapId : BitVec 64
+  consumedIds : List (BitVec 64)
+  maxConsumed : Nat
+  deriving DecidableEq
+
+def dispatchIntent64 (broker : IntentBroker64) (tokenId : BitVec 64) (targetDomain actionId : Nat) (flags : Nat) :
+    Option (IntentBroker64 × Nat) :=
+  if flags != intentFlagImmutable || targetDomain == 0 then
+    none
+  else if tokenId < broker.minValidCapId then
+    none
+  else if broker.consumedIds.any (fun cid => cid == tokenId) then
+    none
+  else
+    let nextMin :=
+      if broker.consumedIds.length ≥ broker.maxConsumed then
+        match broker.consumedIds.getLast? with
+        | some ev => if ev ≥ broker.minValidCapId then ev + BitVec.ofNat 64 1 else broker.minValidCapId
+        | none => broker.minValidCapId
+      else
+        broker.minValidCapId
+    let nextConsumed := (tokenId :: broker.consumedIds).take broker.maxConsumed
+    some ({ broker with minValidCapId := nextMin, consumedIds := nextConsumed }, actionId)
+
+theorem supersedeOneDomain64_preserves_other_domain
+    (r : MvccRow64) (dom : BitVec 32) (key commitTs : Nat)
+    (hNe : r.ownerDomain ≠ dom) :
+    supersedeOneDomain64 r dom key commitTs = r := by
+  simp [supersedeOneDomain64, hNe]
+
+theorem trackB_db_paste_intent_exploit_rejections :
+    let store0 : MvccStore64 :=
+      { nextCommitTs := 5
+        activeSnaps := [4]
+        rows := [{ key := 1, val := 99, ownerDomain := BitVec.ofNat 32 10, beginTs := 4, endTs := txEndInf64, committed := true }] }
+    let crossDomainTx : TxState64 :=
+      { txId := 1, ownerDomain := BitVec.ofNat 32 20, baseSnapTs := 2, writes := [(1, 777)], active := true }
+    let (storeRolled, txRolled) := rollbackTxDomain64 store0 crossDomainTx
+    let b0 : IntentBroker64 :=
+      { minValidCapId := BitVec.ofNat 64 5, consumedIds := [], maxConsumed := 64 }
+    hasWriteConflictDomain64 store0 (BitVec.ofNat 32 20) 1 2 = false ∧
+      txRolled.ownerDomain = BitVec.ofNat 32 0 ∧
+      storeRolled.activeSnaps = [4] ∧
+      paramFromUntrustedBytesChecked64 [1, 2, 3, 4, 5, 6, 7, 8] = none ∧
+      (paramFromUntrustedBytesChecked64 [1, 2, 3, 4, 5, 6, 7]).isSome = true ∧
+      dispatchIntent64 b0 (BitVec.ofNat 64 4) 10 5 intentFlagImmutable = none := by
   decide
 
 end BraceApp

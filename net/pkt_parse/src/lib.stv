@@ -809,3 +809,118 @@ pub fn parse_tcp_segment(frame: &[u8]) -> Result<TcpSegment, PktError> {
 pub fn parse_tcp_segment_no_l4_csum(frame: &[u8]) -> Result<TcpSegment, PktError> {
     return parse_tcp_segment_inner(frame, false);
 }
+
+fn write_eth_ipv4_hdr(
+    dst_mac: [u8; 6],
+    src_mac: [u8; 6],
+    src_ip: u32,
+    dst_ip: u32,
+    proto: u8,
+    ident: u16,
+    l4_total_len: usize,
+    out_frame: &mut [u8],
+) -> Result<usize, PktError> {
+    if l4_total_len > 0xFFFFusize - IPV4_MIN_HDR_LEN {
+        return Result.Err(PktError.InvalidIpLength);
+    }
+    let ip_total_len = IPV4_MIN_HDR_LEN + l4_total_len;
+    let total_frame_len = ETH_HDR_LEN + ip_total_len;
+    if out_frame.len() < total_frame_len {
+        return Result.Err(PktError.TruncatedFrame);
+    }
+    for i in 0usize..6usize {
+        out_frame[i] = dst_mac[i];
+        out_frame[6usize + i] = src_mac[i];
+    }
+    let _ = write_be_u16(out_frame, 12usize, ETHERTYPE_IPV4);
+    let ip_off = ETH_HDR_LEN;
+    out_frame[ip_off] = 0x45u8;
+    out_frame[ip_off + 1usize] = 0u8;
+    let _ = write_be_u16(out_frame, ip_off + 2usize, ip_total_len as% u16);
+    let _ = write_be_u16(out_frame, ip_off + 4usize, ident);
+    let _ = write_be_u16(out_frame, ip_off + 6usize, 0x4000u16);
+    out_frame[ip_off + 8usize] = 64u8;
+    out_frame[ip_off + 9usize] = proto;
+    let _ = write_be_u16(out_frame, ip_off + 10usize, 0u16);
+    let _ = write_be_u32(out_frame, ip_off + 12usize, src_ip);
+    let _ = write_be_u32(out_frame, ip_off + 16usize, dst_ip);
+    let Option.Some(ip_csum) = ipv4_header_checksum_range(out_frame, ip_off, IPV4_MIN_HDR_LEN) else {
+        return Result.Err(PktError.BadChecksum);
+    };
+    let _ = write_be_u16(out_frame, ip_off + 10usize, ip_csum);
+    return Result.Ok(total_frame_len);
+}
+
+pub fn encode_ipv4_udp_frame(
+    dst_mac: [u8; 6],
+    src_mac: [u8; 6],
+    src_ip: u32,
+    dst_ip: u32,
+    src_port: u16,
+    dst_port: u16,
+    ident: u16,
+    payload: &[u8],
+    out_frame: &mut [u8],
+) -> Result<usize, PktError> {
+    if payload.len() > 1472usize {
+        return Result.Err(PktError.InvalidUdpLength);
+    }
+    let udp_len = UDP_HDR_LEN + payload.len();
+    let total_len = write_eth_ipv4_hdr(dst_mac, src_mac, src_ip, dst_ip, IPPROTO_UDP, ident, udp_len, out_frame)?;
+    let l4_off = ETH_HDR_LEN + IPV4_MIN_HDR_LEN;
+    let _ = write_be_u16(out_frame, l4_off, src_port);
+    let _ = write_be_u16(out_frame, l4_off + 2usize, dst_port);
+    let _ = write_be_u16(out_frame, l4_off + 4usize, udp_len as% u16);
+    let _ = write_be_u16(out_frame, l4_off + 6usize, 0u16);
+    let payload_off = l4_off + UDP_HDR_LEN;
+    for i in 0usize..payload.len() {
+        out_frame[payload_off + i] = payload[i];
+    }
+    let Option.Some(raw_csum) = l4_checksum_range(out_frame, l4_off, udp_len, src_ip, dst_ip, IPPROTO_UDP) else {
+        return Result.Err(PktError.BadChecksum);
+    };
+    let final_csum = if raw_csum == 0u16 then 0xFFFFu16 else raw_csum;
+    let _ = write_be_u16(out_frame, l4_off + 6usize, final_csum);
+    return Result.Ok(total_len);
+}
+
+pub fn encode_ipv4_tcp_frame(
+    dst_mac: [u8; 6],
+    src_mac: [u8; 6],
+    src_ip: u32,
+    dst_ip: u32,
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    window: u16,
+    ident: u16,
+    payload: &[u8],
+    out_frame: &mut [u8],
+) -> Result<usize, PktError> {
+    if payload.len() > 1460usize {
+        return Result.Err(PktError.InvalidTcpLength);
+    }
+    let tcp_len = TCP_MIN_HDR_LEN + payload.len();
+    let total_len = write_eth_ipv4_hdr(dst_mac, src_mac, src_ip, dst_ip, IPPROTO_TCP, ident, tcp_len, out_frame)?;
+    let l4_off = ETH_HDR_LEN + IPV4_MIN_HDR_LEN;
+    let _ = write_be_u16(out_frame, l4_off, src_port);
+    let _ = write_be_u16(out_frame, l4_off + 2usize, dst_port);
+    let _ = write_be_u32(out_frame, l4_off + 4usize, seq);
+    let _ = write_be_u32(out_frame, l4_off + 8usize, ack);
+    out_frame[l4_off + 12usize] = 0x50u8;
+    out_frame[l4_off + 13usize] = flags;
+    let _ = write_be_u16(out_frame, l4_off + 14usize, window);
+    let _ = write_be_u16(out_frame, l4_off + 16usize, 0u16);
+    let _ = write_be_u16(out_frame, l4_off + 18usize, 0u16);
+    let payload_off = l4_off + TCP_MIN_HDR_LEN;
+    for i in 0usize..payload.len() {
+        out_frame[payload_off + i] = payload[i];
+    }
+    let Option.Some(csum) = l4_checksum_range(out_frame, l4_off, tcp_len, src_ip, dst_ip, IPPROTO_TCP) else {
+        return Result.Err(PktError.BadChecksum);
+    };
+    let _ = write_be_u16(out_frame, l4_off + 16usize, csum);
+    return Result.Ok(total_len);
+}

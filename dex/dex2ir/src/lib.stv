@@ -1,5 +1,7 @@
 import std.mem;
 import dex_verify;
+import dex2ir.dex_lower;
+import dex2ir.zip_dex;
 
 pub const INT32_MIN_BITS: u32 = 0x8000_0000u32;
 pub const INT64_MIN_BITS: u64 = 0x8000_0000_0000_0000u64;
@@ -953,4 +955,151 @@ pub fn interp_dex_method(insns: &[DexInsn], regs_in: &[i32], fuel: u32) -> Resul
         }
     }
     return Result.Err(IrError.MissingReturn);
+}
+
+fn copy_ir_text_to_ir_buf(src: &dex_lower.IrTextBuf, dst: &mut IrBuf) -> Result<(), IrError> {
+    if src.overflow || src.len > IR_BUF_CAP {
+        dst.overflow = true;
+        dst.len = 0usize;
+        return Result.Err(IrError.BufferFull);
+    }
+    dst.len = 0usize;
+    dst.overflow = false;
+    let mut i: usize = 0usize;
+    while i < src.len {
+        dst.data[i] = src.data[i];
+        i = i + 1usize;
+    }
+    dst.len = src.len;
+    return Result.Ok(());
+}
+
+fn map_lower_err(err: dex_lower.LowerIrError) -> IrError {
+    match err {
+        dex_lower.LowerIrError.BufferFull => { return IrError.BufferFull; }
+        dex_lower.LowerIrError.TooManyRegs => { return IrError.InvalidRegister; }
+        dex_lower.LowerIrError.TooManyBlocks => { return IrError.VerifyFailed; }
+        dex_lower.LowerIrError.TooManyInsns => { return IrError.VerifyFailed; }
+        dex_lower.LowerIrError.TooManyVals => { return IrError.VerifyFailed; }
+        dex_lower.LowerIrError.InvalidOperand => { return IrError.InvalidRegister; }
+        dex_lower.LowerIrError.BadBranchTarget => { return IrError.InvalidCfg; }
+        dex_lower.LowerIrError.BadSwitchPayload => { return IrError.InvalidCfg; }
+        dex_lower.LowerIrError.FuelExhausted => { return IrError.FuelExhausted; }
+        dex_lower.LowerIrError.MissingReturn => { return IrError.MissingReturn; }
+        _ => { return IrError.BadOpcode; }
+    }
+}
+
+pub fn extract_classes_dex_slice(zip_bytes: &[u8]) -> Result<zip_dex.ZipDexSlice, zip_dex.ZipDexError> {
+    return zip_dex.extract_classes_dex_slice(zip_bytes);
+}
+
+pub fn lower_dex_method_to_ir(
+    insns: &[u16],
+    registers_size: u16,
+    ins_size: u16,
+    abi_kind: u8,
+    returns_void: bool,
+    buf: &mut IrBuf,
+) -> Result<(), IrError> {
+    let mut tbuf = dex_lower.new_ir_text_buf();
+    match dex_lower.lower_dex_bytecode_to_ir(insns, registers_size, ins_size, abi_kind, returns_void, &mut tbuf) {
+        Result.Ok(()) => {}
+        Result.Err(e) => { return Result.Err(map_lower_err(e)); }
+    }
+    return copy_ir_text_to_ir_buf(&tbuf, buf);
+}
+
+fn map_insn_reg(r: u8, registers_size: u16, ins_size: u16) -> Result<u16, IrError> {
+    let ru = r as u16;
+    if ru >= registers_size || registers_size == 0u16 {
+        return Result.Err(IrError.InvalidRegister);
+    }
+    let shift = registers_size - ins_size;
+    return Result.Ok((ru + shift) % registers_size);
+}
+
+pub fn lower_dex_insns_to_ir(
+    insns: &[DexInsn],
+    registers_size: u16,
+    ins_size: u16,
+    buf: &mut IrBuf,
+) -> Result<(), IrError> {
+    if insns.len() == 0usize || insns.len() > 64usize {
+        return Result.Err(IrError.VerifyFailed);
+    }
+    if (registers_size as usize) > dex_verify.MAX_DEX_REGS || ins_size > registers_size {
+        return Result.Err(IrError.InvalidRegister);
+    }
+    let mut unit_off = [0usize; 64];
+    let mut total_units: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < insns.len() {
+        unit_off[i] = total_units;
+        let op = insns[i].opcode;
+        let mut w: usize = 0usize;
+        if op == OP_NOP || op == OP_RETURN {
+            w = 1usize;
+        } else if op == OP_MOVE || op == OP_CONST_I32 || op == OP_GOTO {
+            w = 3usize;
+        } else if (op >= OP_ADD_I32 && op <= OP_REM_I32) || (op >= OP_SHL_I32 && op <= OP_USHR_I32) {
+            w = 2usize;
+        } else {
+            return Result.Err(IrError.BadOpcode);
+        }
+        if total_units + w > 256usize {
+            return Result.Err(IrError.BufferFull);
+        }
+        total_units = total_units + w;
+        i = i + 1usize;
+    }
+    let mut units = [0u16; 256];
+    let mut pos: usize = 0usize;
+    let mut k: usize = 0usize;
+    while k < insns.len() {
+        let ins = insns[k];
+        let op = ins.opcode;
+        if op == OP_NOP {
+            units[pos] = 0u16;
+            pos = pos + 1usize;
+        } else if op == OP_RETURN {
+            let sa = map_insn_reg(ins.src_a, registers_size, ins_size)?;
+            units[pos] = (sa << 8u16) | 0x000Fu16;
+            pos = pos + 1usize;
+        } else if op == OP_MOVE {
+            let rd = map_insn_reg(ins.dst, registers_size, ins_size)?;
+            let sa = map_insn_reg(ins.src_a, registers_size, ins_size)?;
+            units[pos] = 0x0003u16;
+            units[pos + 1usize] = rd;
+            units[pos + 2usize] = sa;
+            pos = pos + 3usize;
+        } else if op == OP_CONST_I32 {
+            let rd = map_insn_reg(ins.dst, registers_size, ins_size)?;
+            let u = ins.imm as% u32;
+            units[pos] = (rd << 8u16) | 0x0014u16;
+            units[pos + 1usize] = (u & 0xFFFFu32) as% u16;
+            units[pos + 2usize] = ((u >> 16u32) & 0xFFFFu32) as% u16;
+            pos = pos + 3usize;
+        } else if op == OP_GOTO {
+            if ins.imm < 0i32 || (ins.imm as% usize) >= insns.len() {
+                return Result.Err(IrError.BadOpcode);
+            }
+            let tgt_unit = unit_off[ins.imm as% usize];
+            let rel = ((tgt_unit as% i64) - (pos as% i64)) as% i32;
+            let rel_u = rel as% u32;
+            units[pos] = 0x002Au16;
+            units[pos + 1usize] = (rel_u & 0xFFFFu32) as% u16;
+            units[pos + 2usize] = ((rel_u >> 16u32) & 0xFFFFu32) as% u16;
+            pos = pos + 3usize;
+        } else {
+            let rd = map_insn_reg(ins.dst, registers_size, ins_size)?;
+            let sa = map_insn_reg(ins.src_a, registers_size, ins_size)?;
+            let sb = map_insn_reg(ins.src_b, registers_size, ins_size)?;
+            units[pos] = (rd << 8u16) | (op as u16);
+            units[pos + 1usize] = (sb << 8u16) | sa;
+            pos = pos + 2usize;
+        }
+        k = k + 1usize;
+    }
+    return lower_dex_method_to_ir(&units[0usize..pos], registers_size, ins_size, dex_lower.ABI_PURE_I32, false, buf);
 }

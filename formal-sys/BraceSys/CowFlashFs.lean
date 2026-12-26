@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceSys
 
 def brfsMagic : BitVec 32 := 0x42524653#32
@@ -1420,5 +1422,708 @@ theorem witness_checked_allows_valid_dir_dotdot :
     let tree : List (List Nat × FsNodeKind) :=
       [([1], .dir), ([1, 2], .dir), ([1, 3], .file)]
     resolveRelPathChecked tree 16 [.normal 1, .normal 2, .parentDotDot, .normal 3] = some [1, 3] := rfl
+
+def brfsVersion : BitVec 32 := 1#32
+def brfsBlockBytes : Nat := 4096
+def brfsSectorBytes : Nat := 512
+def brfsSectorsPerBlock : Nat := 8
+def brfsDataStartBlock : Nat := 6
+def brfsInodeABlk0 : Nat := 2
+def brfsInodeBBlk0 : Nat := 4
+def brfsMaxInodes : Nat := 64
+def brfsMaxExtents : Nat := 4
+def brfsMaxBlocksU64 : Nat := (2 ^ 64 - 1) / brfsBlockBytes
+
+theorem brfsBlockBytes_eq_sectors :
+    brfsBlockBytes = brfsSectorsPerBlock * brfsSectorBytes := rfl
+
+structure BrfsExtent where
+  startBlock : BitVec 64
+  blockCount : BitVec 64
+  deriving DecidableEq, Repr
+
+structure BrfsSectorRange where
+  startSector : BitVec 64
+  sectorCount : BitVec 64
+  deriving DecidableEq, Repr
+
+def validateExtentBoundsU64 (ext : BrfsExtent) (totalBlocks : BitVec 64) : Bool :=
+  ext.blockCount.toNat > 0 &&
+  totalBlocks.toNat ≤ brfsMaxBlocksU64 &&
+  ext.startBlock.toNat < totalBlocks.toNat &&
+  ext.blockCount.toNat ≤ totalBlocks.toNat - ext.startBlock.toNat
+
+def blockToSectorU64 (blockIdx totalBlocks : BitVec 64) : Option (BitVec 64) :=
+  if totalBlocks.toNat ≤ brfsMaxBlocksU64 && blockIdx.toNat < totalBlocks.toNat then
+    some (BitVec.ofNat 64 (blockIdx.toNat * brfsSectorsPerBlock))
+  else
+    none
+
+def extentToSectorRangeU64 (ext : BrfsExtent) (totalBlocks : BitVec 64) : Option BrfsSectorRange :=
+  if validateExtentBoundsU64 ext totalBlocks then
+    some
+      { startSector := BitVec.ofNat 64 (ext.startBlock.toNat * brfsSectorsPerBlock)
+        sectorCount := BitVec.ofNat 64 (ext.blockCount.toNat * brfsSectorsPerBlock) }
+  else
+    none
+
+theorem validateExtentBoundsU64_true_iff (ext : BrfsExtent) (totalBlocks : BitVec 64) :
+    validateExtentBoundsU64 ext totalBlocks = true ↔
+      ext.blockCount.toNat > 0 ∧
+      totalBlocks.toNat ≤ brfsMaxBlocksU64 ∧
+      ext.startBlock.toNat + ext.blockCount.toNat ≤ totalBlocks.toNat := by
+  unfold validateExtentBoundsU64
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+theorem validateExtentBoundsU64_no_byte_overflow (ext : BrfsExtent) (totalBlocks : BitVec 64)
+    (h : validateExtentBoundsU64 ext totalBlocks = true) :
+    (ext.startBlock.toNat + ext.blockCount.toNat) * brfsBlockBytes < 2 ^ 64 := by
+  have ⟨_, hmax, hsum⟩ := (validateExtentBoundsU64_true_iff ext totalBlocks).mp h
+  have hle : totalBlocks.toNat * brfsBlockBytes ≤ brfsMaxBlocksU64 * brfsBlockBytes :=
+    Nat.mul_le_mul_right brfsBlockBytes hmax
+  have hdiv : brfsMaxBlocksU64 * brfsBlockBytes ≤ 2 ^ 64 - 1 :=
+    Nat.div_mul_le_self (2 ^ 64 - 1) brfsBlockBytes
+  have hsumMul : (ext.startBlock.toNat + ext.blockCount.toNat) * brfsBlockBytes ≤ totalBlocks.toNat * brfsBlockBytes :=
+    Nat.mul_le_mul_right brfsBlockBytes hsum
+  omega
+
+theorem blockToSectorU64_no_overflow (blockIdx totalBlocks sec : BitVec 64)
+    (h : blockToSectorU64 blockIdx totalBlocks = some sec) :
+    blockIdx.toNat * brfsSectorsPerBlock < 2 ^ 64 ∧
+    sec.toNat = blockIdx.toNat * brfsSectorsPerBlock ∧
+    sec.toNat * brfsSectorBytes = blockIdx.toNat * brfsBlockBytes := by
+  unfold blockToSectorU64 at h
+  by_cases hcond : totalBlocks.toNat ≤ brfsMaxBlocksU64 && blockIdx.toNat < totalBlocks.toNat
+  · simp only [hcond, ↓reduceIte, Option.some.injEq] at h
+    have ⟨hmax, hlt⟩ : totalBlocks.toNat ≤ brfsMaxBlocksU64 ∧ blockIdx.toNat < totalBlocks.toNat := by
+      simpa [Bool.and_eq_true, decide_eq_true_eq] using hcond
+    have hmulBlock : totalBlocks.toNat * brfsBlockBytes ≤ 2 ^ 64 - 1 :=
+      Nat.le_trans (Nat.mul_le_mul_right brfsBlockBytes hmax) (Nat.div_mul_le_self (2 ^ 64 - 1) brfsBlockBytes)
+    have hltSec : blockIdx.toNat * brfsSectorsPerBlock < 2 ^ 64 := by
+      have hb : brfsSectorsPerBlock ≤ brfsBlockBytes := by decide
+      have h1 : blockIdx.toNat * brfsSectorsPerBlock ≤ blockIdx.toNat * brfsBlockBytes :=
+        Nat.mul_le_mul_left _ hb
+      have h2 : blockIdx.toNat * brfsBlockBytes ≤ totalBlocks.toNat * brfsBlockBytes :=
+        Nat.mul_le_mul_right _ (Nat.le_of_lt hlt)
+      omega
+    have hsec : sec.toNat = blockIdx.toNat * brfsSectorsPerBlock := by
+      rw [← h, BitVec.toNat_ofNat]
+      exact Nat.mod_eq_of_lt hltSec
+    have hbytes : sec.toNat * brfsSectorBytes = blockIdx.toNat * brfsBlockBytes := by
+      rw [hsec, brfsBlockBytes_eq_sectors, Nat.mul_assoc]
+    exact ⟨hltSec, hsec, hbytes⟩
+  · simp [hcond] at h
+
+theorem extentToSectorRangeU64_sound (ext : BrfsExtent) (totalBlocks : BitVec 64)
+    (sr : BrfsSectorRange) (h : extentToSectorRangeU64 ext totalBlocks = some sr) :
+    sr.startSector.toNat = ext.startBlock.toNat * brfsSectorsPerBlock ∧
+    sr.sectorCount.toNat = ext.blockCount.toNat * brfsSectorsPerBlock ∧
+    sr.startSector.toNat + sr.sectorCount.toNat ≤ totalBlocks.toNat * brfsSectorsPerBlock ∧
+    sr.startSector.toNat + sr.sectorCount.toNat < 2 ^ 64 ∧
+    sr.sectorCount.toNat * brfsSectorBytes = ext.blockCount.toNat * brfsBlockBytes := by
+  unfold extentToSectorRangeU64 at h
+  by_cases hv : validateExtentBoundsU64 ext totalBlocks = true
+  · simp only [hv, ↓reduceIte, Option.some.injEq] at h
+    have ⟨_, hmax, hsum⟩ := (validateExtentBoundsU64_true_iff ext totalBlocks).mp hv
+    have hmulBlock : totalBlocks.toNat * brfsBlockBytes ≤ 2 ^ 64 - 1 :=
+      Nat.le_trans (Nat.mul_le_mul_right brfsBlockBytes hmax) (Nat.div_mul_le_self (2 ^ 64 - 1) brfsBlockBytes)
+    have hsumSec : ext.startBlock.toNat * brfsSectorsPerBlock + ext.blockCount.toNat * brfsSectorsPerBlock ≤
+        totalBlocks.toNat * brfsSectorsPerBlock := by
+      rw [← Nat.add_mul]
+      exact Nat.mul_le_mul_right brfsSectorsPerBlock hsum
+    have hboundTot : totalBlocks.toNat * brfsSectorsPerBlock < 2 ^ 64 := by
+      have hb : brfsSectorsPerBlock ≤ brfsBlockBytes := by decide
+      have h1 : totalBlocks.toNat * brfsSectorsPerBlock ≤ totalBlocks.toNat * brfsBlockBytes :=
+        Nat.mul_le_mul_left _ hb
+      omega
+    have hltStart : ext.startBlock.toNat * brfsSectorsPerBlock < 2 ^ 64 := by omega
+    have hltCount : ext.blockCount.toNat * brfsSectorsPerBlock < 2 ^ 64 := by omega
+    have hss : sr.startSector.toNat = ext.startBlock.toNat * brfsSectorsPerBlock := by
+      rw [← h]; dsimp only; rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hltStart
+    have hsc : sr.sectorCount.toNat = ext.blockCount.toNat * brfsSectorsPerBlock := by
+      rw [← h]; dsimp only; rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hltCount
+    have hbytes : sr.sectorCount.toNat * brfsSectorBytes = ext.blockCount.toNat * brfsBlockBytes := by
+      rw [hsc, brfsBlockBytes_eq_sectors, Nat.mul_assoc]
+    exact ⟨hss, hsc, by omega, by omega, hbytes⟩
+  · simp [hv] at h
+
+theorem extentToSectorRangeU64_rejects_zero (startBlock totalBlocks : BitVec 64) :
+    extentToSectorRangeU64 { startBlock := startBlock, blockCount := 0#64 } totalBlocks = none := by
+  unfold extentToSectorRangeU64 validateExtentBoundsU64
+  simp
+
+theorem extentToSectorRangeU64_rejects_oob (ext : BrfsExtent) (totalBlocks : BitVec 64)
+    (h : ext.startBlock.toNat + ext.blockCount.toNat > totalBlocks.toNat) :
+    extentToSectorRangeU64 ext totalBlocks = none := by
+  unfold extentToSectorRangeU64
+  have hf : validateExtentBoundsU64 ext totalBlocks = false := by
+    by_cases hv : validateExtentBoundsU64 ext totalBlocks = true
+    · have ⟨_, _, hsum⟩ := (validateExtentBoundsU64_true_iff ext totalBlocks).mp hv
+      omega
+    · exact Bool.eq_false_iff.mpr hv
+  simp [hf]
+
+theorem blockToSectorU64_rejects_total_overflow (blockIdx totalBlocks : BitVec 64)
+    (h : totalBlocks.toNat > brfsMaxBlocksU64) :
+    blockToSectorU64 blockIdx totalBlocks = none := by
+  unfold blockToSectorU64
+  have hle : ¬ (totalBlocks.toNat ≤ brfsMaxBlocksU64) := Nat.not_le_of_gt h
+  simp [hle]
+
+def computeSbTrailer (magic : BitVec 32) (commitSeq rootInode : BitVec 64) (checksum : BitVec 32) : BitVec 32 :=
+  (computeSbChecksum magic commitSeq rootInode ^^^ checksum) + 0xA5A5A5A5#32
+
+structure DiskSuperblockBlock where
+  magic : BitVec 32
+  version : BitVec 32
+  commitSeq : BitVec 64
+  rootInode : BitVec 64
+  sbChecksum : BitVec 32
+  barrierWord : BitVec 32
+  totalBlocks : BitVec 64
+  inodeTableStart : BitVec 64
+  inodeTableBlocks : BitVec 64
+  dataStartBlock : BitVec 64
+  nextFreeBlock : BitVec 64
+  inodeTableCrc : BitVec 32
+  extHeaderCrc : BitVec 32
+  commitTrailer : BitVec 32
+  blockCrc : BitVec 32
+  actualExtCrc : BitVec 32
+  actualBlockCrc : BitVec 32
+  blockByteLen : Nat
+  deriving DecidableEq, Repr
+
+def diskSbBoundsOk (d : DiskSuperblockBlock) : Bool :=
+  d.version == brfsVersion &&
+  d.totalBlocks.toNat ≥ brfsDataStartBlock &&
+  d.totalBlocks.toNat ≤ brfsMaxBlocksU64 &&
+  (d.inodeTableStart.toNat == brfsInodeABlk0 || d.inodeTableStart.toNat == brfsInodeBBlk0) &&
+  d.inodeTableBlocks.toNat == 2 &&
+  d.dataStartBlock.toNat == brfsDataStartBlock &&
+  d.nextFreeBlock.toNat ≥ brfsDataStartBlock &&
+  d.nextFreeBlock.toNat ≤ d.totalBlocks.toNat &&
+  d.rootInode.toNat ≥ 1 &&
+  d.rootInode.toNat ≤ brfsMaxInodes
+
+def diskSbValid (d : DiskSuperblockBlock) : Bool :=
+  d.blockByteLen == brfsBlockBytes &&
+  d.magic == brfsMagic &&
+  d.barrierWord == 1#32 &&
+  d.sbChecksum == computeSbChecksum d.magic d.commitSeq d.rootInode &&
+  d.commitTrailer == computeSbTrailer d.magic d.commitSeq d.rootInode d.sbChecksum &&
+  d.extHeaderCrc == d.actualExtCrc &&
+  d.blockCrc == d.actualBlockCrc &&
+  diskSbBoundsOk d
+
+def selectDiskSuperblock (slotA slotB : DiskSuperblockBlock) : Option (Nat × DiskSuperblockBlock) :=
+  match diskSbValid slotA, diskSbValid slotB with
+  | false, false => none
+  | true, false => some (0, slotA)
+  | false, true => some (1, slotB)
+  | true, true =>
+    if slotA.commitSeq.toNat > slotB.commitSeq.toNat then some (0, slotA)
+    else if slotB.commitSeq.toNat > slotA.commitSeq.toNat then some (1, slotB)
+    else if slotA.rootInode != slotB.rootInode then none
+    else if slotA == slotB then some (0, slotA)
+    else none
+
+theorem diskSbValid_rejects_bad_len (d : DiskSuperblockBlock) (h : d.blockByteLen ≠ brfsBlockBytes) :
+    diskSbValid d = false := by
+  unfold diskSbValid
+  have hb : (d.blockByteLen == brfsBlockBytes) = false := beq_false_of_ne h
+  simp [hb]
+
+theorem diskSbValid_rejects_bad_magic (d : DiskSuperblockBlock) (h : d.magic ≠ brfsMagic) :
+    diskSbValid d = false := by
+  unfold diskSbValid
+  have hb : (d.magic == brfsMagic) = false := beq_false_of_ne h
+  simp [hb]
+
+theorem diskSbValid_rejects_bad_version (d : DiskSuperblockBlock) (h : d.version ≠ brfsVersion) :
+    diskSbValid d = false := by
+  unfold diskSbValid diskSbBoundsOk
+  have hb : (d.version == brfsVersion) = false := beq_false_of_ne h
+  simp [hb]
+
+theorem diskSbValid_rejects_uncommitted_barrier (d : DiskSuperblockBlock) (h : d.barrierWord ≠ 1#32) :
+    diskSbValid d = false := by
+  unfold diskSbValid
+  have hb : (d.barrierWord == 1#32) = false := beq_false_of_ne h
+  simp [hb]
+
+theorem diskSbValid_rejects_bad_ext_crc (d : DiskSuperblockBlock) (h : d.extHeaderCrc ≠ d.actualExtCrc) :
+    diskSbValid d = false := by
+  unfold diskSbValid
+  have hb : (d.extHeaderCrc == d.actualExtCrc) = false := beq_false_of_ne h
+  simp [hb]
+
+theorem diskSbValid_rejects_bad_block_crc (d : DiskSuperblockBlock) (h : d.blockCrc ≠ d.actualBlockCrc) :
+    diskSbValid d = false := by
+  unfold diskSbValid
+  have hb : (d.blockCrc == d.actualBlockCrc) = false := beq_false_of_ne h
+  simp [hb]
+
+theorem diskSbValid_rejects_bad_trailer (d : DiskSuperblockBlock)
+    (h : d.commitTrailer ≠ computeSbTrailer d.magic d.commitSeq d.rootInode d.sbChecksum) :
+    diskSbValid d = false := by
+  unfold diskSbValid
+  have hb : (d.commitTrailer == computeSbTrailer d.magic d.commitSeq d.rootInode d.sbChecksum) = false :=
+    beq_false_of_ne h
+  simp [hb]
+
+theorem diskSbValid_rejects_oob_next_free (d : DiskSuperblockBlock)
+    (h : d.nextFreeBlock.toNat > d.totalBlocks.toNat) :
+    diskSbValid d = false := by
+  unfold diskSbValid diskSbBoundsOk
+  have hle : ¬ (d.nextFreeBlock.toNat ≤ d.totalBlocks.toNat) := Nat.not_le_of_gt h
+  simp [hle]
+
+theorem selectDiskSuperblock_always_valid (slotA slotB chosen : DiskSuperblockBlock) (slot : Nat)
+    (h : selectDiskSuperblock slotA slotB = some (slot, chosen)) :
+    diskSbValid chosen = true ∧ (slot = 0 ∨ slot = 1) := by
+  unfold selectDiskSuperblock at h
+  cases hA : diskSbValid slotA <;> cases hB : diskSbValid slotB <;> simp only [hA, hB] at h
+  · cases h
+  · simp only [Option.some.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨hs, hc⟩; subst hs; subst hc; exact ⟨hB, Or.inr rfl⟩
+  · simp only [Option.some.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨hs, hc⟩; subst hs; subst hc; exact ⟨hA, Or.inl rfl⟩
+  · by_cases h1 : slotA.commitSeq.toNat > slotB.commitSeq.toNat
+    · simp only [h1, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+      rcases h with ⟨hs, hc⟩; subst hs; subst hc; exact ⟨hA, Or.inl rfl⟩
+    · by_cases h2 : slotB.commitSeq.toNat > slotA.commitSeq.toNat
+      · simp only [h1, h2, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+        rcases h with ⟨hs, hc⟩; subst hs; subst hc; exact ⟨hB, Or.inr rfl⟩
+      · by_cases hroot : (slotA.rootInode != slotB.rootInode) = true
+        · simp only [h1, h2, hroot, ↓reduceIte, reduceCtorEq] at h
+        · by_cases heq : (slotA == slotB) = true
+          · simp only [h1, h2, hroot, Bool.false_eq_true, ↓reduceIte, heq, Option.some.injEq, Prod.mk.injEq] at h
+            rcases h with ⟨hs, hc⟩; subst hs; subst hc; exact ⟨hA, Or.inl rfl⟩
+          · simp only [h1, h2, hroot, Bool.false_eq_true, ↓reduceIte, heq, reduceCtorEq] at h
+
+theorem selectDiskSuperblock_rejects_both_invalid (slotA slotB : DiskSuperblockBlock)
+    (hA : diskSbValid slotA = false) (hB : diskSbValid slotB = false) :
+    selectDiskSuperblock slotA slotB = none := by
+  unfold selectDiskSuperblock
+  rw [hA, hB]
+
+theorem selectDiskSuperblock_rejects_split_brain (slotA slotB : DiskSuperblockBlock)
+    (hA : diskSbValid slotA = true) (hB : diskSbValid slotB = true)
+    (hseq : slotA.commitSeq = slotB.commitSeq) (hne : slotA ≠ slotB) :
+    selectDiskSuperblock slotA slotB = none := by
+  unfold selectDiskSuperblock
+  rw [hA, hB, hseq]
+  have hlt : ¬ (slotB.commitSeq.toNat > slotB.commitSeq.toNat) := by omega
+  have hbeq : (slotA == slotB) = false := beq_false_of_ne hne
+  by_cases hroot : (slotA.rootInode != slotB.rootInode) = true
+  · simp [hlt, hroot]
+  · simp [hlt, hroot, hbeq]
+
+theorem selectDiskSuperblock_falls_back_to_valid_partner (slotA slotB : DiskSuperblockBlock)
+    (hA : diskSbValid slotA = true) (hB : slotB.blockCrc ≠ slotB.actualBlockCrc) :
+    selectDiskSuperblock slotA slotB = some (0, slotA) := by
+  unfold selectDiskSuperblock
+  rw [hA, diskSbValid_rejects_bad_block_crc slotB hB]
+
+theorem diskSbValid_rejects_bad_inode_table_start (d : DiskSuperblockBlock)
+    (h1 : d.inodeTableStart.toNat ≠ brfsInodeABlk0) (h2 : d.inodeTableStart.toNat ≠ brfsInodeBBlk0) :
+    diskSbValid d = false := by
+  unfold diskSbValid diskSbBoundsOk
+  have hb1 : (d.inodeTableStart.toNat == brfsInodeABlk0) = false := beq_false_of_ne h1
+  have hb2 : (d.inodeTableStart.toNat == brfsInodeBBlk0) = false := beq_false_of_ne h2
+  simp [hb1, hb2]
+
+theorem selectDiskSuperblock_ab_disjoint_inode_tables (slotA slotB : DiskSuperblockBlock)
+    (hA : diskSbValid slotA = true) (hB : diskSbValid slotB = true)
+    (hAIno : slotA.inodeTableStart.toNat = brfsInodeABlk0)
+    (hBIno : slotB.inodeTableStart.toNat = brfsInodeBBlk0) :
+    slotA.inodeTableStart.toNat ≠ slotB.inodeTableStart.toNat ∧
+    (∀ slotA' : DiskSuperblockBlock, diskSbValid slotA' = false →
+      selectDiskSuperblock slotA' slotB = some (1, slotB)) ∧
+    (∀ slotB' : DiskSuperblockBlock, diskSbValid slotB' = false →
+      selectDiskSuperblock slotA slotB' = some (0, slotA)) := by
+  refine ⟨by rw [hAIno, hBIno]; decide, ?_, ?_⟩
+  · intro slotA' hbad
+    unfold selectDiskSuperblock
+    rw [hbad, hB]
+  · intro slotB' hbad
+    unfold selectDiskSuperblock
+    rw [hA, hbad]
+
+structure BrfsInodeMeta where
+  valid : Bool
+  isDir : Bool
+  readonlyFlag : Bool
+  inodeId : Nat
+  sizeBytes : Nat
+  extents : List BrfsExtent
+  deriving DecidableEq, Repr
+
+def extentListBlocks : List BrfsExtent → Nat
+  | [] => 0
+  | e :: rest => e.blockCount.toNat + extentListBlocks rest
+
+def validExtentList (exts : List BrfsExtent) (totalBlocks dataStart nextFree : BitVec 64) : Bool :=
+  match exts with
+  | [] => true
+  | e :: rest =>
+    validateExtentBoundsU64 e totalBlocks &&
+    e.startBlock.toNat ≥ dataStart.toNat &&
+    e.startBlock.toNat + e.blockCount.toNat ≤ nextFree.toNat &&
+    validExtentList rest totalBlocks dataStart nextFree
+
+def validInodeMeta (ino : BrfsInodeMeta) (totalBlocks dataStart nextFree : BitVec 64) : Bool :=
+  if !ino.valid then true
+  else
+    ino.inodeId ≥ 1 &&
+    ino.inodeId ≤ brfsMaxInodes &&
+    ino.extents.length ≤ brfsMaxExtents &&
+    validExtentList ino.extents totalBlocks dataStart nextFree &&
+    (if ino.isDir then match ino.extents with | [e] => e.blockCount.toNat == 1 | _ => false
+     else ino.sizeBytes ≤ extentListBlocks ino.extents * brfsBlockBytes)
+
+def lookupExtentBlock : List BrfsExtent → Nat → Option (BitVec 64)
+  | [], _ => none
+  | e :: rest, logicalBlk =>
+    if logicalBlk < e.blockCount.toNat then
+      some (BitVec.ofNat 64 (e.startBlock.toNat + logicalBlk))
+    else
+      lookupExtentBlock rest (logicalBlk - e.blockCount.toNat)
+
+theorem lookupExtentBlock_in_bounds (exts : List BrfsExtent)
+    (totalBlocks dataStart nextFree : BitVec 64) (logicalBlk : Nat) (physBlk : BitVec 64)
+    (hvalid : validExtentList exts totalBlocks dataStart nextFree = true)
+    (hlook : lookupExtentBlock exts logicalBlk = some physBlk) :
+    dataStart.toNat ≤ physBlk.toNat ∧ physBlk.toNat < totalBlocks.toNat := by
+  induction exts generalizing logicalBlk with
+  | nil => simp [lookupExtentBlock] at hlook
+  | cons e rest ih =>
+    unfold validExtentList at hvalid
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hvalid
+    rcases hvalid with ⟨⟨⟨he, hds⟩, _hnf⟩, hrest⟩
+    have ⟨_, hmax, hsum⟩ := (validateExtentBoundsU64_true_iff e totalBlocks).mp he
+    unfold lookupExtentBlock at hlook
+    by_cases hlt : logicalBlk < e.blockCount.toNat
+    · simp only [hlt, ↓reduceIte, Option.some.injEq] at hlook
+      have hlt64 : e.startBlock.toNat + logicalBlk < 2 ^ 64 := by
+        have htb : totalBlocks.toNat < 2 ^ 64 := totalBlocks.isLt
+        omega
+      have hp : physBlk.toNat = e.startBlock.toNat + logicalBlk := by
+        rw [← hlook, BitVec.toNat_ofNat]
+        exact Nat.mod_eq_of_lt hlt64
+      omega
+    · simp only [hlt, ↓reduceIte] at hlook
+      exact ih (logicalBlk - e.blockCount.toNat) hrest hlook
+
+theorem validExtentList_false_of_oob (exts : List BrfsExtent) (e : BrfsExtent)
+    (totalBlocks dataStart nextFree : BitVec 64)
+    (hmem : e ∈ exts) (hoob : e.startBlock.toNat + e.blockCount.toNat > totalBlocks.toNat) :
+    validExtentList exts totalBlocks dataStart nextFree = false := by
+  induction exts with
+  | nil => cases hmem
+  | cons hd tl ih =>
+    unfold validExtentList
+    cases List.mem_cons.mp hmem with
+    | inl heq =>
+      subst heq
+      have hf : validateExtentBoundsU64 e totalBlocks = false := by
+        by_cases hbt : validateExtentBoundsU64 e totalBlocks = true
+        · have ⟨_, _, hsum⟩ := (validateExtentBoundsU64_true_iff e totalBlocks).mp hbt
+          omega
+        · exact Bool.eq_false_iff.mpr hbt
+      simp [hf]
+    | inr htail =>
+      simp [ih htail]
+
+theorem validInodeMeta_rejects_oob_extent (ino : BrfsInodeMeta) (e : BrfsExtent)
+    (totalBlocks dataStart nextFree : BitVec 64)
+    (hv : ino.valid = true) (hmem : e ∈ ino.extents)
+    (hoob : e.startBlock.toNat + e.blockCount.toNat > totalBlocks.toNat) :
+    validInodeMeta ino totalBlocks dataStart nextFree = false := by
+  unfold validInodeMeta
+  rw [hv]
+  simp [validExtentList_false_of_oob ino.extents e totalBlocks dataStart nextFree hmem hoob]
+
+theorem validExtentList_false_of_metadata_overlap (exts : List BrfsExtent) (e : BrfsExtent)
+    (totalBlocks dataStart nextFree : BitVec 64)
+    (hmem : e ∈ exts) (hlt : e.startBlock.toNat < dataStart.toNat) :
+    validExtentList exts totalBlocks dataStart nextFree = false := by
+  induction exts with
+  | nil => cases hmem
+  | cons hd tl ih =>
+    unfold validExtentList
+    cases List.mem_cons.mp hmem with
+    | inl heq =>
+      subst heq
+      have hge : ¬ (e.startBlock.toNat ≥ dataStart.toNat) := Nat.not_le_of_gt hlt
+      simp [hge]
+    | inr htail =>
+      simp [ih htail]
+
+theorem validInodeMeta_rejects_metadata_overlap (ino : BrfsInodeMeta) (e : BrfsExtent)
+    (totalBlocks dataStart nextFree : BitVec 64)
+    (hv : ino.valid = true) (hmem : e ∈ ino.extents)
+    (hlt : e.startBlock.toNat < dataStart.toNat) :
+    validInodeMeta ino totalBlocks dataStart nextFree = false := by
+  unfold validInodeMeta
+  rw [hv]
+  simp [validExtentList_false_of_metadata_overlap ino.extents e totalBlocks dataStart nextFree hmem hlt]
+
+theorem validInodeMeta_rejects_oversized_file (ino : BrfsInodeMeta)
+    (totalBlocks dataStart nextFree : BitVec 64)
+    (hv : ino.valid = true) (hnd : ino.isDir = false)
+    (hov : ino.sizeBytes > extentListBlocks ino.extents * brfsBlockBytes) :
+    validInodeMeta ino totalBlocks dataStart nextFree = false := by
+  unfold validInodeMeta
+  rw [hv, hnd]
+  have hle : ¬ (ino.sizeBytes ≤ extentListBlocks ino.extents * brfsBlockBytes) := Nat.not_le_of_gt hov
+  simp [hle]
+
+def dirCapRightsRoBundle : VfsRights :=
+  { canRead := true, canWrite := false, canAppend := false, canExec := true
+    canRename := false, canUnlink := false, canDelegate := false, canRevoke := false }
+
+def dirCapRightsRwData : VfsRights :=
+  { canRead := true, canWrite := true, canAppend := true, canExec := false
+    canRename := true, canUnlink := true, canDelegate := false, canRevoke := false }
+
+def brfsCanMutate (r : VfsRights) (inodeReadonly : Bool) : Bool :=
+  r.canWrite && !inodeReadonly
+
+theorem dirCapRightsRoBundle_wx_safe : rightsWxSafe dirCapRightsRoBundle = true := rfl
+
+theorem dirCapRightsRwData_wx_safe : rightsWxSafe dirCapRightsRwData = true := rfl
+
+theorem roBundle_rejects_all_mutations (inodeReadonly : Bool) :
+    brfsCanMutate dirCapRightsRoBundle inodeReadonly = false ∧
+    dirCapRightsRoBundle.canWrite = false ∧
+    dirCapRightsRoBundle.canAppend = false ∧
+    dirCapRightsRoBundle.canRename = false ∧
+    dirCapRightsRoBundle.canUnlink = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem readonly_inode_blocks_mutation_even_with_rw :
+    brfsCanMutate dirCapRightsRwData true = false := rfl
+
+theorem rwData_rejects_exec :
+    dirCapRightsRwData.canExec = false := rfl
+
+theorem witness_brfs_sector_mapping_2blocks :
+    extentToSectorRangeU64 { startBlock := 6#64, blockCount := 2#64 } 96#64 =
+      some { startSector := 48#64, sectorCount := 16#64 } := rfl
+
+def brfsU64Max : Nat := 0xFFFFFFFFFFFFFFFF
+
+structure BrfsInodeSlotState where
+  valid : Bool
+  dirGen : BitVec 64
+  extents : List BrfsExtent
+  deriving DecidableEq, Repr
+
+structure BrfsTxVolumeState where
+  activeSlot : Nat
+  commitSeq : BitVec 64
+  totalBlocks : BitVec 64
+  nextFreeBlock : BitVec 64
+  inodes : List BrfsInodeSlotState
+  deriving DecidableEq, Repr
+
+def brfsNextDirGen64 (cur : BitVec 64) : Option (BitVec 64) :=
+  if cur.toNat == brfsU64Max then none
+  else some (BitVec.ofNat 64 (cur.toNat + 1))
+
+def brfsAllocBlocks64 (vol : BrfsTxVolumeState) (count : BitVec 64) :
+    Option (BitVec 64 × BrfsTxVolumeState) :=
+  if count.toNat == 0 then none
+  else if vol.nextFreeBlock.toNat > vol.totalBlocks.toNat then none
+  else
+    let avail := vol.totalBlocks.toNat - vol.nextFreeBlock.toNat
+    if count.toNat > avail then none
+    else
+      let start := vol.nextFreeBlock
+      let nxt := BitVec.ofNat 64 (start.toNat + count.toNat)
+      some (start, { vol with nextFreeBlock := nxt })
+
+def brfsPwriteBoundsOk64 (vol : BrfsTxVolumeState) (offset dataLen : BitVec 64) : Bool :=
+  vol.totalBlocks.toNat ≤ brfsMaxBlocksU64 &&
+  let maxFile := vol.totalBlocks.toNat * brfsBlockBytes
+  offset.toNat ≤ maxFile && dataLen.toNat ≤ maxFile - offset.toNat
+
+def brfsFlushMetadata64 (vol : BrfsTxVolumeState) : Option BrfsTxVolumeState :=
+  if vol.commitSeq.toNat == brfsU64Max then none
+  else
+    let nextSlot := if vol.activeSlot == 0 then 1 else 0
+    some { vol with
+      activeSlot := nextSlot
+      commitSeq := BitVec.ofNat 64 (vol.commitSeq.toNat + 1) }
+
+def brfsFreeInodePreservesDirGen (ino : BrfsInodeSlotState) : Option BrfsInodeSlotState :=
+  match brfsNextDirGen64 ino.dirGen with
+  | none => none
+  | some ng => some { valid := false, dirGen := ng, extents := [] }
+
+def brfsAtomicCreateCommit (vol : BrfsTxVolumeState) (reqBlocks : BitVec 64) (commitOk : Bool) :
+    Except Bool BrfsTxVolumeState :=
+  match brfsAllocBlocks64 vol reqBlocks with
+  | none => Except.error false
+  | some (_, volAlloc) =>
+    if !commitOk then
+      Except.error false
+    else
+      match brfsFlushMetadata64 volAlloc with
+      | none => Except.error false
+      | some volCommitted => Except.ok volCommitted
+
+def extentsDisjoint64 (a b : BrfsExtent) : Bool :=
+  let aEnd := a.startBlock.toNat + a.blockCount.toNat
+  let bEnd := b.startBlock.toNat + b.blockCount.toNat
+  aEnd ≤ b.startBlock.toNat || bEnd ≤ a.startBlock.toNat
+
+def allExtentsPairwiseDisjoint64 : List BrfsExtent → Bool
+  | [] => true
+  | e :: rest => rest.all (extentsDisjoint64 e) && allExtentsPairwiseDisjoint64 rest
+
+def brfsAtomicCommitResult (vol : BrfsTxVolumeState) (reqBlocks : BitVec 64) (commitOk : Bool) :
+    BrfsTxVolumeState :=
+  match brfsAtomicCreateCommit vol reqBlocks commitOk with
+  | Except.ok v' => v'
+  | Except.error _ => vol
+
+theorem brfsPwriteBoundsOk64_rejects_u64_wrap (vol : BrfsTxVolumeState) (off len : BitVec 64)
+    (hmax : vol.totalBlocks.toNat ≤ brfsMaxBlocksU64)
+    (hwrap : off.toNat + len.toNat > vol.totalBlocks.toNat * brfsBlockBytes) :
+    brfsPwriteBoundsOk64 vol off len = false := by
+  unfold brfsPwriteBoundsOk64
+  have h1 : ¬ (off.toNat ≤ vol.totalBlocks.toNat * brfsBlockBytes ∧
+      len.toNat ≤ vol.totalBlocks.toNat * brfsBlockBytes - off.toNat) := by omega
+  simp [hmax]
+  omega
+
+theorem brfsAtomicCommitResult_rolls_back_on_error
+    (vol : BrfsTxVolumeState) (reqBlocks : BitVec 64) :
+    brfsAtomicCommitResult vol reqBlocks false = vol := by
+  unfold brfsAtomicCommitResult brfsAtomicCreateCommit
+  cases brfsAllocBlocks64 vol reqBlocks <;> rfl
+
+theorem brfsFreeInodePreservesDirGen_monotonic (ino ino' : BrfsInodeSlotState)
+    (h : brfsFreeInodePreservesDirGen ino = some ino') :
+    ino'.valid = false ∧ ino'.dirGen.toNat = ino.dirGen.toNat + 1 := by
+  unfold brfsFreeInodePreservesDirGen brfsNextDirGen64 at h
+  by_cases hm : ino.dirGen.toNat = brfsU64Max
+  · simp [hm] at h
+  · simp only [hm, beq_iff_eq, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    have hlt64 : ino.dirGen.toNat + 1 < 2 ^ 64 := by
+      have hle := ino.dirGen.isLt
+      unfold brfsU64Max at hm
+      omega
+    refine ⟨rfl, ?_⟩
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt64]
+
+theorem brfsFlushMetadata64_monotonic_and_pingpong (vol vol' : BrfsTxVolumeState)
+    (h : brfsFlushMetadata64 vol = some vol') :
+    vol'.commitSeq.toNat = vol.commitSeq.toNat + 1 ∧
+    vol'.activeSlot ≠ vol.activeSlot := by
+  unfold brfsFlushMetadata64 at h
+  by_cases hm : vol.commitSeq.toNat = brfsU64Max
+  · simp [hm] at h
+  · simp only [hm, beq_iff_eq, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    have hlt64 : vol.commitSeq.toNat + 1 < 2 ^ 64 := by
+      have hle := vol.commitSeq.isLt
+      unfold brfsU64Max at hm
+      omega
+    refine ⟨?_, ?_⟩
+    · rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt64]
+    · dsimp only
+      split <;> omega
+
+def selectDiskSuperblockBound (slotA slotB : DiskSuperblockBlock) :
+    Option (Nat × DiskSuperblockBlock) :=
+  let validA := diskSbValid slotA && slotA.inodeTableStart.toNat == brfsInodeABlk0
+  let validB := diskSbValid slotB && slotB.inodeTableStart.toNat == brfsInodeBBlk0
+  match validA, validB with
+  | false, false => none
+  | true, false => some (0, slotA)
+  | false, true => some (1, slotB)
+  | true, true =>
+    if slotA.commitSeq.toNat > slotB.commitSeq.toNat then some (0, slotA)
+    else if slotB.commitSeq.toNat > slotA.commitSeq.toNat then some (1, slotB)
+    else if slotA == slotB then some (0, slotA)
+    else none
+
+theorem selectDiskSuperblockBound_rejects_swapped_slot_inode_binding
+    (slotA slotB : DiskSuperblockBlock)
+    (hswapped : slotA.inodeTableStart.toNat ≠ brfsInodeABlk0 ∧
+      slotB.inodeTableStart.toNat ≠ brfsInodeBBlk0) :
+    selectDiskSuperblockBound slotA slotB = none := by
+  unfold selectDiskSuperblockBound
+  have ha : (slotA.inodeTableStart.toNat == brfsInodeABlk0) = false := beq_false_of_ne hswapped.1
+  have hb : (slotB.inodeTableStart.toNat == brfsInodeBBlk0) = false := beq_false_of_ne hswapped.2
+  simp [ha, hb]
+
+theorem allExtentsPairwiseDisjoint64_rejects_overlap (a b : BrfsExtent)
+    (hov : a.startBlock.toNat < b.startBlock.toNat + b.blockCount.toNat ∧
+      b.startBlock.toNat < a.startBlock.toNat + a.blockCount.toNat) :
+    allExtentsPairwiseDisjoint64 [a, b] = false := by
+  unfold allExtentsPairwiseDisjoint64 extentsDisjoint64
+  have h1 : ¬ (a.startBlock.toNat + a.blockCount.toNat ≤ b.startBlock.toNat) := by omega
+  have h2 : ¬ (b.startBlock.toNat + b.blockCount.toNat ≤ a.startBlock.toNat) := by omega
+  simp [h1, h2]
+
+def capVfsMaxFileSize64 : BitVec 64 := BitVec.ofNat 64 0xFFFFFFFFFFFFF000
+
+def capVfsWriteBoundsOk64 (fileSize offset len : BitVec 64) : Bool :=
+  fileSize ≤ capVfsMaxFileSize64 &&
+  offset ≤ fileSize &&
+  len ≤ capVfsMaxFileSize64 - offset
+
+def capVfsReadBoundsOk64 (fileSize offset len : BitVec 64) : Bool :=
+  fileSize ≤ capVfsMaxFileSize64 &&
+  offset ≤ fileSize &&
+  len ≤ fileSize - offset
+
+def recoverSuperblockChecked64 (sbA sbB : Superblock) : Option Superblock :=
+  match sbValid sbA, sbValid sbB with
+  | false, false => none
+  | true, false => some sbA
+  | false, true => some sbB
+  | true, true =>
+    if sbA.commitSeq == sbB.commitSeq then
+      if sbA.rootInode != sbB.rootInode then none else some sbA
+    else if sbA.commitSeq.toNat > sbB.commitSeq.toNat then some sbA
+    else some sbB
+
+theorem validInodeMeta_dir_requires_single_block_extent
+    (ino : BrfsInodeMeta) (totalBlocks dataStart nextFree : BitVec 64) (e : BrfsExtent)
+    (hv : ino.valid = true) (hdir : ino.isDir = true)
+    (hext : ino.extents = [e]) (hbc : e.blockCount.toNat ≠ 1) :
+    validInodeMeta ino totalBlocks dataStart nextFree = false := by
+  unfold validInodeMeta
+  simp [hv, hdir, hext, hbc]
+
+theorem capVfsWriteBoundsOk64_rejects_past_eof_or_max
+    (fileSize offset len : BitVec 64)
+    (hbad : fileSize > capVfsMaxFileSize64 ∨ offset > fileSize) :
+    capVfsWriteBoundsOk64 fileSize offset len = false := by
+  unfold capVfsWriteBoundsOk64
+  rcases hbad with hf | ho
+  · have hnot : ¬ (fileSize ≤ capVfsMaxFileSize64) := BitVec.not_le.mpr hf
+    simp [hnot]
+  · have hnot : ¬ (offset ≤ fileSize) := BitVec.not_le.mpr ho
+    simp [hnot]
+
+theorem witness_brfs_trackb_exploits_rejected :
+    brfsNextDirGen64 (BitVec.ofNat 64 brfsU64Max) = none ∧
+    brfsFlushMetadata64 { activeSlot := 0, commitSeq := BitVec.ofNat 64 brfsU64Max
+                          totalBlocks := BitVec.ofNat 64 16, nextFreeBlock := BitVec.ofNat 64 6, inodes := [] } = none ∧
+    allExtentsPairwiseDisjoint64
+      [{ startBlock := BitVec.ofNat 64 6, blockCount := BitVec.ofNat 64 3 },
+       { startBlock := BitVec.ofNat 64 8, blockCount := BitVec.ofNat 64 2 }] = false ∧
+    capVfsReadBoundsOk64 (BitVec.ofNat 64 100) (BitVec.ofNat 64 101) (BitVec.ofNat 64 1) = false ∧
+    capVfsWriteBoundsOk64 (BitVec.ofNat 64 100) (BitVec.ofNat 64 101) (BitVec.ofNat 64 1) = false := by
+  decide
 
 end BraceSys

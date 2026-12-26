@@ -1,0 +1,1824 @@
+import brace_shell;
+import brace_ui.ring_proto;
+import brace_ui.wayland_wire;
+
+pub const MAX_SHM_POOLS: usize = 32usize;
+pub const MAX_WL_BUFFERS: usize = 64usize;
+pub const MAX_WL_SURFACES: usize = 32usize;
+pub const MAX_WL_OBJECTS: usize = 128usize;
+
+pub const WL_SHM_FORMAT_ARGB8888: u32 = 0u32;
+pub const WL_SHM_FORMAT_XRGB8888: u32 = 1u32;
+
+pub const WL_SURFACE_DESTROY: u16 = 0u16;
+pub const WL_BUFFER_DESTROY: u16 = 0u16;
+pub const WL_SHM_POOL_DESTROY: u16 = 1u16;
+pub const WL_SHM_POOL_RESIZE: u16 = 2u16;
+pub const WL_SEAT_GET_POINTER: u16 = 0u16;
+pub const WL_SEAT_GET_KEYBOARD: u16 = 1u16;
+pub const WL_SEAT_GET_TOUCH: u16 = 2u16;
+pub const XDG_WM_BASE_GET_XDG_SURFACE: u16 = 2u16;
+pub const XDG_SURFACE_DESTROY: u16 = 0u16;
+pub const XDG_SURFACE_GET_TOPLEVEL: u16 = 1u16;
+pub const XDG_TOPLEVEL_DESTROY: u16 = 0u16;
+
+pub const GLOBAL_NAME_WL_COMPOSITOR: u32 = 1u32;
+pub const GLOBAL_NAME_WL_SHM: u32 = 2u32;
+pub const GLOBAL_NAME_XDG_WM_BASE: u32 = 3u32;
+pub const GLOBAL_NAME_WL_SEAT: u32 = 4u32;
+
+const U32_MAX_U64: u64 = 0xFFFF_FFFFu64;
+const U64_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+
+pub enum WlShmError {
+    WireTruncated,
+    WireBadSize,
+    UnknownObject,
+    ObjectAlreadyExists,
+    ObjectTableFull,
+    MissingScmRightsFd,
+    MemfdExpiredOrRevoked,
+    MemfdInvalid,
+    CrossDomainMemfdDenied,
+    PoolTableFull,
+    PoolNotFound,
+    BufferTableFull,
+    BufferNotFound,
+    SurfaceTableFull,
+    SurfaceNotFound,
+    SurfaceDomainMismatch,
+    UnauthorizedZLevel,
+    UnsupportedFormat,
+    InvalidGeometry,
+    IntegerOverflow,
+    SliceOutOfBounds,
+    DomainNotFound,
+    BackingObjectAliased,
+    EventBufferTooSmall,
+    UnsupportedOpcode,
+}
+
+impl Copy for WlShmError {}
+
+pub enum WlObjKind {
+    Empty,
+    Display,
+    Registry,
+    Compositor,
+    Shm,
+    XdgWmBase,
+    Seat,
+    Touch,
+    Keyboard,
+    Surface,
+    XdgSurface,
+    XdgToplevel,
+    ShmPool,
+    Buffer,
+    Callback,
+}
+
+impl Copy for WlObjKind {}
+
+pub struct MemfdBacking {
+    pub valid: bool,
+    pub revoked: bool,
+    pub domain_id: u32,
+    pub cap_id: u64,
+    pub backing_obj_id: u64,
+    pub pool_paddr: u64,
+    pub pool_bytes: u64,
+    pub gen_epoch: u64,
+}
+
+impl Copy for MemfdBacking {}
+
+pub struct WlShmPool {
+    pub active: bool,
+    pub revoked: bool,
+    pub destroyed_by_client: bool,
+    pub buffer_refcount: u32,
+    pub pool_id: u32,
+    pub domain_id: u32,
+    pub cap_id: u64,
+    pub backing_obj_id: u64,
+    pub pool_paddr: u64,
+    pub pool_bytes: u64,
+    pub backing_max_bytes: u64,
+    pub gen_epoch: u64,
+    pub wire_binding: wayland_wire.ShmPoolBinding,
+}
+
+impl Copy for WlShmPool {}
+
+pub struct WlShmBuffer {
+    pub active: bool,
+    pub buffer_id: u32,
+    pub pool_slot: usize,
+    pub pool_id: u32,
+    pub pool_epoch: u64,
+    pub domain_id: u32,
+    pub offset: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
+    pub opaque: bool,
+    pub backing_obj_id: u64,
+    pub buf_paddr: u64,
+    pub buf_bytes: u64,
+}
+
+impl Copy for WlShmBuffer {}
+
+pub struct WlSurfaceEntry {
+    pub active: bool,
+    pub wl_surface_id: u32,
+    pub shell_surface_id: u32,
+    pub domain_id: u32,
+    pub xdg_surface_id: u32,
+    pub xdg_toplevel_id: u32,
+    pub attached_buffer_id: u32,
+    pub committed_buffer_id: u32,
+    pub pending_dx: i32,
+    pub pending_dy: i32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
+    pub z_order: u32,
+    pub damage_x: u32,
+    pub damage_y: u32,
+    pub damage_w: u32,
+    pub damage_h: u32,
+    pub has_damage: bool,
+    pub configured_serial: u32,
+    pub acked_serial: u32,
+}
+
+impl Copy for WlSurfaceEntry {}
+
+pub struct WlObjEntry {
+    pub active: bool,
+    pub object_id: u32,
+    pub domain_id: u32,
+    pub kind: WlObjKind,
+    pub aux_id: u32,
+}
+
+impl Copy for WlObjEntry {}
+
+pub struct WlDispatchResult {
+    pub consumed_bytes: usize,
+    pub emitted_event_bytes: usize,
+    pub committed_shell_surface_id: u32,
+    pub committed: bool,
+}
+
+impl Copy for WlDispatchResult {}
+
+pub struct WlShmServerState {
+    pub pools: [WlShmPool; 32],
+    pub buffers: [WlShmBuffer; 64],
+    pub surfaces: [WlSurfaceEntry; 32],
+    pub objects: [WlObjEntry; 128],
+    pub next_shell_surface_id: u32,
+    pub next_serial: u32,
+    pub next_epoch: u64,
+}
+
+fn empty_shm_pool() -> WlShmPool {
+    return WlShmPool.{
+        active: false,
+        revoked: false,
+        destroyed_by_client: false,
+        buffer_refcount: 0u32,
+        pool_id: 0u32,
+        domain_id: 0u32,
+        cap_id: 0u64,
+        backing_obj_id: 0u64,
+        pool_paddr: 0u64,
+        pool_bytes: 0u64,
+        backing_max_bytes: 0u64,
+        gen_epoch: 0u64,
+        wire_binding: wayland_wire.ShmPoolBinding.{
+            pool_id: 0u32,
+            backing_obj_id: 0u64,
+            byte_len: 0u64,
+            active: false,
+        },
+    };
+}
+
+fn empty_shm_buffer() -> WlShmBuffer {
+    return WlShmBuffer.{
+        active: false,
+        buffer_id: 0u32,
+        pool_slot: 0usize,
+        pool_id: 0u32,
+        pool_epoch: 0u64,
+        domain_id: 0u32,
+        offset: 0u32,
+        width: 0u32,
+        height: 0u32,
+        stride: 0u32,
+        format: ring_proto.DRM_FORMAT_XRGB8888,
+        opaque: true,
+        backing_obj_id: 0u64,
+        buf_paddr: 0u64,
+        buf_bytes: 0u64,
+    };
+}
+
+fn empty_wl_surface() -> WlSurfaceEntry {
+    return WlSurfaceEntry.{
+        active: false,
+        wl_surface_id: 0u32,
+        shell_surface_id: 0u32,
+        domain_id: 0u32,
+        xdg_surface_id: 0u32,
+        xdg_toplevel_id: 0u32,
+        attached_buffer_id: 0u32,
+        committed_buffer_id: 0u32,
+        pending_dx: 0i32,
+        pending_dy: 0i32,
+        x: 0u32,
+        y: 0u32,
+        width: 0u32,
+        height: 0u32,
+        stride: 0u32,
+        format: ring_proto.DRM_FORMAT_XRGB8888,
+        z_order: brace_shell.Z_APP_SURFACE,
+        damage_x: 0u32,
+        damage_y: 0u32,
+        damage_w: 0u32,
+        damage_h: 0u32,
+        has_damage: false,
+        configured_serial: 0u32,
+        acked_serial: 0u32,
+    };
+}
+
+fn empty_wl_obj() -> WlObjEntry {
+    return WlObjEntry.{
+        active: false,
+        object_id: 0u32,
+        domain_id: 0u32,
+        kind: WlObjKind.Empty,
+        aux_id: 0u32,
+    };
+}
+
+pub fn wl_server_init() -> WlShmServerState {
+    return WlShmServerState.{
+        pools: [empty_shm_pool(); 32],
+        buffers: [empty_shm_buffer(); 64],
+        surfaces: [empty_wl_surface(); 32],
+        objects: [empty_wl_obj(); 128],
+        next_shell_surface_id: 1u32,
+        next_serial: 1u32,
+        next_epoch: 1u64,
+    };
+}
+
+pub fn normalize_shm_format(fmt: u32) -> Option<u32> {
+    if fmt == WL_SHM_FORMAT_XRGB8888 || fmt == ring_proto.DRM_FORMAT_XRGB8888 {
+        return Option.Some(ring_proto.DRM_FORMAT_XRGB8888);
+    }
+    if fmt == WL_SHM_FORMAT_ARGB8888 || fmt == ring_proto.DRM_FORMAT_ARGB8888 {
+        return Option.Some(ring_proto.DRM_FORMAT_ARGB8888);
+    }
+    return Option.None;
+}
+
+pub fn validate_memfd_backing(memfd: MemfdBacking, caller_domain_id: u32) -> Result<(), WlShmError> {
+    if !memfd.valid || memfd.revoked {
+        return Result.Err(WlShmError.MemfdExpiredOrRevoked);
+    }
+    if memfd.cap_id == 0u64 || memfd.pool_paddr == 0u64 || memfd.pool_bytes == 0u64 || memfd.gen_epoch == 0u64 {
+        return Result.Err(WlShmError.MemfdInvalid);
+    }
+    if memfd.backing_obj_id == 0u64 {
+        return Result.Err(WlShmError.MemfdInvalid);
+    }
+    if memfd.pool_paddr > U64_MAX - memfd.pool_bytes {
+        return Result.Err(WlShmError.IntegerOverflow);
+    }
+    if (memfd.pool_paddr & 3u64) != 0u64 {
+        return Result.Err(WlShmError.MemfdInvalid);
+    }
+    if memfd.domain_id != caller_domain_id {
+        return Result.Err(WlShmError.CrossDomainMemfdDenied);
+    }
+    return Result.Ok(());
+}
+
+pub fn validate_shm_buffer_checked(
+    pool: &WlShmPool,
+    caller_domain_id: u32,
+    offset: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: u32,
+) -> Result<u64, WlShmError> {
+    if !pool.active || pool.revoked {
+        return Result.Err(WlShmError.MemfdExpiredOrRevoked);
+    }
+    if pool.cap_id == 0u64 || pool.pool_paddr == 0u64 || pool.pool_bytes == 0u64 || pool.gen_epoch == 0u64 {
+        return Result.Err(WlShmError.MemfdInvalid);
+    }
+    if pool.domain_id != caller_domain_id {
+        return Result.Err(WlShmError.CrossDomainMemfdDenied);
+    }
+    match normalize_shm_format(format) {
+        Option.Some(_) => {}
+        Option.None => {
+            return Result.Err(WlShmError.UnsupportedFormat);
+        }
+    }
+    if width == 0u32 || height == 0u32 || stride == 0u32 {
+        return Result.Err(WlShmError.InvalidGeometry);
+    }
+    let w64: u64 = width as u64;
+    let h64: u64 = height as u64;
+    let s64: u64 = stride as u64;
+    let off64: u64 = offset as u64;
+    if w64 > (U32_MAX_U64 / 4u64) {
+        return Result.Err(WlShmError.IntegerOverflow);
+    }
+    let min_stride64: u64 = w64 * 4u64;
+    if h64 > (U32_MAX_U64 / min_stride64) {
+        return Result.Err(WlShmError.IntegerOverflow);
+    }
+    if h64 > (U32_MAX_U64 / s64) {
+        return Result.Err(WlShmError.IntegerOverflow);
+    }
+    let slice_bytes: u64 = h64 * s64;
+    if off64 > U32_MAX_U64 - slice_bytes {
+        return Result.Err(WlShmError.IntegerOverflow);
+    }
+    if off64 > U64_MAX - slice_bytes {
+        return Result.Err(WlShmError.IntegerOverflow);
+    }
+    if (offset & 3u32) != 0u32 {
+        return Result.Err(WlShmError.InvalidGeometry);
+    }
+    if (stride & 3u32) != 0u32 || s64 < (w64 * 4u64) {
+        return Result.Err(WlShmError.InvalidGeometry);
+    }
+    if off64 + slice_bytes > pool.pool_bytes {
+        return Result.Err(WlShmError.SliceOutOfBounds);
+    }
+    if width > ring_proto.MAX_SURFACE_DIM || height > ring_proto.MAX_SURFACE_DIM || stride > ring_proto.MAX_STRIDE_BYTES {
+        return Result.Err(WlShmError.InvalidGeometry);
+    }
+    match wayland_wire.validate_shm_buffer_slice(pool.pool_bytes, offset, width, height, stride) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {
+            return Result.Err(WlShmError.InvalidGeometry);
+        }
+    }
+    return Result.Ok(slice_bytes);
+}
+
+fn find_pool_slot(srv: &WlShmServerState, domain_id: u32, pool_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_SHM_POOLS {
+        if srv.pools[i].active
+            && !srv.pools[i].destroyed_by_client
+            && srv.pools[i].domain_id == domain_id
+            && srv.pools[i].pool_id == pool_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn find_buffer_slot(srv: &WlShmServerState, domain_id: u32, buffer_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_WL_BUFFERS {
+        if srv.buffers[i].active && srv.buffers[i].domain_id == domain_id && srv.buffers[i].buffer_id == buffer_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn find_wl_surface_slot(srv: &WlShmServerState, domain_id: u32, wl_surface_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_WL_SURFACES {
+        if srv.surfaces[i].active && srv.surfaces[i].domain_id == domain_id && srv.surfaces[i].wl_surface_id == wl_surface_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn find_wl_surface_by_xdg_surface(srv: &WlShmServerState, domain_id: u32, xdg_surface_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_WL_SURFACES {
+        if srv.surfaces[i].active && srv.surfaces[i].domain_id == domain_id && srv.surfaces[i].xdg_surface_id == xdg_surface_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn find_wl_obj_slot(srv: &WlShmServerState, domain_id: u32, object_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_WL_OBJECTS {
+        if srv.objects[i].active && srv.objects[i].domain_id == domain_id && srv.objects[i].object_id == object_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn can_register_wl_obj(
+    srv: &WlShmServerState,
+    domain_id: u32,
+    object_id: u32,
+) -> Result<(), WlShmError> {
+    if object_id == 0u32 || object_id == wayland_wire.WL_DISPLAY_ID {
+        return Result.Err(WlShmError.UnknownObject);
+    }
+    match find_wl_obj_slot(srv, domain_id, object_id) {
+        Option.Some(_) => {
+            return Result.Err(WlShmError.ObjectAlreadyExists);
+        }
+        Option.None => {}
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_WL_OBJECTS {
+        if !srv.objects[i].active {
+            return Result.Ok(());
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(WlShmError.ObjectTableFull);
+}
+
+fn register_wl_obj(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    object_id: u32,
+    kind: WlObjKind,
+    aux_id: u32,
+) -> Result<usize, WlShmError> {
+    if object_id == 0u32 || object_id == wayland_wire.WL_DISPLAY_ID {
+        return Result.Err(WlShmError.UnknownObject);
+    }
+    match find_wl_obj_slot(srv, domain_id, object_id) {
+        Option.Some(_) => {
+            return Result.Err(WlShmError.ObjectAlreadyExists);
+        }
+        Option.None => {}
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_WL_OBJECTS {
+        if !srv.objects[i].active {
+            srv.objects[i] = WlObjEntry.{
+                active: true,
+                object_id: object_id,
+                domain_id: domain_id,
+                kind: kind,
+                aux_id: aux_id,
+            };
+            return Result.Ok(i);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(WlShmError.ObjectTableFull);
+}
+
+pub fn wl_find_domain_touch_obj(srv: &WlShmServerState, domain_id: u32) -> Option<u32> {
+    let mut i: usize = 0usize;
+    while i < MAX_WL_OBJECTS {
+        if srv.objects[i].active && srv.objects[i].domain_id == domain_id {
+            match srv.objects[i].kind {
+                WlObjKind.Touch => {
+                    return Option.Some(srv.objects[i].object_id);
+                }
+                _ => {}
+            }
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn wl_find_domain_keyboard_obj(srv: &WlShmServerState, domain_id: u32) -> Option<u32> {
+    let mut i: usize = 0usize;
+    while i < MAX_WL_OBJECTS {
+        if srv.objects[i].active && srv.objects[i].domain_id == domain_id {
+            match srv.objects[i].kind {
+                WlObjKind.Keyboard => {
+                    return Option.Some(srv.objects[i].object_id);
+                }
+                _ => {}
+            }
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn wl_find_surface_by_shell_id(srv: &WlShmServerState, shell_surface_id: u32) -> Option<WlSurfaceEntry> {
+    let mut i: usize = 0usize;
+    while i < MAX_WL_SURFACES {
+        if srv.surfaces[i].active && srv.surfaces[i].shell_surface_id == shell_surface_id {
+            return Option.Some(srv.surfaces[i]);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn wl_find_committed_buffer_for_shell_surface(
+    srv: &WlShmServerState,
+    shell_surface_id: u32,
+) -> Option<WlShmBuffer> {
+    let Option.Some(surf) = wl_find_surface_by_shell_id(srv, shell_surface_id) else {
+        return Option.None;
+    };
+    if surf.committed_buffer_id == 0u32 {
+        return Option.None;
+    }
+    let Option.Some(bidx) = find_buffer_slot(srv, surf.domain_id, surf.committed_buffer_id) else {
+        return Option.None;
+    };
+    let buf = srv.buffers[bidx];
+    if buf.pool_slot >= MAX_SHM_POOLS {
+        return Option.None;
+    }
+    let pool = srv.pools[buf.pool_slot];
+    if !pool.active || pool.revoked || pool.domain_id != surf.domain_id || pool.gen_epoch != buf.pool_epoch {
+        return Option.None;
+    }
+    return Option.Some(buf);
+}
+
+pub fn wl_active_pool_count(srv: &WlShmServerState) -> usize {
+    let mut c: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_SHM_POOLS {
+        if srv.pools[i].active {
+            c = c + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return c;
+}
+
+pub fn wl_active_buffer_count(srv: &WlShmServerState) -> usize {
+    let mut c: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_WL_BUFFERS {
+        if srv.buffers[i].active {
+            c = c + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return c;
+}
+
+pub fn wl_active_surface_count(srv: &WlShmServerState) -> usize {
+    let mut c: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_WL_SURFACES {
+        if srv.surfaces[i].active {
+            c = c + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return c;
+}
+
+pub fn wl_active_obj_count(srv: &WlShmServerState) -> usize {
+    let mut c: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < MAX_WL_OBJECTS {
+        if srv.objects[i].active {
+            c = c + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return c;
+}
+
+pub fn wl_pool_bytes(srv: &WlShmServerState, domain_id: u32, pool_id: u32) -> Option<u64> {
+    let Option.Some(idx) = find_pool_slot(srv, domain_id, pool_id) else {
+        return Option.None;
+    };
+    return Option.Some(srv.pools[idx].pool_bytes);
+}
+
+pub fn wl_register_memfd_pool_bounded(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    pool_id: u32,
+    memfd: MemfdBacking,
+    declared_bytes: u64,
+) -> Result<usize, WlShmError> {
+    if pool_id == 0u32 {
+        return Result.Err(WlShmError.UnknownObject);
+    }
+    match validate_memfd_backing(memfd, domain_id) {
+        Result.Ok(()) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if declared_bytes == 0u64 {
+        return Result.Err(WlShmError.InvalidGeometry);
+    }
+    if declared_bytes > memfd.pool_bytes {
+        return Result.Err(WlShmError.SliceOutOfBounds);
+    }
+    let mut k: usize = 0usize;
+    while k < MAX_SHM_POOLS {
+        if srv.pools[k].active && srv.pools[k].backing_obj_id == memfd.backing_obj_id && srv.pools[k].domain_id != domain_id {
+            return Result.Err(WlShmError.CrossDomainMemfdDenied);
+        }
+        k = k + 1usize;
+    }
+    match find_pool_slot(srv, domain_id, pool_id) {
+        Option.Some(_) => {
+            return Result.Err(WlShmError.ObjectAlreadyExists);
+        }
+        Option.None => {}
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_SHM_POOLS {
+        if !srv.pools[i].active && !srv.pools[i].revoked {
+            srv.pools[i] = WlShmPool.{
+                active: true,
+                revoked: false,
+                destroyed_by_client: false,
+                buffer_refcount: 0u32,
+                pool_id: pool_id,
+                domain_id: domain_id,
+                cap_id: memfd.cap_id,
+                backing_obj_id: memfd.backing_obj_id,
+                pool_paddr: memfd.pool_paddr,
+                pool_bytes: declared_bytes,
+                backing_max_bytes: memfd.pool_bytes,
+                gen_epoch: memfd.gen_epoch,
+                wire_binding: wayland_wire.ShmPoolBinding.{
+                    pool_id: pool_id,
+                    backing_obj_id: memfd.backing_obj_id,
+                    byte_len: declared_bytes,
+                    active: true,
+                },
+            };
+            return Result.Ok(i);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(WlShmError.PoolTableFull);
+}
+
+pub fn wl_register_memfd_pool(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    pool_id: u32,
+    memfd: MemfdBacking,
+) -> Result<usize, WlShmError> {
+    return wl_register_memfd_pool_bounded(srv, domain_id, pool_id, memfd, memfd.pool_bytes);
+}
+
+pub fn wl_destroy_shm_pool(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    pool_id: u32,
+) -> Result<(), WlShmError> {
+    let Option.Some(p_idx) = find_pool_slot(srv, domain_id, pool_id) else {
+        return Result.Err(WlShmError.PoolNotFound);
+    };
+    match find_wl_obj_slot(srv, domain_id, pool_id) {
+        Option.Some(o_idx) => {
+            srv.objects[o_idx] = empty_wl_obj();
+        }
+        Option.None => {}
+    }
+    if srv.pools[p_idx].buffer_refcount == 0u32 {
+        srv.pools[p_idx] = empty_shm_pool();
+    } else {
+        srv.pools[p_idx].destroyed_by_client = true;
+        srv.pools[p_idx].wire_binding.active = false;
+    }
+    return Result.Ok(());
+}
+
+pub fn wl_resize_shm_pool(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    pool_id: u32,
+    new_bytes: u64,
+) -> Result<(), WlShmError> {
+    if new_bytes == 0u64 {
+        return Result.Err(WlShmError.InvalidGeometry);
+    }
+    let Option.Some(p_idx) = find_pool_slot(srv, domain_id, pool_id) else {
+        return Result.Err(WlShmError.PoolNotFound);
+    };
+    if new_bytes > srv.pools[p_idx].backing_max_bytes {
+        return Result.Err(WlShmError.SliceOutOfBounds);
+    }
+    if new_bytes < srv.pools[p_idx].pool_bytes {
+        let mut j: usize = 0usize;
+        while j < MAX_WL_BUFFERS {
+            if srv.buffers[j].active
+                && srv.buffers[j].pool_slot == p_idx
+                && srv.buffers[j].pool_epoch == srv.pools[p_idx].gen_epoch {
+                let end_bytes = (srv.buffers[j].offset as u64) + srv.buffers[j].buf_bytes;
+                if end_bytes > new_bytes {
+                    return Result.Err(WlShmError.SliceOutOfBounds);
+                }
+            }
+            j = j + 1usize;
+        }
+    }
+    srv.pools[p_idx].pool_bytes = new_bytes;
+    srv.pools[p_idx].wire_binding.byte_len = new_bytes;
+    return Result.Ok(());
+}
+
+pub fn wl_destroy_shm_buffer(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    buffer_id: u32,
+) -> Result<(), WlShmError> {
+    let Option.Some(b_idx) = find_buffer_slot(srv, domain_id, buffer_id) else {
+        return Result.Err(WlShmError.BufferNotFound);
+    };
+    let p_idx = srv.buffers[b_idx].pool_slot;
+    let p_epoch = srv.buffers[b_idx].pool_epoch;
+    let mut s: usize = 0usize;
+    while s < MAX_WL_SURFACES {
+        if srv.surfaces[s].active && srv.surfaces[s].domain_id == domain_id {
+            if srv.surfaces[s].attached_buffer_id == buffer_id {
+                srv.surfaces[s].attached_buffer_id = 0u32;
+            }
+            if srv.surfaces[s].committed_buffer_id == buffer_id {
+                srv.surfaces[s].committed_buffer_id = 0u32;
+            }
+        }
+        s = s + 1usize;
+    }
+    srv.buffers[b_idx] = empty_shm_buffer();
+    match find_wl_obj_slot(srv, domain_id, buffer_id) {
+        Option.Some(o_idx) => {
+            srv.objects[o_idx] = empty_wl_obj();
+        }
+        Option.None => {}
+    }
+    if p_idx < MAX_SHM_POOLS && srv.pools[p_idx].active && srv.pools[p_idx].gen_epoch == p_epoch {
+        if srv.pools[p_idx].buffer_refcount > 0u32 {
+            srv.pools[p_idx].buffer_refcount = srv.pools[p_idx].buffer_refcount - 1u32;
+        }
+        if srv.pools[p_idx].destroyed_by_client && srv.pools[p_idx].buffer_refcount == 0u32 {
+            srv.pools[p_idx] = empty_shm_pool();
+        }
+    }
+    return Result.Ok(());
+}
+
+pub fn wl_destroy_shm_buffer_in_workspace(
+    srv: &mut WlShmServerState,
+    ws: &mut brace_shell.ShellWorkspace,
+    domain_id: u32,
+    buffer_id: u32,
+) -> Result<(), WlShmError> {
+    let Option.Some(b_idx) = find_buffer_slot(srv, domain_id, buffer_id) else {
+        return Result.Err(WlShmError.BufferNotFound);
+    };
+    let p_idx = srv.buffers[b_idx].pool_slot;
+    let p_epoch = srv.buffers[b_idx].pool_epoch;
+    let mut s: usize = 0usize;
+    while s < MAX_WL_SURFACES {
+        if srv.surfaces[s].active && srv.surfaces[s].domain_id == domain_id {
+            if srv.surfaces[s].attached_buffer_id == buffer_id {
+                srv.surfaces[s].attached_buffer_id = 0u32;
+            }
+            if srv.surfaces[s].committed_buffer_id == buffer_id {
+                srv.surfaces[s].committed_buffer_id = 0u32;
+                let shell_id = srv.surfaces[s].shell_surface_id;
+                if shell_id != 0u32 {
+                    let _ = brace_shell.destroy_surface(ws, domain_id, shell_id);
+                    srv.surfaces[s].shell_surface_id = 0u32;
+                }
+            }
+        }
+        s = s + 1usize;
+    }
+    srv.buffers[b_idx] = empty_shm_buffer();
+    match find_wl_obj_slot(srv, domain_id, buffer_id) {
+        Option.Some(o_idx) => {
+            srv.objects[o_idx] = empty_wl_obj();
+        }
+        Option.None => {}
+    }
+    if p_idx < MAX_SHM_POOLS && srv.pools[p_idx].active && srv.pools[p_idx].gen_epoch == p_epoch {
+        if srv.pools[p_idx].buffer_refcount > 0u32 {
+            srv.pools[p_idx].buffer_refcount = srv.pools[p_idx].buffer_refcount - 1u32;
+        }
+        if srv.pools[p_idx].destroyed_by_client && srv.pools[p_idx].buffer_refcount == 0u32 {
+            srv.pools[p_idx] = empty_shm_pool();
+        }
+    }
+    return Result.Ok(());
+}
+
+pub fn wl_destroy_surface(
+    srv: &mut WlShmServerState,
+    ws: &mut brace_shell.ShellWorkspace,
+    domain_id: u32,
+    wl_surface_id: u32,
+) -> Result<(), WlShmError> {
+    let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, wl_surface_id) else {
+        return Result.Err(WlShmError.SurfaceNotFound);
+    };
+    let shell_id = srv.surfaces[s_idx].shell_surface_id;
+    if shell_id != 0u32 {
+        let _ = brace_shell.destroy_surface(ws, domain_id, shell_id);
+    }
+    srv.surfaces[s_idx] = empty_wl_surface();
+    match find_wl_obj_slot(srv, domain_id, wl_surface_id) {
+        Option.Some(o_idx) => {
+            srv.objects[o_idx] = empty_wl_obj();
+        }
+        Option.None => {}
+    }
+    return Result.Ok(());
+}
+
+pub fn wl_revoke_memfd_pool(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    cap_id: u64,
+) -> u32 {
+    let mut revoked_count: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_SHM_POOLS {
+        if srv.pools[i].active && srv.pools[i].domain_id == domain_id && srv.pools[i].cap_id == cap_id {
+            srv.pools[i].revoked = true;
+            srv.pools[i].active = false;
+            srv.pools[i].buffer_refcount = 0u32;
+            srv.pools[i].wire_binding.active = false;
+            let mut j: usize = 0usize;
+            while j < MAX_WL_BUFFERS {
+                if srv.buffers[j].active && srv.buffers[j].pool_slot == i {
+                    let dead_bid = srv.buffers[j].buffer_id;
+                    let mut s: usize = 0usize;
+                    while s < MAX_WL_SURFACES {
+                        if srv.surfaces[s].active && srv.surfaces[s].domain_id == domain_id {
+                            if srv.surfaces[s].attached_buffer_id == dead_bid {
+                                srv.surfaces[s].attached_buffer_id = 0u32;
+                            }
+                            if srv.surfaces[s].committed_buffer_id == dead_bid {
+                                srv.surfaces[s].committed_buffer_id = 0u32;
+                            }
+                        }
+                        s = s + 1usize;
+                    }
+                    srv.buffers[j] = empty_shm_buffer();
+                }
+                j = j + 1usize;
+            }
+            revoked_count = revoked_count +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    return revoked_count;
+}
+
+pub fn wl_revoke_memfd_pool_in_workspace(
+    srv: &mut WlShmServerState,
+    ws: &mut brace_shell.ShellWorkspace,
+    domain_id: u32,
+    cap_id: u64,
+) -> u32 {
+    let mut revoked_count: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_SHM_POOLS {
+        if srv.pools[i].active && srv.pools[i].domain_id == domain_id && srv.pools[i].cap_id == cap_id {
+            let dead_obj_id = srv.pools[i].backing_obj_id;
+            srv.pools[i].revoked = true;
+            srv.pools[i].active = false;
+            srv.pools[i].buffer_refcount = 0u32;
+            srv.pools[i].wire_binding.active = false;
+            let mut j: usize = 0usize;
+            while j < MAX_WL_BUFFERS {
+                if srv.buffers[j].active && srv.buffers[j].pool_slot == i {
+                    let dead_bid = srv.buffers[j].buffer_id;
+                    let mut s: usize = 0usize;
+                    while s < MAX_WL_SURFACES {
+                        if srv.surfaces[s].active && srv.surfaces[s].domain_id == domain_id {
+                            if srv.surfaces[s].attached_buffer_id == dead_bid {
+                                srv.surfaces[s].attached_buffer_id = 0u32;
+                            }
+                            if srv.surfaces[s].committed_buffer_id == dead_bid {
+                                srv.surfaces[s].committed_buffer_id = 0u32;
+                                let shell_id = srv.surfaces[s].shell_surface_id;
+                                if shell_id != 0u32 {
+                                    let _ = brace_shell.destroy_surface(ws, domain_id, shell_id);
+                                    srv.surfaces[s].shell_surface_id = 0u32;
+                                }
+                            }
+                        }
+                        s = s + 1usize;
+                    }
+                    srv.buffers[j] = empty_shm_buffer();
+                }
+                j = j + 1usize;
+            }
+            brace_shell.shell_clear_direct_scanout_if_matches(ws, dead_obj_id);
+            revoked_count = revoked_count +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    return revoked_count;
+}
+
+pub fn wl_teardown_domain(
+    srv: &mut WlShmServerState,
+    ws: &mut brace_shell.ShellWorkspace,
+    domain_id: u32,
+) -> u32 {
+    let mut cleared: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_SHM_POOLS {
+        if (srv.pools[i].active || srv.pools[i].revoked) && srv.pools[i].domain_id == domain_id {
+            srv.pools[i] = empty_shm_pool();
+            cleared = cleared +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    let mut j: usize = 0usize;
+    while j < MAX_WL_BUFFERS {
+        if srv.buffers[j].active && srv.buffers[j].domain_id == domain_id {
+            srv.buffers[j] = empty_shm_buffer();
+        }
+        j = j + 1usize;
+    }
+    let mut s: usize = 0usize;
+    while s < MAX_WL_SURFACES {
+        if srv.surfaces[s].active && srv.surfaces[s].domain_id == domain_id {
+            srv.surfaces[s] = empty_wl_surface();
+        }
+        s = s + 1usize;
+    }
+    let mut o: usize = 0usize;
+    while o < MAX_WL_OBJECTS {
+        if srv.objects[o].active && srv.objects[o].domain_id == domain_id {
+            srv.objects[o] = empty_wl_obj();
+        }
+        o = o + 1usize;
+    }
+    let _ = brace_shell.teardown_domain_isolated(ws, domain_id);
+    return cleared;
+}
+
+pub fn wl_create_shm_buffer(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    pool_id: u32,
+    buffer_id: u32,
+    offset: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: u32,
+) -> Result<usize, WlShmError> {
+    if buffer_id == 0u32 {
+        return Result.Err(WlShmError.UnknownObject);
+    }
+    let mut p_idx: usize = 0usize;
+    match find_pool_slot(srv, domain_id, pool_id) {
+        Option.Some(idx) => {
+            p_idx = idx;
+        }
+        Option.None => {
+            let mut p_scan: usize = 0usize;
+            while p_scan < MAX_SHM_POOLS {
+                if srv.pools[p_scan].domain_id == domain_id && srv.pools[p_scan].pool_id == pool_id && srv.pools[p_scan].revoked {
+                    return Result.Err(WlShmError.MemfdExpiredOrRevoked);
+                }
+                p_scan = p_scan + 1usize;
+            }
+            return Result.Err(WlShmError.PoolNotFound);
+        }
+    }
+    let pool = srv.pools[p_idx];
+    let mut slice_bytes: u64 = 0u64;
+    match validate_shm_buffer_checked(&pool, domain_id, offset, width, height, stride, format) {
+        Result.Ok(sb) => {
+            slice_bytes = sb;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let Option.Some(norm_fmt) = normalize_shm_format(format) else {
+        return Result.Err(WlShmError.UnsupportedFormat);
+    };
+    match find_buffer_slot(srv, domain_id, buffer_id) {
+        Option.Some(_) => {
+            return Result.Err(WlShmError.ObjectAlreadyExists);
+        }
+        Option.None => {}
+    }
+    let is_opaque = norm_fmt == ring_proto.DRM_FORMAT_XRGB8888;
+    let mut i: usize = 0usize;
+    while i < MAX_WL_BUFFERS {
+        if !srv.buffers[i].active {
+            srv.buffers[i] = WlShmBuffer.{
+                active: true,
+                buffer_id: buffer_id,
+                pool_slot: p_idx,
+                pool_id: pool_id,
+                pool_epoch: pool.gen_epoch,
+                domain_id: domain_id,
+                offset: offset,
+                width: width,
+                height: height,
+                stride: stride,
+                format: norm_fmt,
+                opaque: is_opaque,
+                backing_obj_id: pool.backing_obj_id,
+                buf_paddr: pool.pool_paddr + (offset as u64),
+                buf_bytes: slice_bytes,
+            };
+            srv.pools[p_idx].buffer_refcount = srv.pools[p_idx].buffer_refcount +% 1u32;
+            return Result.Ok(i);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(WlShmError.BufferTableFull);
+}
+
+pub fn wl_create_surface(
+    srv: &mut WlShmServerState,
+    ws: &brace_shell.ShellWorkspace,
+    domain_id: u32,
+    wl_surface_id: u32,
+    x: u32,
+    y: u32,
+    requested_z: u32,
+) -> Result<usize, WlShmError> {
+    if wl_surface_id == 0u32 {
+        return Result.Err(WlShmError.UnknownObject);
+    }
+    if !brace_shell.shell_is_domain_active(ws, domain_id) {
+        return Result.Err(WlShmError.DomainNotFound);
+    }
+    if domain_id != 0u32 {
+        if requested_z >= brace_shell.Z_SYSTEM_HUD || requested_z >= brace_shell.Z_SPLIT_DIVIDER {
+            return Result.Err(WlShmError.UnauthorizedZLevel);
+        }
+    } else if requested_z > brace_shell.Z_HARDWARE_OVERLAY {
+        return Result.Err(WlShmError.UnauthorizedZLevel);
+    }
+    match find_wl_surface_slot(srv, domain_id, wl_surface_id) {
+        Option.Some(_) => {
+            return Result.Err(WlShmError.ObjectAlreadyExists);
+        }
+        Option.None => {}
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_WL_SURFACES {
+        if !srv.surfaces[i].active {
+            srv.surfaces[i] = WlSurfaceEntry.{
+                active: true,
+                wl_surface_id: wl_surface_id,
+                shell_surface_id: 0u32,
+                domain_id: domain_id,
+                xdg_surface_id: 0u32,
+                xdg_toplevel_id: 0u32,
+                attached_buffer_id: 0u32,
+                committed_buffer_id: 0u32,
+                pending_dx: 0i32,
+                pending_dy: 0i32,
+                x: x,
+                y: y,
+                width: 0u32,
+                height: 0u32,
+                stride: 0u32,
+                format: ring_proto.DRM_FORMAT_XRGB8888,
+                z_order: requested_z,
+                damage_x: 0u32,
+                damage_y: 0u32,
+                damage_w: 0u32,
+                damage_h: 0u32,
+                has_damage: false,
+                configured_serial: 0u32,
+                acked_serial: 0u32,
+            };
+            return Result.Ok(i);
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(WlShmError.SurfaceTableFull);
+}
+
+pub fn wl_set_surface_placement(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    wl_surface_id: u32,
+    x: u32,
+    y: u32,
+    requested_z: u32,
+) -> Result<(), WlShmError> {
+    if domain_id != 0u32 {
+        if requested_z >= brace_shell.Z_SYSTEM_HUD || requested_z >= brace_shell.Z_SPLIT_DIVIDER {
+            return Result.Err(WlShmError.UnauthorizedZLevel);
+        }
+    } else if requested_z > brace_shell.Z_HARDWARE_OVERLAY {
+        return Result.Err(WlShmError.UnauthorizedZLevel);
+    }
+    let Option.Some(idx) = find_wl_surface_slot(srv, domain_id, wl_surface_id) else {
+        return Result.Err(WlShmError.SurfaceNotFound);
+    };
+    srv.surfaces[idx].x = x;
+    srv.surfaces[idx].y = y;
+    srv.surfaces[idx].z_order = requested_z;
+    return Result.Ok(());
+}
+
+pub fn wl_attach_surface_buffer(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    wl_surface_id: u32,
+    buffer_id: u32,
+    dx: i32,
+    dy: i32,
+) -> Result<(), WlShmError> {
+    let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, wl_surface_id) else {
+        return Result.Err(WlShmError.SurfaceNotFound);
+    };
+    if buffer_id == 0u32 {
+        srv.surfaces[s_idx].attached_buffer_id = 0u32;
+        srv.surfaces[s_idx].pending_dx = dx;
+        srv.surfaces[s_idx].pending_dy = dy;
+        return Result.Ok(());
+    }
+    let Option.Some(b_idx) = find_buffer_slot(srv, domain_id, buffer_id) else {
+        return Result.Err(WlShmError.BufferNotFound);
+    };
+    let buf = srv.buffers[b_idx];
+    if buf.pool_slot >= MAX_SHM_POOLS {
+        return Result.Err(WlShmError.PoolNotFound);
+    }
+    let pool = srv.pools[buf.pool_slot];
+    if !pool.active || pool.revoked || pool.gen_epoch != buf.pool_epoch {
+        return Result.Err(WlShmError.MemfdExpiredOrRevoked);
+    }
+    match validate_shm_buffer_checked(&pool, domain_id, buf.offset, buf.width, buf.height, buf.stride, buf.format) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    srv.surfaces[s_idx].attached_buffer_id = buffer_id;
+    srv.surfaces[s_idx].pending_dx = dx;
+    srv.surfaces[s_idx].pending_dy = dy;
+    return Result.Ok(());
+}
+
+pub fn wl_damage_surface(
+    srv: &mut WlShmServerState,
+    domain_id: u32,
+    wl_surface_id: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> Result<(), WlShmError> {
+    let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, wl_surface_id) else {
+        return Result.Err(WlShmError.SurfaceNotFound);
+    };
+    srv.surfaces[s_idx].damage_x = x;
+    srv.surfaces[s_idx].damage_y = y;
+    srv.surfaces[s_idx].damage_w = w;
+    srv.surfaces[s_idx].damage_h = h;
+    srv.surfaces[s_idx].has_damage = true;
+    return Result.Ok(());
+}
+
+fn map_shell_err(err: brace_shell.ShellError) -> WlShmError {
+    match err {
+        brace_shell.ShellError.UnauthorizedZLevel => {
+            return WlShmError.UnauthorizedZLevel;
+        }
+        brace_shell.ShellError.DomainNotFound => {
+            return WlShmError.DomainNotFound;
+        }
+        brace_shell.ShellError.BackingObjectAliased => {
+            return WlShmError.BackingObjectAliased;
+        }
+        brace_shell.ShellError.SurfaceTableFull => {
+            return WlShmError.SurfaceTableFull;
+        }
+        brace_shell.ShellError.SurfaceDomainMismatch => {
+            return WlShmError.SurfaceDomainMismatch;
+        }
+        _ => {
+            return WlShmError.InvalidGeometry;
+        }
+    }
+}
+
+pub fn wl_commit_surface(
+    srv: &mut WlShmServerState,
+    ws: &mut brace_shell.ShellWorkspace,
+    domain_id: u32,
+    wl_surface_id: u32,
+) -> Result<u32, WlShmError> {
+    if !brace_shell.shell_is_domain_active(ws, domain_id) {
+        return Result.Err(WlShmError.DomainNotFound);
+    }
+    let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, wl_surface_id) else {
+        return Result.Err(WlShmError.SurfaceNotFound);
+    };
+    let surf = srv.surfaces[s_idx];
+    if domain_id != 0u32 && (surf.z_order >= brace_shell.Z_SYSTEM_HUD || surf.z_order >= brace_shell.Z_SPLIT_DIVIDER) {
+        return Result.Err(WlShmError.UnauthorizedZLevel);
+    }
+    if surf.attached_buffer_id == 0u32 {
+        return Result.Err(WlShmError.BufferNotFound);
+    }
+    let Option.Some(b_idx) = find_buffer_slot(srv, domain_id, surf.attached_buffer_id) else {
+        return Result.Err(WlShmError.BufferNotFound);
+    };
+    let buf = srv.buffers[b_idx];
+    if buf.pool_slot >= MAX_SHM_POOLS {
+        return Result.Err(WlShmError.PoolNotFound);
+    }
+    let pool = srv.pools[buf.pool_slot];
+    match validate_shm_buffer_checked(&pool, domain_id, buf.offset, buf.width, buf.height, buf.stride, buf.format) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let mut shell_id = surf.shell_surface_id;
+    if shell_id == 0u32 {
+        shell_id = srv.next_shell_surface_id;
+        srv.next_shell_surface_id = srv.next_shell_surface_id +% 1u32;
+        if srv.next_shell_surface_id == 0u32 {
+            srv.next_shell_surface_id = 1u32;
+        }
+        match brace_shell.register_surface_checked(
+            ws,
+            shell_id,
+            domain_id,
+            surf.x,
+            surf.y,
+            buf.width,
+            buf.height,
+            buf.stride,
+            surf.z_order,
+            buf.opaque,
+            buf.backing_obj_id,
+        ) {
+            Result.Ok(_) => {}
+            Result.Err(err) => {
+                return Result.Err(map_shell_err(err));
+            }
+        }
+        srv.surfaces[s_idx].shell_surface_id = shell_id;
+    } else {
+        match brace_shell.update_surface_geometry(
+            ws,
+            domain_id,
+            shell_id,
+            surf.x,
+            surf.y,
+            buf.width,
+            buf.height,
+            buf.stride,
+            buf.opaque,
+        ) {
+            Result.Ok(()) => {}
+            Result.Err(err) => {
+                return Result.Err(map_shell_err(err));
+            }
+        }
+        match brace_shell.mark_surface_commit(ws, domain_id, shell_id, buf.backing_obj_id) {
+            Result.Ok(()) => {}
+            Result.Err(err) => {
+                return Result.Err(map_shell_err(err));
+            }
+        }
+    }
+    srv.surfaces[s_idx].committed_buffer_id = buf.buffer_id;
+    srv.surfaces[s_idx].width = buf.width;
+    srv.surfaces[s_idx].height = buf.height;
+    srv.surfaces[s_idx].stride = buf.stride;
+    srv.surfaces[s_idx].format = buf.format;
+    srv.surfaces[s_idx].has_damage = false;
+    return Result.Ok(shell_id);
+}
+
+fn read_u32_wire(msg: &[u8], off: usize, end: usize) -> Result<u32, WlShmError> {
+    if off > end || end - off < 4usize || end > msg.len() {
+        return Result.Err(WlShmError.WireTruncated);
+    }
+    match wayland_wire.read_u32_le(msg, off) {
+        Result.Ok(v) => {
+            return Result.Ok(v);
+        }
+        Result.Err(_) => {
+            return Result.Err(WlShmError.WireTruncated);
+        }
+    }
+}
+
+fn read_i32_wire(msg: &[u8], off: usize, end: usize) -> Result<i32, WlShmError> {
+    let u = read_u32_wire(msg, off, end)?;
+    return Result.Ok(u as% i32);
+}
+
+fn emit_globals_bundle(
+    out_events: &mut [u8],
+    registry_obj: u32,
+) -> Result<usize, WlShmError> {
+    let mut off: usize = 0usize;
+    let c_name: [u8; 13] = [119u8, 108u8, 95u8, 99u8, 111u8, 109u8, 112u8, 111u8, 115u8, 105u8, 116u8, 111u8, 114u8];
+    match wayland_wire.encode_wl_registry_global(out_events, registry_obj, GLOBAL_NAME_WL_COMPOSITOR, &c_name, 4u32) {
+        Result.Ok(n) => {
+            off = off + n;
+        }
+        Result.Err(_) => {
+            return Result.Err(WlShmError.EventBufferTooSmall);
+        }
+    }
+    let s_name: [u8; 6] = [119u8, 108u8, 95u8, 115u8, 104u8, 109u8];
+    match wayland_wire.encode_wl_registry_global(&mut out_events[off..out_events.len()], registry_obj, GLOBAL_NAME_WL_SHM, &s_name, 1u32) {
+        Result.Ok(n) => {
+            off = off + n;
+        }
+        Result.Err(_) => {
+            return Result.Err(WlShmError.EventBufferTooSmall);
+        }
+    }
+    let x_name: [u8; 11] = [120u8, 100u8, 103u8, 95u8, 119u8, 109u8, 95u8, 98u8, 97u8, 115u8, 101u8];
+    match wayland_wire.encode_wl_registry_global(&mut out_events[off..out_events.len()], registry_obj, GLOBAL_NAME_XDG_WM_BASE, &x_name, 2u32) {
+        Result.Ok(n) => {
+            off = off + n;
+        }
+        Result.Err(_) => {
+            return Result.Err(WlShmError.EventBufferTooSmall);
+        }
+    }
+    let seat_name: [u8; 7] = [119u8, 108u8, 95u8, 115u8, 101u8, 97u8, 116u8];
+    match wayland_wire.encode_wl_registry_global(&mut out_events[off..out_events.len()], registry_obj, GLOBAL_NAME_WL_SEAT, &seat_name, 5u32) {
+        Result.Ok(n) => {
+            off = off + n;
+        }
+        Result.Err(_) => {
+            return Result.Err(WlShmError.EventBufferTooSmall);
+        }
+    }
+    return Result.Ok(off);
+}
+
+fn map_wire_err(err: wayland_wire.WlWireError) -> WlShmError {
+    match err {
+        wayland_wire.WlWireError.TruncatedHeader => {
+            return WlShmError.WireTruncated;
+        }
+        wayland_wire.WlWireError.TruncatedPayload => {
+            return WlShmError.WireTruncated;
+        }
+        wayland_wire.WlWireError.SizeTooSmall => {
+            return WlShmError.WireBadSize;
+        }
+        wayland_wire.WlWireError.UnalignedSize => {
+            return WlShmError.WireBadSize;
+        }
+        wayland_wire.WlWireError.UnknownObject => {
+            return WlShmError.UnknownObject;
+        }
+        wayland_wire.WlWireError.BufferTooSmall => {
+            return WlShmError.EventBufferTooSmall;
+        }
+        _ => {
+            return WlShmError.WireBadSize;
+        }
+    }
+}
+
+pub fn wl_dispatch_wire_msg(
+    srv: &mut WlShmServerState,
+    ws: &mut brace_shell.ShellWorkspace,
+    domain_id: u32,
+    msg: &[u8],
+    attached_memfd: Option<MemfdBacking>,
+    surface_x: u32,
+    surface_y: u32,
+    requested_z: u32,
+    out_events: &mut [u8],
+) -> Result<WlDispatchResult, WlShmError> {
+    if !brace_shell.shell_is_domain_active(ws, domain_id) {
+        return Result.Err(WlShmError.DomainNotFound);
+    }
+    let mut hdr = wayland_wire.WlHeader.{ object_id: 0u32, size_bytes: 0u16, opcode: 0u16 };
+    match wayland_wire.parse_wl_header(msg) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(err) => {
+            return Result.Err(map_wire_err(err));
+        }
+    }
+    let msg_len = hdr.size_bytes as usize;
+    if hdr.object_id == wayland_wire.WL_DISPLAY_ID {
+        if hdr.opcode == wayland_wire.WL_DISPLAY_SYNC {
+            let cb_id = read_u32_wire(msg, 8usize, msg_len)?;
+            can_register_wl_obj(srv, domain_id, cb_id)?;
+            match wayland_wire.encode_wl_callback_done(out_events, cb_id, 0u32) {
+                Result.Ok(n) => {
+                    return Result.Ok(WlDispatchResult.{
+                        consumed_bytes: msg_len,
+                        emitted_event_bytes: n,
+                        committed_shell_surface_id: 0u32,
+                        committed: false,
+                    });
+                }
+                Result.Err(err) => {
+                    return Result.Err(map_wire_err(err));
+                }
+            }
+        } else if hdr.opcode == wayland_wire.WL_DISPLAY_GET_REGISTRY {
+            let reg_id = read_u32_wire(msg, 8usize, msg_len)?;
+            let _ = register_wl_obj(srv, domain_id, reg_id, WlObjKind.Registry, 0u32)?;
+            let n = emit_globals_bundle(out_events, reg_id)?;
+            return Result.Ok(WlDispatchResult.{
+                consumed_bytes: msg_len,
+                emitted_event_bytes: n,
+                committed_shell_surface_id: 0u32,
+                committed: false,
+            });
+        } else {
+            return Result.Err(WlShmError.UnsupportedOpcode);
+        }
+    }
+
+    let Option.Some(obj_idx) = find_wl_obj_slot(srv, domain_id, hdr.object_id) else {
+        return Result.Err(WlShmError.UnknownObject);
+    };
+    let obj = srv.objects[obj_idx];
+    match obj.kind {
+        WlObjKind.Registry => {
+            if hdr.opcode != wayland_wire.WL_REGISTRY_BIND {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+            let global_name = read_u32_wire(msg, 8usize, msg_len)?;
+            let str_len = read_u32_wire(msg, 12usize, msg_len)? as usize;
+            if str_len == 0usize || str_len > 256usize {
+                return Result.Err(WlShmError.WireBadSize);
+            }
+            let rem = str_len & 3usize;
+            let pad = if rem == 0usize then 0usize else 4usize - rem;
+            let new_id_off = 16usize + str_len + pad + 4usize;
+            let new_id = read_u32_wire(msg, new_id_off, msg_len)?;
+            let mut kind = WlObjKind.Empty;
+            if global_name == GLOBAL_NAME_WL_COMPOSITOR {
+                kind = WlObjKind.Compositor;
+            } else if global_name == GLOBAL_NAME_WL_SHM {
+                kind = WlObjKind.Shm;
+            } else if global_name == GLOBAL_NAME_XDG_WM_BASE {
+                kind = WlObjKind.XdgWmBase;
+            } else if global_name == GLOBAL_NAME_WL_SEAT {
+                kind = WlObjKind.Seat;
+            } else {
+                return Result.Err(WlShmError.UnknownObject);
+            }
+            let _ = register_wl_obj(srv, domain_id, new_id, kind, global_name)?;
+            return Result.Ok(WlDispatchResult.{
+                consumed_bytes: msg_len,
+                emitted_event_bytes: 0usize,
+                committed_shell_surface_id: 0u32,
+                committed: false,
+            });
+        }
+        WlObjKind.Compositor => {
+            if hdr.opcode != wayland_wire.WL_COMPOSITOR_CREATE_SURFACE {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+            let new_surf_id = read_u32_wire(msg, 8usize, msg_len)?;
+            can_register_wl_obj(srv, domain_id, new_surf_id)?;
+            let s_idx = wl_create_surface(srv, ws, domain_id, new_surf_id, surface_x, surface_y, requested_z)?;
+            match register_wl_obj(srv, domain_id, new_surf_id, WlObjKind.Surface, new_surf_id) {
+                Result.Ok(_) => {}
+                Result.Err(err) => {
+                    srv.surfaces[s_idx] = empty_wl_surface();
+                    return Result.Err(err);
+                }
+            }
+            return Result.Ok(WlDispatchResult.{
+                consumed_bytes: msg_len,
+                emitted_event_bytes: 0usize,
+                committed_shell_surface_id: 0u32,
+                committed: false,
+            });
+        }
+        WlObjKind.Shm => {
+            if hdr.opcode != wayland_wire.WL_SHM_CREATE_POOL {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+            let new_pool_id = read_u32_wire(msg, 8usize, msg_len)?;
+            let size_i32 = read_i32_wire(msg, 12usize, msg_len)?;
+            if size_i32 <= 0i32 {
+                return Result.Err(WlShmError.InvalidGeometry);
+            }
+            let Option.Some(memfd) = attached_memfd else {
+                return Result.Err(WlShmError.MissingScmRightsFd);
+            };
+            can_register_wl_obj(srv, domain_id, new_pool_id)?;
+            let declared_bytes = size_i32 as% u64;
+            let p_idx = wl_register_memfd_pool_bounded(srv, domain_id, new_pool_id, memfd, declared_bytes)?;
+            match register_wl_obj(srv, domain_id, new_pool_id, WlObjKind.ShmPool, new_pool_id) {
+                Result.Ok(_) => {}
+                Result.Err(err) => {
+                    srv.pools[p_idx] = empty_shm_pool();
+                    return Result.Err(err);
+                }
+            }
+            return Result.Ok(WlDispatchResult.{
+                consumed_bytes: msg_len,
+                emitted_event_bytes: 0usize,
+                committed_shell_surface_id: 0u32,
+                committed: false,
+            });
+        }
+        WlObjKind.ShmPool => {
+            if hdr.opcode == wayland_wire.WL_SHM_POOL_CREATE_BUFFER {
+                let new_buf_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let off_i32 = read_i32_wire(msg, 12usize, msg_len)?;
+                let w_i32 = read_i32_wire(msg, 16usize, msg_len)?;
+                let h_i32 = read_i32_wire(msg, 20usize, msg_len)?;
+                let stride_i32 = read_i32_wire(msg, 24usize, msg_len)?;
+                let fmt = read_u32_wire(msg, 28usize, msg_len)?;
+                if off_i32 < 0i32 || w_i32 <= 0i32 || h_i32 <= 0i32 || stride_i32 <= 0i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                can_register_wl_obj(srv, domain_id, new_buf_id)?;
+                let b_idx = wl_create_shm_buffer(
+                    srv,
+                    domain_id,
+                    hdr.object_id,
+                    new_buf_id,
+                    off_i32 as% u32,
+                    w_i32 as% u32,
+                    h_i32 as% u32,
+                    stride_i32 as% u32,
+                    fmt,
+                )?;
+                match register_wl_obj(srv, domain_id, new_buf_id, WlObjKind.Buffer, hdr.object_id) {
+                    Result.Ok(_) => {}
+                    Result.Err(err) => {
+                        let rp = srv.buffers[b_idx].pool_slot;
+                        let re = srv.buffers[b_idx].pool_epoch;
+                        srv.buffers[b_idx] = empty_shm_buffer();
+                        if rp < MAX_SHM_POOLS && srv.pools[rp].active && srv.pools[rp].gen_epoch == re && srv.pools[rp].buffer_refcount > 0u32 {
+                            srv.pools[rp].buffer_refcount = srv.pools[rp].buffer_refcount - 1u32;
+                        }
+                        return Result.Err(err);
+                    }
+                }
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == WL_SHM_POOL_DESTROY {
+                wl_destroy_shm_pool(srv, domain_id, hdr.object_id)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == WL_SHM_POOL_RESIZE {
+                let new_sz = read_i32_wire(msg, 8usize, msg_len)?;
+                if new_sz <= 0i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                wl_resize_shm_pool(srv, domain_id, hdr.object_id, new_sz as% u64)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+        }
+        WlObjKind.Buffer => {
+            if hdr.opcode == WL_BUFFER_DESTROY {
+                wl_destroy_shm_buffer_in_workspace(srv, ws, domain_id, hdr.object_id)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+        }
+        WlObjKind.Surface => {
+            if hdr.opcode == WL_SURFACE_DESTROY {
+                wl_destroy_surface(srv, ws, domain_id, hdr.object_id)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_ATTACH {
+                let buf_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let dx = read_i32_wire(msg, 12usize, msg_len)?;
+                let dy = read_i32_wire(msg, 16usize, msg_len)?;
+                wl_attach_surface_buffer(srv, domain_id, hdr.object_id, buf_id, dx, dy)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_DAMAGE || hdr.opcode == wayland_wire.WL_SURFACE_DAMAGE_BUFFER {
+                let dx_i = read_i32_wire(msg, 8usize, msg_len)?;
+                let dy_i = read_i32_wire(msg, 12usize, msg_len)?;
+                let dw_i = read_i32_wire(msg, 16usize, msg_len)?;
+                let dh_i = read_i32_wire(msg, 20usize, msg_len)?;
+                if dx_i < 0i32 || dy_i < 0i32 || dw_i < 0i32 || dh_i < 0i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                wl_damage_surface(srv, domain_id, hdr.object_id, dx_i as% u32, dy_i as% u32, dw_i as% u32, dh_i as% u32)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_COMMIT {
+                let sid = wl_commit_surface(srv, ws, domain_id, hdr.object_id)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: sid,
+                    committed: true,
+                });
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+        }
+        WlObjKind.XdgWmBase => {
+            if hdr.opcode == XDG_WM_BASE_GET_XDG_SURFACE {
+                let new_xdg_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let wl_surf_id = read_u32_wire(msg, 12usize, msg_len)?;
+                let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, wl_surf_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                let _ = register_wl_obj(srv, domain_id, new_xdg_id, WlObjKind.XdgSurface, wl_surf_id)?;
+                let ser = srv.next_serial;
+                srv.next_serial = srv.next_serial +% 1u32;
+                srv.surfaces[s_idx].xdg_surface_id = new_xdg_id;
+                srv.surfaces[s_idx].configured_serial = ser;
+                match wayland_wire.encode_xdg_surface_configure(out_events, new_xdg_id, ser) {
+                    Result.Ok(n) => {
+                        return Result.Ok(WlDispatchResult.{
+                            consumed_bytes: msg_len,
+                            emitted_event_bytes: n,
+                            committed_shell_surface_id: 0u32,
+                            committed: false,
+                        });
+                    }
+                    Result.Err(err) => {
+                        return Result.Err(map_wire_err(err));
+                    }
+                }
+            } else if hdr.opcode == wayland_wire.XDG_WM_BASE_PONG {
+                let _ = read_u32_wire(msg, 8usize, msg_len)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+        }
+        WlObjKind.XdgSurface => {
+            if hdr.opcode == XDG_SURFACE_GET_TOPLEVEL {
+                let new_top_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let Option.Some(s_idx) = find_wl_surface_by_xdg_surface(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                let _ = register_wl_obj(srv, domain_id, new_top_id, WlObjKind.XdgToplevel, hdr.object_id)?;
+                let ser = srv.next_serial;
+                srv.next_serial = srv.next_serial +% 1u32;
+                srv.surfaces[s_idx].xdg_toplevel_id = new_top_id;
+                srv.surfaces[s_idx].configured_serial = ser;
+                match wayland_wire.encode_xdg_surface_configure(out_events, hdr.object_id, ser) {
+                    Result.Ok(n) => {
+                        return Result.Ok(WlDispatchResult.{
+                            consumed_bytes: msg_len,
+                            emitted_event_bytes: n,
+                            committed_shell_surface_id: 0u32,
+                            committed: false,
+                        });
+                    }
+                    Result.Err(err) => {
+                        return Result.Err(map_wire_err(err));
+                    }
+                }
+            } else if hdr.opcode == wayland_wire.XDG_SURFACE_ACK_CONFIGURE {
+                let ser = read_u32_wire(msg, 8usize, msg_len)?;
+                let Option.Some(s_idx) = find_wl_surface_by_xdg_surface(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].acked_serial = ser;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == XDG_SURFACE_DESTROY {
+                match find_wl_surface_by_xdg_surface(srv, domain_id, hdr.object_id) {
+                    Option.Some(s_idx) => {
+                        srv.surfaces[s_idx].xdg_surface_id = 0u32;
+                        srv.surfaces[s_idx].xdg_toplevel_id = 0u32;
+                    }
+                    Option.None => {}
+                }
+                srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+        }
+        WlObjKind.XdgToplevel => {
+            if hdr.opcode == XDG_TOPLEVEL_DESTROY {
+                let mut s: usize = 0usize;
+                while s < MAX_WL_SURFACES {
+                    if srv.surfaces[s].active && srv.surfaces[s].domain_id == domain_id && srv.surfaces[s].xdg_toplevel_id == hdr.object_id {
+                        srv.surfaces[s].xdg_toplevel_id = 0u32;
+                    }
+                    s = s + 1usize;
+                }
+                srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+        }
+        WlObjKind.Seat => {
+            let new_dev_id = read_u32_wire(msg, 8usize, msg_len)?;
+            if hdr.opcode == WL_SEAT_GET_KEYBOARD {
+                let _ = register_wl_obj(srv, domain_id, new_dev_id, WlObjKind.Keyboard, hdr.object_id)?;
+            } else if hdr.opcode == WL_SEAT_GET_TOUCH {
+                let _ = register_wl_obj(srv, domain_id, new_dev_id, WlObjKind.Touch, hdr.object_id)?;
+            } else if hdr.opcode == WL_SEAT_GET_POINTER {
+                let _ = register_wl_obj(srv, domain_id, new_dev_id, WlObjKind.Touch, hdr.object_id)?;
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+            return Result.Ok(WlDispatchResult.{
+                consumed_bytes: msg_len,
+                emitted_event_bytes: 0usize,
+                committed_shell_surface_id: 0u32,
+                committed: false,
+            });
+        }
+        _ => {
+            return Result.Err(WlShmError.UnsupportedOpcode);
+        }
+    }
+}

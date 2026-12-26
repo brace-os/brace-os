@@ -223,6 +223,7 @@ structure TlsSession where
   epoch : Nat
   aborted : Bool
   serverSecret : Nat
+  ownerDomain : DomainId := kernelDomain
   deriving DecidableEq, Repr
 
 def emptyTlsSession : TlsSession :=
@@ -230,7 +231,8 @@ def emptyTlsSession : TlsSession :=
     authenticated := false
     epoch := 0
     aborted := false
-    serverSecret := 0 }
+    serverSecret := 0
+    ownerDomain := kernelDomain }
 
 structure InstalledPkg where
   appId : Nat
@@ -506,7 +508,7 @@ def stepHalOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     else (.denied, s)
   | .halDmaIo slot streamId epoch =>
     let ms := s.slots slot
-    if ms.allocated && ms.inFlightDma && ms.dmaStreamId == streamId && ms.dmaEpoch == epoch && streamId > 0 && s.smmuBypassDisabled then
+    if (caller.isHalInit || caller.isKernel || ms.owner == caller.domain) && ms.allocated && ms.inFlightDma && ms.dmaStreamId == streamId && ms.dmaEpoch == epoch && streamId > 0 && s.smmuBypassDisabled then
       (.okWithValue ms.dmaEpoch, { s with auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .halCacheMaint slot =>
@@ -600,7 +602,7 @@ def stepKernOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     else (.denied, s)
   | .kernRevokeCapSubtree parentIdx _childIdx =>
     let p := s.caps parentIdx
-    if p.active && (caller.isKernel || p.targetDomain == caller.domain) then
+    if caller.isKernel && p.active then
       let newCaps : Nat -> CapEntry :=
         fun i =>
           if inCapSubtree s.caps parentIdx p.gen s.nextGen i then
@@ -653,7 +655,7 @@ def stepDriverMobileOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) 
     else (.denied, s)
   | .driverDmaRingStep slot streamId epoch =>
     let ms := s.slots slot
-    if ms.allocated && ms.inFlightDma && ms.dmaStreamId == streamId && ms.dmaEpoch == epoch && streamId > 0 && s.smmuBypassDisabled then
+    if (caller.isKernel || caller.isHalInit || ms.owner == caller.domain) && ms.allocated && ms.inFlightDma && ms.dmaStreamId == streamId && ms.dmaEpoch == epoch && streamId > 0 && s.smmuBypassDisabled then
       (.okWithValue ms.dmaEpoch, { s with auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .mobileSmmuGrant slot streamId =>
@@ -698,7 +700,8 @@ def stepLinuxOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
   | .linuxFork srcSlot dstSlot childDomain =>
     let src := s.slots srcSlot
     let dst := s.slots dstSlot
-    if (caller.isKernel || src.owner == caller.domain) && src.allocated && !dst.allocated && !dst.inFlightDma && srcSlot != dstSlot &&
+    if (caller.isKernel || src.owner == caller.domain) && (caller.isKernel || childDomain == caller.domain) &&
+       src.allocated && !dst.allocated && !dst.inFlightDma && srcSlot != dstSlot &&
        !(s.privateSpaceLocked && childDomain == s.privateSpaceDomain) then
       let roProt : ProtFlags := { src.prot with w := false }
       let src' := { src with prot := roProt, isCowRo := true }
@@ -780,7 +783,7 @@ def stepSysDexOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     else (.denied, s)
   | .netTcpTlsIo sessionId dataTag =>
     let sess := s.tlsSessions sessionId
-    if sess.authenticated && sess.cnsa2Suite && !sess.aborted && s.cnsa2Only && !s.activeClassicalCrypto then
+    if (caller.isKernel || sess.ownerDomain == caller.domain) && sess.authenticated && sess.cnsa2Suite && !sess.aborted && s.cnsa2Only && !s.activeClassicalCrypto then
       (.okWithValue (sess.epoch + dataTag), { s with auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .shellDispatch targetDomain cmdId =>
@@ -847,8 +850,8 @@ def stepSecTlsOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
   match op with
   | .secCreateKey keyIdx isCe capGen keySecret =>
     let vs := s.vaultSlots keyIdx
-    if s.lockState != .emergencyWiped && !vs.active && s.cnsa2Only && !s.activeClassicalCrypto &&
-       (!isCe || s.lockState == .unlocked) then
+    if caller.isKernel && s.lockState != .emergencyWiped && !vs.active && s.cnsa2Only && !s.activeClassicalCrypto &&
+       (!isCe || s.lockState == .unlocked) && capGen > 0 then
       let vs' := {
         active := true
         isCe := isCe
@@ -863,19 +866,20 @@ def stepSecTlsOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
   | .secUseKeyAead keyIdx aad =>
     let vs := s.vaultSlots keyIdx
     if s.lockState != .emergencyWiped && vs.active && (caller.isKernel || vs.ownerDomain == caller.domain) &&
-       (!vs.isCe || s.lockState == .unlocked) && s.cnsa2Only && !s.activeClassicalCrypto then
+       (!vs.isCe || s.lockState == .unlocked) && s.cnsa2Only && !s.activeClassicalCrypto && vs.capGen > 0 then
       let vs' := { vs with nonceCounter := vs.nonceCounter + 1 }
       (.okWithValue (vs.nonceCounter + aad), { s with vaultSlots := updateFn s.vaultSlots keyIdx vs', auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .secTransitionLock newState =>
     if s.lockState != .emergencyWiped && newState != .emergencyWiped &&
-       (newState != .unlocked || caller.isUserGesture || caller.isKernel) then
+       (caller.isKernel || caller.isUserGesture) then
       let newUsb := if newState == .unlocked then s.usbcDataAllowed else false
       (.ok, { s with lockState := newState, usbcDataAllowed := newUsb, auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .secEmergencyWipe _keyIdx slot =>
     let ms := s.slots slot
-    if (caller.isKernel || (caller.isUserGesture && ms.owner == caller.domain)) && !ms.inFlightDma then
+    if (caller.isKernel || (caller.isUserGesture && ms.owner == caller.domain)) &&
+       s.lockState != .emergencyWiped && !ms.inFlightDma then
       (.ok, {
         s with
         lockState := .emergencyWiped
@@ -888,24 +892,26 @@ def stepSecTlsOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     else (.denied, s)
   | .tlsHandshakeSelect sessionId useCnsa2 authOk serverSecret =>
     let sess := s.tlsSessions sessionId
-    if useCnsa2 && authOk && s.cnsa2Only && !s.activeClassicalCrypto then
+    if ((!sess.authenticated && sess.epoch == 0) || caller.isKernel || sess.ownerDomain == caller.domain) &&
+       useCnsa2 && authOk && s.cnsa2Only && !s.activeClassicalCrypto then
       let sess' := {
         cnsa2Suite := true
         authenticated := true
         epoch := sess.epoch + 1
         aborted := false
         serverSecret := serverSecret
+        ownerDomain := if sess.authenticated then sess.ownerDomain else caller.domain
       }
       (.okWithValue sess'.epoch, { s with tlsSessions := updateFn s.tlsSessions sessionId sess', auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .tlsAppData sessionId dataTag =>
     let sess := s.tlsSessions sessionId
-    if sess.authenticated && sess.cnsa2Suite && !sess.aborted && s.cnsa2Only && !s.activeClassicalCrypto then
+    if (caller.isKernel || sess.ownerDomain == caller.domain) && sess.authenticated && sess.cnsa2Suite && !sess.aborted && s.cnsa2Only && !s.activeClassicalCrypto then
       (.okWithValue (sess.epoch + dataTag), { s with auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .tlsKeyUpdate sessionId =>
     let sess := s.tlsSessions sessionId
-    if sess.authenticated && sess.cnsa2Suite && !sess.aborted && s.cnsa2Only && !s.activeClassicalCrypto then
+    if (caller.isKernel || sess.ownerDomain == caller.domain) && sess.authenticated && sess.cnsa2Suite && !sess.aborted && s.cnsa2Only && !s.activeClassicalCrypto then
       let sess' := { sess with epoch := sess.epoch + 1 }
       (.okWithValue sess'.epoch, { s with tlsSessions := updateFn s.tlsSessions sessionId sess', auditCounter := s.auditCounter + 1 })
     else (.denied, s)
@@ -935,7 +941,8 @@ def stepPkgPermPlatOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
       (.okWithValue nextEpoch, { s with pkgs := updateFn s.pkgs pkgId (some pkg), auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .permGrantScoped leaseId ownerDomain perm oneTime =>
-    if (caller.isKernel || (caller.isUserGesture && ownerDomain == caller.domain)) && !(s.leases leaseId).active then
+    if (caller.isKernel || (caller.isUserGesture && ownerDomain == caller.domain)) &&
+       !(s.leases leaseId).active && !(s.privateSpaceLocked && ownerDomain == s.privateSpaceDomain) then
       let l : ScopedLease := {
         active := true
         ownerDomain := ownerDomain
@@ -966,18 +973,20 @@ def stepPkgPermPlatOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     else (.denied, s)
   | .platWirelessHandshake sessionId useCnsa2 authOk serverSecret =>
     let sess := s.tlsSessions sessionId
-    if useCnsa2 && authOk && s.cnsa2Only && !s.activeClassicalCrypto then
+    if ((!sess.authenticated && sess.epoch == 0) || caller.isKernel || sess.ownerDomain == caller.domain) &&
+       useCnsa2 && authOk && s.cnsa2Only && !s.activeClassicalCrypto then
       let sess' := {
         cnsa2Suite := true
         authenticated := true
         epoch := sess.epoch + 1
         aborted := false
         serverSecret := serverSecret
+        ownerDomain := if sess.authenticated then sess.ownerDomain else caller.domain
       }
       (.okWithValue sess'.epoch, { s with tlsSessions := updateFn s.tlsSessions sessionId sess', auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .platImeInput targetDomain inputTag =>
-    if (caller.isKernel || caller.domain == targetDomain) && s.topSurfaceUnoccluded && !(s.privateSpaceLocked && targetDomain == s.privateSpaceDomain) then
+    if (caller.isKernel || caller.isUserGesture) && s.topSurfaceUnoccluded && !(s.privateSpaceLocked && targetDomain == s.privateSpaceDomain) then
       (.okWithValue inputTag, { s with foregroundDomain := targetDomain, auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .platPasskeyAutofill originId targetDomain =>
@@ -994,18 +1003,20 @@ def stepPocketCapUiOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
     WholeOsOutcome × WholeOsState :=
   match op with
   | .pocketUsbcAttach requestData =>
-    if requestData && s.lockState != .unlocked then
-      (.denied, s)
-    else
+    if (caller.isKernel || caller.isUserGesture) && (!requestData || s.lockState == .unlocked) then
       (.ok, { s with usbcDataAllowed := requestData, auditCounter := s.auditCounter + 1 })
+    else
+      (.denied, s)
   | .pocketThermalStep emergency =>
     if caller.isKernel || caller.isHalInit then
       (.ok, { s with thermalEmergency := emergency, auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .pocketEmergencyCall active =>
-    (.ok, { s with emergencyCallActive := active, auditCounter := s.auditCounter + 1 })
-  | .pocketSetPrivateSpaceLock locked =>
     if caller.isKernel || caller.isUserGesture then
+      (.ok, { s with emergencyCallActive := active, auditCounter := s.auditCounter + 1 })
+    else (.denied, s)
+  | .pocketSetPrivateSpaceLock locked =>
+    if caller.isKernel || (caller.isUserGesture && (locked || (caller.attestationValid && s.lockState != .emergencyWiped))) then
       if locked then
         let newFg :=
           if s.foregroundDomain == s.privateSpaceDomain then
@@ -1027,7 +1038,7 @@ def stepPocketCapUiOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
   | .capWebviewMapPage originId boundDomain wxClean originSecret =>
     let ownerOk :=
       match s.origins originId with
-      | some old => caller.isKernel || old.boundDomain == boundDomain
+      | some old => old.boundDomain == boundDomain
       | none => true
     if (caller.isKernel || caller.domain == boundDomain) && ownerOk && wxClean && !(s.privateSpaceLocked && boundDomain == s.privateSpaceDomain) then
       let o : WebOrigin := {
@@ -1047,7 +1058,7 @@ def stepPocketCapUiOp (s : WholeOsState) (caller : CallerCtx) (op : WholeOsOp) :
       else (.denied, s)
     | _, _ => (.denied, s)
   | .capOAuthCallback nonce targetDomain =>
-    if !(s.spentOAuthNonces nonce) && !(s.privateSpaceLocked && targetDomain == s.privateSpaceDomain) then
+    if (caller.isKernel || caller.domain == targetDomain) && !(s.spentOAuthNonces nonce) && !(s.privateSpaceLocked && targetDomain == s.privateSpaceDomain) then
       (.ok, { s with spentOAuthNonces := updateFn s.spentOAuthNonces nonce true, auditCounter := s.auditCounter + 1 })
     else (.denied, s)
   | .uiCompositorTap targetDomain elapsedMs =>
@@ -1919,6 +1930,70 @@ theorem uiCompositorTap_fast_dwell_denied (s : WholeOsState) (caller : CallerCtx
 theorem pureReadObserver_other_domain_denied (s : WholeOsState) (caller : CallerCtx)
     (slot : Nat) (hk : caller.isKernel = false) (hd : (s.slots slot).owner ≠ caller.domain) :
     (stepWholeOs s caller (.pureReadObserver slot)).1 = .denied := by
+  simp [stepWholeOs, stepPocketCapUiOp, hk, hd]
+
+theorem kernRevokeCapSubtree_unpriv_denied (s : WholeOsState) (caller : CallerCtx)
+    (pIdx cIdx : Nat) (hk : caller.isKernel = false) :
+    (stepWholeOs s caller (.kernRevokeCapSubtree pIdx cIdx)).1 = .denied := by
+  simp [stepWholeOs, stepKernOp, hk]
+
+theorem linuxFork_cross_domain_denied (s : WholeOsState) (caller : CallerCtx)
+    (srcSlot dstSlot : Nat) (childDomain : DomainId)
+    (hk : caller.isKernel = false) (hne : childDomain ≠ caller.domain) :
+    (stepWholeOs s caller (.linuxFork srcSlot dstSlot childDomain)).1 = .denied := by
+  simp [stepWholeOs, stepLinuxOp, hk, hne]
+
+theorem secCreateKey_unpriv_denied (s : WholeOsState) (caller : CallerCtx)
+    (keyIdx : Nat) (isCe : Bool) (capGen secret : Nat) (hk : caller.isKernel = false) :
+    (stepWholeOs s caller (.secCreateKey keyIdx isCe capGen secret)).1 = .denied := by
+  simp [stepWholeOs, stepSecTlsOp, hk]
+
+theorem secTransitionLock_no_gesture_denied (s : WholeOsState) (caller : CallerCtx)
+    (newState : LockState) (hk : caller.isKernel = false) (hg : caller.isUserGesture = false) :
+    (stepWholeOs s caller (.secTransitionLock newState)).1 = .denied := by
+  simp [stepWholeOs, stepSecTlsOp, hk, hg]
+
+theorem tlsHandshakeSelect_hijack_denied (s : WholeOsState) (caller : CallerCtx)
+    (sessionId : Nat) (useCnsa2 authOk : Bool) (secret : Nat)
+    (hk : caller.isKernel = false)
+    (ha : (s.tlsSessions sessionId).authenticated = true)
+    (ho : (s.tlsSessions sessionId).ownerDomain ≠ caller.domain) :
+    (stepWholeOs s caller (.tlsHandshakeSelect sessionId useCnsa2 authOk secret)).1 = .denied := by
+  simp [stepWholeOs, stepSecTlsOp, hk, ha, ho]
+
+theorem tlsKeyUpdate_cross_domain_denied (s : WholeOsState) (caller : CallerCtx)
+    (sessionId : Nat) (hk : caller.isKernel = false)
+    (ho : (s.tlsSessions sessionId).ownerDomain ≠ caller.domain) :
+    (stepWholeOs s caller (.tlsKeyUpdate sessionId)).1 = .denied := by
+  simp [stepWholeOs, stepSecTlsOp, hk, ho]
+
+theorem platWirelessHandshake_hijack_denied (s : WholeOsState) (caller : CallerCtx)
+    (sessionId : Nat) (useCnsa2 authOk : Bool) (secret : Nat)
+    (hk : caller.isKernel = false)
+    (ha : (s.tlsSessions sessionId).authenticated = true)
+    (ho : (s.tlsSessions sessionId).ownerDomain ≠ caller.domain) :
+    (stepWholeOs s caller (.platWirelessHandshake sessionId useCnsa2 authOk secret)).1 = .denied := by
+  simp [stepWholeOs, stepPkgPermPlatOp, hk, ha, ho]
+
+theorem pocketUsbcAttach_no_gesture_denied (s : WholeOsState) (caller : CallerCtx)
+    (reqData : Bool) (hk : caller.isKernel = false) (hg : caller.isUserGesture = false) :
+    (stepWholeOs s caller (.pocketUsbcAttach reqData)).1 = .denied := by
+  simp [stepWholeOs, stepPocketCapUiOp, hk, hg]
+
+theorem pocketEmergencyCall_no_gesture_denied (s : WholeOsState) (caller : CallerCtx)
+    (active : Bool) (hk : caller.isKernel = false) (hg : caller.isUserGesture = false) :
+    (stepWholeOs s caller (.pocketEmergencyCall active)).1 = .denied := by
+  simp [stepWholeOs, stepPocketCapUiOp, hk, hg]
+
+theorem pocketSetPrivateSpaceLock_unattested_unlock_denied (s : WholeOsState) (caller : CallerCtx)
+    (hk : caller.isKernel = false) (hatt : caller.attestationValid = false) :
+    (stepWholeOs s caller (.pocketSetPrivateSpaceLock false)).1 = .denied := by
+  simp [stepWholeOs, stepPocketCapUiOp, hk, hatt]
+
+theorem capOAuthCallback_cross_domain_denied (s : WholeOsState) (caller : CallerCtx)
+    (nonce : Nat) (target : DomainId)
+    (hk : caller.isKernel = false) (hd : caller.domain ≠ target) :
+    (stepWholeOs s caller (.capOAuthCallback nonce target)).1 = .denied := by
   simp [stepWholeOs, stepPocketCapUiOp, hk, hd]
 
 end BraceWholeOs

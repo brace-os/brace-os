@@ -18,14 +18,16 @@ pub const MAX_WEB_PAGES: usize = 32usize;
 pub const MAX_PAGES_PER_ORIGIN: usize = 8usize;
 pub const MAX_OAUTH_FLOWS: usize = 16usize;
 pub const MAX_OAUTH_FLOWS_PER_ORIGIN: usize = 2usize;
-pub const MAX_SPENT_NONCE_TOMBSTONES: usize = 64usize;
+pub const MAX_SPENT_NONCE_TOMBSTONES: usize = 256usize;
 pub const PKCE_VERIFIER_MIN_BYTES: usize = 32usize;
 pub const PKCE_VERIFIER_MAX_BYTES: usize = 128usize;
+pub const OAUTH_FLOW_TTL_MS: u64 = 300000u64;
 
 const MAX_U32: u32 = 0xFFFF_FFFFu32;
 const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
 const MIN_NONCE_DISTINCT_BYTES: usize = 8usize;
-const SPENT_NONCE_RING_BYTES: usize = 3072usize;
+const SPENT_NONCE_RING_BYTES: usize = 12288usize;
+const SPENT_NONCE_BLOOM_WORDS: usize = 64usize;
 
 const SHA512_K: [u64; 80] = [
     0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
@@ -92,6 +94,8 @@ pub enum WebviewError {
     OAuthOriginMismatch,
     OAuthDomainMismatch,
     OAuthDuplicateState,
+    InsecureOriginScheme,
+    OAuthFlowExpired,
     GenerationExhausted,
 }
 
@@ -111,6 +115,8 @@ pub struct OriginEntry {
     pub origin_id: u32,
     pub domain_id: u32,
     pub origin_hash: u64,
+    pub is_https: bool,
+    pub port: u16,
     pub exec_mode: u32,
     pub cookie_samesite: u32,
     pub csp_policy: u32,
@@ -139,6 +145,9 @@ pub struct OAuthFlowEntry {
     origin_id: u32,
     domain_id: u32,
     origin_generation: u32,
+    pkce_method: u32,
+    created_at_ms: u64,
+    expires_at_ms: u64,
     state_nonce: [u8; 32],
     state_digest: [u8; 48],
     pkce_challenge: [u8; 48],
@@ -153,10 +162,13 @@ pub struct WebviewSandbox {
     pages: [PageEntry; 32],
     page_count: usize,
     oauth_flows: [OAuthFlowEntry; 16],
-    spent_nonce_ring: [u8; 3072],
-    spent_nonce_flags: [u8; 64],
+    spent_nonce_ring: [u8; 12288],
+    spent_nonce_flags: [u8; 256],
+    spent_nonce_bloom: [u64; 64],
+    spent_nonce_evicted: bool,
     spent_nonce_head: usize,
     next_flow_id: u64,
+    last_oauth_now_ms: u64,
     blocked_cross_origin: u64,
     blocked_wx_violations: u64,
     blocked_oauth_failures: u64,
@@ -169,6 +181,13 @@ fn sat_inc_u64(v: u64) -> u64 without(unsafe, alloc, rec, block) {
         return v + 1u64;
     }
     return v;
+}
+
+fn sat_add_u64(a: u64, b: u64) -> u64 without(unsafe, alloc, rec, block) {
+    if b > MAX_U64 - a {
+        return MAX_U64;
+    }
+    return a + b;
 }
 
 pub fn verify_pkce_method_cnsa2(method: u32) -> Result<(), WebviewError> without(unsafe, alloc, rec, block) {
@@ -318,6 +337,8 @@ pub fn empty_origin_entry() -> OriginEntry without(unsafe, alloc, rec, block) {
         origin_id: 0u32,
         domain_id: 0u32,
         origin_hash: 0u64,
+        is_https: true,
+        port: 443u16,
         exec_mode: WV_JIT_DISABLED_WX_INTERP,
         cookie_samesite: COOKIE_SAMESITE_STRICT,
         csp_policy: CSP_DEFAULT_DENY_INLINE,
@@ -346,6 +367,9 @@ fn empty_oauth_flow_entry() -> OAuthFlowEntry without(unsafe, alloc, rec, block)
         origin_id: 0u32,
         domain_id: 0u32,
         origin_generation: 0u32,
+        pkce_method: 0u32,
+        created_at_ms: 0u64,
+        expires_at_ms: 0u64,
         state_nonce: [0u8; 32],
         state_digest: [0u8; 48],
         pkce_challenge: [0u8; 48],
@@ -367,7 +391,9 @@ pub fn prot_is_wx_safe(prot: u32) -> bool without(unsafe, alloc, rec, block) {
 }
 
 pub fn is_strict_origin_policy(entry: OriginEntry) -> bool without(unsafe, alloc, rec, block) {
-    return entry.exec_mode == WV_JIT_DISABLED_WX_INTERP
+    return entry.is_https
+        && entry.port != 0u16
+        && entry.exec_mode == WV_JIT_DISABLED_WX_INTERP
         && entry.cookie_samesite == COOKIE_SAMESITE_STRICT
         && entry.csp_policy == CSP_DEFAULT_DENY_INLINE;
 }
@@ -444,10 +470,13 @@ pub fn sandbox_new() -> WebviewSandbox {
             empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(),
             empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(), empty_oauth_flow_entry(),
         ],
-        spent_nonce_ring: [0u8; 3072],
-        spent_nonce_flags: [0u8; 64],
+        spent_nonce_ring: [0u8; 12288],
+        spent_nonce_flags: [0u8; 256],
+        spent_nonce_bloom: [0u64; 64],
+        spent_nonce_evicted: false,
         spent_nonce_head: 0usize,
         next_flow_id: 1u64,
+        last_oauth_now_ms: 0u64,
         blocked_cross_origin: 0u64,
         blocked_wx_violations: 0u64,
         blocked_oauth_failures: 0u64,
@@ -485,11 +514,18 @@ pub fn sandbox_init(sb: &mut WebviewSandbox) {
         sb.spent_nonce_flags[fl] = 0u8;
         fl = fl + 1usize;
     }
+    let mut bl: usize = 0usize;
+    while bl < SPENT_NONCE_BLOOM_WORDS {
+        sb.spent_nonce_bloom[bl] = 0u64;
+        bl = bl + 1usize;
+    }
+    sb.spent_nonce_evicted = false;
     sb.spent_nonce_head = 0usize;
     sb.initialized = true;
     sb.origin_count = 0usize;
     sb.page_count = 0usize;
     sb.next_flow_id = 1u64;
+    sb.last_oauth_now_ms = 0u64;
     sb.blocked_cross_origin = 0u64;
     sb.blocked_wx_violations = 0u64;
     sb.blocked_oauth_failures = 0u64;
@@ -567,21 +603,47 @@ fn count_oauth_flows_for_origin(sb: &WebviewSandbox, origin_id: u32) -> usize wi
     return count;
 }
 
-fn record_spent_nonce_digest(sb: &mut WebviewSandbox, digest: &[u8; 48]) {
-    let slot: usize = sb.spent_nonce_head;
-    let base: usize = slot * OAUTH_DIGEST_BYTES;
-    let mut i: usize = 0usize;
-    while i < OAUTH_DIGEST_BYTES {
-        sb.spent_nonce_ring[base + i] = digest[i];
-        i = i + 1usize;
-    }
-    sb.spent_nonce_flags[slot] = 1u8;
-    let next_head: usize = slot + 1usize;
-    sb.spent_nonce_head = if next_head >= MAX_SPENT_NONCE_TOMBSTONES then 0usize else next_head;
-    barriers.compiler_fence();
+fn bloom_probe_word_idx(digest: &[u8; 48], k: usize) -> usize without(unsafe, alloc, rec, block) {
+    let base: usize = k * 8usize;
+    let hi: usize = (digest[base] & 0x0Fu8) as usize;
+    let lo: usize = ((digest[base + 1usize] as usize) >> 6usize) & 3usize;
+    return ((hi << 2usize) | lo) & 63usize;
 }
 
-fn is_spent_nonce_digest(sb: &WebviewSandbox, digest: &[u8; 48]) -> bool {
+fn bloom_probe_bit_mask(digest: &[u8; 48], k: usize) -> u64 without(unsafe, alloc, rec, block) {
+    let base: usize = k * 8usize;
+    let bit: u64 = (digest[base + 1usize] & 63u8) as u64;
+    return 1u64 << bit;
+}
+
+fn bloom_insert_digest(sb: &mut WebviewSandbox, digest: &[u8; 48]) {
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        let w: usize = bloom_probe_word_idx(digest, k);
+        let m: u64 = bloom_probe_bit_mask(digest, k);
+        sb.spent_nonce_bloom[w] = sb.spent_nonce_bloom[w] | m;
+        k = k + 1usize;
+    }
+}
+
+fn bloom_contains_digest(sb: &WebviewSandbox, digest: &[u8; 48]) -> bool {
+    if !sb.spent_nonce_evicted {
+        return false;
+    }
+    let mut hits: usize = 0usize;
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        let w: usize = bloom_probe_word_idx(digest, k);
+        let m: u64 = bloom_probe_bit_mask(digest, k);
+        if (sb.spent_nonce_bloom[w] & m) != 0u64 {
+            hits = hits + 1usize;
+        }
+        k = k + 1usize;
+    }
+    return hits == 6usize;
+}
+
+fn is_spent_nonce_digest_exact(sb: &WebviewSandbox, digest: &[u8; 48]) -> bool {
     let mut found: u8 = 0u8;
     let mut slot: usize = 0usize;
     while slot < MAX_SPENT_NONCE_TOMBSTONES {
@@ -603,6 +665,39 @@ fn is_spent_nonce_digest(sb: &WebviewSandbox, digest: &[u8; 48]) -> bool {
     return found != 0u8;
 }
 
+fn record_spent_nonce_digest(sb: &mut WebviewSandbox, digest: &[u8; 48]) {
+    if is_spent_nonce_digest_exact(sb, digest) {
+        return;
+    }
+    let slot: usize = sb.spent_nonce_head;
+    let base: usize = slot * OAUTH_DIGEST_BYTES;
+    if sb.spent_nonce_flags[slot] != 0u8 {
+        let mut evicted: [u8; 48] = [0u8; 48];
+        let mut e: usize = 0usize;
+        while e < OAUTH_DIGEST_BYTES {
+            evicted[e] = sb.spent_nonce_ring[base + e];
+            e = e + 1usize;
+        }
+        bloom_insert_digest(sb, &evicted);
+        sb.spent_nonce_evicted = true;
+    }
+    let mut i: usize = 0usize;
+    while i < OAUTH_DIGEST_BYTES {
+        sb.spent_nonce_ring[base + i] = digest[i];
+        i = i + 1usize;
+    }
+    sb.spent_nonce_flags[slot] = 1u8;
+    let next_head: usize = slot + 1usize;
+    sb.spent_nonce_head = if next_head >= MAX_SPENT_NONCE_TOMBSTONES then 0usize else next_head;
+    barriers.compiler_fence();
+}
+
+fn is_spent_nonce_digest(sb: &WebviewSandbox, digest: &[u8; 48]) -> bool {
+    let is_exact: bool = is_spent_nonce_digest_exact(sb, digest);
+    let bloom: bool = bloom_contains_digest(sb, digest);
+    return is_exact || bloom;
+}
+
 fn zeroize_oauth_slot(slot: &mut OAuthFlowEntry) {
     let mut i: usize = 0usize;
     while i < OAUTH_STATE_NONCE_BYTES {
@@ -621,6 +716,9 @@ fn zeroize_oauth_slot(slot: &mut OAuthFlowEntry) {
     slot.origin_id = 0u32;
     slot.domain_id = 0u32;
     slot.origin_generation = 0u32;
+    slot.pkce_method = 0u32;
+    slot.created_at_ms = 0u64;
+    slot.expires_at_ms = 0u64;
     slot.consumed = false;
     slot.active = false;
     barriers.compiler_fence();
@@ -812,6 +910,86 @@ pub fn derive_oauth_nonce_from_entropy(
     return Result.Ok(derived);
 }
 
+pub fn register_origin_https(
+    sb: &mut WebviewSandbox,
+    origin_id: u32,
+    domain_id: u32,
+    origin_hash: u64,
+    is_https: bool,
+    port: u16,
+    exec_mode: u32,
+    cookie_samesite: u32,
+    csp_policy: u32
+) -> Result<u32, WebviewError> {
+    if !sb.initialized {
+        return Result.Err(WebviewError.NotInitialized);
+    }
+    if origin_id == 0u32 {
+        return Result.Err(WebviewError.InvalidOriginId);
+    }
+    if domain_id == 0u32 {
+        return Result.Err(WebviewError.InvalidDomainId);
+    }
+    if origin_hash == 0u64 {
+        return Result.Err(WebviewError.InvalidOriginHash);
+    }
+    if !is_https || port == 0u16 {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.InsecureOriginScheme);
+    }
+    if exec_mode != WV_JIT_DISABLED_WX_INTERP {
+        sb.blocked_wx_violations = sat_inc_u64(sb.blocked_wx_violations);
+        return Result.Err(WebviewError.JitForbidden);
+    }
+    if cookie_samesite != COOKIE_SAMESITE_STRICT {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CookiePolicyViolation);
+    }
+    if csp_policy != CSP_DEFAULT_DENY_INLINE {
+        sb.blocked_cross_origin = sat_inc_u64(sb.blocked_cross_origin);
+        return Result.Err(WebviewError.CspPolicyViolation);
+    }
+    if sb.generation == MAX_U32 {
+        return Result.Err(WebviewError.GenerationExhausted);
+    }
+    let mut free_idx: usize = MAX_WEB_ORIGINS;
+    let mut i: usize = 0usize;
+    while i < MAX_WEB_ORIGINS {
+        if sb.origins[i].active {
+            if sb.origins[i].origin_id == origin_id || sb.origins[i].origin_hash == origin_hash {
+                return Result.Err(WebviewError.DuplicateOrigin);
+            }
+            if sb.origins[i].domain_id == domain_id {
+                return Result.Err(WebviewError.DomainAlreadyBound);
+            }
+        } else if free_idx == MAX_WEB_ORIGINS {
+            free_idx = i;
+        }
+        i = i + 1usize;
+    }
+    if free_idx >= MAX_WEB_ORIGINS {
+        return Result.Err(WebviewError.OriginRegistryFull);
+    }
+    let next_gen: u32 = sb.generation + 1u32;
+    sb.generation = next_gen;
+    sb.origins[free_idx] = OriginEntry.{
+        origin_id: origin_id,
+        domain_id: domain_id,
+        origin_hash: origin_hash,
+        is_https: true,
+        port: port,
+        exec_mode: WV_JIT_DISABLED_WX_INTERP,
+        cookie_samesite: COOKIE_SAMESITE_STRICT,
+        csp_policy: CSP_DEFAULT_DENY_INLINE,
+        generation: next_gen,
+        active: true,
+    };
+    sb.origin_count = sb.origin_count + 1usize;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(next_gen);
+}
+
 pub fn register_origin(
     sb: &mut WebviewSandbox,
     origin_id: u32,
@@ -872,6 +1050,8 @@ pub fn register_origin(
         origin_id: origin_id,
         domain_id: domain_id,
         origin_hash: origin_hash,
+        is_https: true,
+        port: 443u16,
         exec_mode: WV_JIT_DISABLED_WX_INTERP,
         cookie_samesite: COOKIE_SAMESITE_STRICT,
         csp_policy: CSP_DEFAULT_DENY_INLINE,
@@ -1304,22 +1484,36 @@ pub fn verify_oauth_state_pkce_ct(
     return Result.Ok(());
 }
 
-pub fn register_oauth_flow(
+pub fn register_oauth_flow_cnsa2_ttl(
     sb: &mut WebviewSandbox,
     origin_id: u32,
     domain_id: u32,
     expected_generation: u32,
+    pkce_method: u32,
     state_nonce: &[u8],
-    pkce_challenge: &[u8]
+    pkce_challenge: &[u8],
+    now_ms: u64,
+    ttl_ms: u64
 ) -> Result<u64, WebviewError> {
     if !sb.initialized {
         return Result.Err(WebviewError.NotInitialized);
+    }
+    match verify_pkce_method_cnsa2(pkce_method) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+            return Result.Err(err);
+        }
     }
     if origin_id == 0u32 {
         return Result.Err(WebviewError.InvalidOriginId);
     }
     if domain_id == 0u32 {
         return Result.Err(WebviewError.InvalidDomainId);
+    }
+    if ttl_ms == 0u64 || now_ms < sb.last_oauth_now_ms {
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        return Result.Err(WebviewError.OAuthFlowExpired);
     }
     let origin_idx: usize = find_origin_idx(sb, origin_id);
     if origin_idx >= MAX_WEB_ORIGINS {
@@ -1379,6 +1573,8 @@ pub fn register_oauth_flow(
     }
     let flow_id: u64 = sb.next_flow_id;
     sb.next_flow_id = sb.next_flow_id + 1u64;
+    sb.last_oauth_now_ms = now_ms;
+    let expires_at_ms: u64 = sat_add_u64(now_ms, ttl_ms);
     let mut state_copy: [u8; 32] = [0u8; 32];
     let mut k: usize = 0usize;
     while k < OAUTH_STATE_NONCE_BYTES {
@@ -1396,6 +1592,9 @@ pub fn register_oauth_flow(
         origin_id: origin_id,
         domain_id: domain_id,
         origin_generation: expected_generation,
+        pkce_method: pkce_method,
+        created_at_ms: now_ms,
+        expires_at_ms: expires_at_ms,
         state_nonce: state_copy,
         state_digest: state_digest,
         pkce_challenge: pkce_copy,
@@ -1407,17 +1606,68 @@ pub fn register_oauth_flow(
     return Result.Ok(flow_id);
 }
 
-pub fn verify_and_consume_oauth_callback(
+pub fn register_oauth_flow(
+    sb: &mut WebviewSandbox,
+    origin_id: u32,
+    domain_id: u32,
+    expected_generation: u32,
+    state_nonce: &[u8],
+    pkce_challenge: &[u8]
+) -> Result<u64, WebviewError> {
+    let now_ms: u64 = sb.last_oauth_now_ms;
+    return register_oauth_flow_cnsa2_ttl(
+        sb,
+        origin_id,
+        domain_id,
+        expected_generation,
+        OAUTH_PKCE_METHOD_CNSA2_S384,
+        state_nonce,
+        pkce_challenge,
+        now_ms,
+        OAUTH_FLOW_TTL_MS
+    );
+}
+
+fn burn_oauth_flow_slot(sb: &mut WebviewSandbox, idx: usize) {
+    let digest_copy: [u8; 48] = sb.oauth_flows[idx].state_digest;
+    record_spent_nonce_digest(sb, &digest_copy);
+    sb.oauth_flows[idx].consumed = true;
+    let mut z: usize = 0usize;
+    while z < OAUTH_STATE_NONCE_BYTES {
+        sb.oauth_flows[idx].state_nonce[z] = 0u8;
+        barriers.compiler_fence();
+        z = z + 1usize;
+    }
+    let mut zp: usize = 0usize;
+    while zp < OAUTH_DIGEST_BYTES {
+        sb.oauth_flows[idx].pkce_challenge[zp] = 0u8;
+        barriers.compiler_fence();
+        zp = zp + 1usize;
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn verify_and_consume_oauth_callback_at(
     sb: &mut WebviewSandbox,
     flow_id: u64,
     origin_id: u32,
     domain_id: u32,
     expected_generation: u32,
+    pkce_method: u32,
     state_nonce: &[u8],
-    pkce_code_verifier: &[u8]
+    pkce_code_verifier: &[u8],
+    now_ms: u64
 ) -> Result<(), WebviewError> {
     if !sb.initialized {
         return Result.Err(WebviewError.NotInitialized);
+    }
+    match verify_pkce_method_cnsa2(pkce_method) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+            return Result.Err(err);
+        }
     }
     if state_nonce.len() != OAUTH_STATE_NONCE_BYTES {
         sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
@@ -1431,71 +1681,83 @@ pub fn verify_and_consume_oauth_callback(
     let verifier_digest: [u8; 48] = sha384_bytes(pkce_code_verifier);
     let idx: usize = find_oauth_flow_idx(sb, flow_id);
     let origin_idx: usize = find_origin_idx(sb, origin_id);
-    let mut meta_fail: u8 = 0u8;
-    if flow_id == 0u64 || idx >= MAX_OAUTH_FLOWS || origin_idx >= MAX_WEB_ORIGINS {
-        meta_fail = 1u8;
-    }
-    let safe_idx: usize = if idx < MAX_OAUTH_FLOWS then idx else 0usize;
-    let safe_oidx: usize = if origin_idx < MAX_WEB_ORIGINS then origin_idx else 0usize;
-    if meta_fail == 0u8 {
-        if !is_strict_origin_policy(sb.origins[safe_oidx]) {
-            meta_fail = 1u8;
-        }
-        if sb.origins[safe_oidx].generation != expected_generation {
-            meta_fail = 1u8;
-        }
-        if sb.oauth_flows[safe_idx].origin_id != origin_id
-            || sb.oauth_flows[safe_idx].origin_generation != expected_generation {
-            meta_fail = 1u8;
-        }
-        if sb.oauth_flows[safe_idx].domain_id != domain_id
-            || sb.origins[safe_oidx].domain_id != domain_id {
-            meta_fail = 1u8;
-        }
-        if sb.oauth_flows[safe_idx].consumed {
-            meta_fail = 1u8;
-        }
-    }
+    let flow_valid_idx: bool = flow_id != 0u64 && idx < MAX_OAUTH_FLOWS;
+    let origin_valid_idx: bool = origin_idx < MAX_WEB_ORIGINS;
+    let safe_idx: usize = if flow_valid_idx then idx else 0usize;
+    let f_origin_id: u32 = if flow_valid_idx then sb.oauth_flows[safe_idx].origin_id else 0u32;
+    let f_domain_id: u32 = if flow_valid_idx then sb.oauth_flows[safe_idx].domain_id else 0u32;
+    let f_origin_gen: u32 = if flow_valid_idx then sb.oauth_flows[safe_idx].origin_generation else 0u32;
+    let f_pkce_method: u32 = if flow_valid_idx then sb.oauth_flows[safe_idx].pkce_method else 0u32;
+    let f_consumed: bool = if flow_valid_idx then sb.oauth_flows[safe_idx].consumed else true;
+    let f_created_ms: u64 = if flow_valid_idx then sb.oauth_flows[safe_idx].created_at_ms else 0u64;
+    let f_expires_ms: u64 = if flow_valid_idx then sb.oauth_flows[safe_idx].expires_at_ms else 0u64;
+    let origin_copy: OriginEntry = if origin_valid_idx then sb.origins[origin_idx] else empty_origin_entry();
+    let mut meta_fail: u8 = if flow_valid_idx && origin_valid_idx then 0u8 else 1u8;
+    meta_fail = meta_fail | (if !is_strict_origin_policy(origin_copy) then 1u8 else 0u8);
+    meta_fail = meta_fail | (if origin_copy.generation != expected_generation then 1u8 else 0u8);
+    meta_fail = meta_fail | (if f_origin_id != origin_id || f_origin_gen != expected_generation then 1u8 else 0u8);
+    meta_fail = meta_fail | (if f_domain_id != domain_id || origin_copy.domain_id != domain_id then 1u8 else 0u8);
+    meta_fail = meta_fail | (if f_pkce_method != pkce_method then 1u8 else 0u8);
+    meta_fail = meta_fail | (if f_consumed then 1u8 else 0u8);
+    let expired_fail: u8 = if now_ms < sb.last_oauth_now_ms || now_ms < f_created_ms || now_ms > f_expires_ms then 1u8 else 0u8;
     let mut state_diff: u8 = 0u8;
     let mut pkce_diff: u8 = 0u8;
     let mut i: usize = 0usize;
     while i < OAUTH_STATE_NONCE_BYTES {
-        state_diff = state_diff | (sb.oauth_flows[safe_idx].state_nonce[i] ^ state_nonce[i]);
+        let slot_b: u8 = if flow_valid_idx then sb.oauth_flows[safe_idx].state_nonce[i] else 0u8;
+        state_diff = state_diff | (slot_b ^ state_nonce[i]);
         barriers.compiler_fence();
         i = i + 1usize;
     }
     let mut j: usize = 0usize;
     while j < OAUTH_DIGEST_BYTES {
-        pkce_diff = pkce_diff | (sb.oauth_flows[safe_idx].pkce_challenge[j] ^ verifier_digest[j]);
+        let slot_p: u8 = if flow_valid_idx then sb.oauth_flows[safe_idx].pkce_challenge[j] else 0u8;
+        pkce_diff = pkce_diff | (slot_p ^ verifier_digest[j]);
         barriers.compiler_fence();
         j = j + 1usize;
     }
-    let combined_fail: u8 = state_diff | pkce_diff | meta_fail;
+    let combined_fail: u8 = state_diff | pkce_diff | meta_fail | expired_fail;
     barriers.compiler_fence();
     barriers.csdb();
+    if flow_valid_idx && meta_fail == 0u8 && state_diff == 0u8 && (pkce_diff != 0u8 || expired_fail != 0u8) {
+        burn_oauth_flow_slot(sb, idx);
+        sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
+        if expired_fail != 0u8 {
+            return Result.Err(WebviewError.OAuthFlowExpired);
+        }
+        return Result.Err(WebviewError.OAuthCallbackVerificationFailed);
+    }
     if combined_fail != 0u8 {
         sb.blocked_oauth_failures = sat_inc_u64(sb.blocked_oauth_failures);
         return Result.Err(WebviewError.OAuthCallbackVerificationFailed);
     }
-    let digest_copy: [u8; 48] = sb.oauth_flows[safe_idx].state_digest;
-    record_spent_nonce_digest(sb, &digest_copy);
-    sb.oauth_flows[safe_idx].consumed = true;
-    let mut z: usize = 0usize;
-    while z < OAUTH_STATE_NONCE_BYTES {
-        sb.oauth_flows[safe_idx].state_nonce[z] = 0u8;
-        barriers.compiler_fence();
-        z = z + 1usize;
-    }
-    let mut zp: usize = 0usize;
-    while zp < OAUTH_DIGEST_BYTES {
-        sb.oauth_flows[safe_idx].pkce_challenge[zp] = 0u8;
-        barriers.compiler_fence();
-        zp = zp + 1usize;
-    }
+    sb.last_oauth_now_ms = now_ms;
+    burn_oauth_flow_slot(sb, idx);
     sb.verified_oauth_callbacks = sat_inc_u64(sb.verified_oauth_callbacks);
-    barriers.compiler_fence();
-    barriers.dsb_ish();
     return Result.Ok(());
+}
+
+pub fn verify_and_consume_oauth_callback(
+    sb: &mut WebviewSandbox,
+    flow_id: u64,
+    origin_id: u32,
+    domain_id: u32,
+    expected_generation: u32,
+    state_nonce: &[u8],
+    pkce_code_verifier: &[u8]
+) -> Result<(), WebviewError> {
+    let now_ms: u64 = sb.last_oauth_now_ms;
+    return verify_and_consume_oauth_callback_at(
+        sb,
+        flow_id,
+        origin_id,
+        domain_id,
+        expected_generation,
+        OAUTH_PKCE_METHOD_CNSA2_S384,
+        state_nonce,
+        pkce_code_verifier,
+        now_ms
+    );
 }
 
 pub fn release_consumed_oauth_flow(

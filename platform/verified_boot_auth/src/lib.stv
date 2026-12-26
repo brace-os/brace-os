@@ -706,6 +706,165 @@ pub fn verify_avb_header(
     );
 }
 
+pub fn verify_verity_block_digest_cnsa2(
+    magic: u32,
+    alg_id: u32,
+    root_signed_ok: bool,
+    rollback_idx: u32,
+    hw_fuse_idx: u32,
+    block_len: usize,
+    proof_path_valid: bool,
+    block_hash: &[u8; 48],
+    expected_leaf: &[u8; 48]
+) -> Result<(), BootAuthError> {
+    match verify_avb_header_cnsa2(magic, alg_id, root_signed_ok, rollback_idx, hw_fuse_idx) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if block_len != VERITY_BLOCK_BYTES {
+        return Result.Err(BootAuthError.VerityBlockSizeMismatch);
+    }
+    if !proof_path_valid {
+        return Result.Err(BootAuthError.InvalidProofPath);
+    }
+    if !ct_digest_eq_48(block_hash, expected_leaf) {
+        return Result.Err(BootAuthError.VerityHashMismatch);
+    }
+    return Result.Ok(());
+}
+
+fn verity_hash_leaf(block_hash: &[u8; 48]) -> [u8; 48] {
+    let mut buf: [u8; 49] = [0u8; 49];
+    buf[0usize] = 0x00u8;
+    let mut i: usize = 0usize;
+    while i < VERITY_DIGEST_BYTES {
+        buf[1usize + i] = block_hash[i];
+        i = i + 1usize;
+    }
+    return sha384_bytes(&buf);
+}
+
+fn verity_hash_node(left: &[u8; 48], right: &[u8; 48]) -> [u8; 48] {
+    let mut buf: [u8; 97] = [0u8; 97];
+    buf[0usize] = 0x01u8;
+    let mut i: usize = 0usize;
+    while i < VERITY_DIGEST_BYTES {
+        buf[1usize + i] = left[i];
+        buf[49usize + i] = right[i];
+        i = i + 1usize;
+    }
+    return sha384_bytes(&buf);
+}
+
+pub fn verify_dm_verity_merkle_path(
+    block_bytes: &[u8],
+    block_index: u64,
+    merkle_siblings: &[u8],
+    expected_root: &[u8; 48]
+) -> Result<(), BootAuthError> {
+    if block_bytes.len() != VERITY_BLOCK_BYTES {
+        return Result.Err(BootAuthError.VerityBlockSizeMismatch);
+    }
+    if merkle_siblings.len() == 0usize || (merkle_siblings.len() % VERITY_DIGEST_BYTES) != 0usize {
+        return Result.Err(BootAuthError.InvalidProofPath);
+    }
+    let levels: usize = merkle_siblings.len() / VERITY_DIGEST_BYTES;
+    if levels > 32usize {
+        return Result.Err(BootAuthError.InvalidProofPath);
+    }
+    let block_digest: [u8; 48] = sha384_bytes(block_bytes);
+    let mut cur: [u8; 48] = verity_hash_leaf(&block_digest);
+    let mut idx: u64 = block_index;
+    let mut lvl: usize = 0usize;
+    while lvl < levels {
+        let base: usize = lvl * VERITY_DIGEST_BYTES;
+        let mut sib: [u8; 48] = [0u8; 48];
+        let mut k: usize = 0usize;
+        while k < VERITY_DIGEST_BYTES {
+            sib[k] = merkle_siblings[base + k];
+            k = k + 1usize;
+        }
+        if (idx & 1u64) == 1u64 {
+            cur = verity_hash_node(&sib, &cur);
+        } else {
+            cur = verity_hash_node(&cur, &sib);
+        }
+        idx = idx >> 1u64;
+        lvl = lvl + 1usize;
+    }
+    if !ct_digest_eq_48(&cur, expected_root) {
+        return Result.Err(BootAuthError.VerityHashMismatch);
+    }
+    return Result.Ok(());
+}
+
+pub fn verify_verity_block_cnsa2(
+    magic: u32,
+    alg_id: u32,
+    rollback_idx: u32,
+    hw_fuse_idx: u32,
+    lmtype: u32,
+    otstype: u32,
+    tree_id: &[u8; 16],
+    leaf_q: u32,
+    nonce_c: &[u8; 48],
+    sig_ys: &[u8; 2400],
+    lms_auth_path: &[u8],
+    lms_expected_root: &[u8; 48],
+    replay_state: &mut LmsLeafReplayState,
+    block_bytes: &[u8],
+    block_index: u64,
+    merkle_siblings: &[u8],
+    expected_verity_root: &[u8; 48]
+) -> Result<(), BootAuthError> {
+    match verify_boot_root_alg_cnsa2(alg_id) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if magic != AVB_MAGIC {
+        return Result.Err(BootAuthError.BadAvbMagic);
+    }
+    if rollback_idx < hw_fuse_idx {
+        return Result.Err(BootAuthError.RollbackRejected);
+    }
+    if !is_allowed_lmots_sha384_type(otstype) {
+        return Result.Err(BootAuthError.ClassicalCryptoForbidden);
+    }
+    let Option.Some(ots_pub_k) = lms_ots_sha384_w8_derive_pub(
+        otstype,
+        tree_id,
+        leaf_q,
+        nonce_c,
+        expected_verity_root,
+        sig_ys
+    ) else {
+        return Result.Err(BootAuthError.RootSignatureInvalid);
+    };
+    if !lms_sha384_verify_merkle_root(
+        lmtype,
+        tree_id,
+        leaf_q,
+        &ots_pub_k,
+        lms_auth_path,
+        lms_expected_root
+    ) {
+        return Result.Err(BootAuthError.RootSignatureInvalid);
+    }
+    if !lms_consume_leaf_index(replay_state, leaf_q) {
+        return Result.Err(BootAuthError.RootSignatureInvalid);
+    }
+    return verify_dm_verity_merkle_path(
+        block_bytes,
+        block_index,
+        merkle_siblings,
+        expected_verity_root
+    );
+}
+
 pub fn verify_verity_block_digest_full(
     magic: u32,
     root_signed_ok: bool,
@@ -866,6 +1025,18 @@ pub fn ab_stage_slot(
             return Result.Err(err);
         }
     }
+    let Option.Some(active_meta) = try_read_slot_meta(state, state.active_slot) else {
+        return Result.Err(BootAuthError.InvalidSlot);
+    };
+    if rollback_idx < active_meta.rollback_idx {
+        return Result.Err(BootAuthError.RollbackRejected);
+    }
+    let Option.Some(target_meta) = try_read_slot_meta(state, target_slot) else {
+        return Result.Err(BootAuthError.InvalidSlot);
+    };
+    if target_meta.avb_magic == AVB_MAGIC && rollback_idx < target_meta.rollback_idx {
+        return Result.Err(BootAuthError.RollbackRejected);
+    }
     if !try_write_slot_meta(state, target_slot, slot_meta_pending(rollback_idx, root_signed_ok)) {
         return Result.Err(BootAuthError.InvalidSlot);
     }
@@ -875,6 +1046,23 @@ pub fn ab_stage_slot(
     barriers.compiler_fence();
     barriers.dsb_ish();
     return Result.Ok(());
+}
+
+pub fn ab_stage_slot_cnsa2(
+    state: &mut AbBootState,
+    target_slot: u32,
+    avb_magic: u32,
+    alg_id: u32,
+    root_signed_ok: bool,
+    rollback_idx: u32
+) -> Result<(), BootAuthError> {
+    match verify_boot_root_alg_cnsa2(alg_id) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return ab_stage_slot(state, target_slot, avb_magic, root_signed_ok, rollback_idx);
 }
 
 pub fn ab_stage_alternate_slot(

@@ -1,4 +1,6 @@
 import hal.barriers;
+import art_rt.aot_pipeline;
+import art_rt.canvas_shim;
 
 pub const ART_RT_ABI_VERSION: u32 = 1u32;
 pub const MAX_HEAP_SLOTS: usize = 128usize;
@@ -29,6 +31,7 @@ pub struct HeapSlot {
     gen_epoch: u16,
     mte_tag: u8,
     is_old_gen: bool,
+    is_backing_array: bool,
     marked: bool,
     class_id: u32,
     length: u32,
@@ -127,6 +130,7 @@ fn empty_slot(gen_epoch: u16, mte_tag: u8) -> HeapSlot {
         gen_epoch: gen_epoch,
         mte_tag: mte_tag,
         is_old_gen: false,
+        is_backing_array: false,
         marked: false,
         class_id: 0u32,
         length: 0u32,
@@ -181,6 +185,19 @@ pub fn decode_handle(handle: u64) -> Result<DecodedHandle, ArtError> {
     });
 }
 
+pub fn empty_managed_heap() -> ManagedHeap {
+    return ManagedHeap.{
+        slots: [empty_slot(0u16, MTE_TAG_MIN); 128],
+        card_table: [false; 128],
+        worklist: [0usize; 128],
+        worklist_len: 0usize,
+        safepoint_requested: false,
+        safepoint_count: 0u64,
+        gc_cycles: 0u64,
+        live_count: 0u32,
+    };
+}
+
 pub fn heap_init(heap: &mut ManagedHeap) {
     let mut i: usize = 0usize;
     while i < MAX_HEAP_SLOTS {
@@ -213,6 +230,7 @@ fn alloc_slot(heap: &mut ManagedHeap, class_id: u32, length: u32, is_old_gen: bo
                     gen_epoch: epoch,
                     mte_tag: tag,
                     is_old_gen: is_old_gen,
+                    is_backing_array: false,
                     marked: false,
                     class_id: class_id,
                     length: length,
@@ -294,6 +312,9 @@ pub fn read_child_slot_id(heap: &ManagedHeap, handle: u64) -> Result<u32, ArtErr
 
 pub fn write_scalar_field(heap: &mut ManagedHeap, handle: u64, val: i64) -> Result<(), ArtError> {
     let idx: usize = deref_slot(heap, handle)?;
+    if heap.slots[idx].is_backing_array || heap.slots[idx].length > 0u32 {
+        return Result.Err(ArtError.InvalidSlot);
+    }
     heap.slots[idx].scalar_val = val;
     return Result.Ok(());
 }
@@ -546,4 +567,124 @@ pub fn poll_safepoint(heap: &mut ManagedHeap, roots: &[u64]) -> u32 {
         return collect_garbage_full(heap, roots);
     }
     return minor_reclaimed;
+}
+
+pub struct ArtThreadState {
+    pub safepoint_flag: u64,
+    pub thread_id: u32,
+    pub active: bool,
+    pub polls_hit: u64,
+}
+
+impl Copy for ArtThreadState {}
+
+pub fn art_thread_init(thread_id: u32) -> ArtThreadState {
+    return ArtThreadState.{
+        safepoint_flag: 0u64,
+        thread_id: thread_id,
+        active: true,
+        polls_hit: 0u64,
+    };
+}
+
+pub fn art_arm_thread_safepoint(thread: &mut ArtThreadState, heap: &mut ManagedHeap) {
+    if !thread.active {
+        return;
+    }
+    thread.safepoint_flag = 1u64;
+    request_safepoint(heap);
+    barriers.dmb_ishst();
+}
+
+pub fn art_poll_safepoint_thread(
+    thread: &mut ArtThreadState,
+    heap: &mut ManagedHeap,
+    roots: &[u64],
+) -> u32 {
+    if !thread.active {
+        return 0u32;
+    }
+    barriers.dmb_ishld();
+    if thread.safepoint_flag == 0u64 && !heap.safepoint_requested {
+        return 0u32;
+    }
+    thread.safepoint_flag = 0u64;
+    barriers.dmb_ishst();
+    thread.polls_hit = thread.polls_hit +% 1u64;
+    if !heap.safepoint_requested {
+        heap.safepoint_requested = true;
+    }
+    return poll_safepoint(heap, roots);
+}
+
+pub fn alloc_managed_i32_array(
+    heap: &mut ManagedHeap,
+    class_id: u32,
+    length: u32,
+    backing_words: &mut [i32],
+    backing_used: &mut usize,
+) -> Result<u64, ArtError> {
+    let len_sz = length as usize;
+    if *backing_used > backing_words.len() || len_sz > backing_words.len() - *backing_used {
+        return Result.Err(ArtError.BoundsError);
+    }
+    let handle = alloc_array(heap, class_id, length)?;
+    let slot_idx = deref_slot(heap, handle)?;
+    let base_off = *backing_used;
+    let mut i: usize = 0usize;
+    while i < len_sz {
+        backing_words[base_off + i] = 0i32;
+        i = i + 1usize;
+    }
+    *backing_used = base_off + len_sz;
+    heap.slots[slot_idx].is_backing_array = true;
+    heap.slots[slot_idx].scalar_val = base_off as% i64;
+    return Result.Ok(handle);
+}
+
+pub fn read_managed_i32_elem(
+    heap: &ManagedHeap,
+    handle: u64,
+    elem_idx: u32,
+    backing_words: &[i32],
+) -> Result<i32, ArtError> {
+    let slot_idx = check_array_bounds(heap, handle, elem_idx)?;
+    if !heap.slots[slot_idx].is_backing_array || heap.slots[slot_idx].scalar_val < 0i64 {
+        return Result.Err(ArtError.InvalidSlot);
+    }
+    let base_off = heap.slots[slot_idx].scalar_val as% usize;
+    let idx_sz = elem_idx as usize;
+    if base_off > backing_words.len() || idx_sz >= backing_words.len() - base_off {
+        return Result.Err(ArtError.BoundsError);
+    }
+    return Result.Ok(backing_words[base_off + idx_sz]);
+}
+
+pub fn write_managed_i32_elem(
+    heap: &ManagedHeap,
+    handle: u64,
+    elem_idx: u32,
+    val: i32,
+    backing_words: &mut [i32],
+) -> Result<(), ArtError> {
+    let slot_idx = check_array_bounds(heap, handle, elem_idx)?;
+    if !heap.slots[slot_idx].is_backing_array || heap.slots[slot_idx].scalar_val < 0i64 {
+        return Result.Err(ArtError.InvalidSlot);
+    }
+    let base_off = heap.slots[slot_idx].scalar_val as% usize;
+    let idx_sz = elem_idx as usize;
+    if base_off > backing_words.len() || idx_sz >= backing_words.len() - base_off {
+        return Result.Err(ArtError.BoundsError);
+    }
+    backing_words[base_off + idx_sz] = val;
+    return Result.Ok(());
+}
+
+pub fn release_malloc_slot(heap: &mut ManagedHeap, handle: u64) -> Result<(), ArtError> {
+    let idx = deref_slot(heap, handle)?;
+    if heap.slots[idx].is_backing_array {
+        return Result.Err(ArtError.InvalidSlot);
+    }
+    reclaim_slot(heap, idx);
+    return Result.Ok(());
 }

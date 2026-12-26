@@ -44,8 +44,26 @@ pub const QUEUE_RX: u32 = 0u32;
 pub const QUEUE_TX: u32 = 1u32;
 
 pub const VIRTIO_NET_HDR_BYTES: u32 = 12u32;
+pub const ETH_MIN_FRAME_BYTES: usize = 14usize;
+pub const ETH_MAX_FRAME_BYTES: usize = 1514usize;
 pub const RX_POLL_BATCH: u32 = 64u32;
 pub const RX_EMPTY_POLL_THRESHOLD: u32 = 64u32;
+
+pub struct VirtqDesc {
+    pub addr: u64,
+    pub len: u32,
+    pub flags: u16,
+    pub next: u16,
+}
+
+impl Copy for VirtqDesc {}
+
+pub struct VirtqUsedElem {
+    pub id: u32,
+    pub len: u32,
+}
+
+impl Copy for VirtqUsedElem {}
 
 pub enum NetFault {
     BadMagic,
@@ -234,10 +252,19 @@ pub struct VirtioNet<const DOM: u32> {
     rx_head: u32,
     tx_tail: u32,
     tx_cons: u32,
+    tx_used_cons: u16,
+    tx_avail_idx: u16,
+    tx_desc_iova: u64,
+    tx_avail_iova: u64,
+    tx_avail_base: usize,
+    tx_avail_size: usize,
+    has_tx_avail: bool,
     empty_polls: u32,
+    cons_armed: bool,
     cons_armed_addr: usize,
     head_prod_addr: usize,
     dev_gen: u32,
+    tx_claims: dma_ring.DmaClaimTable,
 }
 
 pub fn tier_b_rx_drain(
@@ -261,7 +288,7 @@ pub fn tier_b_rx_drain(
         let raw_slot = (head +% i) & mask;
         let slot = barriers.spec_index_mask_u32(raw_slot, mask);
         let d = mmio.read_once_flat::<NetDesc>(&descs[slot as usize], zero_desc);
-        if d.offset <= buf_bytes && d.len_bytes <= buf_bytes - d.offset {
+        if d.len_bytes > 0u32 && d.offset <= buf_bytes && d.len_bytes <= buf_bytes - d.offset {
             out_idx[accepted as usize] = slot;
             out_len[accepted as usize] = d.len_bytes;
             accepted = accepted +% 1u32;
@@ -370,10 +397,19 @@ impl<const DOM: u32> VirtioNet<DOM> {
             rx_head: 0u32,
             tx_tail: 0u32,
             tx_cons: 0u32,
+            tx_used_cons: 0u16,
+            tx_avail_idx: 0u16,
+            tx_desc_iova: tx_desc_iova,
+            tx_avail_iova: tx_avail_iova,
+            tx_avail_base: 0usize,
+            tx_avail_size: 0usize,
+            has_tx_avail: false,
             empty_polls: 0u32,
+            cons_armed: false,
             cons_armed_addr: cons_armed_addr,
             head_prod_addr: head_prod_addr,
             dev_gen: 1u32,
+            tx_claims: dma_ring.DmaClaimTable.new(),
         });
     }
 
@@ -383,6 +419,29 @@ impl<const DOM: u32> VirtioNet<DOM> {
 
     pub fn queue_size(&self) -> u32 {
         return self.queue_size;
+    }
+
+    pub fn tx_tail(&self) -> u32 {
+        return self.tx_tail;
+    }
+
+    pub fn tx_cons(&self) -> u32 {
+        return self.tx_cons;
+    }
+
+    pub fn cons_armed(&self) -> bool {
+        return self.cons_armed;
+    }
+
+    pub fn bind_tx_avail_ring(&mut self, tx_avail_base: usize, tx_avail_size: usize) -> Result<(), NetFault> {
+        let req_avail = 4usize + ((self.queue_size as usize) * 2usize);
+        if tx_avail_base == 0usize || (tx_avail_base & 1usize) != 0usize || tx_avail_size < req_avail {
+            return Result.Err(NetFault.OffsetOutOfRange);
+        }
+        self.tx_avail_base = tx_avail_base;
+        self.tx_avail_size = tx_avail_size;
+        self.has_tx_avail = true;
+        return Result.Ok(());
     }
 
     pub fn rx_poll_or_arm(&mut self) -> bool {
@@ -400,17 +459,28 @@ impl<const DOM: u32> VirtioNet<DOM> {
             }
         }
         if head_prod != self.rx_head {
+            if self.cons_armed {
+                let _ = hw_state.ring_cons_arm_checked(
+                    self.cons_armed_addr,
+                    0u64,
+                    self.coherent,
+                    barriers.DEFAULT_CACHE_LINE,
+                );
+                self.cons_armed = false;
+            }
             self.empty_polls = 0u32;
             return true;
         }
         self.empty_polls = self.empty_polls +% 1u32;
         if self.empty_polls >= RX_EMPTY_POLL_THRESHOLD {
-            let _ = hw_state.ring_cons_arm_checked(
+            if hw_state.ring_cons_arm_checked(
                 self.cons_armed_addr,
                 1u64,
                 self.coherent,
                 barriers.DEFAULT_CACHE_LINE,
-            );
+            ) {
+                self.cons_armed = true;
+            }
             barriers.dmb_ish();
             let mut recheck: u32 = 0u32;
             match hw_state.ring_prod_head_load_checked(
@@ -432,6 +502,7 @@ impl<const DOM: u32> VirtioNet<DOM> {
                     self.coherent,
                     barriers.DEFAULT_CACHE_LINE,
                 );
+                self.cons_armed = false;
                 self.empty_polls = 0u32;
                 return true;
             }
@@ -443,8 +514,60 @@ impl<const DOM: u32> VirtioNet<DOM> {
         self.rx_head = self.rx_head +% consumed;
     }
 
+    pub fn poll_tx_used(&mut self, tx_used_ring: &dma_ring.DmaRegion) -> Result<u32, NetFault> {
+        let req_used = 4usize + ((self.queue_size as usize) * 8usize);
+        if tx_used_ring.size() < req_used {
+            return Result.Err(NetFault.OffsetOutOfRange);
+        }
+        if !self.coherent {
+            match tx_used_ring.inval_cache_range(0usize, req_used, barriers.DEFAULT_CACHE_LINE) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {
+                    return Result.Err(NetFault.OffsetOutOfRange);
+                }
+            }
+            barriers.dsb_osh();
+        }
+        let mut dev_idx: u16 = 0u16;
+        match tx_used_ring.load_acquire_u16(2usize) {
+            Result.Ok(v) => {
+                dev_idx = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(NetFault.OffsetOutOfRange);
+            }
+        }
+        let mut completed: u32 = 0u32;
+        while self.tx_used_cons != dev_idx && (self.tx_tail -% self.tx_cons) > 0u32 {
+            let slot = (self.tx_used_cons as u32) & self.queue_mask;
+            let elem_off = 4usize + ((slot as usize) * 8usize);
+            let zero_elem = VirtqUsedElem.{ id: 0u32, len: 0u32 };
+            let mut elem = zero_elem;
+            match tx_used_ring.read_flat_at::<VirtqUsedElem>(elem_off, zero_elem) {
+                Result.Ok(v) => {
+                    elem = v;
+                }
+                Result.Err(_) => {
+                    return Result.Err(NetFault.OffsetOutOfRange);
+                }
+            }
+            if elem.id >= self.queue_size {
+                return Result.Err(NetFault.OffsetOutOfRange);
+            }
+            self.tx_used_cons = self.tx_used_cons +% 1u16;
+            self.tx_cons = self.tx_cons +% 1u32;
+            completed = completed +% 1u32;
+        }
+        return Result.Ok(completed);
+    }
+
     pub fn submit_tx_region(&mut self, buf: DmaBuf<u8, DOM>, tx_ring: dma_ring.DmaRegion, tx_bytes: u32) -> Result<DmaTicket<DOM>, NetFault> {
-        if tx_bytes == 0u32 || tx_bytes > buf.len_bytes() {
+        let req_desc_bytes = (self.queue_size as usize) * 16usize;
+        if tx_ring.size() < req_desc_bytes {
+            let _ = buf.release();
+            return Result.Err(NetFault.OffsetOutOfRange);
+        }
+        if buf.epoch() == 0u64 || tx_bytes == 0u32 || tx_bytes > buf.len_bytes() {
             let _ = buf.release();
             return Result.Err(NetFault.PacketTooLarge);
         }
@@ -453,26 +576,72 @@ impl<const DOM: u32> VirtioNet<DOM> {
             return Result.Err(NetFault.QueueFull);
         }
         let slot = self.tx_tail & self.queue_mask;
-        let desc = NetDesc.{ offset: 0u32, len_bytes: tx_bytes, flags: 1u32, cookie: buf.slot_id() };
+        let desc = VirtqDesc.{ addr: buf.iova(), len: tx_bytes, flags: 0u16, next: 0u16 };
         let desc_off = (slot as usize) * 16usize;
-        match tx_ring.write_flat_at::<NetDesc>(desc_off, &desc) {
+        match tx_ring.write_flat_at::<VirtqDesc>(desc_off, &desc) {
             Result.Ok(()) => {}
             Result.Err(_) => {
                 let _ = buf.release();
                 return Result.Err(NetFault.OffsetOutOfRange);
             }
         }
+        let mut next_avail_idx = self.tx_avail_idx;
+        if self.has_tx_avail {
+            let avail_reg_opt = dma_ring.claim_dma_region(0u32, self.tx_avail_base, self.tx_avail_size, 1u64, self.tx_avail_iova, DOM);
+            match avail_reg_opt {
+                Option.Some(avail_reg) => {
+                    let avail_slot = (self.tx_avail_idx as u32) & self.queue_mask;
+                    let ring_off = 4usize + ((avail_slot as usize) * 2usize);
+                    match avail_reg.write_once_u16(ring_off, slot as% u16) {
+                        Result.Ok(()) => {}
+                        Result.Err(_) => {
+                            let _ = buf.release();
+                            return Result.Err(NetFault.OffsetOutOfRange);
+                        }
+                    }
+                    next_avail_idx = self.tx_avail_idx +% 1u16;
+                    if self.coherent {
+                        barriers.dmb_ishst();
+                        match avail_reg.store_release_u16(2usize, next_avail_idx) {
+                            Result.Ok(()) => {}
+                            Result.Err(_) => {
+                                let _ = buf.release();
+                                return Result.Err(NetFault.OffsetOutOfRange);
+                            }
+                        }
+                    } else {
+                        let _ = buf.region().clean_cache_range(0usize, tx_bytes as usize, barriers.DEFAULT_CACHE_LINE);
+                        let _ = tx_ring.clean_cache_range(desc_off, 16usize, barriers.DEFAULT_CACHE_LINE);
+                        barriers.dsb_oshst();
+                        match avail_reg.store_release_u16(2usize, next_avail_idx) {
+                            Result.Ok(()) => {}
+                            Result.Err(_) => {
+                                let _ = buf.release();
+                                return Result.Err(NetFault.OffsetOutOfRange);
+                            }
+                        }
+                        let _ = avail_reg.clean_cache_range(2usize, 2usize, barriers.DEFAULT_CACHE_LINE);
+                    }
+                }
+                Option.None => {
+                    let _ = buf.release();
+                    return Result.Err(NetFault.OffsetOutOfRange);
+                }
+            }
+        } else if !self.coherent {
+            let _ = buf.region().clean_cache_range(0usize, tx_bytes as usize, barriers.DEFAULT_CACHE_LINE);
+            let _ = tx_ring.clean_cache_range(desc_off, 16usize, barriers.DEFAULT_CACHE_LINE);
+        }
         let next_tail = self.tx_tail +% 1u32;
         if self.coherent {
             barriers.dmb_ishst();
-        } else {
-            let _ = tx_ring.clean_cache_range(desc_off, 16usize, barriers.DEFAULT_CACHE_LINE);
-            barriers.dsb_oshst();
         }
+        barriers.dsb_oshst();
         let notify = self.bar.write_u32(REG_QUEUE_NOTIFY, QUEUE_TX);
         match notify {
             Result.Ok(()) => {
                 self.tx_tail = next_tail;
+                self.tx_avail_idx = next_avail_idx;
                 let ticket = DmaTicket::<DOM>.{ slot_id: buf.slot_id(), epoch: buf.epoch(), gen: self.dev_gen };
                 let _ = buf.release();
                 return Result.Ok(ticket);
@@ -491,13 +660,43 @@ impl<const DOM: u32> VirtioNet<DOM> {
             let _ = buf.release();
             return Result.Err(NetFault.OffsetOutOfRange);
         }
+        if buf.epoch() == 0u64 {
+            let _ = buf.release();
+            return Result.Err(NetFault.OffsetOutOfRange);
+        }
         let ring_bytes = q_sz * 16usize;
-        let epoch_val = if buf.epoch() == 0u64 then 1u64 else buf.epoch();
-        match dma_ring.claim_dma_region(buf.slot_id(), tx_desc_base, ring_bytes, epoch_val, 0u64, DOM) {
-            Option.Some(tx_ring) => {
-                return self.submit_tx_region(buf, tx_ring, tx_bytes);
+        let buf_slot = buf.slot_id();
+        let buf_base = buf.region().base();
+        let buf_size = buf.region().size();
+        let buf_epoch = buf.epoch();
+        let buf_iova = buf.iova();
+        let buf_claim: dma_ring.DmaRegion;
+        match self.tx_claims.claim_tracked(buf_slot, buf_base, buf_size, buf_epoch, buf_iova, DOM) {
+            Option.Some(r) => {
+                buf_claim = r;
             }
             Option.None => {
+                let _ = buf.release();
+                return Result.Err(NetFault.OffsetOutOfRange);
+            }
+        }
+        let ring_slot = buf_slot ^ 0x8000_0000u32;
+        let ring_claim_opt = self.tx_claims.claim_tracked(ring_slot, tx_desc_base, ring_bytes, buf_epoch, self.tx_desc_iova, DOM);
+        match ring_claim_opt {
+            Option.Some(tx_ring) => {
+                let tx_ring_dup = dma_ring.claim_dma_region(ring_slot, tx_desc_base, ring_bytes, buf_epoch, self.tx_desc_iova, DOM);
+                let res = self.submit_tx_region(buf, tx_ring, tx_bytes);
+                match tx_ring_dup {
+                    Option.Some(dup_r) => {
+                        let _ = self.tx_claims.release_tracked(dup_r);
+                    }
+                    Option.None => {}
+                }
+                let _ = self.tx_claims.release_tracked(buf_claim);
+                return res;
+            }
+            Option.None => {
+                let _ = self.tx_claims.release_tracked(buf_claim);
                 let _ = buf.release();
                 return Result.Err(NetFault.OffsetOutOfRange);
             }
@@ -511,4 +710,46 @@ impl<const DOM: u32> VirtioNet<DOM> {
         }
         return Result.Ok(isr);
     }
+}
+
+pub fn net_tx_prepend_virtio_hdr(eth_frame: &[u8], out_buf: &mut [u8]) -> Option<usize> {
+    let hdr_bytes = VIRTIO_NET_HDR_BYTES as usize;
+    if eth_frame.len() < ETH_MIN_FRAME_BYTES || eth_frame.len() > ETH_MAX_FRAME_BYTES {
+        return Option.None;
+    }
+    if out_buf.len() < hdr_bytes + eth_frame.len() {
+        return Option.None;
+    }
+    for i in 0usize..hdr_bytes {
+        out_buf[i] = 0u8;
+    }
+    for i in 0usize..eth_frame.len() {
+        out_buf[hdr_bytes + i] = eth_frame[i];
+    }
+    return Option.Some(hdr_bytes + eth_frame.len());
+}
+
+pub fn net_rx_strip_virtio_hdr(pkt_buf: &[u8], out_eth: &mut [u8]) -> Option<usize> {
+    let hdr_bytes = VIRTIO_NET_HDR_BYTES as usize;
+    if pkt_buf.len() < hdr_bytes + ETH_MIN_FRAME_BYTES || pkt_buf.len() > hdr_bytes + ETH_MAX_FRAME_BYTES {
+        return Option.None;
+    }
+    let flags = pkt_buf[0];
+    let gso_kind = pkt_buf[1];
+    let hdr_len = (pkt_buf[2] as u16) | ((pkt_buf[3] as u16) << 8u16);
+    let gso_size = (pkt_buf[4] as u16) | ((pkt_buf[5] as u16) << 8u16);
+    let csum_start = (pkt_buf[6] as u16) | ((pkt_buf[7] as u16) << 8u16);
+    let csum_offset = (pkt_buf[8] as u16) | ((pkt_buf[9] as u16) << 8u16);
+    let num_buffers = (pkt_buf[10] as u16) | ((pkt_buf[11] as u16) << 8u16);
+    if flags != 0u8 || gso_kind != 0u8 || hdr_len != 0u16 || gso_size != 0u16 || csum_start != 0u16 || csum_offset != 0u16 || num_buffers > 1u16 {
+        return Option.None;
+    }
+    let eth_len = pkt_buf.len() - hdr_bytes;
+    if out_eth.len() < eth_len {
+        return Option.None;
+    }
+    for i in 0usize..eth_len {
+        out_eth[i] = pkt_buf[hdr_bytes + i];
+    }
+    return Option.Some(eth_len);
 }

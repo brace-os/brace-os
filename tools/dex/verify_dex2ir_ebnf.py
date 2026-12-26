@@ -396,8 +396,10 @@ def reachable_without_edge(edges, start, target, blocked_src, blocked_dst):
         if cur in visited:
             continue
         visited.add(cur)
+        blocked_once = False
         for nxt in edges.get(cur, []):
-            if cur == blocked_src and nxt == blocked_dst:
+            if not blocked_once and cur == blocked_src and nxt == blocked_dst:
+                blocked_once = True
                 continue
             if nxt not in visited:
                 stack.append(nxt)
@@ -1199,6 +1201,17 @@ def validate_module(text, enforce_dex_policies=True, enforce_canonical_types=Tru
                     if op in ("eq", "ne", "lt", "le", "gt", "ge") and len(opnds) == 2:
                         if not is_bool_type(res_tid, types):
                             errors.append(f"line {lno}: {op} result type must be bool, got {res_tid}")
+                        t0 = val_types.get(opnds[0])
+                        t1 = val_types.get(opnds[1])
+                        if VAL_RE.match(opnds[0]) and VAL_RE.match(opnds[1]):
+                            if t0 is not None:
+                                check_type_matches(opnds[1], t0, val_types, types, errors, lno, op)
+                        elif VAL_RE.match(opnds[0]) and t0 is not None:
+                            if not (is_int_type(t0, types) or (op in ("eq", "ne") and is_bool_type(t0, types))):
+                                errors.append(f"line {lno}: {op} operand type mismatch ({t0})")
+                        elif VAL_RE.match(opnds[1]) and t1 is not None:
+                            if not (is_int_type(t1, types) or (op in ("eq", "ne") and is_bool_type(t1, types))):
+                                errors.append(f"line {lno}: {op} operand type mismatch ({t1})")
 
                     if op == "and" and len(opnds) == 2:
                         if not (is_bool_type(res_tid, types) or is_int_type(res_tid, types)):
@@ -1403,8 +1416,15 @@ def validate_module(text, enforce_dex_policies=True, enforce_canonical_types=Tru
                         check_val_dom(args, bname, tpos, tlno)
                         if tgt not in blk_map:
                             errors.append(f"line {tlno}: switch target {tgt} does not exist")
-                        elif tgt == "b0":
-                            errors.append(f"line {tlno}: branch to entry block b0 is forbidden")
+                        else:
+                            if tgt == "b0":
+                                errors.append(f"line {tlno}: branch to entry block b0 is forbidden")
+                            tparams = blk_map[tgt]["params"]
+                            if len(args) != len(tparams):
+                                errors.append(f"line {tlno}: switch target {tgt} arity mismatch ({len(args)} vs {len(tparams)})")
+                            else:
+                                for a, (_, pt) in zip(args, tparams):
+                                    check_type_matches(a, pt, val_types, types, errors, tlno, f"switch {tgt}")
                 elif top == "ret":
                     if ret_tid is None and len(ttoks) != 1:
                         errors.append(f"line {tlno}: void fn ret must have no operand")
@@ -1697,6 +1717,37 @@ def build_negative_mutations():
         ("non_dense_fn_ids", GOLDEN_MODULE.replace("fn @4 dex.dispatch_loop", "fn @1 dex.dispatch_loop")),
         ("non_dense_block_ids", GOLDEN_MODULE.replace("b5(%8: t3, %9: t0):", "b42(%8: t3, %9: t0):").replace("br b5(", "br b42(")),
         ("non_dense_value_ids", GOLDEN_MODULE.replace("%7 = shr.wrap t3 %6 %5", "%77 = shr.wrap t3 %6 %5").replace("%8 = cast.wrap t0 %7", "%8 = cast.wrap t0 %77")),
+        ("cbr_same_target_div_bypass", "\n".join([
+            'stave.ir 4 "aarch64-linux" release lowered',
+            "type t0 int s 32",
+            "type t1 bool",
+            'site 0 "dex_aot.stv" 1 1 dex.div',
+            "fn @0 dex.div(t0, t0) -> t0 site 0 {",
+            "b0(%0: t0, %1: t0):",
+            "  %2 = eq t1 %1 0",
+            "  cbr %2 b1() b1()",
+            "b1():",
+            "  %3 = eq t1 %0 -2147483648",
+            "  %4 = eq t1 %1 -1",
+            "  %5 = and t1 %3 %4",
+            "  cbr %5 b2() b2()",
+            "b2():",
+            "  %6 = div t0 %0 %1 !0",
+            "  ret %6",
+            "}",
+        ]) + "\n"),
+        ("switch_target_arity_mismatch", "\n".join([
+            'stave.ir 4 "aarch64-linux" release lowered',
+            "type t0 int s 32",
+            'site 0 "dex_aot.stv" 1 1 dex.sw',
+            "fn @0 dex.sw(t0) -> t0 site 0 {",
+            "b0(%0: t0):",
+            "  switch %0 0:b1() _:b1(999, 888)",
+            "b1(%1: t0):",
+            "  ret %1",
+            "}",
+        ]) + "\n"),
+        ("cmp_mismatched_operand_types", GOLDEN_MODULE.replace("%3 = eq t4 %1 0", "%3 = eq t4 %0 %2")),
     ]
 
 

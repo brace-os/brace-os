@@ -1,0 +1,460 @@
+import brace_shell;
+import brace_shell.compositor_blit;
+import dex2ir;
+import dex2ir.dex_lower;
+import dex2ir.zip_dex;
+import dex_verify;
+import ir2a64;
+import ir2a64.a64_enc;
+import ir2a64.elf64;
+import local_pkg_perm;
+
+pub enum AotPipelineError {
+    ZipExtractFailed,
+    DexVerifyFailed,
+    DexLowerFailed,
+    Ir2A64CompileFailed,
+    InvalidElfLayout,
+    WxViolation,
+    QuarantineFailed,
+    SealFailed,
+    UiOccluded,
+    AppNotInstalled,
+    UnsealedArtifact,
+    DigestMismatch,
+}
+
+impl Copy for AotPipelineError {}
+
+pub struct AotCompileInstallResult {
+    pub quarantine_slot: usize,
+    pub aot_digest: [u8; 48],
+    pub elf_bytes: u32,
+    pub entry_vaddr: u64,
+    pub entry_word_off: u32,
+    pub dex_file_size: u64,
+    pub code_words: u32,
+    pub safepoint_count: u32,
+    pub bti_landing_count: u32,
+    pub pt_load_flags: [u32; 8],
+    pub pt_load_count: usize,
+}
+
+pub fn extract_elf_pt_load_flags(
+    elf_bytes: &[u8],
+    out_flags: &mut [u32; 8],
+) -> Result<usize, AotPipelineError> {
+    match ir2a64.validate_elf64_wx_bytes(elf_bytes) {
+        Result.Ok(_) => {}
+        Result.Err(_) => { return Result.Err(AotPipelineError.InvalidElfLayout); }
+    }
+    let Option.Some(e_phoff) = local_pkg_perm.read_le_u64(elf_bytes, 32usize) else {
+        return Result.Err(AotPipelineError.InvalidElfLayout);
+    };
+    let Option.Some(phnum_word) = local_pkg_perm.read_le_u32(elf_bytes, 56usize) else {
+        return Result.Err(AotPipelineError.InvalidElfLayout);
+    };
+    let e_phnum = (phnum_word & 0xFFFFu32) as% u16;
+    let mut count: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i < (e_phnum as usize) {
+        let off = (e_phoff as usize) + i * 56usize;
+        let Option.Some(p_type) = local_pkg_perm.read_le_u32(elf_bytes, off) else {
+            return Result.Err(AotPipelineError.InvalidElfLayout);
+        };
+        let Option.Some(p_flags) = local_pkg_perm.read_le_u32(elf_bytes, off + 4usize) else {
+            return Result.Err(AotPipelineError.InvalidElfLayout);
+        };
+        if p_type == elf64.PT_LOAD {
+            if (p_flags & (elf64.PF_W | elf64.PF_X)) == (elf64.PF_W | elf64.PF_X) {
+                return Result.Err(AotPipelineError.WxViolation);
+            }
+            if count >= 8usize {
+                return Result.Err(AotPipelineError.InvalidElfLayout);
+            }
+            out_flags[count] = p_flags;
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    if count == 0usize {
+        return Result.Err(AotPipelineError.InvalidElfLayout);
+    }
+    return Result.Ok(count);
+}
+
+pub fn aot_compile_zip_to_elf64(
+    zip_bytes: &[u8],
+    method_insns: &[u16],
+    registers_size: u16,
+    ins_size: u16,
+    abi_kind: u8,
+    returns_void: bool,
+    code: &mut a64_enc.CodeBuf,
+    elf: &mut elf64.ElfBuf,
+) -> Result<(zip_dex.ZipDexSlice, ir2a64.CompileReport), AotPipelineError> {
+    let mut zslice = zip_dex.ZipDexSlice.{
+        data_off: 0usize,
+        data_len: 0usize,
+        crc32: 0u32,
+        dex_header: dex_verify.DexHeader.{
+            magic: 0u32,
+            version_tag: 0u32,
+            checksum: 0u32,
+            file_size: 0u64,
+            header_size: 0u32,
+            endian_tag: 0u32,
+            link_size: 0u32,
+            link_off: 0u32,
+            map_off: 0u32,
+            string_ids_size: 0u32,
+            string_ids_off: 0u32,
+            type_ids_size: 0u32,
+            type_ids_off: 0u32,
+            proto_ids_size: 0u32,
+            proto_ids_off: 0u32,
+            field_ids_size: 0u32,
+            field_ids_off: 0u32,
+            method_ids_size: 0u32,
+            method_ids_off: 0u32,
+            class_defs_size: 0u32,
+            class_defs_off: 0u32,
+            data_size: 0u32,
+            data_off: 0u32,
+        },
+    };
+    match dex2ir.extract_classes_dex_slice(zip_bytes) {
+        Result.Ok(zs) => { zslice = zs; }
+        Result.Err(_) => { return Result.Err(AotPipelineError.ZipExtractFailed); }
+    }
+    if (method_insns.len() as u64) > 0xFFFF_FFFFu64 {
+        return Result.Err(AotPipelineError.DexVerifyFailed);
+    }
+    let dex_bytes = &zip_bytes[zslice.data_off..(zslice.data_off + zslice.data_len)];
+    if zslice.dex_header.data_off < 112u32 || zslice.dex_header.data_size < 16u32 {
+        return Result.Err(AotPipelineError.DexVerifyFailed);
+    }
+    let code_item_off = zslice.dex_header.data_off as usize;
+    let mut ci = dex_verify.CodeItem.{
+        registers_size: 0u16,
+        ins_size: 0u16,
+        outs_size: 0u16,
+        tries_size: 0u16,
+        debug_info_off: 0u32,
+        insns_size: 0u32,
+    };
+    match dex_verify.validate_code_item_in_file(dex_bytes, code_item_off, zslice.dex_header.file_size) {
+        Result.Ok(c) => { ci = c; }
+        Result.Err(_) => { return Result.Err(AotPipelineError.DexVerifyFailed); }
+    }
+    if ci.registers_size != registers_size
+        || ci.ins_size != ins_size
+        || ci.insns_size != (method_insns.len() as% u32) {
+        return Result.Err(AotPipelineError.DexVerifyFailed);
+    }
+    let insns_byte_off = code_item_off + 16usize;
+    let insns_byte_len = method_insns.len() * 2usize;
+    if insns_byte_off > dex_bytes.len() || insns_byte_len > dex_bytes.len() - insns_byte_off {
+        return Result.Err(AotPipelineError.DexVerifyFailed);
+    }
+    let mut mi: usize = 0usize;
+    while mi < method_insns.len() {
+        let lo = dex_bytes[insns_byte_off + mi * 2usize] as u16;
+        let hi = (dex_bytes[insns_byte_off + mi * 2usize + 1usize] as u16) << 8u16;
+        if (lo | hi) != method_insns[mi] {
+            return Result.Err(AotPipelineError.DexVerifyFailed);
+        }
+        mi = mi + 1usize;
+    }
+    match dex_verify.validate_code_stream(method_insns, registers_size, ins_size, ci.tries_size as usize, Option.None) {
+        Result.Ok(_) => {}
+        Result.Err(_) => { return Result.Err(AotPipelineError.DexVerifyFailed); }
+    }
+    let mut ir_buf = dex2ir.new_ir_buf();
+    match dex2ir.lower_dex_method_to_ir(method_insns, registers_size, ins_size, abi_kind, returns_void, &mut ir_buf) {
+        Result.Ok(()) => {}
+        Result.Err(_) => { return Result.Err(AotPipelineError.DexLowerFailed); }
+    }
+    match ir2a64.compile_dex2ir_buf_to_elf64(&ir_buf, false, ir2a64.DEFAULT_AOT_BASE_VADDR, code, elf) {
+        Result.Ok(rep) => { return Result.Ok((zslice, rep)); }
+        Result.Err(_) => { return Result.Err(AotPipelineError.Ir2A64CompileFailed); }
+    }
+}
+
+pub fn aot_quarantine_begin_and_compile_packed(
+    qtab: &mut local_pkg_perm.InstallQuarantineTable,
+    reg: &local_pkg_perm.LocalAppRegistry,
+    app_id: u32,
+    version_code: u64,
+    bundle_buf: &[u8],
+    clean_data: bool,
+    started_ms: u64,
+    method_insns: &[u16],
+    registers_size: u16,
+    ins_size: u16,
+    abi_kind: u8,
+    returns_void: bool,
+    code: &mut a64_enc.CodeBuf,
+    elf: &mut elf64.ElfBuf,
+) -> Result<AotCompileInstallResult, AotPipelineError> {
+    let mut q_slot: usize = 0usize;
+    match local_pkg_perm.pkg_quarantine_begin_packed(
+        qtab,
+        reg,
+        app_id,
+        version_code,
+        bundle_buf,
+        clean_data,
+        started_ms,
+    ) {
+        Result.Ok(s) => { q_slot = s; }
+        Result.Err(_) => { return Result.Err(AotPipelineError.QuarantineFailed); }
+    }
+
+    if bundle_buf.len() < local_pkg_perm.LOCAL_DEV_PACKED_BUNDLE_MIN_SIZE {
+        let _ = local_pkg_perm.pkg_quarantine_abort(qtab, q_slot);
+        return Result.Err(AotPipelineError.QuarantineFailed);
+    }
+    let Option.Some(manifest_len) = local_pkg_perm.read_le_u64(bundle_buf, 7243usize) else {
+        let _ = local_pkg_perm.pkg_quarantine_abort(qtab, q_slot);
+        return Result.Err(AotPipelineError.QuarantineFailed);
+    };
+    let Option.Some(dex_len) = local_pkg_perm.read_le_u64(bundle_buf, 7251usize) else {
+        let _ = local_pkg_perm.pkg_quarantine_abort(qtab, q_slot);
+        return Result.Err(AotPipelineError.QuarantineFailed);
+    };
+    let rem = (bundle_buf.len() - local_pkg_perm.LOCAL_DEV_PACKED_BUNDLE_MIN_SIZE) as u64;
+    if manifest_len > rem || dex_len > rem - manifest_len || dex_len == 0u64 {
+        let _ = local_pkg_perm.pkg_quarantine_abort(qtab, q_slot);
+        return Result.Err(AotPipelineError.QuarantineFailed);
+    }
+    let dex_off = local_pkg_perm.LOCAL_DEV_PACKED_BUNDLE_MIN_SIZE + (manifest_len as% usize);
+    let dex_end = dex_off + (dex_len as% usize);
+    let dex_zip_slice = &bundle_buf[dex_off..dex_end];
+
+    let mut zslice = zip_dex.ZipDexSlice.{
+        data_off: 0usize,
+        data_len: 0usize,
+        crc32: 0u32,
+        dex_header: dex_verify.DexHeader.{
+            magic: 0u32,
+            version_tag: 0u32,
+            checksum: 0u32,
+            file_size: 0u64,
+            header_size: 0u32,
+            endian_tag: 0u32,
+            link_size: 0u32,
+            link_off: 0u32,
+            map_off: 0u32,
+            string_ids_size: 0u32,
+            string_ids_off: 0u32,
+            type_ids_size: 0u32,
+            type_ids_off: 0u32,
+            proto_ids_size: 0u32,
+            proto_ids_off: 0u32,
+            field_ids_size: 0u32,
+            field_ids_off: 0u32,
+            method_ids_size: 0u32,
+            method_ids_off: 0u32,
+            class_defs_size: 0u32,
+            class_defs_off: 0u32,
+            data_size: 0u32,
+            data_off: 0u32,
+        },
+    };
+    let mut rep = ir2a64.CompileReport.{
+        fn_count: 0u32,
+        entry_fn_idx: 0u32,
+        entry_word_off: 0u32,
+        code_words: 0u32,
+        safepoint_count: 0u32,
+        bti_landing_count: 0u32,
+        max_spills: 0u16,
+        elf_bytes: 0u32,
+        entry_vaddr: 0u64,
+        fn_entry_words: [0u32; 32],
+    };
+    match aot_compile_zip_to_elf64(
+        dex_zip_slice,
+        method_insns,
+        registers_size,
+        ins_size,
+        abi_kind,
+        returns_void,
+        code,
+        elf,
+    ) {
+        Result.Ok(pair) => {
+            zslice = pair.0;
+            rep = pair.1;
+        }
+        Result.Err(err) => {
+            let _ = local_pkg_perm.pkg_quarantine_abort(qtab, q_slot);
+            return Result.Err(err);
+        }
+    }
+
+    let mut pt_flags = [0u32; 8];
+    let mut pt_cnt: usize = 0usize;
+    match extract_elf_pt_load_flags(&elf.bytes[0usize..elf.len], &mut pt_flags) {
+        Result.Ok(cnt) => { pt_cnt = cnt; }
+        Result.Err(err) => {
+            let _ = local_pkg_perm.pkg_quarantine_abort(qtab, q_slot);
+            return Result.Err(err);
+        }
+    }
+    let aot_digest = local_pkg_perm.sha384_bytes(&elf.bytes[0usize..elf.len]);
+
+    return Result.Ok(AotCompileInstallResult.{
+        quarantine_slot: q_slot,
+        aot_digest: aot_digest,
+        elf_bytes: rep.elf_bytes,
+        entry_vaddr: rep.entry_vaddr,
+        entry_word_off: rep.entry_word_off,
+        dex_file_size: zslice.dex_header.file_size,
+        code_words: rep.code_words,
+        safepoint_count: rep.safepoint_count,
+        bti_landing_count: rep.bti_landing_count,
+        pt_load_flags: pt_flags,
+        pt_load_count: pt_cnt,
+    });
+}
+
+pub fn aot_seal_and_commit_install(
+    qtab: &mut local_pkg_perm.InstallQuarantineTable,
+    reg: &mut local_pkg_perm.LocalAppRegistry,
+    perms: &mut local_pkg_perm.ScopedPermTable,
+    pickers: &mut local_pkg_perm.PickerCapTable,
+    ws: &brace_shell.ShellWorkspace,
+    installer_domain_id: u32,
+    installer_surface_id: u32,
+    hud_privacy_visible: bool,
+    prep: &AotCompileInstallResult,
+    device_pk: &[u8; 2592],
+    device_sig: &[u8; 4627],
+    now_ms: u64,
+) -> Result<local_pkg_perm.InstallOutcome, AotPipelineError> {
+    let unoccluded = compositor_blit.is_domain_top_surface_unoccluded(
+        ws,
+        installer_domain_id,
+        installer_surface_id,
+    ) && compositor_blit.is_surface_unoccluded_with_hud(
+        ws,
+        installer_surface_id,
+        hud_privacy_visible,
+    );
+    if !unoccluded {
+        return Result.Err(AotPipelineError.UiOccluded);
+    }
+    match local_pkg_perm.pkg_record_aot_verification_elf(
+        qtab,
+        prep.quarantine_slot,
+        &prep.aot_digest,
+        &prep.pt_load_flags[0usize..prep.pt_load_count],
+        device_pk,
+        device_sig,
+    ) {
+        Result.Ok(()) => {}
+        Result.Err(_) => { return Result.Err(AotPipelineError.SealFailed); }
+    }
+    match local_pkg_perm.pkg_quarantine_verify_aot_digest(qtab, prep.quarantine_slot, &prep.aot_digest) {
+        Result.Ok(()) => {}
+        Result.Err(_) => { return Result.Err(AotPipelineError.SealFailed); }
+    }
+    let still_unoccluded = compositor_blit.is_domain_top_surface_unoccluded(
+        ws,
+        installer_domain_id,
+        installer_surface_id,
+    ) && compositor_blit.is_surface_unoccluded_with_hud(
+        ws,
+        installer_surface_id,
+        hud_privacy_visible,
+    );
+    if !still_unoccluded {
+        return Result.Err(AotPipelineError.UiOccluded);
+    }
+    match local_pkg_perm.pkg_quarantine_commit_checked(
+        qtab,
+        reg,
+        perms,
+        pickers,
+        prep.quarantine_slot,
+        &prep.aot_digest,
+        now_ms,
+        still_unoccluded,
+    ) {
+        Result.Ok(out) => { return Result.Ok(out); }
+        Result.Err(_) => { return Result.Err(AotPipelineError.QuarantineFailed); }
+    }
+}
+
+pub fn aot_verify_sealed_elf_before_exec(
+    qtab: &local_pkg_perm.InstallQuarantineTable,
+    reg: &local_pkg_perm.LocalAppRegistry,
+    app_id: u32,
+    quarantine_slot: usize,
+    elf_bytes: &[u8],
+) -> Result<elf64.Elf64Summary, AotPipelineError> {
+    let Option.Some(app) = local_pkg_perm.lookup_installed_app(reg, app_id) else {
+        return Result.Err(AotPipelineError.AppNotInstalled);
+    };
+    if local_pkg_perm.installed_app_keystore_revoke_pending(&app) {
+        return Result.Err(AotPipelineError.UnsealedArtifact);
+    }
+    let Option.Some(entry) = local_pkg_perm.quarantine_table_entry(qtab, quarantine_slot) else {
+        return Result.Err(AotPipelineError.UnsealedArtifact);
+    };
+    if local_pkg_perm.quarantine_entry_app_id(&entry) != app_id
+        || local_pkg_perm.quarantine_entry_version_code(&entry) != local_pkg_perm.installed_app_version_code(&app)
+        || !local_pkg_perm.quarantine_entry_committed(&entry)
+        || !local_pkg_perm.quarantine_entry_aot_verified(&entry)
+        || !local_pkg_perm.quarantine_entry_sealed(&entry)
+        || local_pkg_perm.quarantine_entry_seal_scheme_id(&entry) != local_pkg_perm.CNSA2_ML_DSA_87_SCHEME_ID {
+        return Result.Err(AotPipelineError.UnsealedArtifact);
+    }
+    let seal_sig_dig = local_pkg_perm.quarantine_entry_seal_sig_digest(&entry);
+    let seal_tag = local_pkg_perm.quarantine_entry_seal_tag(&entry);
+    if local_pkg_perm.is_zero_digest_48(&seal_sig_dig) || local_pkg_perm.is_zero_digest_48(&seal_tag) {
+        return Result.Err(AotPipelineError.UnsealedArtifact);
+    }
+    let ent_signer = local_pkg_perm.quarantine_entry_signer_digest(&entry);
+    let app_signer = local_pkg_perm.installed_app_signer_digest(&app);
+    if !local_pkg_perm.ct_digest_eq_48(&ent_signer, &app_signer) {
+        return Result.Err(AotPipelineError.UnsealedArtifact);
+    }
+    let actual_digest = local_pkg_perm.sha384_bytes(elf_bytes);
+    let expected_digest = local_pkg_perm.quarantine_entry_aot_digest(&entry);
+    if !local_pkg_perm.ct_digest_eq_48(&actual_digest, &expected_digest) {
+        return Result.Err(AotPipelineError.DigestMismatch);
+    }
+    match ir2a64.validate_elf64_wx_bytes(elf_bytes) {
+        Result.Ok(sum) => { return Result.Ok(sum); }
+        Result.Err(_) => { return Result.Err(AotPipelineError.InvalidElfLayout); }
+    }
+}
+
+pub fn aot_copy_and_verify_sealed_elf(
+    qtab: &local_pkg_perm.InstallQuarantineTable,
+    reg: &local_pkg_perm.LocalAppRegistry,
+    app_id: u32,
+    quarantine_slot: usize,
+    elf_bytes: &[u8],
+    pinned_elf: &mut elf64.ElfBuf,
+) -> Result<elf64.Elf64Summary, AotPipelineError> {
+    if elf_bytes.len() > pinned_elf.bytes.len() {
+        return Result.Err(AotPipelineError.InvalidElfLayout);
+    }
+    pinned_elf.len = elf_bytes.len();
+    let mut i: usize = 0usize;
+    while i < elf_bytes.len() {
+        pinned_elf.bytes[i] = elf_bytes[i];
+        i = i + 1usize;
+    }
+    return aot_verify_sealed_elf_before_exec(
+        qtab,
+        reg,
+        app_id,
+        quarantine_slot,
+        &pinned_elf.bytes[0usize..pinned_elf.len],
+    );
+}

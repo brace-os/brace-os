@@ -979,7 +979,7 @@ theorem stepWholeOs_preserves_invVaultKeystore (s : WholeOsState) (caller : Call
       · rename_i hc; simp only [Bool.and_eq_true, bne_iff_ne] at hc
         intro k
         by_cases heq : k = keyIdx
-        · subst heq; exact ⟨fun hf => by simp at hf, fun hw => absurd hw hc.1.1.1.1⟩
+        · subst heq; exact ⟨fun hf => by simp at hf, fun hw => absurd hw hc.1.1.1.1.1.2⟩
         · simp only [updateFn_other _ _ _ _ heq]; exact h k
       · exact h
     case secUseKeyAead keyIdx _ =>
@@ -987,7 +987,7 @@ theorem stepWholeOs_preserves_invVaultKeystore (s : WholeOsState) (caller : Call
       · rename_i hc; simp only [Bool.and_eq_true, bne_iff_ne] at hc
         intro k
         by_cases heq : k = keyIdx
-        · subst heq; exact ⟨fun hf => by simp [hc.1.1.1.1.2] at hf, fun hw => absurd hw hc.1.1.1.1.1⟩
+        · subst heq; exact ⟨fun hf => by simp [hc.1.1.1.1.1.2] at hf, fun hw => absurd hw hc.1.1.1.1.1.1⟩
         · simp only [updateFn_other _ _ _ _ heq]; exact h k
       · exact h
     case secTransitionLock _ =>
@@ -1158,15 +1158,16 @@ theorem stepWholeOs_preserves_invUiPrivacyAndPocket (s : WholeOsState) (caller :
     cases op <;> dsimp only [stepPocketCapUiOp]
     case pocketUsbcAttach requestData =>
       split
-      · exact h
       · rename_i hc
+        simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at hc
         refine ⟨?_, h.2.1, h.2.2⟩
         intro hu
         cases requestData
         · cases hu
-        · by_cases hl : s.lockState = .unlocked
+        · rcases hc.2 with hbot | hl
+          · cases hbot
           · exact hl
-          · simp [hl] at hc
+      · exact h
     case pocketSetPrivateSpaceLock locked =>
       split
       · cases locked
@@ -1430,7 +1431,7 @@ theorem execTrace_from_boot_not_vulnerable (t : List (CallerCtx × WholeOsOp)) :
 
 def chain1Trace : List (CallerCtx × WholeOsOp) :=
   [ (ctxUser, .linuxMmap 10 ProtFlags.rw ProtFlags.rw),
-    (ctxUser, .linuxFork 10 11 3),
+    (ctxKernel, .linuxFork 10 11 3),
     (ctxOtherUser, .linuxMprotect 11 ProtFlags.ro),
     (ctxUser, .linuxCowWriteFault 10),
     (ctxUser, .linuxPipeWrite 777 64),
@@ -1452,7 +1453,7 @@ theorem chain1_boot_not_vulnerable :
 theorem chain1_no_wx_after_fork_mprotect_cow :
     let s := execTrace bootInitState
       [ (ctxUser, .linuxMmap 10 ProtFlags.rw ProtFlags.rw),
-        (ctxUser, .linuxFork 10 11 3),
+        (ctxKernel, .linuxFork 10 11 3),
         (ctxOtherUser, .linuxMprotect 11 ProtFlags.ro),
         (ctxUser, .linuxCowWriteFault 10) ]
     (s.slots 10).prot.isWx = false ∧
@@ -1460,29 +1461,29 @@ theorem chain1_no_wx_after_fork_mprotect_cow :
     (s.slots 10).prot.within (s.slots 10).maxProt = true ∧
     (s.slots 11).prot.within (s.slots 11).maxProt = true := by
   simp [execTrace, stepWholeOs, stepLinuxOp, bootInitState,
-    ctxUser, ctxOtherUser, emptyMemSlot, ProtFlags.rw, ProtFlags.ro, ProtFlags.isWx, ProtFlags.within,
+    ctxUser, ctxOtherUser, ctxKernel, emptyMemSlot, ProtFlags.rw, ProtFlags.ro, ProtFlags.isWx, ProtFlags.within,
     defaultPrivateSpaceDomain]
 
 theorem chain1_mprotect_cannot_escalate_maxProt :
     let s := execTrace bootInitState
       [ (ctxUser, .linuxMmap 10 ProtFlags.ro ProtFlags.ro),
-        (ctxUser, .linuxFork 10 11 3) ]
+        (ctxKernel, .linuxFork 10 11 3) ]
     (stepWholeOs s ctxOtherUser (.linuxMprotect 11 ProtFlags.rw)).1 = .denied ∧
     (stepWholeOs s ctxOtherUser (.linuxMprotect 11 ProtFlags.rx)).1 = .denied := by
   constructor <;>
     simp [execTrace, stepWholeOs, stepLinuxOp, bootInitState,
-      ctxUser, ctxOtherUser, emptyMemSlot, ProtFlags.rw, ProtFlags.ro, ProtFlags.rx, ProtFlags.isWx,
+      ctxUser, ctxOtherUser, ctxKernel, emptyMemSlot, ProtFlags.rw, ProtFlags.ro, ProtFlags.rx, ProtFlags.isWx,
       ProtFlags.within, defaultPrivateSpaceDomain]
 
 theorem chain1_cow_write_on_rx_denied :
     let s := execTrace bootInitState
       [ (ctxUser, .linuxMmap 10 ProtFlags.rx ProtFlags.rx),
-        (ctxUser, .linuxFork 10 11 3) ]
+        (ctxKernel, .linuxFork 10 11 3) ]
     (stepWholeOs s ctxUser (.linuxCowWriteFault 10)).1 = .denied ∧
     (stepWholeOs s ctxOtherUser (.linuxCowWriteFault 11)).1 = .denied := by
   constructor <;>
     simp [execTrace, stepWholeOs, stepLinuxOp, bootInitState,
-      ctxUser, ctxOtherUser, emptyMemSlot, ProtFlags.rx, ProtFlags.isWx, ProtFlags.within,
+      ctxUser, ctxOtherUser, ctxKernel, emptyMemSlot, ProtFlags.rx, ProtFlags.isWx, ProtFlags.within,
       defaultPrivateSpaceDomain]
 
 theorem chain1_dirty_pipe_cross_domain_write_denied :
@@ -1509,10 +1510,10 @@ theorem chain1_dirty_pipe_cross_domain_splice_denied :
 theorem chain1_splice_to_readonly_slot_denied :
     let s := execTrace bootInitState
       [ (ctxUser, .linuxMmap 10 ProtFlags.rw ProtFlags.rw),
-        (ctxUser, .linuxFork 10 11 3),
+        (ctxKernel, .linuxFork 10 11 3),
         (ctxUser, .linuxPipeWrite 777 64) ]
     (stepWholeOs s ctxUser (.linuxSpliceCopy 10 16)).1 = .denied := by
-  simp [execTrace, stepWholeOs, stepLinuxOp, bootInitState, ctxUser,
+  simp [execTrace, stepWholeOs, stepLinuxOp, bootInitState, ctxUser, ctxKernel,
     emptyMemSlot, ProtFlags.rw, ProtFlags.isWx, ProtFlags.within, defaultPrivateSpaceDomain]
 
 theorem chain1_pipe_close_clears_secret_and_blocks_read :
@@ -1567,7 +1568,7 @@ def unguardedChain1PipeClose (s : WholeOsState) : WholeOsState :=
 theorem chain1_unguarded_mprotect_wx_exploit :
     let sPre := execTrace bootInitState
       [ (ctxUser, .linuxMmap 10 ProtFlags.rw ProtFlags.rw),
-        (ctxUser, .linuxFork 10 11 3) ]
+        (ctxKernel, .linuxFork 10 11 3) ]
     let sBad := unguardedChain1Mprotect sPre 11 { r := true, w := true, x := true }
     WholeOsSecurityInv sPre ∧ HasSecurityVulnerability sBad := by
   constructor
@@ -1575,12 +1576,12 @@ theorem chain1_unguarded_mprotect_wx_exploit :
   · right; left
     refine ⟨11, Or.inl ?_⟩
     simp [unguardedChain1Mprotect, execTrace, stepWholeOs, stepLinuxOp, bootInitState,
-      ctxUser, emptyMemSlot, ProtFlags.rw, ProtFlags.isWx, defaultPrivateSpaceDomain]
+      ctxUser, ctxKernel, emptyMemSlot, ProtFlags.rw, ProtFlags.isWx, defaultPrivateSpaceDomain]
 
 theorem chain1_unguarded_cow_wx_exploit :
     let sPre := execTrace bootInitState
       [ (ctxUser, .linuxMmap 10 ProtFlags.rx ProtFlags.rx),
-        (ctxUser, .linuxFork 10 11 3) ]
+        (ctxKernel, .linuxFork 10 11 3) ]
     let sBad := unguardedChain1CowWrite sPre 10
     WholeOsSecurityInv sPre ∧ HasSecurityVulnerability sBad := by
   constructor
@@ -1588,7 +1589,7 @@ theorem chain1_unguarded_cow_wx_exploit :
   · right; left
     refine ⟨10, Or.inl ?_⟩
     simp [unguardedChain1CowWrite, execTrace, stepWholeOs, stepLinuxOp, bootInitState,
-      ctxUser, emptyMemSlot, ProtFlags.rx, ProtFlags.isWx, ProtFlags.within, defaultPrivateSpaceDomain]
+      ctxUser, ctxKernel, emptyMemSlot, ProtFlags.rx, ProtFlags.isWx, ProtFlags.within, defaultPrivateSpaceDomain]
 
 theorem chain1_unguarded_pipe_close_exploit :
     let sPre := execTrace bootInitState
@@ -1688,7 +1689,7 @@ theorem chain2_onetime_lease_consumed_blocks_reuse :
     (s.leases 4).used = true ∧
     (stepWholeOs s ctxOtherUser (.permUseScoped 4)).1 = .denied := by
   simp [execTrace, stepWholeOs, stepPkgPermPlatOp, bootInitState, ctxKernel, ctxOtherUser,
-    emptyScopedLease]
+    emptyScopedLease, defaultPrivateSpaceDomain]
 
 theorem chain2_lease_background_exit_revokes_access :
     let s := execTrace bootInitState
@@ -1697,14 +1698,14 @@ theorem chain2_lease_background_exit_revokes_access :
     (s.leases 6).active = false ∧
     (stepWholeOs s ctxOtherUser (.permUseScoped 6)).1 = .denied := by
   simp [execTrace, stepWholeOs, stepPkgPermPlatOp, bootInitState, ctxKernel, ctxOtherUser,
-    emptyScopedLease]
+    emptyScopedLease, defaultPrivateSpaceDomain]
 
 theorem chain2_lease_cross_domain_use_denied :
     let s := execTrace bootInitState
       [ (ctxKernel, .permGrantScoped 4 3 .camera true) ]
     (stepWholeOs s ctxUser (.permUseScoped 4)).1 = .denied := by
   simp [execTrace, stepWholeOs, stepPkgPermPlatOp, bootInitState, ctxKernel, ctxUser,
-    emptyScopedLease, defaultUserDomain]
+    emptyScopedLease, defaultUserDomain, defaultPrivateSpaceDomain]
 
 theorem chain2_binder_read_once_blocks_replay :
     let s := execTrace bootInitState
@@ -1759,7 +1760,7 @@ theorem chain2_unguarded_onetime_lease_exploit :
     right; right
     refine ⟨4, ?_, ?_, ?_⟩ <;>
       simp [unguardedChain2PermUse, execTrace, stepWholeOs, stepPkgPermPlatOp,
-        bootInitState, ctxKernel, emptyScopedLease]
+        bootInitState, ctxKernel, emptyScopedLease, defaultPrivateSpaceDomain]
 
 theorem chain2_unguarded_pkg_install_exploit :
     let sBad := unguardedChain2PkgInstall bootInitState 1 100 1
@@ -1781,7 +1782,7 @@ def chain3Trace : List (CallerCtx × WholeOsOp) :=
     (ctxUserGesture, .platPasskeyAutofill 100 defaultUserDomain),
     (ctxUserGesture, .uiCompositorTap defaultUserDomain 300),
     (ctxUser, .capA11yAction 1 defaultUserDomain),
-    (ctxUser, .platImeInput defaultUserDomain 55) ]
+    (ctxUserGesture, .platImeInput defaultUserDomain 55) ]
 
 theorem chain3_preserves_security_inv (s : WholeOsState) (h : WholeOsSecurityInv s) :
     WholeOsSecurityInv (execTrace s chain3Trace) :=
@@ -1797,7 +1798,7 @@ theorem chain3_webview_cross_origin_id_mismatch_denied :
         (ctxUser, .capWebviewMapPage 200 defaultUserDomain true 9191) ]
     (stepWholeOs s ctxUser (.capWebviewCrossOrigin 100 200)).1 = .denied := by
   simp [execTrace, stepWholeOs, stepPocketCapUiOp, bootInitState,
-    ctxUser, ctxOtherUser, defaultUserDomain, defaultPrivateSpaceDomain]
+    ctxUser, defaultUserDomain, defaultPrivateSpaceDomain]
 
 theorem chain3_webview_cross_origin_domain_mismatch_denied :
     let s := execTrace bootInitState
@@ -1812,7 +1813,7 @@ theorem chain3_webview_same_origin_bound_succeeds :
       [ (ctxUser, .capWebviewMapPage 100 defaultUserDomain true 4242) ]
     (stepWholeOs s ctxUser (.capWebviewCrossOrigin 100 100)).1 = .okWithValue 4242 := by
   simp [execTrace, stepWholeOs, stepPocketCapUiOp, bootInitState,
-    ctxUser, ctxOtherUser, defaultUserDomain, defaultPrivateSpaceDomain]
+    ctxUser, defaultUserDomain, defaultPrivateSpaceDomain]
 
 theorem chain3_oauth_nonce_spent_and_replay_denied :
     let s := execTrace bootInitState
@@ -1820,7 +1821,7 @@ theorem chain3_oauth_nonce_spent_and_replay_denied :
     s.spentOAuthNonces 7777 = true ∧
     (stepWholeOs s ctxUser (.capOAuthCallback 7777 defaultUserDomain)).1 = .denied := by
   simp [execTrace, stepWholeOs, stepPocketCapUiOp, bootInitState,
-    ctxUser, ctxOtherUser, defaultUserDomain, defaultPrivateSpaceDomain]
+    ctxUser, defaultUserDomain, defaultPrivateSpaceDomain]
 
 theorem chain3_passkey_cross_domain_denied :
     let s := execTrace bootInitState
@@ -1857,8 +1858,8 @@ theorem chain3_a11y_unattested_and_occluded_denied (s : WholeOsState) (serviceId
   · intro hocc; simp [stepWholeOs, stepPocketCapUiOp, hocc]
 
 theorem chain3_ime_occluded_and_private_space_denied (s : WholeOsState) (tag : Nat) :
-    (s.topSurfaceUnoccluded = false -> (stepWholeOs s ctxUser (.platImeInput defaultUserDomain tag)).1 = .denied) ∧
-    (s.privateSpaceLocked = true -> (stepWholeOs s ctxUser (.platImeInput s.privateSpaceDomain tag)).1 = .denied) := by
+    (s.topSurfaceUnoccluded = false -> (stepWholeOs s ctxUserGesture (.platImeInput defaultUserDomain tag)).1 = .denied) ∧
+    (s.privateSpaceLocked = true -> (stepWholeOs s ctxUserGesture (.platImeInput s.privateSpaceDomain tag)).1 = .denied) := by
   constructor
   · intro hocc; simp [stepWholeOs, stepPkgPermPlatOp, hocc]
   · intro hps; simp [stepWholeOs, stepPkgPermPlatOp, hps]
@@ -1899,11 +1900,11 @@ def chain4Trace : List (CallerCtx × WholeOsOp) :=
     (ctxKernel, .kernContextSwitch defaultPrivateSpaceDomain),
     (ctxKernel, .pocketSetPrivateSpaceLock true),
     (ctxUser, .appCrossDomainIntent defaultPrivateSpaceDomain 9001),
-    (ctxUser, .pocketUsbcAttach true),
-    (ctxUser, .pocketUsbcAttach false),
-    (ctxUser, .pocketEmergencyCall true),
+    (ctxUserGesture, .pocketUsbcAttach true),
+    (ctxUserGesture, .pocketUsbcAttach false),
+    (ctxUserGesture, .pocketEmergencyCall true),
     (ctxKernel, .pocketThermalStep true),
-    (ctxUser, .pocketEmergencyCall false) ]
+    (ctxUserGesture, .pocketEmergencyCall false) ]
 
 theorem chain4_preserves_security_inv (s : WholeOsState) (h : WholeOsSecurityInv s) :
     WholeOsSecurityInv (execTrace s chain4Trace) :=
@@ -1955,14 +1956,16 @@ theorem chain4_usbc_data_blocked_bfu_and_screenLocked (s : WholeOsState) :
   · intro hs; exact pocketUsbcAttach_locked_data_denied s ctxUser (by simp [hs])
 
 theorem chain4_usbc_charge_only_allowed_when_locked (s : WholeOsState) :
-    (stepWholeOs s ctxUser (.pocketUsbcAttach false)).1 = .ok ∧
-    (stepWholeOs s ctxUser (.pocketUsbcAttach false)).2.usbcDataAllowed = false := by
-  simp [stepWholeOs, stepPocketCapUiOp]
+    (stepWholeOs s ctxUserGesture (.pocketUsbcAttach false)).1 = .ok ∧
+    (stepWholeOs s ctxUserGesture (.pocketUsbcAttach false)).2.usbcDataAllowed = false := by
+  simp [stepWholeOs, stepPocketCapUiOp, ctxUserGesture]
 
-theorem chain4_emergency_call_never_blocked (s : WholeOsState) (caller : CallerCtx) :
+theorem chain4_emergency_call_never_blocked (s : WholeOsState) (caller : CallerCtx)
+    (hauth : caller.isKernel = true ∨ caller.isUserGesture = true) :
     (stepWholeOs s caller (.pocketEmergencyCall true)).1 = .ok ∧
     (stepWholeOs s caller (.pocketEmergencyCall true)).2.emergencyCallActive = true := by
-  simp [stepWholeOs, stepPocketCapUiOp]
+  simp only [stepWholeOs, stepPocketCapUiOp]
+  rcases hauth with h | h <;> simp [h]
 
 theorem chain4_emergency_call_does_not_unlock_or_leak_secrets (s : WholeOsState) (caller : CallerCtx)
     (active : Bool) :
@@ -1973,7 +1976,8 @@ theorem chain4_emergency_call_does_not_unlock_or_leak_secrets (s : WholeOsState)
     s'.slots = s.slots ∧
     s'.vaultSlots = s.vaultSlots ∧
     s'.observerLog = s.observerLog := by
-  simp [stepWholeOs, stepPocketCapUiOp]
+  simp only [stepWholeOs, stepPocketCapUiOp]
+  split <;> simp
 
 theorem chain4_thermal_step_non_kernel_denied (s : WholeOsState) (emergency : Bool) :
     (stepWholeOs s ctxUser (.pocketThermalStep emergency)).1 = .denied := by
@@ -2149,22 +2153,25 @@ theorem chain5_unguarded_dma_zero_stream_exploit :
       simp [unguardedChain5DmaZeroStream, execTrace, stepWholeOs, stepKernOp,
         bootInitState, ctxKernel, emptyMemSlot]
 
+def ctxKernelForUser : CallerCtx :=
+  { ctxKernel with domain := defaultUserDomain }
+
 def chain6Trace : List (CallerCtx × WholeOsOp) :=
   [ (ctxUserGesture, .secTransitionLock .unlocked),
     (ctxKernel, .kernMintCap 0 40 defaultUserDomain 7 false),
-    (ctxUser, .secCreateKey 0 true 1 5555),
-    (ctxUser, .secCreateKey 1 false 1 6666),
+    (ctxKernelForUser, .secCreateKey 0 true 1 5555),
+    (ctxKernelForUser, .secCreateKey 1 false 1 6666),
     (ctxUser, .secUseKeyAead 0 11),
     (ctxUser, .tlsHandshakeSelect 2 true true 7777),
     (ctxUser, .tlsKeyUpdate 2),
     (ctxUser, .tlsAppData 2 99),
-    (ctxUser, .secTransitionLock .screenLocked),
+    (ctxUserGesture, .secTransitionLock .screenLocked),
     (ctxUser, .secUseKeyAead 0 12),
     (ctxKernel, .secEmergencyWipe 0 40),
-    (ctxUser, .secCreateKey 2 false 2 8888),
+    (ctxKernelForUser, .secCreateKey 2 false 2 8888),
     (ctxUser, .secUseKeyAead 1 13),
     (ctxUserGesture, .secTransitionLock .unlocked),
-    (ctxUser, .pocketUsbcAttach true) ]
+    (ctxUserGesture, .pocketUsbcAttach true) ]
 
 theorem chain6_preserves_security_inv (s : WholeOsState) (h : WholeOsSecurityInv s) :
     WholeOsSecurityInv (execTrace s chain6Trace) :=
@@ -2187,34 +2194,34 @@ theorem chain6_tls_key_update_strictly_advances_epoch :
     (s2.tlsSessions 2).epoch > (s1.tlsSessions 2).epoch ∧
     (s2.tlsSessions 2).cnsa2Suite = true ∧
     (s2.tlsSessions 2).authenticated = true := by
-  simp [execTrace, stepWholeOs, stepSecTlsOp, bootInitState, emptyTlsSession]
+  simp [execTrace, stepWholeOs, stepSecTlsOp, bootInitState, ctxUser, emptyTlsSession]
 
 theorem chain6_screen_lock_revokes_usbc_and_blocks_ce_key :
     let s := execTrace bootInitState
       [ (ctxUserGesture, .secTransitionLock .unlocked),
-        (ctxUser, .pocketUsbcAttach true),
-        (ctxUser, .secCreateKey 0 true 1 5555),
-        (ctxUser, .secTransitionLock .screenLocked) ]
+        (ctxUserGesture, .pocketUsbcAttach true),
+        (ctxKernelForUser, .secCreateKey 0 true 1 5555),
+        (ctxUserGesture, .secTransitionLock .screenLocked) ]
     s.usbcDataAllowed = false ∧
     s.lockState = .screenLocked ∧
     (stepWholeOs s ctxUser (.secUseKeyAead 0 12)).1 = .denied := by
   simp [execTrace, stepWholeOs, stepSecTlsOp, stepPocketCapUiOp, bootInitState,
-    ctxUser, ctxUserGesture, emptyVaultSlot]
+    ctxUser, ctxUserGesture, ctxKernelForUser, ctxKernel, emptyVaultSlot]
 
 theorem chain6_screen_lock_allows_de_key_until_wipe :
     let s := execTrace bootInitState
       [ (ctxUserGesture, .secTransitionLock .unlocked),
-        (ctxUser, .secCreateKey 1 false 1 6666),
-        (ctxUser, .secTransitionLock .screenLocked) ]
+        (ctxKernelForUser, .secCreateKey 1 false 1 6666),
+        (ctxUserGesture, .secTransitionLock .screenLocked) ]
     (stepWholeOs s ctxUser (.secUseKeyAead 1 12)).1 = .okWithValue 12 := by
   simp [execTrace, stepWholeOs, stepSecTlsOp, bootInitState,
-    ctxUser, ctxUserGesture, emptyVaultSlot]
+    ctxUser, ctxUserGesture, ctxKernelForUser, ctxKernel, emptyVaultSlot]
 
 theorem chain6_emergency_wipe_zeroes_all_vault_slots :
     let s := execTrace bootInitState
       [ (ctxUserGesture, .secTransitionLock .unlocked),
-        (ctxUser, .secCreateKey 0 true 1 5555),
-        (ctxUser, .secCreateKey 1 false 1 6666),
+        (ctxKernelForUser, .secCreateKey 0 true 1 5555),
+        (ctxKernelForUser, .secCreateKey 1 false 1 6666),
         (ctxKernel, .secEmergencyWipe 0 40) ]
     s.lockState = .emergencyWiped ∧
     ∀ k, (s.vaultSlots k).active = false ∧
@@ -2222,23 +2229,23 @@ theorem chain6_emergency_wipe_zeroes_all_vault_slots :
          (s.vaultSlots k).keySecret = 0 ∧
          (s.vaultSlots k).capGen = 0 := by
   refine ⟨?_, ?_⟩
-  · simp [execTrace, stepWholeOs, stepSecTlsOp, bootInitState, ctxUserGesture, ctxKernel,
+  · simp [execTrace, stepWholeOs, stepSecTlsOp, bootInitState, ctxUserGesture, ctxKernelForUser, ctxKernel,
       emptyVaultSlot, emptyMemSlot]
   · intro k
-    simp [execTrace, stepWholeOs, stepSecTlsOp, bootInitState, ctxUserGesture, ctxKernel,
+    simp [execTrace, stepWholeOs, stepSecTlsOp, bootInitState, ctxUserGesture, ctxKernelForUser, ctxKernel,
       emptyVaultSlot, emptyMemSlot]
 
 theorem chain6_emergency_wipe_clears_prior_capGen :
     let sPre := execTrace bootInitState
       [ (ctxUserGesture, .secTransitionLock .unlocked),
         (ctxKernel, .kernMintCap 0 40 defaultUserDomain 7 false),
-        (ctxUser, .secCreateKey 0 true 1 5555) ]
+        (ctxKernelForUser, .secCreateKey 0 true 1 5555) ]
     let sWiped := (stepWholeOs sPre ctxKernel (.secEmergencyWipe 0 40)).2
     (sPre.vaultSlots 0).capGen = 1 ∧
     (sWiped.vaultSlots 0).capGen = 0 ∧
     (sWiped.vaultSlots 0).capGen ≠ (sPre.vaultSlots 0).capGen := by
   simp [execTrace, stepWholeOs, stepSecTlsOp, stepKernOp, bootInitState, ctxUserGesture,
-    ctxKernel, emptyVaultSlot, emptyCapEntry, emptyMemSlot]
+    ctxKernelForUser, ctxKernel, emptyVaultSlot, emptyCapEntry, emptyMemSlot]
 
 theorem chain6_mint_cap_bumps_nextGen :
     let s1 := (stepWholeOs bootInitState ctxKernel (.kernMintCap 0 40 defaultUserDomain 7 false)).2
@@ -2247,30 +2254,34 @@ theorem chain6_mint_cap_bumps_nextGen :
 
 theorem chain6_post_wipe_blocks_create_key :
     let s := execTrace bootInitState chain6Trace
-    (stepWholeOs s ctxUser (.secCreateKey 2 false 2 8888)).1 = .denied := by
+    (stepWholeOs s ctxKernelForUser (.secCreateKey 2 false 2 8888)).1 = .denied := by
   apply secCreateKey_after_wipe_denied
   simp [chain6Trace, execTrace, stepWholeOs, stepSecTlsOp, stepKernOp, stepPocketCapUiOp,
-    bootInitState, ctxUser, ctxUserGesture, ctxKernel, emptyVaultSlot, emptyCapEntry, emptyMemSlot]
+    bootInitState, ctxUser, ctxUserGesture, ctxKernelForUser, ctxKernel,
+    emptyVaultSlot, emptyCapEntry, emptyMemSlot, emptyTlsSession, defaultUserDomain]
 
 theorem chain6_post_wipe_blocks_aead_use :
     let s := execTrace bootInitState chain6Trace
     (stepWholeOs s ctxUser (.secUseKeyAead 1 13)).1 = .denied := by
   simp [chain6Trace, execTrace, stepWholeOs, stepSecTlsOp, stepKernOp, stepPocketCapUiOp,
-    bootInitState, ctxUser, ctxUserGesture, ctxKernel, emptyVaultSlot, emptyCapEntry, emptyMemSlot]
+    bootInitState, ctxUser, ctxUserGesture, ctxKernelForUser, ctxKernel,
+    emptyVaultSlot, emptyCapEntry, emptyMemSlot, emptyTlsSession, defaultUserDomain]
 
 theorem chain6_post_wipe_blocks_lock_transition :
     let s := execTrace bootInitState chain6Trace
     (stepWholeOs s ctxUserGesture (.secTransitionLock .unlocked)).1 = .denied := by
   apply secTransitionLock_from_wiped_denied
   simp [chain6Trace, execTrace, stepWholeOs, stepSecTlsOp, stepKernOp, stepPocketCapUiOp,
-    bootInitState, ctxUser, ctxUserGesture, ctxKernel, emptyVaultSlot, emptyCapEntry, emptyMemSlot]
+    bootInitState, ctxUser, ctxUserGesture, ctxKernelForUser, ctxKernel,
+    emptyVaultSlot, emptyCapEntry, emptyMemSlot, emptyTlsSession, defaultUserDomain]
 
 theorem chain6_post_wipe_blocks_usbc_data :
     let s := execTrace bootInitState chain6Trace
-    (stepWholeOs s ctxUser (.pocketUsbcAttach true)).1 = .denied := by
+    (stepWholeOs s ctxUserGesture (.pocketUsbcAttach true)).1 = .denied := by
   apply pocketUsbcAttach_locked_data_denied
   simp [chain6Trace, execTrace, stepWholeOs, stepSecTlsOp, stepKernOp, stepPocketCapUiOp,
-    bootInitState, ctxUser, ctxUserGesture, ctxKernel, emptyVaultSlot, emptyCapEntry, emptyMemSlot]
+    bootInitState, ctxUser, ctxUserGesture, ctxKernelForUser, ctxKernel,
+    emptyVaultSlot, emptyCapEntry, emptyMemSlot, emptyTlsSession, defaultUserDomain]
 
 def unguardedChain6WipeNoZero (s : WholeOsState) : WholeOsState :=
   { s with lockState := .emergencyWiped, usbcDataAllowed := false }
@@ -2290,7 +2301,7 @@ def unguardedChain6DisableCnsa2 (s : WholeOsState) : WholeOsState :=
 theorem chain6_unguarded_wipe_no_zero_exploit :
     let sPre := execTrace bootInitState
       [ (ctxUserGesture, .secTransitionLock .unlocked),
-        (ctxUser, .secCreateKey 0 true 1 5555) ]
+        (ctxKernelForUser, .secCreateKey 0 true 1 5555) ]
     let sBad := unguardedChain6WipeNoZero sPre
     WholeOsSecurityInv sPre ∧ HasSecurityVulnerability sBad := by
   constructor
@@ -2298,7 +2309,7 @@ theorem chain6_unguarded_wipe_no_zero_exploit :
   · right; right; right; right; right; right; right; left
     refine ⟨0, Or.inr ⟨rfl, Or.inl ?_⟩⟩
     simp [unguardedChain6WipeNoZero, execTrace, stepWholeOs, stepSecTlsOp,
-      bootInitState, ctxUserGesture, emptyVaultSlot]
+      bootInitState, ctxUserGesture, ctxKernelForUser, ctxKernel, emptyVaultSlot]
 
 theorem chain6_unguarded_classical_tls_exploit :
     let sPre := execTrace bootInitState [ (ctxUserGesture, .secTransitionLock .unlocked) ]
@@ -2335,7 +2346,7 @@ theorem all_six_unguarded_contrasts_reach_vulnerability :
       (unguardedChain1Mprotect
         (execTrace bootInitState
           [ (ctxUser, .linuxMmap 10 ProtFlags.rw ProtFlags.rw),
-            (ctxUser, .linuxFork 10 11 3) ])
+            (ctxKernel, .linuxFork 10 11 3) ])
         11 { r := true, w := true, x := true }) ∧
     HasSecurityVulnerability
       (unguardedChain2ServiceDeath
@@ -2361,12 +2372,25 @@ theorem all_six_unguarded_contrasts_reach_vulnerability :
       (unguardedChain6WipeNoZero
         (execTrace bootInitState
           [ (ctxUserGesture, .secTransitionLock .unlocked),
-            (ctxUser, .secCreateKey 0 true 1 5555) ])) :=
+            (ctxKernelForUser, .secCreateKey 0 true 1 5555) ])) :=
   ⟨chain1_unguarded_mprotect_wx_exploit.2,
    chain2_unguarded_service_death_stale_parcel_exploit.2,
    chain3_unguarded_webview_wx_exploit.2,
    chain4_unguarded_usbc_bfu_exploit.2,
    chain5_unguarded_free_inflight_dma_exploit.2,
    chain6_unguarded_wipe_no_zero_exploit.2⟩
+
+theorem newly_guarded_ops_exploit_rejections :
+    (stepWholeOs (execTrace bootInitState [ (ctxUser, .linuxMmap 10 ProtFlags.rw ProtFlags.rw) ])
+      ctxUser (.linuxFork 10 11 3)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxUser (.secCreateKey 0 false 1 5555)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxUser (.secTransitionLock .screenLocked)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxUser (.pocketUsbcAttach false)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxUser (.pocketEmergencyCall true)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxUser (.pocketSetPrivateSpaceLock false)).1 = .denied ∧
+    (stepWholeOs bootInitState ctxUser (.platImeInput defaultUserDomain 55)).1 = .denied := by
+  simp [execTrace, stepWholeOs, stepLinuxOp, stepSecTlsOp, stepPkgPermPlatOp, stepPocketCapUiOp,
+    bootInitState, ctxUser, emptyMemSlot, emptyVaultSlot, ProtFlags.rw, ProtFlags.isWx, ProtFlags.within,
+    defaultUserDomain, defaultPrivateSpaceDomain]
 
 end BraceWholeOs

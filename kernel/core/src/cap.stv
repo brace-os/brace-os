@@ -128,6 +128,9 @@ pub fn cspace_insert(
     rights: u32,
     domain_id: u32,
 ) -> Result<CapHandle, CapError> {
+    if domain_id == 0u32 {
+        return Result.Err(CapError.InvalidRights);
+    }
     match validate_cap_rights(kind, rights) {
         Result.Ok(_) => {}
         Result.Err(err) => {
@@ -163,12 +166,40 @@ pub fn cspace_insert(
     return Result.Err(CapError.TableFull);
 }
 
+pub fn cspace_attenuate_from(
+    cs: &mut CSpace,
+    caller_domain: u32,
+    src: CapHandle,
+    new_rights: u32,
+    target_domain: u32,
+) -> Result<CapHandle, CapError> {
+    if caller_domain == 0u32 || target_domain == 0u32 {
+        return Result.Err(CapError.InvalidRights);
+    }
+    let mut parent = empty_entry();
+    match cspace_lookup(cs, src, RIGHT_GRANT) {
+        Result.Ok(e) => {
+            parent = e;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if parent.domain_id != caller_domain {
+        return Result.Err(CapError.InsufficientRights);
+    }
+    return cspace_attenuate(cs, src, new_rights, target_domain);
+}
+
 pub fn cspace_attenuate(
     cs: &mut CSpace,
     src: CapHandle,
     new_rights: u32,
     target_domain: u32,
 ) -> Result<CapHandle, CapError> {
+    if target_domain == 0u32 {
+        return Result.Err(CapError.InvalidRights);
+    }
     let mut parent = empty_entry();
     match cspace_lookup(cs, src, RIGHT_GRANT) {
         Result.Ok(e) => {
@@ -236,9 +267,16 @@ pub fn cspace_revoke_subtree(cs: &mut CSpace, root: CapHandle) -> Result<u32, Ca
         let cur_gen = stack_gen[sp];
         let idx = cur_slot as usize;
         if idx < MAX_CAPS && !cs.entries[idx].revoked && cs.entries[idx].gen == cur_gen {
-            cs.entries[idx].revoked = true;
-            cs.entries[idx].kind = CapKind.Empty;
-            revoked_count = revoked_count +% 1u32;
+            if !(cur_slot == root.slot && cur_gen == root.gen) {
+                cs.entries[idx].revoked = true;
+                cs.entries[idx].kind = CapKind.Empty;
+                cs.entries[idx].rights = 0u32;
+                cs.entries[idx].obj_id = 0u64;
+                cs.entries[idx].domain_id = 0u32;
+                cs.entries[idx].parent_slot = 0xffffffffu32;
+                cs.entries[idx].parent_gen = 0u32;
+                revoked_count = revoked_count +% 1u32;
+            }
             let mut j: usize = 0usize;
             while j < MAX_CAPS {
                 if cs.entries[j].parent_slot == cur_slot

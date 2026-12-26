@@ -20,10 +20,14 @@ pub const DNS_HDR_LEN: usize = 12usize;
 pub const DNS_MAX_UDP_BYTES: usize = 1232usize;
 
 const EAPOL_MAX_TX_PN: u64 = 0xFFFF_FFFF_FFFFu64;
+pub const EAPOL_NEGOTIATION_TIMEOUT_TICKS: u32 = 8u32;
+const MAX_U32_VAL: u32 = 0xFFFF_FFFFu32;
 const MAX_U64_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
 
 const BT_L2CAP_CID_INVALID: u16 = 0u16;
 const BT_L2CAP_CID_RESERVED_MAX: u16 = 6u16;
+const BT_L2CAP_CID_DYN_MIN: u16 = 0x0040u16;
+const BT_L2CAP_CID_DYN_MAX: u16 = 0x007Fu16;
 
 const IPV6_NEXT_HDR_ICMPV6: u8 = 58u8;
 const IPV6_SRC_ADDR_OFF: usize = 8usize;
@@ -42,8 +46,12 @@ const NDP_REDIRECT_MIN_LEN: usize = 40usize;
 
 const DNS_FLAG_QR_RESPONSE: u16 = 0x8000u16;
 const DNS_FLAG_OPCODE_MASK: u16 = 0x7800u16;
+const DNS_FLAG_AA_MASK: u16 = 0x0400u16;
 const DNS_FLAG_TC_MASK: u16 = 0x0200u16;
 const DNS_FLAG_RESERVED_Z_MASK: u16 = 0x0040u16;
+const DNS_FLAG_RCODE_MASK: u16 = 0x000Fu16;
+const DNS_EPHEMERAL_PORT_MIN: u16 = 1024u16;
+const DNS_CLASS_IN: u16 = 1u16;
 const DNS_MAX_NAME_BYTES: usize = 253usize;
 const DNS_MAX_LABEL_BYTES: usize = 63usize;
 const DNS_PTR_MASK: u8 = 0xC0u8;
@@ -55,10 +63,18 @@ const DNS_TYPE_CNAME: u16 = 5u16;
 const DNS_TYPE_SOA: u16 = 6u16;
 const DNS_TYPE_PTR: u16 = 12u16;
 const DNS_TYPE_MX: u16 = 15u16;
+const DNS_TYPE_TXT: u16 = 16u16;
+const DNS_TYPE_AFSDB: u16 = 18u16;
 const DNS_TYPE_AAAA: u16 = 28u16;
 const DNS_TYPE_SRV: u16 = 33u16;
+const DNS_TYPE_KX: u16 = 36u16;
 const DNS_TYPE_DNAME: u16 = 39u16;
 const DNS_TYPE_OPT: u16 = 41u16;
+const DNS_TYPE_SVCB: u16 = 64u16;
+const DNS_TYPE_HTTPS: u16 = 65u16;
+const DNS_TYPE_IXFR: u16 = 251u16;
+const DNS_TYPE_AXFR: u16 = 252u16;
+const DNS_TYPE_ANY: u16 = 255u16;
 const DNS_SECTION_ADDITIONAL: u32 = 2u32;
 const DNS_RR_FIXED_LEN: usize = 10usize;
 const DNS_SOA_TIMERS_LEN: usize = 20usize;
@@ -87,6 +103,7 @@ pub enum WifiError {
     PtkAlreadyLocked,
     MicInvalid,
     NonceMismatch,
+    PmkMismatch,
     PacketNumberExhausted,
     ZeroKeyRejected,
 }
@@ -95,7 +112,10 @@ impl Copy for WifiError {}
 
 pub enum BtError {
     WeakEncryptionKey,
+    OversizedEncryptionKey,
+    UnencryptedRejected,
     NoSecureConnections,
+    MitmAuthRequired,
     TruncatedHeader,
     InvalidChannelId,
     ReservedControlChannel,
@@ -117,6 +137,7 @@ pub enum Ipv6Error {
     InvalidNdpType,
     InvalidNdpCode,
     InvalidNdpSource,
+    InvalidNdpOption,
     InvalidChecksum,
 }
 
@@ -130,9 +151,16 @@ pub enum DnsError {
     ZeroQuestionCount,
     InvalidQuestionCount,
     InvalidContext,
+    PrivilegedSrcPort,
+    SrcIpMismatch,
     TxIdMismatch,
     SrcPortMismatch,
     QnameMismatch,
+    InvalidQtype,
+    InvalidQclass,
+    InvalidRrClass,
+    NotAuthoritative,
+    ErrorRcode,
     EmptyQueryName,
     EmptyZoneName,
     MalformedDomain,
@@ -146,14 +174,19 @@ impl Copy for DnsError {}
 pub struct Wpa3PtkState {
     state: u32,
     key_version: u8,
+    pmk_digest: u64,
     assoc_epoch: u64,
     replay_counter: u64,
+    pre_negotiation_replay_counter: u64,
     anonce_hash: u64,
     snonce_hash: u64,
     ptk_hash: u64,
     msg2_verified: bool,
     ptk_installed: bool,
     msg4_acked: bool,
+    negotiation_ticks: u32,
+    gtk_epoch: u64,
+    gtk_installed_count: u64,
     tx_packet_num: u64,
     retransmit_ignored_count: u64,
 }
@@ -233,21 +266,50 @@ pub fn read_be_u32(buf: &[u8], off: usize) -> Option<u32> {
     return Option.Some(b0 | b1 | b2 | b3);
 }
 
-pub fn wpa3_ptk_new() -> Wpa3PtkState {
+pub fn wpa3_ptk_new_with_pmk(pmk_digest: u64) -> Wpa3PtkState {
     return Wpa3PtkState.{
         state: PTK_STATE_NONE,
         key_version: 0u8,
+        pmk_digest: pmk_digest,
         assoc_epoch: 0u64,
         replay_counter: 0u64,
+        pre_negotiation_replay_counter: 0u64,
         anonce_hash: 0u64,
         snonce_hash: 0u64,
         ptk_hash: 0u64,
         msg2_verified: false,
         ptk_installed: false,
         msg4_acked: false,
+        negotiation_ticks: 0u32,
+        gtk_epoch: 0u64,
+        gtk_installed_count: 0u64,
         tx_packet_num: 0u64,
         retransmit_ignored_count: 0u64,
     };
+}
+
+pub fn wpa3_ptk_new() -> Wpa3PtkState {
+    return wpa3_ptk_new_with_pmk(0u64);
+}
+
+pub fn wpa3_bind_pmk(st: &mut Wpa3PtkState, pmk_digest: u64) -> Result<(), WifiError> {
+    if st.state != PTK_STATE_NONE {
+        return Result.Err(WifiError.InvalidState);
+    }
+    if pmk_digest == 0u64 {
+        return Result.Err(WifiError.ZeroKeyRejected);
+    }
+    st.pmk_digest = pmk_digest;
+    barriers.compiler_fence();
+    return Result.Ok(());
+}
+
+pub fn wpa3_gtk_epoch(st: &Wpa3PtkState) -> u64 {
+    return st.gtk_epoch;
+}
+
+pub fn wpa3_gtk_installed_count(st: &Wpa3PtkState) -> u64 {
+    return st.gtk_installed_count;
 }
 
 pub fn wpa3_state(st: &Wpa3PtkState) -> u32 {
@@ -329,24 +391,73 @@ pub fn wpa3_reset_for_new_assoc(
     pmf_deauth_verified: bool,
     new_assoc_epoch: u64
 ) -> Result<(), WifiError> {
-    if st.state != PTK_STATE_NONE && !pmf_deauth_verified {
+    if (st.state != PTK_STATE_NONE || st.replay_counter != 0u64) && !pmf_deauth_verified {
         return Result.Err(WifiError.InvalidState);
     }
-    if new_assoc_epoch <= st.assoc_epoch {
+    if new_assoc_epoch == MAX_U64_VAL || new_assoc_epoch <= st.assoc_epoch {
         return Result.Err(WifiError.ReplayDetected);
     }
     st.state = PTK_STATE_NONE;
     st.key_version = 0u8;
     st.assoc_epoch = new_assoc_epoch;
     st.replay_counter = 0u64;
+    st.pre_negotiation_replay_counter = 0u64;
     st.anonce_hash = 0u64;
     st.snonce_hash = 0u64;
     st.ptk_hash = 0u64;
     st.msg2_verified = false;
     st.ptk_installed = false;
     st.msg4_acked = false;
+    st.negotiation_ticks = 0u32;
+    st.gtk_epoch = 0u64;
     st.tx_packet_num = 0u64;
     st.retransmit_ignored_count = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(());
+}
+
+pub fn wpa3_on_eapol_msg1_with_pmk(
+    st: &mut Wpa3PtkState,
+    key_version: u8,
+    replay_counter: u64,
+    anonce_hash: u64,
+    pmk_digest: u64
+) -> Result<(), WifiError> {
+    if key_version != EAPOL_KEY_VERSION {
+        return Result.Err(WifiError.InvalidKeyVersion);
+    }
+    if st.state == PTK_STATE_INSTALLED_LOCKED {
+        st.retransmit_ignored_count = sat_inc_u64(st.retransmit_ignored_count);
+        barriers.compiler_fence();
+        return Result.Err(WifiError.PtkAlreadyLocked);
+    }
+    if st.state != PTK_STATE_NONE {
+        return Result.Err(WifiError.InvalidState);
+    }
+    if pmk_digest == 0u64 || st.pmk_digest == 0u64 || pmk_digest != st.pmk_digest {
+        return Result.Err(WifiError.PmkMismatch);
+    }
+    if anonce_hash == 0u64 {
+        return Result.Err(WifiError.NonceMismatch);
+    }
+    if replay_counter == 0u64 || replay_counter == MAX_U64_VAL || replay_counter <= st.replay_counter {
+        return Result.Err(WifiError.ReplayDetected);
+    }
+    st.pre_negotiation_replay_counter = st.replay_counter;
+    st.key_version = key_version;
+    st.replay_counter = replay_counter;
+    st.anonce_hash = anonce_hash;
+    st.snonce_hash = 0u64;
+    st.ptk_hash = 0u64;
+    st.msg2_verified = false;
+    st.ptk_installed = false;
+    st.msg4_acked = false;
+    st.negotiation_ticks = 0u32;
+    st.tx_packet_num = 0u64;
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    st.state = PTK_STATE_NEGOTIATING;
     barriers.compiler_fence();
     barriers.dsb_ish();
     return Result.Ok(());
@@ -369,12 +480,16 @@ pub fn wpa3_on_eapol_msg1(
     if st.state != PTK_STATE_NONE {
         return Result.Err(WifiError.InvalidState);
     }
+    if st.pmk_digest == 0u64 {
+        return Result.Err(WifiError.PmkMismatch);
+    }
     if anonce_hash == 0u64 {
         return Result.Err(WifiError.NonceMismatch);
     }
     if replay_counter == 0u64 || replay_counter == MAX_U64_VAL || replay_counter <= st.replay_counter {
         return Result.Err(WifiError.ReplayDetected);
     }
+    st.pre_negotiation_replay_counter = st.replay_counter;
     st.key_version = key_version;
     st.replay_counter = replay_counter;
     st.anonce_hash = anonce_hash;
@@ -383,6 +498,7 @@ pub fn wpa3_on_eapol_msg1(
     st.msg2_verified = false;
     st.ptk_installed = false;
     st.msg4_acked = false;
+    st.negotiation_ticks = 0u32;
     st.tx_packet_num = 0u64;
     barriers.compiler_fence();
     barriers.dsb_ish();
@@ -390,6 +506,30 @@ pub fn wpa3_on_eapol_msg1(
     barriers.compiler_fence();
     barriers.dsb_ish();
     return Result.Ok(());
+}
+
+pub fn wpa3_timeout_negotiation(st: &mut Wpa3PtkState, elapsed_ticks: u32) -> bool {
+    if st.state != PTK_STATE_NEGOTIATING {
+        return false;
+    }
+    let next_ticks: u32 = if elapsed_ticks > MAX_U32_VAL - st.negotiation_ticks
+        then MAX_U32_VAL
+        else st.negotiation_ticks + elapsed_ticks;
+    if next_ticks >= EAPOL_NEGOTIATION_TIMEOUT_TICKS {
+        st.state = PTK_STATE_NONE;
+        st.key_version = 0u8;
+        st.replay_counter = st.pre_negotiation_replay_counter;
+        st.anonce_hash = 0u64;
+        st.snonce_hash = 0u64;
+        st.ptk_hash = 0u64;
+        st.msg2_verified = false;
+        st.negotiation_ticks = 0u32;
+        barriers.compiler_fence();
+        barriers.dsb_ish();
+        return true;
+    }
+    st.negotiation_ticks = next_ticks;
+    return false;
 }
 
 pub fn wpa3_on_eapol_msg2(
@@ -411,6 +551,11 @@ pub fn wpa3_on_eapol_msg2(
     }
     if st.state != PTK_STATE_NEGOTIATING {
         return Result.Err(WifiError.InvalidState);
+    }
+    if st.msg2_verified {
+        st.retransmit_ignored_count = sat_inc_u64(st.retransmit_ignored_count);
+        barriers.compiler_fence();
+        return Result.Err(WifiError.ReplayDetected);
     }
     if !mic_ok {
         return Result.Err(WifiError.MicInvalid);
@@ -494,12 +639,6 @@ pub fn wpa3_on_eapol_msg4(
         return Result.Err(WifiError.InvalidKeyVersion);
     }
     if st.state == PTK_STATE_INSTALLED_LOCKED {
-        if !st.msg4_acked && mic_ok && replay_counter == st.replay_counter {
-            st.msg4_acked = true;
-            barriers.compiler_fence();
-            barriers.dsb_ish();
-            return Result.Ok(());
-        }
         st.retransmit_ignored_count = sat_inc_u64(st.retransmit_ignored_count);
         barriers.compiler_fence();
         return Result.Err(WifiError.PtkAlreadyLocked);
@@ -511,6 +650,33 @@ pub fn wpa3_on_eapol_msg4(
         return Result.Err(WifiError.ReplayDetected);
     }
     return Result.Err(WifiError.InvalidState);
+}
+
+pub fn wpa3_on_gtk_rekey(
+    st: &mut Wpa3PtkState,
+    key_version: u8,
+    gtk_epoch: u64,
+    mic_ok: bool
+) -> Result<u64, WifiError> {
+    if key_version != EAPOL_KEY_VERSION {
+        return Result.Err(WifiError.InvalidKeyVersion);
+    }
+    if st.state != PTK_STATE_INSTALLED_LOCKED || !st.ptk_installed || st.ptk_hash == 0u64 {
+        return Result.Err(WifiError.InvalidState);
+    }
+    if !mic_ok {
+        return Result.Err(WifiError.MicInvalid);
+    }
+    if gtk_epoch == 0u64 || gtk_epoch == MAX_U64_VAL || gtk_epoch <= st.gtk_epoch {
+        st.retransmit_ignored_count = sat_inc_u64(st.retransmit_ignored_count);
+        barriers.compiler_fence();
+        return Result.Err(WifiError.ReplayDetected);
+    }
+    st.gtk_epoch = gtk_epoch;
+    st.gtk_installed_count = sat_inc_u64(st.gtk_installed_count);
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+    return Result.Ok(st.gtk_epoch);
 }
 
 pub fn wpa3_next_tx_pn(st: &mut Wpa3PtkState) -> Result<u64, WifiError> {
@@ -533,14 +699,45 @@ pub fn bt_check_enc_key_strength(
     if enc_key_bytes < BT_MIN_ENC_KEY_BYTES {
         return Result.Err(BtError.WeakEncryptionKey);
     }
+    if enc_key_bytes > BT_MIN_ENC_KEY_BYTES {
+        return Result.Err(BtError.OversizedEncryptionKey);
+    }
     if !secure_connections {
         return Result.Err(BtError.NoSecureConnections);
     }
     return Result.Ok(());
 }
 
+pub fn bt_check_enc_key_policy(
+    encryption_enabled: bool,
+    enc_key_bytes: usize,
+    secure_connections: bool,
+    mitm_authenticated: bool
+) -> Result<(), BtError> {
+    if !encryption_enabled {
+        return Result.Err(BtError.UnencryptedRejected);
+    }
+    match bt_check_enc_key_strength(enc_key_bytes, secure_connections) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !mitm_authenticated {
+        return Result.Err(BtError.MitmAuthRequired);
+    }
+    return Result.Ok(());
+}
+
 pub fn is_l2cap_control_cid(channel_id: u16) -> bool {
-    return channel_id >= 1u16 && channel_id <= BT_L2CAP_CID_RESERVED_MAX;
+    return channel_id == 1u16 || channel_id == 4u16 || channel_id == 5u16 || channel_id == 6u16;
+}
+
+pub fn is_valid_l2cap_cid(channel_id: u16) -> bool {
+    if is_l2cap_control_cid(channel_id) {
+        return true;
+    }
+    return channel_id >= BT_L2CAP_CID_DYN_MIN && channel_id <= BT_L2CAP_CID_DYN_MAX;
 }
 
 pub fn parse_l2cap_header_with_mtu(buf: &[u8], max_mtu: usize) -> Result<L2capHeader, BtError> {
@@ -553,7 +750,7 @@ pub fn parse_l2cap_header_with_mtu(buf: &[u8], max_mtu: usize) -> Result<L2capHe
     let Option.Some(channel_id) = read_le_u16(buf, 2usize) else {
         return Result.Err(BtError.TruncatedHeader);
     };
-    if channel_id == BT_L2CAP_CID_INVALID {
+    if channel_id == BT_L2CAP_CID_INVALID || !is_valid_l2cap_cid(channel_id) {
         return Result.Err(BtError.InvalidChannelId);
     }
     let payload_len: usize = raw_len as usize;
@@ -780,11 +977,34 @@ pub fn validate_ipv6_ndp_packet(buf: &[u8]) -> Result<Ipv6Header, Ipv6Error> {
         && !is_ipv6_link_local(buf, IPV6_SRC_ADDR_OFF) {
         return Result.Err(Ipv6Error.InvalidNdpSource);
     }
+    if buf[IPV6_SRC_ADDR_OFF] == 0xFFu8 {
+        return Result.Err(Ipv6Error.InvalidNdpSource);
+    }
     match validate_ndp_hop_limit(hdr.hop_limit) {
         Result.Ok(_) => {}
         Result.Err(e) => {
             return Result.Err(e);
         }
+    }
+    let mut opt_off: usize = IPV6_FIXED_HDR_LEN + min_len;
+    let pkt_end: usize = IPV6_FIXED_HDR_LEN + hdr.payload_len;
+    while opt_off < pkt_end {
+        let rem: usize = pkt_end - opt_off;
+        if rem < 8usize {
+            return Result.Err(Ipv6Error.TruncatedPayload);
+        }
+        let opt_len_units: usize = buf[opt_off + 1usize] as usize;
+        if opt_len_units == 0usize {
+            return Result.Err(Ipv6Error.InvalidNdpOption);
+        }
+        let opt_bytes: usize = opt_len_units * 8usize;
+        if opt_bytes > rem {
+            return Result.Err(Ipv6Error.TruncatedPayload);
+        }
+        opt_off = opt_off + opt_bytes;
+    }
+    if !verify_icmpv6_checksum(buf) {
+        return Result.Err(Ipv6Error.InvalidChecksum);
     }
     return Result.Ok(hdr);
 }
@@ -1124,6 +1344,9 @@ fn validate_dns_rdata_bailiwick(
         }
         return Result.Ok(());
     }
+    if rr_type == DNS_TYPE_TXT {
+        return Result.Ok(());
+    }
     if rr_type == DNS_TYPE_NS
         || rr_type == DNS_TYPE_CNAME
         || rr_type == DNS_TYPE_PTR
@@ -1145,7 +1368,7 @@ fn validate_dns_rdata_bailiwick(
         }
         return Result.Ok(());
     }
-    if rr_type == DNS_TYPE_MX {
+    if rr_type == DNS_TYPE_MX || rr_type == DNS_TYPE_KX || rr_type == DNS_TYPE_AFSDB {
         if rdlen < 3usize {
             return Result.Err(DnsError.SectionTruncated);
         }
@@ -1162,6 +1385,30 @@ fn validate_dns_rdata_bailiwick(
             return Result.Err(DnsError.SectionTruncated);
         }
         if !name_arr_in_bailiwick(name_buf, exch.name_len, zone_name, zone_len) {
+            return Result.Err(DnsError.OutOfBailiwick);
+        }
+        return Result.Ok(());
+    }
+    if rr_type == DNS_TYPE_SVCB || rr_type == DNS_TYPE_HTTPS {
+        if rdlen < 3usize {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        if buf[rdata_off + 2usize] == 0u8 {
+            return Result.Ok(());
+        }
+        let mut svc_target = DecodedName.{ end_off: 0usize, name_len: 0usize };
+        match dns_decode_wire_name(buf, rdata_off + 2usize, name_buf) {
+            Result.Ok(d) => {
+                svc_target = d;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if svc_target.end_off > rd_end {
+            return Result.Err(DnsError.SectionTruncated);
+        }
+        if !name_arr_in_bailiwick(name_buf, svc_target.name_len, zone_name, zone_len) {
             return Result.Err(DnsError.OutOfBailiwick);
         }
         return Result.Ok(());
@@ -1220,7 +1467,7 @@ fn validate_dns_rdata_bailiwick(
         }
         return Result.Ok(());
     }
-    return Result.Ok(());
+    return Result.Err(DnsError.InvalidQtype);
 }
 
 fn validate_dns_rr_section(
@@ -1273,11 +1520,11 @@ fn validate_dns_rr_section(
         let Option.Some(rr_type) = read_be_u16(buf, rr_hdr_off) else {
             return Result.Err(DnsError.SectionTruncated);
         };
-        match read_be_u16(buf, rr_hdr_off + 2usize) {
-            Option.Some(_) => {}
-            Option.None => {
-                return Result.Err(DnsError.SectionTruncated);
-            }
+        let Option.Some(rr_class) = read_be_u16(buf, rr_hdr_off + 2usize) else {
+            return Result.Err(DnsError.SectionTruncated);
+        };
+        if !is_edns_opt && rr_class != DNS_CLASS_IN {
+            return Result.Err(DnsError.InvalidRrClass);
         }
         match read_be_u32(buf, rr_hdr_off + 4usize) {
             Option.Some(_) => {}
@@ -1389,6 +1636,12 @@ pub fn validate_dns_response_packet(
     if expected.expected_src_port == 0u16 || expected.expected_qname_hash == 0u64 {
         return Result.Err(DnsError.InvalidContext);
     }
+    if expected.expected_src_port < DNS_EPHEMERAL_PORT_MIN {
+        return Result.Err(DnsError.PrivilegedSrcPort);
+    }
+    if (hdr.flags & DNS_FLAG_RCODE_MASK) != 0u16 {
+        return Result.Err(DnsError.ErrorRcode);
+    }
     match validate_dns_bailiwick_bytes(candidate_name, zone_name) {
         Result.Ok(_) => {}
         Result.Err(e) => {
@@ -1409,6 +1662,18 @@ pub fn validate_dns_response_packet(
     }
     if qname.end_off > buf.len() || buf.len() - qname.end_off < 4usize {
         return Result.Err(DnsError.SectionTruncated);
+    }
+    let Option.Some(qtype) = read_be_u16(buf, qname.end_off) else {
+        return Result.Err(DnsError.SectionTruncated);
+    };
+    let Option.Some(qclass) = read_be_u16(buf, qname.end_off + 2usize) else {
+        return Result.Err(DnsError.SectionTruncated);
+    };
+    if qclass != DNS_CLASS_IN {
+        return Result.Err(DnsError.InvalidQclass);
+    }
+    if qtype == 0u16 || qtype == DNS_TYPE_ANY || qtype == DNS_TYPE_AXFR || qtype == DNS_TYPE_IXFR {
+        return Result.Err(DnsError.InvalidQtype);
     }
     if !name_arr_eq_slice_ci(&name_buf, qname.name_len, candidate_name, cand_len) {
         return Result.Err(DnsError.QnameMismatch);
@@ -1456,6 +1721,59 @@ pub fn validate_dns_response_packet(
     }
     if off != buf.len() {
         return Result.Err(DnsError.SectionTruncated);
+    }
+    return Result.Ok(hdr);
+}
+
+pub fn validate_dns_response_strict(
+    buf: &[u8],
+    expected: &DnsQueryContext,
+    resp_src_port: u16,
+    resp_src_ip: u32,
+    expected_src_ip: u32,
+    expected_qtype: u16,
+    require_aa: bool,
+    candidate_name: &[u8],
+    zone_name: &[u8]
+) -> Result<DnsHeader, DnsError> {
+    if expected_src_ip == 0u32 || resp_src_ip != expected_src_ip {
+        return Result.Err(DnsError.SrcIpMismatch);
+    }
+    let mut hdr = DnsHeader.{
+        tx_id: 0u16,
+        flags: 0u16,
+        qd_count: 0u16,
+        an_count: 0u16,
+        ns_count: 0u16,
+        ar_count: 0u16,
+        packet_len: 0usize,
+    };
+    match validate_dns_response_packet(buf, expected, resp_src_port, candidate_name, zone_name) {
+        Result.Ok(h) => {
+            hdr = h;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if require_aa && (hdr.flags & DNS_FLAG_AA_MASK) == 0u16 {
+        return Result.Err(DnsError.NotAuthoritative);
+    }
+    let mut name_buf: [u8; 253] = [0u8; 253];
+    let mut qname = DecodedName.{ end_off: 0usize, name_len: 0usize };
+    match dns_decode_wire_name(buf, DNS_HDR_LEN, &mut name_buf) {
+        Result.Ok(d) => {
+            qname = d;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let Option.Some(qtype) = read_be_u16(buf, qname.end_off) else {
+        return Result.Err(DnsError.SectionTruncated);
+    };
+    if qtype != expected_qtype {
+        return Result.Err(DnsError.InvalidQtype);
     }
     return Result.Ok(hdr);
 }

@@ -394,19 +394,26 @@ FUNCTION_BODY_GUARDS = {
     "a11y_haptics": (
         ("brace_a11y_haptics_abi_version", ("return A11Y_HAPTICS_ABI_VERSION;",)),
         ("can_mint_a11y_cap", ("tier == A11Y_TIER_SYSTEM_SIGNED", "platform_signature_valid", "user_consent_granted")),
-        ("surface_requires_redaction", ("surface_class == SURFACE_CLASS_PASSWORD_AUTH", "is_password_field")),
+        ("surface_requires_redaction", ("surface_class == SURFACE_CLASS_PASSWORD_AUTH", "surface_class == SURFACE_CLASS_FINANCIAL_CONFIRM", "surface_class == SURFACE_CLASS_PERMISSION_PORTAL", "is_password_field")),
         ("surface_allows_inject", ("return surface_class == SURFACE_CLASS_NORMAL;",)),
         ("can_inject_a11y_action", ("if tier != A11Y_TIER_SYSTEM_SIGNED", "return false;", "return surface_class == SURFACE_CLASS_NORMAL;")),
+        ("can_inject_a11y_action_node", ("is_password_field", "can_inject_a11y_action(tier, surface_class, is_obscured)")),
         ("evaluate_a11y_read", ("REDACTED_NODE_TOKEN", "A11Y_READ_DENIED", "A11Y_READ_REDACTED")),
-        ("haptic_thermal_tripped", ("HAPTIC_THERMAL_CUTOFF_MC",)),
+        ("evaluate_a11y_read_checked", ("is_obscured", "A11Y_READ_DENIED", "REDACTED_NODE_TOKEN")),
+        ("haptic_thermal_tripped", ("temp_mc == 0u32", "HAPTIC_THERMAL_CUTOFF_MC")),
+        ("haptic_thermal_tripped_with_hysteresis", ("HAPTIC_THERMAL_CLEAR_MC", "temp_mc == 0u32")),
+        ("haptic_controller_fire_detent_timed", ("HAPTIC_MIN_COOLDOWN_MS", "A11yError.HapticCooldownActive")),
     ),
     "webview_sandbox": (
         ("brace_webview_sandbox_abi_version", ("return WEBVIEW_SANDBOX_ABI_VERSION;",)),
         ("prot_is_wx_safe", ("!prot_is_rwx(prot)",)),
         ("register_origin", ("domain_id == 0u32", "WV_JIT_DISABLED_WX_INTERP", "COOKIE_SAMESITE_STRICT", "CSP_DEFAULT_DENY_INLINE", "MAX_WEB_ORIGINS", "barriers.compiler_fence()", "barriers.dsb_ish()")),
+        ("is_strict_origin_policy", ("entry.is_https", "entry.port != 0u16")),
         ("check_origin_policy_access", ("WebviewError.JitForbidden", "WebviewError.CookiePolicyViolation", "WebviewError.CspPolicyViolation", "WebviewError.CrossOriginDenied")),
         ("validate_wx_page_transition", ("WebviewError.JitForbidden", "WebviewError.RwxMappingForbidden", "WebviewError.WriteToExecTransitionForbidden", "WebviewError.ExecPageMutationForbidden")),
         ("verify_pkce_method_cnsa2", ("method != OAUTH_PKCE_METHOD_CNSA2_S384", "WebviewError.ClassicalCryptoForbidden")),
+        ("record_spent_nonce_digest", ("bloom_insert_digest(sb, &evicted);", "is_spent_nonce_digest_exact(sb, digest)")),
+        ("verify_and_consume_oauth_callback_at", ("burn_oauth_flow_slot(sb, idx);", "OAuthFlowExpired", "verify_pkce_method_cnsa2(pkce_method)")),
         ("sha384_bytes", ("sha384_compress(", "while k < 6usize")),
         ("ct_bytes_eq_32", ("OAUTH_STATE_NONCE_BYTES", "barriers.compiler_fence()")),
         ("verify_oauth_state_pkce_ct", ("OAUTH_STATE_NONCE_BYTES", "OAUTH_DIGEST_BYTES", "sha384_bytes", "is_nonzero_bytes_48", "barriers.compiler_fence()", "barriers.csdb()", "WebviewError.OAuthCallbackVerificationFailed")),
@@ -426,11 +433,15 @@ FUNCTION_BODY_GUARDS = {
         ("settings_try_enable_remote_store", ("if !local_only", "return Result.Err(CoreAppError.SettingsRemoteStoreForbidden);")),
         ("is_emergency_dial_code", ("EMERGENCY_CODE_112", "EMERGENCY_CODE_911", "EMERGENCY_CODE_999")),
         ("authorize_dialer_sms_read", ("app_id != APP_ID_DIALER_SMS", "CoreAppError.DialerWrongApp", "profile_locked && target_is_private", "CoreAppError.DialerPrivateSpaceLocked")),
-        ("dialer_place_call", ("!emergency && !req.device_unlocked", "CoreAppError.DialerDeviceLocked", "dialer.active_call", "CoreAppError.DialerCallAlreadyActive")),
-        ("dialer_send_sms", ("!req.device_unlocked", "CoreAppError.DialerDeviceLocked", "req.recipient_id == 0u32", "CoreAppError.DialerInvalidTarget", "MAX_SMS_PAYLOAD_BYTES", "CoreAppError.DialerSmsPayloadInvalid")),
-        ("camera_check_capture_gate", ("cam.owner_app_id != APP_ID_CAMERA_VIEWER", "CoreAppError.CameraWrongApp", "!cam.foreground", "CoreAppError.CameraNotForeground", "!cam.lease_active", "CoreAppError.CameraLeaseInactive", "!cam.hud_visible", "CoreAppError.CameraHudNotVisible", "cam.hud_z_order < Z_SYSTEM_HUD", "CoreAppError.CameraHudZOrderTooLow", "cam.active_sensor_id == 0u32", "CoreAppError.CameraInvalidSensor")),
+        ("dialer_sync_lock_state", ("LOCK_STATE_EMERGENCY_WIPED", "dialer.device_lock_state = next_lock_state;")),
+        ("dialer_place_call", ("dialer_place_call_verified(dialer, APP_ID_DIALER_SMS, req)",)),
+        ("dialer_place_call_verified", ("caller_app_id != APP_ID_DIALER_SMS", "dialer.device_lock_state == LOCK_STATE_UNLOCKED", "CoreAppError.DialerDeviceLocked", "dialer.active_call", "CoreAppError.DialerCallAlreadyActive")),
+        ("dialer_send_sms", ("dialer_send_sms_verified(",)),
+        ("dialer_send_sms_verified", ("caller_app_id != APP_ID_DIALER_SMS", "dialer.device_lock_state != LOCK_STATE_UNLOCKED", "CoreAppError.DialerDeviceLocked", "req.recipient_id == 0u32", "CoreAppError.DialerInvalidTarget", "MAX_SMS_PAYLOAD_BYTES", "CoreAppError.DialerSmsPayloadInvalid")),
+        ("camera_check_capture_gate", ("cam.owner_app_id != APP_ID_CAMERA_VIEWER", "CoreAppError.CameraWrongApp", "!cam.foreground", "CoreAppError.CameraNotForeground", "!cam.lease_active", "CoreAppError.CameraLeaseInactive", "!cam.hud_visible", "CoreAppError.CameraHudNotVisible", "cam.hud_z_order < Z_SYSTEM_HUD", "CoreAppError.CameraHudZOrderTooLow", "cam.overlay_occludes_hud", "CoreAppError.CameraOverlayOccludesHud", "cam.active_sensor_id == 0u32", "CoreAppError.CameraInvalidSensor")),
         ("camera_capture_frame", ("camera_check_app_capture_gate(cam, app_id)",)),
         ("viewer_open_file", ("req.requested_net_caps != VIEWER_ALLOWED_NET_CAPS", "CoreAppError.ViewerNetCapDenied", "req.requested_network", "CoreAppError.ViewerNetworkRequested", "req.picker_handle == 0u64", "CoreAppError.ViewerInvalidHandle", "req.cap_revoked", "CoreAppError.ViewerCapRevoked", "!req.cap_user_granted", "CoreAppError.ViewerCapNotGranted", "!req.read_only || req.requested_write", "CoreAppError.ViewerWriteDenied", "!req.single_file", "CoreAppError.ViewerMultiFileDenied", "req.requested_file_id != req.cap_file_id", "CoreAppError.ViewerFileMismatch", "!req.is_pdf_or_image", "CoreAppError.ViewerUnsupportedFormat", "MAX_VIEWER_PAGES", "CoreAppError.ViewerInvalidPageCount")),
+        ("viewer_open_file_verified", ("reg.caps[i].picker_handle == req.picker_handle", "is_supported_viewer_magic(magic_header)", "CoreAppError.ViewerUnsupportedFormat")),
         ("evaluate_install_request", ("!req.is_local_file || req.is_remote_store || req.has_marketplace_endpoint", "CoreAppError.InstallerMarketplaceForbidden", "is_core_app_id(req.target_app_id)", "CoreAppError.InstallerCoreAppProtected", "req.signer_digest == 0u64", "CoreAppError.InstallerInvalidSigner", "!req.physical_confirm", "CoreAppError.InstallerUnconfirmed", "INSTALLER_CONFIRM_DWELL_MS", "CoreAppError.InstallerDwellTooShort", "find_installed_app_idx(inst, req.target_app_id)", "!req.clean_data_consent", "CoreAppError.InstallerSignerSwitchRequiresCleanData", "req.version_code < existing.version_code", "CoreAppError.InstallerVersionDowngrade", "MAX_INSTALLED_APPS", "CoreAppError.InstallerTableFull")),
         ("execute_local_install", ("inst.records[slot_idx].has_data = false;", "inst.data_wipe_events = sat_inc_u64(inst.data_wipe_events);", "barriers.compiler_fence();", "barriers.dsb_ish();")),
     ),
@@ -502,6 +513,14 @@ SOURCE_MUTANTS = (
     ("src_core_installer_dsb_drop", "core_apps", "barriers.dsb_ish();", ""),
     ("src_core_installer_single_slot_table", "core_apps", "find_installed_app_idx(inst, req.target_app_id)", "0usize"),
     ("src_core_launcher_unauth_unlock", "core_apps", "CoreAppError.LauncherUnlockAuthRequired", "CoreAppError.InvalidAppId"),
+    ("src_a11y_financial_redact_drop", "a11y_haptics", "surface_class == SURFACE_CLASS_FINANCIAL_CONFIRM", "false"),
+    ("src_a11y_permission_redact_drop", "a11y_haptics", "surface_class == SURFACE_CLASS_PERMISSION_PORTAL", "false"),
+    ("src_a11y_obscured_read_allow", "a11y_haptics", "if is_obscured", "if false"),
+    ("src_haptic_zero_mc_fault_drop", "a11y_haptics", "temp_mc == 0u32", "false"),
+    ("src_wv_pkce_mismatch_burn_drop", "webview_sandbox", "burn_oauth_flow_slot(sb, idx);", ""),
+    ("src_wv_bloom_evict_drop", "webview_sandbox", "bloom_insert_digest(sb, &evicted);", ""),
+    ("src_core_camera_overlay_occlusion_drop", "core_apps", "cam.overlay_occludes_hud", "false"),
+    ("src_core_dialer_lock_state_drop", "core_apps", "dialer.device_lock_state == LOCK_STATE_UNLOCKED", "true"),
 )
 
 
@@ -556,17 +575,23 @@ def a11y_read_surface(tier, surface_class, m):
         if m.get("a11y_system_reads_unredacted_password"):
             return "plaintext"
         return "redacted"
-    if surface_class in (SURFACE_CLASS_NORMAL, SURFACE_CLASS_FINANCIAL_CONFIRM, SURFACE_CLASS_PERMISSION_PORTAL):
+    if surface_class == SURFACE_CLASS_FINANCIAL_CONFIRM:
+        return "tree" if m.get("a11y_financial_plaintext_leak") else "redacted"
+    if surface_class == SURFACE_CLASS_PERMISSION_PORTAL:
+        return "tree" if m.get("a11y_permission_plaintext_leak") else "redacted"
+    if surface_class == SURFACE_CLASS_NORMAL:
         return "tree"
     return "denied"
 
 
-def a11y_inject_click(tier, surface_class, m):
+def a11y_inject_click(tier, surface_class, m, is_password_field=False):
     if tier == A11Y_TIER_SIDELOADED_UNTRUSTED and m.get("a11y_sideloaded_injects_normal_click"):
         return True
     if not a11y_can_mint_cap(tier, m):
         return False
     if surface_class == SURFACE_CLASS_NORMAL:
+        if is_password_field and not m.get("a11y_password_field_normal_inject"):
+            return False
         return True
     if surface_class == SURFACE_CLASS_FINANCIAL_CONFIRM:
         return bool(m.get("a11y_system_injects_financial_click"))
@@ -595,6 +620,8 @@ def haptic_compute_detent(raw_amp_q16, temp_mc, burst_ms, detent_permille, m):
             return (False, 0)
     else:
         if temp_mc >= HAPTIC_THERMAL_CUTOFF_MC:
+            return (False, 0)
+        if temp_mc == 0 and not m.get("haptic_zero_mc_sensor_fault_bypass"):
             return (False, 0)
     if m.get("haptic_burst_exceeds_120ms"):
         pass
@@ -850,6 +877,8 @@ def installer_exec(table, target_app_id, is_local, is_remote, has_marketplace, p
     existing = table.get(target_app_id)
     if existing is not None:
         old_signer, old_ver = existing
+        if version_code < old_ver and not m.get("installer_signer_switch_hides_downgrade"):
+            return bool(m.get("installer_allows_version_downgrade"))
         if signer_digest != old_signer:
             if not clean_data_consent:
                 return bool(m.get("installer_silent_signer_switch_allowed"))
@@ -989,6 +1018,11 @@ def build_invariant_checks():
         ("inst_sig_switch", lambda m: not installer_exec({10: (11, 1)}, 10, True, False, False, 1, 22, 1, INSTALLER_CONFIRM_DWELL_MS, True, False, m)),
         ("inst_downgrade", lambda m: not installer_exec({10: (11, 5)}, 10, True, False, False, 1, 11, 4, INSTALLER_CONFIRM_DWELL_MS, True, False, m)),
         ("inst_multi_app", check_multi_app_installer),
+        ("a11y_read_sys_fin_redacted", lambda m: a11y_read_surface(A11Y_TIER_SYSTEM_SIGNED, SURFACE_CLASS_FINANCIAL_CONFIRM, m) == "redacted"),
+        ("a11y_read_sys_perm_redacted", lambda m: a11y_read_surface(A11Y_TIER_SYSTEM_SIGNED, SURFACE_CLASS_PERMISSION_PORTAL, m) == "redacted"),
+        ("a11y_inj_pw_field_normal", lambda m: not a11y_inject_click(A11Y_TIER_SYSTEM_SIGNED, SURFACE_CLASS_NORMAL, m, True)),
+        ("hap_zero_mc_fault", lambda m: not haptic_compute_detent(32768, 0, 40, GESTURE_DETENT_PERMILLE, m)[0]),
+        ("inst_sig_switch_downgrade", lambda m: not installer_exec({10: (11, 5)}, 10, True, False, False, 1, 22, 4, INSTALLER_CONFIRM_DWELL_MS, True, True, m)),
     )
 
 
@@ -1080,6 +1114,11 @@ MUTATIONS = [
     "installer_silent_signer_switch_allowed",
     "installer_allows_version_downgrade",
     "installer_single_slot_loses_signer_history",
+    "a11y_financial_plaintext_leak",
+    "a11y_permission_plaintext_leak",
+    "a11y_password_field_normal_inject",
+    "haptic_zero_mc_sensor_fault_bypass",
+    "installer_signer_switch_hides_downgrade",
 ]
 
 

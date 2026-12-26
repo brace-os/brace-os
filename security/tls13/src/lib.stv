@@ -1,4 +1,7 @@
 import hal.barriers;
+import hal.hw_state;
+import keystore_crypto;
+import local_pkg_perm;
 
 pub const TLS13_ABI_VERSION: u32 = 2u32;
 
@@ -28,7 +31,7 @@ pub const TLS_HRR_RANDOM_W1: u64 = 0xBE1D_8C02_1E65_B891u64;
 pub const TLS_HRR_RANDOM_W2: u64 = 0xC2A2_1116_7ABB_8C5Eu64;
 pub const TLS_HRR_RANDOM_W3: u64 = 0x079E_09E2_C8A8_339Cu64;
 
-pub const TLS_MAX_RECORD_SEQ: u64 = 0xFFFF_FFFF_FFFF_FFFEu64;
+pub const TLS_MAX_RECORD_SEQ: u64 = 16777216u64;
 pub const TLS_MAX_TRAFFIC_EPOCH: u32 = 0xFFFF_FFFFu32;
 pub const TLS_MAX_IDLE_KEY_UPDATES: u32 = 4u32;
 
@@ -41,6 +44,7 @@ pub const TLS_STATE_WAIT_FINISHED: u32 = 5u32;
 pub const TLS_STATE_CONNECTED: u32 = 6u32;
 pub const TLS_STATE_CLOSED: u32 = 7u32;
 pub const TLS_STATE_ABORTED: u32 = 8u32;
+pub const TLS_STATE_WAIT_CLIENT_FINISHED: u32 = 9u32;
 
 pub const SHA384_DIGEST_LEN: usize = 48usize;
 pub const SHA512_BLOCK_LEN: usize = 128usize;
@@ -61,29 +65,6 @@ pub const ML_KEM_1024_CT_BYTES: usize = 1568usize;
 pub const ML_KEM_1024_SS_BYTES: usize = 32usize;
 const ML_KEM_1024_DK_PKE_BYTES: usize = 1536usize;
 const ML_KEM_INV_128: i32 = 3303i32;
-
-const SHA512_K: [u64; 80] = [
-    0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
-    0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
-    0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
-    0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64,
-    0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64,
-    0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64,
-    0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64,
-    0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64,
-    0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64,
-    0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64,
-    0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64,
-    0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64,
-    0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64,
-    0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64,
-    0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64,
-    0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64,
-    0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64,
-    0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64,
-    0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64,
-    0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64,
-];
 
 const KEM_KECCAK_RC: [u64; 24] = [
     0x0000000000000001u64, 0x0000000000008082u64, 0x800000000000808au64, 0x8000000080008000u64,
@@ -162,6 +143,282 @@ pub struct TlsRecordHeader {
 
 impl Copy for TlsRecordHeader {}
 
+fn tls13_zeroize_u8_slice(buf: &mut [u8]) {
+    if buf.len() > 0usize {
+        let base: usize = (&buf[0usize] as *const u8) as usize;
+        let _ = hw_state.scrub_raw_range_checked(base, 0usize, buf.len());
+    }
+    barriers.compiler_fence();
+}
+
+fn tls13_zeroize_u8_48(buf: &mut [u8; 48]) {
+    let base: usize = (&buf[0usize] as *const u8) as usize;
+    let _ = hw_state.scrub_raw_range_checked(base, 0usize, 48usize);
+    barriers.compiler_fence();
+}
+
+fn tls13_zeroize_u8_32(buf: &mut [u8; 32]) {
+    let base: usize = (&buf[0usize] as *const u8) as usize;
+    let _ = hw_state.scrub_raw_range_checked(base, 0usize, 32usize);
+    barriers.compiler_fence();
+}
+
+fn tls13_zeroize_u8_12(buf: &mut [u8; 12]) {
+    let base: usize = (&buf[0usize] as *const u8) as usize;
+    let _ = hw_state.scrub_raw_range_checked(base, 0usize, 12usize);
+    barriers.compiler_fence();
+}
+
+fn tls13_zeroize_i32_slice(buf: &mut [i32]) {
+    if buf.len() > 0usize {
+        let base: usize = (&buf[0usize] as *const i32) as usize;
+        let _ = hw_state.scrub_raw_range_checked(base, 0usize, buf.len() * 4usize);
+    }
+    barriers.compiler_fence();
+}
+
+struct Sha384Ctx {
+    state: [u64; 8],
+    block: [u8; 128],
+    block_len: usize,
+    total_len: u64,
+}
+
+fn sha384_init() -> Sha384Ctx {
+    return Sha384Ctx.{
+        state: [
+            0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64,
+            0x9159015a3070dd17u64, 0x152fecd8f70e5939u64,
+            0x67332667ffc00b31u64, 0x8eb44a8768581511u64,
+            0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64,
+        ],
+        block: [0u8; 128],
+        block_len: 0usize,
+        total_len: 0u64,
+    };
+}
+
+fn sha384_clone(src: &Sha384Ctx) -> Sha384Ctx {
+    return Sha384Ctx.{
+        state: src.state,
+        block: src.block,
+        block_len: src.block_len,
+        total_len: src.total_len,
+    };
+}
+
+fn sha384_update(ctx: &mut Sha384Ctx, data: &[u8]) {
+    ctx.total_len = ctx.total_len +% (data.len() as u64);
+    let mut i: usize = 0usize;
+    while i < data.len() {
+        ctx.block[ctx.block_len] = data[i];
+        ctx.block_len = ctx.block_len + 1usize;
+        if ctx.block_len == SHA512_BLOCK_LEN {
+            let blk: [u8; 128] = ctx.block;
+            local_pkg_perm.pkg_sha512_compress(&mut ctx.state, &blk);
+            ctx.block_len = 0usize;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn sha384_finish(ctx: &mut Sha384Ctx) -> [u8; 48] {
+    ctx.block[ctx.block_len] = 0x80u8;
+    ctx.block_len = ctx.block_len + 1usize;
+    if ctx.block_len > 112usize {
+        while ctx.block_len < SHA512_BLOCK_LEN {
+            ctx.block[ctx.block_len] = 0u8;
+            ctx.block_len = ctx.block_len + 1usize;
+        }
+        let blk_pad: [u8; 128] = ctx.block;
+        local_pkg_perm.pkg_sha512_compress(&mut ctx.state, &blk_pad);
+        ctx.block_len = 0usize;
+    }
+    while ctx.block_len < 112usize {
+        ctx.block[ctx.block_len] = 0u8;
+        ctx.block_len = ctx.block_len + 1usize;
+    }
+    let len_hi: u64 = ctx.total_len >> 61u64;
+    let len_lo: u64 = ctx.total_len << 3u64;
+    ctx.block[112usize] = (len_hi >> 56u64) as% u8;
+    ctx.block[113usize] = (len_hi >> 48u64) as% u8;
+    ctx.block[114usize] = (len_hi >> 40u64) as% u8;
+    ctx.block[115usize] = (len_hi >> 32u64) as% u8;
+    ctx.block[116usize] = (len_hi >> 24u64) as% u8;
+    ctx.block[117usize] = (len_hi >> 16u64) as% u8;
+    ctx.block[118usize] = (len_hi >> 8u64) as% u8;
+    ctx.block[119usize] = len_hi as% u8;
+    ctx.block[120usize] = (len_lo >> 56u64) as% u8;
+    ctx.block[121usize] = (len_lo >> 48u64) as% u8;
+    ctx.block[122usize] = (len_lo >> 40u64) as% u8;
+    ctx.block[123usize] = (len_lo >> 32u64) as% u8;
+    ctx.block[124usize] = (len_lo >> 24u64) as% u8;
+    ctx.block[125usize] = (len_lo >> 16u64) as% u8;
+    ctx.block[126usize] = (len_lo >> 8u64) as% u8;
+    ctx.block[127usize] = len_lo as% u8;
+    let blk_final: [u8; 128] = ctx.block;
+    local_pkg_perm.pkg_sha512_compress(&mut ctx.state, &blk_final);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        let off: usize = k * 8usize;
+        let v: u64 = ctx.state[k];
+        digest[off] = (v >> 56u64) as% u8;
+        digest[off + 1usize] = (v >> 48u64) as% u8;
+        digest[off + 2usize] = (v >> 40u64) as% u8;
+        digest[off + 3usize] = (v >> 32u64) as% u8;
+        digest[off + 4usize] = (v >> 24u64) as% u8;
+        digest[off + 5usize] = (v >> 16u64) as% u8;
+        digest[off + 6usize] = (v >> 8u64) as% u8;
+        digest[off + 7usize] = v as% u8;
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+pub fn sha384_digest(data: &[u8]) -> [u8; 48] {
+    let mut ctx: Sha384Ctx = sha384_init();
+    sha384_update(&mut ctx, data);
+    return sha384_finish(&mut ctx);
+}
+
+fn hmac_prepare_key_128(key: &[u8]) -> [u8; 128] {
+    let mut k_block: [u8; 128] = [0u8; 128];
+    if key.len() > SHA512_BLOCK_LEN {
+        let mut hashed: [u8; 48] = sha384_digest(key);
+        let mut i: usize = 0usize;
+        while i < SHA384_DIGEST_LEN {
+            k_block[i] = hashed[i];
+            i = i + 1usize;
+        }
+        tls13_zeroize_u8_48(&mut hashed);
+    } else {
+        let mut i: usize = 0usize;
+        while i < key.len() {
+            k_block[i] = key[i];
+            i = i + 1usize;
+        }
+    }
+    return k_block;
+}
+
+fn hmac_sha384_3part(key: &[u8], p1: &[u8], p2: &[u8], p3: &[u8]) -> [u8; 48] {
+    let mut k_block: [u8; 128] = hmac_prepare_key_128(key);
+    let mut ipad: [u8; 128] = [0u8; 128];
+    let mut opad: [u8; 128] = [0u8; 128];
+    let mut i: usize = 0usize;
+    while i < SHA512_BLOCK_LEN {
+        ipad[i] = k_block[i] ^ HMAC_IPAD_BYTE;
+        opad[i] = k_block[i] ^ HMAC_OPAD_BYTE;
+        i = i + 1usize;
+    }
+    let mut inner: Sha384Ctx = sha384_init();
+    sha384_update(&mut inner, &ipad);
+    sha384_update(&mut inner, p1);
+    sha384_update(&mut inner, p2);
+    sha384_update(&mut inner, p3);
+    let mut inner_hash: [u8; 48] = sha384_finish(&mut inner);
+    let mut outer: Sha384Ctx = sha384_init();
+    sha384_update(&mut outer, &opad);
+    sha384_update(&mut outer, &inner_hash);
+    let out: [u8; 48] = sha384_finish(&mut outer);
+    tls13_zeroize_u8_slice(&mut k_block);
+    tls13_zeroize_u8_slice(&mut ipad);
+    tls13_zeroize_u8_slice(&mut opad);
+    tls13_zeroize_u8_48(&mut inner_hash);
+    tls13_zeroize_u8_slice(&mut inner.block);
+    tls13_zeroize_u8_slice(&mut outer.block);
+    return out;
+}
+
+pub fn hmac_sha384(key: &[u8], msg: &[u8]) -> [u8; 48] {
+    let empty: [u8; 0] = [];
+    return hmac_sha384_3part(key, msg, &empty, &empty);
+}
+
+pub fn hkdf_extract_sha384(salt: &[u8], ikm: &[u8]) -> [u8; 48] {
+    if salt.len() == 0usize {
+        let zero_salt: [u8; 48] = [0u8; 48];
+        return hmac_sha384(&zero_salt, ikm);
+    }
+    return hmac_sha384(salt, ikm);
+}
+
+pub fn hkdf_expand_sha384(prk: &[u8; 48], info: &[u8], out: &mut [u8]) -> bool {
+    if out.len() > HKDF_SHA384_MAX_OUTPUT_LEN {
+        return false;
+    }
+    if out.len() == 0usize {
+        return true;
+    }
+    let mut prev: [u8; 48] = [0u8; 48];
+    let mut prev_len: usize = 0usize;
+    let mut written: usize = 0usize;
+    let mut counter: u8 = 1u8;
+    while written < out.len() {
+        let ctr_arr: [u8; 1] = [counter];
+        let mut t: [u8; 48] = hmac_sha384_3part(prk, &prev[0usize..prev_len], info, &ctr_arr);
+        let rem: usize = out.len() - written;
+        let copy_len: usize = if rem < SHA384_DIGEST_LEN then rem else SHA384_DIGEST_LEN;
+        let mut i: usize = 0usize;
+        while i < copy_len {
+            out[written + i] = t[i];
+            i = i + 1usize;
+        }
+        prev = t;
+        tls13_zeroize_u8_48(&mut t);
+        prev_len = SHA384_DIGEST_LEN;
+        written = written + copy_len;
+        counter = counter +% 1u8;
+    }
+    tls13_zeroize_u8_48(&mut prev);
+    return true;
+}
+
+pub fn tls13_hkdf_expand_label_sha384(
+    secret: &[u8; 48],
+    label: &[u8],
+    ctx: &[u8],
+    out: &mut [u8]
+) -> bool {
+    if out.len() > HKDF_SHA384_MAX_OUTPUT_LEN {
+        return false;
+    }
+    if label.len() > 249usize {
+        return false;
+    }
+    if ctx.len() > 255usize {
+        return false;
+    }
+    let mut info: [u8; 514] = [0u8; 514];
+    let out_len_u16: u16 = out.len() as% u16;
+    info[0usize] = (out_len_u16 >> 8u16) as% u8;
+    info[1usize] = out_len_u16 as% u8;
+    info[2usize] = (6usize + label.len()) as% u8;
+    info[3usize] = 0x74u8;
+    info[4usize] = 0x6cu8;
+    info[5usize] = 0x73u8;
+    info[6usize] = 0x31u8;
+    info[7usize] = 0x33u8;
+    info[8usize] = 0x20u8;
+    let mut pos: usize = 9usize;
+    let mut i: usize = 0usize;
+    while i < label.len() {
+        info[pos + i] = label[i];
+        i = i + 1usize;
+    }
+    pos = pos + label.len();
+    info[pos] = ctx.len() as% u8;
+    pos = pos + 1usize;
+    let mut j: usize = 0usize;
+    while j < ctx.len() {
+        info[pos + j] = ctx[j];
+        j = j + 1usize;
+    }
+    pos = pos + ctx.len();
+    return hkdf_expand_sha384(secret, &info[0usize..pos], out);
+}
+
 pub struct Tls13Conn {
     state: u32,
     negotiated_version: u16,
@@ -177,6 +434,18 @@ pub struct Tls13Conn {
     tx_epoch: u32,
     rx_epoch: u32,
     rx_idle_key_updates: u32,
+    transcript: Sha384Ctx,
+    handshake_secret: [u8; 48],
+    server_handshake_traffic_secret: [u8; 48],
+    client_handshake_traffic_secret: [u8; 48],
+    master_secret: [u8; 48],
+    server_app_traffic_secret: [u8; 48],
+    client_app_traffic_secret: [u8; 48],
+    tx_key: [u8; 32],
+    rx_key: [u8; 32],
+    tx_iv: [u8; 12],
+    rx_iv: [u8; 12],
+    crypto_keys_ready: bool,
 }
 
 pub fn is_allowed_cnsa2_cipher_suite(cipher_suite: u16) -> bool {
@@ -360,7 +629,8 @@ pub fn parse_tls_record_header(buf: &[u8]) -> Result<TlsRecordHeader, TlsError> 
     }
     let length: usize = raw_len as usize;
     let min_len: usize = if content_type == TLS_CONTENT_APPLICATION_DATA then TLS_AEAD_TAG_LEN + 1usize else 1usize;
-    if length < min_len || length > TLS_MAX_CIPHERTEXT {
+    let max_len: usize = if content_type == TLS_CONTENT_APPLICATION_DATA then TLS_MAX_CIPHERTEXT else TLS_MAX_PLAINTEXT;
+    if length < min_len || length > max_len {
         return Result.Err(TlsError.InvalidRecordLength);
     }
     if length > buf.len() - TLS_RECORD_HDR_LEN {
@@ -435,6 +705,22 @@ fn all_handshake_flags_ok(conn: &Tls13Conn) -> bool {
         && conn.server_finished_mac_ok;
 }
 
+fn tls13_zeroize_conn_secrets(conn: &mut Tls13Conn) {
+    tls13_zeroize_u8_48(&mut conn.handshake_secret);
+    tls13_zeroize_u8_48(&mut conn.server_handshake_traffic_secret);
+    tls13_zeroize_u8_48(&mut conn.client_handshake_traffic_secret);
+    tls13_zeroize_u8_48(&mut conn.master_secret);
+    tls13_zeroize_u8_48(&mut conn.server_app_traffic_secret);
+    tls13_zeroize_u8_48(&mut conn.client_app_traffic_secret);
+    tls13_zeroize_u8_32(&mut conn.tx_key);
+    tls13_zeroize_u8_32(&mut conn.rx_key);
+    tls13_zeroize_u8_12(&mut conn.tx_iv);
+    tls13_zeroize_u8_12(&mut conn.rx_iv);
+    tls13_zeroize_u8_slice(&mut conn.transcript.block);
+    conn.transcript = sha384_init();
+    conn.crypto_keys_ready = false;
+}
+
 pub fn tls13_new_client() -> Tls13Conn {
     return Tls13Conn.{
         state: TLS_STATE_START,
@@ -451,10 +737,23 @@ pub fn tls13_new_client() -> Tls13Conn {
         tx_epoch: 0u32,
         rx_epoch: 0u32,
         rx_idle_key_updates: 0u32,
+        transcript: sha384_init(),
+        handshake_secret: [0u8; 48],
+        server_handshake_traffic_secret: [0u8; 48],
+        client_handshake_traffic_secret: [0u8; 48],
+        master_secret: [0u8; 48],
+        server_app_traffic_secret: [0u8; 48],
+        client_app_traffic_secret: [0u8; 48],
+        tx_key: [0u8; 32],
+        rx_key: [0u8; 32],
+        tx_iv: [0u8; 12],
+        rx_iv: [0u8; 12],
+        crypto_keys_ready: false,
     };
 }
 
 pub fn tls13_abort(conn: &mut Tls13Conn) {
+    tls13_zeroize_conn_secrets(conn);
     conn.state = TLS_STATE_ABORTED;
     conn.negotiated_version = 0u16;
     conn.server_hello_ok = false;
@@ -472,6 +771,12 @@ pub fn tls13_check_cnsa2_suite(
     group_id: u16,
     sig_alg: u16
 ) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
     if !is_allowed_cnsa2_cipher_suite(cipher_suite)
         || !is_allowed_cnsa2_group(group_id)
         || !is_allowed_cnsa2_sig_alg(sig_alg) {
@@ -654,7 +959,7 @@ pub fn tls13_on_server_finished(conn: &mut Tls13Conn, mac_ok: bool) -> Result<()
     conn.rx_epoch = 0u32;
     conn.rx_idle_key_updates = 0u32;
     conn.client_finished_sent = false;
-    conn.state = TLS_STATE_CONNECTED;
+    conn.state = TLS_STATE_WAIT_CLIENT_FINISHED;
     return Result.Ok(());
 }
 
@@ -665,11 +970,12 @@ pub fn tls13_send_client_finished(conn: &mut Tls13Conn) -> Result<(), TlsError> 
     if conn.state == TLS_STATE_CLOSED {
         return Result.Err(TlsError.Closed);
     }
-    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || conn.client_finished_sent {
+    if conn.state != TLS_STATE_WAIT_CLIENT_FINISHED || !all_handshake_flags_ok(&*conn) || conn.client_finished_sent {
         tls13_abort(conn);
         return Result.Err(TlsError.InvalidState);
     }
     conn.client_finished_sent = true;
+    conn.state = TLS_STATE_CONNECTED;
     return Result.Ok(());
 }
 
@@ -704,7 +1010,7 @@ pub fn tls13_accept_app_read(conn: &mut Tls13Conn, cipher_len: usize) -> Result<
     if conn.state == TLS_STATE_CLOSED {
         return Result.Err(TlsError.Closed);
     }
-    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || !conn.client_finished_sent {
         tls13_abort(conn);
         return Result.Err(TlsError.InvalidState);
     }
@@ -729,7 +1035,7 @@ pub fn tls13_accept_app_read_framed(conn: &mut Tls13Conn, buf: &[u8]) -> Result<
     if conn.state == TLS_STATE_CLOSED {
         return Result.Err(TlsError.Closed);
     }
-    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || !conn.client_finished_sent {
         tls13_abort(conn);
         return Result.Err(TlsError.InvalidState);
     }
@@ -748,6 +1054,30 @@ pub fn tls13_accept_app_read_framed(conn: &mut Tls13Conn, buf: &[u8]) -> Result<
         }
     }
     return tls13_accept_app_read(conn, hdr.length);
+}
+
+fn tls13_derive_secret_sha384(secret: &[u8; 48], label: &[u8], transcript_hash: &[u8; 48]) -> [u8; 48] {
+    let mut out: [u8; 48] = [0u8; 48];
+    let _ = tls13_hkdf_expand_label_sha384(secret, label, transcript_hash, &mut out);
+    return out;
+}
+
+fn tls13_derive_key_and_iv(traffic_secret: &[u8; 48], key_out: &mut [u8; 32], iv_out: &mut [u8; 12]) {
+    let label_key: [u8; 3] = [0x6bu8, 0x65u8, 0x79u8];
+    let label_iv: [u8; 2] = [0x69u8, 0x76u8];
+    let empty: [u8; 0] = [];
+    let _ = tls13_hkdf_expand_label_sha384(traffic_secret, &label_key, &empty, key_out);
+    let _ = tls13_hkdf_expand_label_sha384(traffic_secret, &label_iv, &empty, iv_out);
+}
+
+fn tls13_ratchet_traffic_secret(secret: &mut [u8; 48], key_out: &mut [u8; 32], iv_out: &mut [u8; 12]) {
+    let label_upd: [u8; 11] = [0x74u8, 0x72u8, 0x61u8, 0x66u8, 0x66u8, 0x69u8, 0x63u8, 0x20u8, 0x75u8, 0x70u8, 0x64u8];
+    let empty: [u8; 0] = [];
+    let mut next_secret: [u8; 48] = [0u8; 48];
+    let _ = tls13_hkdf_expand_label_sha384(secret, &label_upd, &empty, &mut next_secret);
+    *secret = next_secret;
+    tls13_zeroize_u8_48(&mut next_secret);
+    tls13_derive_key_and_iv(secret, key_out, iv_out);
 }
 
 pub fn tls13_on_tx_key_update(conn: &mut Tls13Conn) -> Result<u32, TlsError> {
@@ -771,6 +1101,18 @@ pub fn tls13_on_tx_key_update(conn: &mut Tls13Conn) -> Result<u32, TlsError> {
     let next_epoch: u32 = conn.tx_epoch + 1u32;
     conn.tx_epoch = next_epoch;
     conn.tx_seq = 0u64;
+    if conn.crypto_keys_ready {
+        let mut s: [u8; 48] = conn.client_app_traffic_secret;
+        let mut k: [u8; 32] = conn.tx_key;
+        let mut iv: [u8; 12] = conn.tx_iv;
+        tls13_ratchet_traffic_secret(&mut s, &mut k, &mut iv);
+        conn.client_app_traffic_secret = s;
+        conn.tx_key = k;
+        conn.tx_iv = iv;
+        tls13_zeroize_u8_48(&mut s);
+        tls13_zeroize_u8_32(&mut k);
+        tls13_zeroize_u8_12(&mut iv);
+    }
     return Result.Ok(next_epoch);
 }
 
@@ -781,7 +1123,7 @@ pub fn tls13_on_rx_key_update(conn: &mut Tls13Conn) -> Result<u32, TlsError> {
     if conn.state == TLS_STATE_CLOSED {
         return Result.Err(TlsError.Closed);
     }
-    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || !conn.client_finished_sent {
         tls13_abort(conn);
         return Result.Err(TlsError.InvalidState);
     }
@@ -801,6 +1143,18 @@ pub fn tls13_on_rx_key_update(conn: &mut Tls13Conn) -> Result<u32, TlsError> {
     let next_epoch: u32 = conn.rx_epoch + 1u32;
     conn.rx_epoch = next_epoch;
     conn.rx_seq = 0u64;
+    if conn.crypto_keys_ready {
+        let mut s: [u8; 48] = conn.server_app_traffic_secret;
+        let mut k: [u8; 32] = conn.rx_key;
+        let mut iv: [u8; 12] = conn.rx_iv;
+        tls13_ratchet_traffic_secret(&mut s, &mut k, &mut iv);
+        conn.server_app_traffic_secret = s;
+        conn.rx_key = k;
+        conn.rx_iv = iv;
+        tls13_zeroize_u8_48(&mut s);
+        tls13_zeroize_u8_32(&mut k);
+        tls13_zeroize_u8_12(&mut iv);
+    }
     return Result.Ok(next_epoch);
 }
 
@@ -811,303 +1165,418 @@ pub fn tls13_on_close_notify(conn: &mut Tls13Conn) -> Result<(), TlsError> {
     if conn.state == TLS_STATE_CLOSED {
         return Result.Err(TlsError.Closed);
     }
-    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {
+    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || !conn.client_finished_sent {
         tls13_abort(conn);
         return Result.Err(TlsError.InvalidState);
     }
+    tls13_zeroize_conn_secrets(conn);
     conn.state = TLS_STATE_CLOSED;
     return Result.Ok(());
 }
 
-fn rotr_u64(x: u64, n: u64) -> u64 {
-    return (x >> n) | (x << (64u64 - n));
-}
-
-fn rotl_u64(x: u64, n: u64) -> u64 {
-    return (x << n) | (x >> (64u64 - n));
-}
-
-fn write_be_u64_48(out: &mut [u8; 48], off: usize, v: u64) {
-    out[off] = (v >> 56u64) as% u8;
-    out[off + 1usize] = (v >> 48u64) as% u8;
-    out[off + 2usize] = (v >> 40u64) as% u8;
-    out[off + 3usize] = (v >> 32u64) as% u8;
-    out[off + 4usize] = (v >> 24u64) as% u8;
-    out[off + 5usize] = (v >> 16u64) as% u8;
-    out[off + 6usize] = (v >> 8u64) as% u8;
-    out[off + 7usize] = v as% u8;
-}
-
-fn sha512_compress(state: &mut [u64; 8], block: &[u8; 128]) {
-    let mut w: [u64; 80] = [0u64; 80];
-    let mut i: usize = 0usize;
-    while i < 16usize {
-        let j: usize = i * 8usize;
-        let b0: u64 = (block[j] as u64) << 56u64;
-        let b1: u64 = (block[j + 1usize] as u64) << 48u64;
-        let b2: u64 = (block[j + 2usize] as u64) << 40u64;
-        let b3: u64 = (block[j + 3usize] as u64) << 32u64;
-        let b4: u64 = (block[j + 4usize] as u64) << 24u64;
-        let b5: u64 = (block[j + 5usize] as u64) << 16u64;
-        let b6: u64 = (block[j + 6usize] as u64) << 8u64;
-        let b7: u64 = block[j + 7usize] as u64;
-        w[i] = b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7;
-        i = i + 1usize;
+pub fn tls13_transcript_absorb(conn: &mut Tls13Conn, msg: &[u8]) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
     }
-    while i < 80usize {
-        let s0: u64 = rotr_u64(w[i - 15usize], 1u64) ^ rotr_u64(w[i - 15usize], 8u64) ^ (w[i - 15usize] >> 7u64);
-        let s1: u64 = rotr_u64(w[i - 2usize], 19u64) ^ rotr_u64(w[i - 2usize], 61u64) ^ (w[i - 2usize] >> 6u64);
-        w[i] = w[i - 16usize] +% s0 +% w[i - 7usize] +% s1;
-        i = i + 1usize;
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
     }
-    let mut a: u64 = state[0usize];
-    let mut b: u64 = state[1usize];
-    let mut c: u64 = state[2usize];
-    let mut d: u64 = state[3usize];
-    let mut e: u64 = state[4usize];
-    let mut f: u64 = state[5usize];
-    let mut g: u64 = state[6usize];
-    let mut h: u64 = state[7usize];
-    let mut t: usize = 0usize;
-    while t < 80usize {
-        let big_s1: u64 = rotr_u64(e, 14u64) ^ rotr_u64(e, 18u64) ^ rotr_u64(e, 41u64);
-        let ch: u64 = (e & f) ^ ((~e) & g);
-        let temp1: u64 = h +% big_s1 +% ch +% SHA512_K[t] +% w[t];
-        let big_s0: u64 = rotr_u64(a, 28u64) ^ rotr_u64(a, 34u64) ^ rotr_u64(a, 39u64);
-        let maj: u64 = (a & b) ^ (a & c) ^ (b & c);
-        let temp2: u64 = big_s0 +% maj;
-        h = g;
-        g = f;
-        f = e;
-        e = d +% temp1;
-        d = c;
-        c = b;
-        b = a;
-        a = temp1 +% temp2;
-        t = t + 1usize;
-    }
-    state[0usize] = state[0usize] +% a;
-    state[1usize] = state[1usize] +% b;
-    state[2usize] = state[2usize] +% c;
-    state[3usize] = state[3usize] +% d;
-    state[4usize] = state[4usize] +% e;
-    state[5usize] = state[5usize] +% f;
-    state[6usize] = state[6usize] +% g;
-    state[7usize] = state[7usize] +% h;
+    sha384_update(&mut conn.transcript, msg);
+    return Result.Ok(());
 }
 
-struct Sha384Ctx {
-    state: [u64; 8],
-    block: [u8; 128],
-    block_len: usize,
-    total_len: u64,
+pub fn tls13_transcript_hash(conn: &Tls13Conn) -> [u8; 48] {
+    let mut snap: Sha384Ctx = sha384_clone(&conn.transcript);
+    return sha384_finish(&mut snap);
 }
 
-fn sha384_init() -> Sha384Ctx {
-    return Sha384Ctx.{
-        state: [
-            0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64,
-            0x9159015a3070dd17u64, 0x152fecd8f70e5939u64,
-            0x67332667ffc00b31u64, 0x8eb44a8768581511u64,
-            0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64,
-        ],
-        block: [0u8; 128],
-        block_len: 0usize,
-        total_len: 0u64,
-    };
-}
-
-fn sha384_update(ctx: &mut Sha384Ctx, data: &[u8]) {
-    ctx.total_len = ctx.total_len +% (data.len() as u64);
-    let mut i: usize = 0usize;
-    while i < data.len() {
-        ctx.block[ctx.block_len] = data[i];
-        ctx.block_len = ctx.block_len + 1usize;
-        if ctx.block_len == SHA512_BLOCK_LEN {
-            let blk: [u8; 128] = ctx.block;
-            sha512_compress(&mut ctx.state, &blk);
-            ctx.block_len = 0usize;
-        }
-        i = i + 1usize;
+pub fn tls13_derive_handshake_keys(conn: &mut Tls13Conn, shared_secret: &[u8; 32]) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
     }
-}
-
-fn sha384_finish(ctx: &mut Sha384Ctx) -> [u8; 48] {
-    ctx.block[ctx.block_len] = 0x80u8;
-    ctx.block_len = ctx.block_len + 1usize;
-    if ctx.block_len > 112usize {
-        while ctx.block_len < SHA512_BLOCK_LEN {
-            ctx.block[ctx.block_len] = 0u8;
-            ctx.block_len = ctx.block_len + 1usize;
-        }
-        let blk_pad: [u8; 128] = ctx.block;
-        sha512_compress(&mut ctx.state, &blk_pad);
-        ctx.block_len = 0usize;
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
     }
-    while ctx.block_len < 112usize {
-        ctx.block[ctx.block_len] = 0u8;
-        ctx.block_len = ctx.block_len + 1usize;
+    if conn.state != TLS_STATE_WAIT_EE || !conn.server_hello_ok || !conn.anti_downgrade_ok {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
     }
-    let len_hi: u64 = ctx.total_len >> 61u64;
-    let len_lo: u64 = ctx.total_len << 3u64;
-    ctx.block[112usize] = (len_hi >> 56u64) as% u8;
-    ctx.block[113usize] = (len_hi >> 48u64) as% u8;
-    ctx.block[114usize] = (len_hi >> 40u64) as% u8;
-    ctx.block[115usize] = (len_hi >> 32u64) as% u8;
-    ctx.block[116usize] = (len_hi >> 24u64) as% u8;
-    ctx.block[117usize] = (len_hi >> 16u64) as% u8;
-    ctx.block[118usize] = (len_hi >> 8u64) as% u8;
-    ctx.block[119usize] = len_hi as% u8;
-    ctx.block[120usize] = (len_lo >> 56u64) as% u8;
-    ctx.block[121usize] = (len_lo >> 48u64) as% u8;
-    ctx.block[122usize] = (len_lo >> 40u64) as% u8;
-    ctx.block[123usize] = (len_lo >> 32u64) as% u8;
-    ctx.block[124usize] = (len_lo >> 24u64) as% u8;
-    ctx.block[125usize] = (len_lo >> 16u64) as% u8;
-    ctx.block[126usize] = (len_lo >> 8u64) as% u8;
-    ctx.block[127usize] = len_lo as% u8;
-    let blk_final: [u8; 128] = ctx.block;
-    sha512_compress(&mut ctx.state, &blk_final);
-    let mut digest: [u8; 48] = [0u8; 48];
-    let mut k: usize = 0usize;
-    while k < 6usize {
-        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
-        k = k + 1usize;
-    }
-    return digest;
-}
-
-pub fn sha384_digest(data: &[u8]) -> [u8; 48] {
-    let mut ctx: Sha384Ctx = sha384_init();
-    sha384_update(&mut ctx, data);
-    return sha384_finish(&mut ctx);
-}
-
-fn hmac_prepare_key_128(key: &[u8]) -> [u8; 128] {
-    let mut k_block: [u8; 128] = [0u8; 128];
-    if key.len() > SHA512_BLOCK_LEN {
-        let hashed: [u8; 48] = sha384_digest(key);
-        let mut i: usize = 0usize;
-        while i < SHA384_DIGEST_LEN {
-            k_block[i] = hashed[i];
-            i = i + 1usize;
-        }
-    } else {
-        let mut i: usize = 0usize;
-        while i < key.len() {
-            k_block[i] = key[i];
-            i = i + 1usize;
-        }
-    }
-    return k_block;
-}
-
-fn hmac_sha384_3part(key: &[u8], p1: &[u8], p2: &[u8], p3: &[u8]) -> [u8; 48] {
-    let k_block: [u8; 128] = hmac_prepare_key_128(key);
-    let mut ipad: [u8; 128] = [0u8; 128];
-    let mut opad: [u8; 128] = [0u8; 128];
-    let mut i: usize = 0usize;
-    while i < SHA512_BLOCK_LEN {
-        ipad[i] = k_block[i] ^ HMAC_IPAD_BYTE;
-        opad[i] = k_block[i] ^ HMAC_OPAD_BYTE;
-        i = i + 1usize;
-    }
-    let mut inner: Sha384Ctx = sha384_init();
-    sha384_update(&mut inner, &ipad);
-    sha384_update(&mut inner, p1);
-    sha384_update(&mut inner, p2);
-    sha384_update(&mut inner, p3);
-    let inner_hash: [u8; 48] = sha384_finish(&mut inner);
-    let mut outer: Sha384Ctx = sha384_init();
-    sha384_update(&mut outer, &opad);
-    sha384_update(&mut outer, &inner_hash);
-    return sha384_finish(&mut outer);
-}
-
-pub fn hmac_sha384(key: &[u8], msg: &[u8]) -> [u8; 48] {
+    let zero_48: [u8; 48] = [0u8; 48];
     let empty: [u8; 0] = [];
-    return hmac_sha384_3part(key, msg, &empty, &empty);
+    let empty_hash: [u8; 48] = sha384_digest(&empty);
+    let label_derived: [u8; 7] = [0x64u8, 0x65u8, 0x72u8, 0x69u8, 0x76u8, 0x65u8, 0x64u8];
+    let label_c_hs: [u8; 12] = [0x63u8, 0x20u8, 0x68u8, 0x73u8, 0x20u8, 0x74u8, 0x72u8, 0x61u8, 0x66u8, 0x66u8, 0x69u8, 0x63u8];
+    let label_s_hs: [u8; 12] = [0x73u8, 0x20u8, 0x68u8, 0x73u8, 0x20u8, 0x74u8, 0x72u8, 0x61u8, 0x66u8, 0x66u8, 0x69u8, 0x63u8];
+    let mut early_secret: [u8; 48] = hkdf_extract_sha384(&zero_48, &zero_48);
+    let mut derived_early: [u8; 48] = tls13_derive_secret_sha384(&early_secret, &label_derived, &empty_hash);
+    let hs: [u8; 48] = hkdf_extract_sha384(&derived_early, shared_secret);
+    let th: [u8; 48] = tls13_transcript_hash(&*conn);
+    let c_hs: [u8; 48] = tls13_derive_secret_sha384(&hs, &label_c_hs, &th);
+    let s_hs: [u8; 48] = tls13_derive_secret_sha384(&hs, &label_s_hs, &th);
+    conn.handshake_secret = hs;
+    conn.client_handshake_traffic_secret = c_hs;
+    conn.server_handshake_traffic_secret = s_hs;
+    let mut k_tx: [u8; 32] = [0u8; 32];
+    let mut iv_tx: [u8; 12] = [0u8; 12];
+    let mut k_rx: [u8; 32] = [0u8; 32];
+    let mut iv_rx: [u8; 12] = [0u8; 12];
+    tls13_derive_key_and_iv(&c_hs, &mut k_tx, &mut iv_tx);
+    tls13_derive_key_and_iv(&s_hs, &mut k_rx, &mut iv_rx);
+    conn.tx_key = k_tx;
+    conn.tx_iv = iv_tx;
+    conn.rx_key = k_rx;
+    conn.rx_iv = iv_rx;
+    conn.crypto_keys_ready = true;
+    tls13_zeroize_u8_48(&mut early_secret);
+    tls13_zeroize_u8_48(&mut derived_early);
+    tls13_zeroize_u8_32(&mut k_tx);
+    tls13_zeroize_u8_12(&mut iv_tx);
+    tls13_zeroize_u8_32(&mut k_rx);
+    tls13_zeroize_u8_12(&mut iv_rx);
+    return Result.Ok(());
 }
 
-pub fn hkdf_extract_sha384(salt: &[u8], ikm: &[u8]) -> [u8; 48] {
-    if salt.len() == 0usize {
-        let zero_salt: [u8; 48] = [0u8; 48];
-        return hmac_sha384(&zero_salt, ikm);
+pub fn tls13_derive_handshake_keys_kem_decaps(
+    conn: &mut Tls13Conn,
+    dk: &[u8; 3168],
+    ct: &[u8; 1568]
+) -> Result<(), TlsError> {
+    let mut ss: [u8; 32] = [0u8; 32];
+    if !ml_kem_1024_decaps(dk, ct, &mut ss) {
+        tls13_zeroize_u8_32(&mut ss);
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
     }
-    return hmac_sha384(salt, ikm);
+    let res: Result<(), TlsError> = tls13_derive_handshake_keys(conn, &ss);
+    tls13_zeroize_u8_32(&mut ss);
+    return res;
 }
 
-pub fn hkdf_expand_sha384(prk: &[u8; 48], info: &[u8], out: &mut [u8]) -> bool {
-    if out.len() > HKDF_SHA384_MAX_OUTPUT_LEN {
-        return false;
+pub fn tls13_verify_cert_verify_mldsa87(
+    conn: &mut Tls13Conn,
+    sig_alg: u16,
+    cert_pk: &[u8; 2592],
+    sig: &[u8; 4627]
+) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
     }
-    if out.len() == 0usize {
-        return true;
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
     }
-    let mut prev: [u8; 48] = [0u8; 48];
-    let mut prev_len: usize = 0usize;
-    let mut written: usize = 0usize;
-    let mut counter: u8 = 1u8;
-    while written < out.len() {
-        let ctr_arr: [u8; 1] = [counter];
-        let t: [u8; 48] = hmac_sha384_3part(prk, &prev[0usize..prev_len], info, &ctr_arr);
-        let rem: usize = out.len() - written;
-        let copy_len: usize = if rem < SHA384_DIGEST_LEN then rem else SHA384_DIGEST_LEN;
-        let mut i: usize = 0usize;
-        while i < copy_len {
-            out[written + i] = t[i];
-            i = i + 1usize;
-        }
-        prev = t;
-        prev_len = SHA384_DIGEST_LEN;
-        written = written + copy_len;
-        counter = counter +% 1u8;
+    if conn.state != TLS_STATE_WAIT_CV || !conn.cert_chain_valid {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
     }
-    return true;
-}
-
-pub fn tls13_hkdf_expand_label_sha384(
-    secret: &[u8; 48],
-    label: &[u8],
-    ctx: &[u8],
-    out: &mut [u8]
-) -> bool {
-    if out.len() > HKDF_SHA384_MAX_OUTPUT_LEN {
-        return false;
+    if !is_allowed_cnsa2_sig_alg(sig_alg) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.ClassicalCryptoForbidden);
     }
-    if label.len() > 249usize {
-        return false;
-    }
-    if ctx.len() > 255usize {
-        return false;
-    }
-    let mut info: [u8; 514] = [0u8; 514];
-    let out_len_u16: u16 = out.len() as% u16;
-    info[0usize] = (out_len_u16 >> 8u16) as% u8;
-    info[1usize] = out_len_u16 as% u8;
-    info[2usize] = (6usize + label.len()) as% u8;
-    info[3usize] = 0x74u8;
-    info[4usize] = 0x6cu8;
-    info[5usize] = 0x73u8;
-    info[6usize] = 0x31u8;
-    info[7usize] = 0x33u8;
-    info[8usize] = 0x20u8;
-    let mut pos: usize = 9usize;
+    let th: [u8; 48] = tls13_transcript_hash(&*conn);
+    let mut msg: [u8; 146] = [0u8; 146];
     let mut i: usize = 0usize;
-    while i < label.len() {
-        info[pos + i] = label[i];
+    while i < 64usize {
+        msg[i] = 0x20u8;
         i = i + 1usize;
     }
-    pos = pos + label.len();
-    info[pos] = ctx.len() as% u8;
-    pos = pos + 1usize;
+    let ctx_str: [u8; 34] = [
+        0x54u8, 0x4cu8, 0x53u8, 0x20u8, 0x31u8, 0x2eu8, 0x33u8, 0x2cu8,
+        0x20u8, 0x73u8, 0x65u8, 0x72u8, 0x76u8, 0x65u8, 0x72u8, 0x20u8,
+        0x43u8, 0x65u8, 0x72u8, 0x74u8, 0x69u8, 0x66u8, 0x69u8, 0x63u8,
+        0x61u8, 0x74u8, 0x65u8, 0x56u8, 0x65u8, 0x72u8, 0x69u8, 0x66u8,
+        0x79u8, 0x00u8,
+    ];
     let mut j: usize = 0usize;
-    while j < ctx.len() {
-        info[pos + j] = ctx[j];
+    while j < 34usize {
+        msg[64usize + j] = ctx_str[j];
         j = j + 1usize;
     }
-    pos = pos + ctx.len();
-    return hkdf_expand_sha384(secret, &info[0usize..pos], out);
+    let mut k: usize = 0usize;
+    while k < 48usize {
+        msg[98usize + k] = th[k];
+        k = k + 1usize;
+    }
+    let sig_ok: bool = local_pkg_perm.ml_dsa_87_verify_strict(cert_pk, &msg, sig);
+    return tls13_on_cert_verify_cnsa2(conn, sig_alg, sig_ok);
+}
+
+pub fn tls13_verify_server_finished_hmac(
+    conn: &mut Tls13Conn,
+    received_mac: &[u8; 48]
+) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_FINISHED || !conn.crypto_keys_ready {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    let label_fin: [u8; 8] = [0x66u8, 0x69u8, 0x6eu8, 0x69u8, 0x73u8, 0x68u8, 0x65u8, 0x64u8];
+    let empty: [u8; 0] = [];
+    let mut finished_key: [u8; 48] = [0u8; 48];
+    let _ = tls13_hkdf_expand_label_sha384(&conn.server_handshake_traffic_secret, &label_fin, &empty, &mut finished_key);
+    let th_pre: [u8; 48] = tls13_transcript_hash(&*conn);
+    let mut expected_mac: [u8; 48] = hmac_sha384(&finished_key, &th_pre);
+    let mac_ok: bool = local_pkg_perm.ct_digest_eq_48(&expected_mac, received_mac);
+    tls13_zeroize_u8_48(&mut finished_key);
+    tls13_zeroize_u8_48(&mut expected_mac);
+    match tls13_on_server_finished(conn, mac_ok) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let sf_hdr: [u8; 4] = [20u8, 0u8, 0u8, 48u8];
+    sha384_update(&mut conn.transcript, &sf_hdr);
+    sha384_update(&mut conn.transcript, received_mac);
+    let th_post: [u8; 48] = tls13_transcript_hash(&*conn);
+    let empty_hash: [u8; 48] = sha384_digest(&empty);
+    let zero_48: [u8; 48] = [0u8; 48];
+    let label_derived: [u8; 7] = [0x64u8, 0x65u8, 0x72u8, 0x69u8, 0x76u8, 0x65u8, 0x64u8];
+    let label_c_ap: [u8; 12] = [0x63u8, 0x20u8, 0x61u8, 0x70u8, 0x20u8, 0x74u8, 0x72u8, 0x61u8, 0x66u8, 0x66u8, 0x69u8, 0x63u8];
+    let label_s_ap: [u8; 12] = [0x73u8, 0x20u8, 0x61u8, 0x70u8, 0x20u8, 0x74u8, 0x72u8, 0x61u8, 0x66u8, 0x66u8, 0x69u8, 0x63u8];
+    let mut derived_hs: [u8; 48] = tls13_derive_secret_sha384(&conn.handshake_secret, &label_derived, &empty_hash);
+    let ms: [u8; 48] = hkdf_extract_sha384(&derived_hs, &zero_48);
+    let c_app: [u8; 48] = tls13_derive_secret_sha384(&ms, &label_c_ap, &th_post);
+    let s_app: [u8; 48] = tls13_derive_secret_sha384(&ms, &label_s_ap, &th_post);
+    conn.master_secret = ms;
+    conn.client_app_traffic_secret = c_app;
+    conn.server_app_traffic_secret = s_app;
+    let mut k_tx: [u8; 32] = [0u8; 32];
+    let mut iv_tx: [u8; 12] = [0u8; 12];
+    let mut k_rx: [u8; 32] = [0u8; 32];
+    let mut iv_rx: [u8; 12] = [0u8; 12];
+    tls13_derive_key_and_iv(&c_app, &mut k_tx, &mut iv_tx);
+    tls13_derive_key_and_iv(&s_app, &mut k_rx, &mut iv_rx);
+    conn.tx_key = k_tx;
+    conn.tx_iv = iv_tx;
+    conn.rx_key = k_rx;
+    conn.rx_iv = iv_rx;
+    tls13_zeroize_u8_48(&mut derived_hs);
+    tls13_zeroize_u8_32(&mut k_tx);
+    tls13_zeroize_u8_12(&mut iv_tx);
+    tls13_zeroize_u8_32(&mut k_rx);
+    tls13_zeroize_u8_12(&mut iv_rx);
+    return Result.Ok(());
+}
+
+pub fn tls13_compute_client_finished_hmac(
+    conn: &mut Tls13Conn,
+    mac_out: &mut [u8; 48]
+) -> Result<(), TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if conn.state != TLS_STATE_WAIT_CLIENT_FINISHED || !all_handshake_flags_ok(&*conn) || conn.client_finished_sent || !conn.crypto_keys_ready {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    let label_fin: [u8; 8] = [0x66u8, 0x69u8, 0x6eu8, 0x69u8, 0x73u8, 0x68u8, 0x65u8, 0x64u8];
+    let empty: [u8; 0] = [];
+    let mut finished_key: [u8; 48] = [0u8; 48];
+    let _ = tls13_hkdf_expand_label_sha384(&conn.client_handshake_traffic_secret, &label_fin, &empty, &mut finished_key);
+    let th: [u8; 48] = tls13_transcript_hash(&*conn);
+    let mut cf: [u8; 48] = hmac_sha384(&finished_key, &th);
+    let mut i: usize = 0usize;
+    while i < 48usize {
+        mac_out[i] = cf[i];
+        i = i + 1usize;
+    }
+    tls13_zeroize_u8_48(&mut cf);
+    tls13_zeroize_u8_48(&mut finished_key);
+    tls13_zeroize_u8_48(&mut conn.handshake_secret);
+    tls13_zeroize_u8_48(&mut conn.client_handshake_traffic_secret);
+    tls13_zeroize_u8_48(&mut conn.server_handshake_traffic_secret);
+    return tls13_send_client_finished(conn);
+}
+
+fn tls13_construct_record_nonce(iv: &[u8; 12], seq: u64) -> [u8; 12] {
+    let mut nonce: [u8; 12] = *iv;
+    nonce[4usize] = nonce[4usize] ^ ((seq >> 56u64) as% u8);
+    nonce[5usize] = nonce[5usize] ^ ((seq >> 48u64) as% u8);
+    nonce[6usize] = nonce[6usize] ^ ((seq >> 40u64) as% u8);
+    nonce[7usize] = nonce[7usize] ^ ((seq >> 32u64) as% u8);
+    nonce[8usize] = nonce[8usize] ^ ((seq >> 24u64) as% u8);
+    nonce[9usize] = nonce[9usize] ^ ((seq >> 16u64) as% u8);
+    nonce[10usize] = nonce[10usize] ^ ((seq >> 8u64) as% u8);
+    nonce[11usize] = nonce[11usize] ^ (seq as% u8);
+    return nonce;
+}
+
+pub fn tls13_encrypt_app_record(
+    conn: &mut Tls13Conn,
+    pt: &[u8],
+    content_type: u8,
+    record_out: &mut [u8]
+) -> Result<usize, TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if !conn.crypto_keys_ready {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    if content_type == 0u8 || !is_valid_tls_content_type(content_type) {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidContentType);
+    }
+    if pt.len() > TLS_MAX_PLAINTEXT {
+        tls13_abort(conn);
+        return Result.Err(TlsError.RecordTooLarge);
+    }
+    let inner_len: usize = pt.len() + 1usize;
+    let cipher_len: usize = inner_len + TLS_AEAD_TAG_LEN;
+    if cipher_len > TLS_MAX_CIPHERTEXT || record_out.len() < TLS_RECORD_HDR_LEN + cipher_len {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidRecordLength);
+    }
+    let mut seq: u64 = 0u64;
+    match tls13_prepare_app_write(conn, pt.len()) {
+        Result.Ok(s) => {
+            seq = s;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut inner_pt: [u8; 16385] = [0u8; 16385];
+    let mut i: usize = 0usize;
+    while i < pt.len() {
+        inner_pt[i] = pt[i];
+        i = i + 1usize;
+    }
+    inner_pt[pt.len()] = content_type;
+    let aad: [u8; 5] = [
+        TLS_CONTENT_APPLICATION_DATA,
+        0x03u8,
+        0x03u8,
+        (cipher_len >> 8usize) as% u8,
+        cipher_len as% u8,
+    ];
+    record_out[0usize] = aad[0usize];
+    record_out[1usize] = aad[1usize];
+    record_out[2usize] = aad[2usize];
+    record_out[3usize] = aad[3usize];
+    record_out[4usize] = aad[4usize];
+    let mut nonce: [u8; 12] = tls13_construct_record_nonce(&conn.tx_iv, seq);
+    let mut tag_opt: Option<[u8; 16]> = keystore_crypto.aes256_gcm_seal_detached(
+        &conn.tx_key,
+        &nonce,
+        &aad,
+        &inner_pt[0usize..inner_len],
+        &mut record_out[5usize..5usize + inner_len]
+    );
+    tls13_zeroize_u8_slice(&mut inner_pt);
+    tls13_zeroize_u8_12(&mut nonce);
+    match tag_opt {
+        Option.Some(tag) => {
+            let mut ti: usize = 0usize;
+            while ti < TLS_AEAD_TAG_LEN {
+                record_out[5usize + inner_len + ti] = tag[ti];
+                ti = ti + 1usize;
+            }
+            return Result.Ok(TLS_RECORD_HDR_LEN + cipher_len);
+        }
+        Option.None => {
+            tls13_abort(conn);
+            return Result.Err(TlsError.InvalidRecordLength);
+        }
+    }
+}
+
+pub fn tls13_decrypt_app_record(
+    conn: &mut Tls13Conn,
+    record: &[u8],
+    pt_out: &mut [u8],
+    inner_type_out: &mut u8
+) -> Result<usize, TlsError> {
+    if conn.state == TLS_STATE_ABORTED {
+        return Result.Err(TlsError.Aborted);
+    }
+    if conn.state == TLS_STATE_CLOSED {
+        return Result.Err(TlsError.Closed);
+    }
+    if !conn.crypto_keys_ready {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidState);
+    }
+    let mut seq: u64 = 0u64;
+    match tls13_accept_app_read_framed(conn, record) {
+        Result.Ok(s) => {
+            seq = s;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let cipher_len: usize = ((record[3usize] as usize) << 8usize) | (record[4usize] as usize);
+    let inner_len: usize = cipher_len - TLS_AEAD_TAG_LEN;
+    if inner_len > 16624usize {
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidRecordLength);
+    }
+    let aad: [u8; 5] = [record[0usize], record[1usize], record[2usize], record[3usize], record[4usize]];
+    let mut tag: [u8; 16] = [0u8; 16];
+    let mut ti: usize = 0usize;
+    while ti < TLS_AEAD_TAG_LEN {
+        tag[ti] = record[5usize + inner_len + ti];
+        ti = ti + 1usize;
+    }
+    let mut nonce: [u8; 12] = tls13_construct_record_nonce(&conn.rx_iv, seq);
+    let mut inner_pt: [u8; 16624] = [0u8; 16624];
+    let ok: bool = keystore_crypto.aes256_gcm_open_detached(
+        &conn.rx_key,
+        &nonce,
+        &aad,
+        &record[5usize..5usize + inner_len],
+        &tag,
+        &mut inner_pt[0usize..inner_len]
+    );
+    tls13_zeroize_u8_12(&mut nonce);
+    if !ok {
+        tls13_zeroize_u8_slice(&mut inner_pt);
+        tls13_zeroize_u8_slice(pt_out);
+        tls13_abort(conn);
+        return Result.Err(TlsError.BadFinishedMac);
+    }
+    let mut end_idx: usize = inner_len;
+    while end_idx > 0usize && inner_pt[end_idx - 1usize] == 0u8 {
+        end_idx = end_idx - 1usize;
+    }
+    if end_idx == 0usize {
+        tls13_zeroize_u8_slice(&mut inner_pt);
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidContentType);
+    }
+    let inner_type: u8 = inner_pt[end_idx - 1usize];
+    if !is_valid_tls_content_type(inner_type) {
+        tls13_zeroize_u8_slice(&mut inner_pt);
+        tls13_abort(conn);
+        return Result.Err(TlsError.InvalidContentType);
+    }
+    let pt_len: usize = end_idx - 1usize;
+    if pt_len > TLS_MAX_PLAINTEXT || pt_out.len() < pt_len {
+        tls13_zeroize_u8_slice(&mut inner_pt);
+        tls13_abort(conn);
+        return Result.Err(TlsError.RecordTooLarge);
+    }
+    let mut i: usize = 0usize;
+    while i < pt_len {
+        pt_out[i] = inner_pt[i];
+        i = i + 1usize;
+    }
+    *inner_type_out = inner_type;
+    tls13_zeroize_u8_slice(&mut inner_pt);
+    return Result.Ok(pt_len);
 }
 
 fn kem_keccak_f1600(st: &mut [u64; 25]) {
@@ -1121,7 +1590,7 @@ fn kem_keccak_f1600(st: &mut [u64; 25]) {
         }
         let mut j: usize = 0usize;
         while j < 5usize {
-            let t: u64 = bc[(j + 4usize) % 5usize] ^ rotl_u64(bc[(j + 1usize) % 5usize], 1u64);
+            let t: u64 = bc[(j + 4usize) % 5usize] ^ local_pkg_perm.rotl_u64(bc[(j + 1usize) % 5usize], 1u64);
             st[j] = st[j] ^ t;
             st[j + 5usize] = st[j + 5usize] ^ t;
             st[j + 10usize] = st[j + 10usize] ^ t;
@@ -1134,7 +1603,7 @@ fn kem_keccak_f1600(st: &mut [u64; 25]) {
         while p < 24usize {
             let dst: usize = KEM_KECCAK_PILN[p];
             let tmp: u64 = st[dst];
-            st[dst] = rotl_u64(cur, KEM_KECCAK_ROT[p]);
+            st[dst] = local_pkg_perm.rotl_u64(cur, KEM_KECCAK_ROT[p]);
             cur = tmp;
             p = p + 1usize;
         }
@@ -1631,7 +2100,7 @@ pub fn ml_kem_1024_keygen_deterministic(
     dk_out: &mut [u8; 3168]
 ) {
     let k_byte: [u8; 1] = [ML_KEM_1024_K as% u8];
-    let g_out: [u8; 64] = kem_sha3_512_2(d, &k_byte);
+    let mut g_out: [u8; 64] = kem_sha3_512_2(d, &k_byte);
     let mut rho: [u8; 32] = [0u8; 32];
     let mut sigma: [u8; 32] = [0u8; 32];
     let mut i: usize = 0usize;
@@ -1645,9 +2114,10 @@ pub fn ml_kem_1024_keygen_deterministic(
     let mut n: u8 = 0u8;
     let mut si: usize = 0usize;
     while si < ML_KEM_1024_K {
-        let prf: [u8; 128] = kem_shake256_prf_eta2(&sigma, n);
+        let mut prf: [u8; 128] = kem_shake256_prf_eta2(&sigma, n);
         n = n + 1u8;
         kem_sample_cbd_eta2(&prf, &mut poly);
+        tls13_zeroize_u8_slice(&mut prf);
         kem_ntt(&mut poly);
         let base: usize = si * 256usize;
         let mut c: usize = 0usize;
@@ -1661,9 +2131,10 @@ pub fn ml_kem_1024_keygen_deterministic(
     let mut e_hat: [i32; 1024] = [0i32; 1024];
     let mut ei: usize = 0usize;
     while ei < ML_KEM_1024_K {
-        let prf: [u8; 128] = kem_shake256_prf_eta2(&sigma, n);
+        let mut prf: [u8; 128] = kem_shake256_prf_eta2(&sigma, n);
         n = n + 1u8;
         kem_sample_cbd_eta2(&prf, &mut poly);
+        tls13_zeroize_u8_slice(&mut prf);
         kem_ntt(&mut poly);
         let base: usize = ei * 256usize;
         let mut c: usize = 0usize;
@@ -1697,6 +2168,7 @@ pub fn ml_kem_1024_keygen_deterministic(
             c = c + 1usize;
         }
         kem_byte_encode(&t_acc, 12u32, ek_out, row * 384usize);
+        tls13_zeroize_i32_slice(&mut t_acc);
         row = row + 1usize;
     }
     let mut ri: usize = 0usize;
@@ -1704,7 +2176,7 @@ pub fn ml_kem_1024_keygen_deterministic(
         ek_out[ML_KEM_1024_DK_PKE_BYTES + ri] = rho[ri];
         ri = ri + 1usize;
     }
-    let h_ek: [u8; 32] = kem_sha3_256(ek_out);
+    let mut h_ek: [u8; 32] = kem_sha3_256(ek_out);
     let mut ki: usize = 0usize;
     while ki < ML_KEM_1024_EK_BYTES {
         dk_out[ML_KEM_1024_DK_PKE_BYTES + ki] = ek_out[ki];
@@ -1716,6 +2188,15 @@ pub fn ml_kem_1024_keygen_deterministic(
         dk_out[3136usize + hi] = z[hi];
         hi = hi + 1usize;
     }
+    tls13_zeroize_u8_slice(&mut g_out);
+    tls13_zeroize_u8_32(&mut rho);
+    tls13_zeroize_u8_32(&mut sigma);
+    tls13_zeroize_u8_32(&mut h_ek);
+    tls13_zeroize_i32_slice(&mut s_hat);
+    tls13_zeroize_i32_slice(&mut e_hat);
+    tls13_zeroize_i32_slice(&mut poly);
+    tls13_zeroize_i32_slice(&mut a_poly);
+    tls13_zeroize_i32_slice(&mut s_poly);
 }
 
 pub fn ml_kem_1024_encaps_deterministic(
@@ -1727,8 +2208,8 @@ pub fn ml_kem_1024_encaps_deterministic(
     if !ml_kem_1024_check_ek(ek) {
         return false;
     }
-    let h_ek: [u8; 32] = kem_sha3_256(ek);
-    let kr: [u8; 64] = kem_sha3_512_2(m, &h_ek);
+    let mut h_ek: [u8; 32] = kem_sha3_256(ek);
+    let mut kr: [u8; 64] = kem_sha3_512_2(m, &h_ek);
     let mut r: [u8; 32] = [0u8; 32];
     let mut i: usize = 0usize;
     while i < 32usize {
@@ -1736,7 +2217,11 @@ pub fn ml_kem_1024_encaps_deterministic(
         r[i] = kr[32usize + i];
         i = i + 1usize;
     }
-    return kem_kpke_encrypt(ek, m, &r, ct_out);
+    let ok: bool = kem_kpke_encrypt(ek, m, &r, ct_out);
+    tls13_zeroize_u8_32(&mut h_ek);
+    tls13_zeroize_u8_slice(&mut kr);
+    tls13_zeroize_u8_32(&mut r);
+    return ok;
 }
 
 pub fn ml_kem_1024_decaps(
@@ -1758,13 +2243,17 @@ pub fn ml_kem_1024_decaps(
         z[hi] = dk[3136usize + hi];
         hi = hi + 1usize;
     }
-    let h_calc: [u8; 32] = kem_sha3_256(&ek);
+    let mut h_calc: [u8; 32] = kem_sha3_256(&ek);
     if !kem_ct_eq_32(&h_calc, &h_stored) {
+        tls13_zeroize_u8_slice(&mut ek);
+        tls13_zeroize_u8_32(&mut h_stored);
+        tls13_zeroize_u8_32(&mut z);
+        tls13_zeroize_u8_32(&mut h_calc);
         return false;
     }
     let mut m_prime: [u8; 32] = [0u8; 32];
     kem_kpke_decrypt(&dk[0usize..ML_KEM_1024_DK_PKE_BYTES], ct, &mut m_prime);
-    let kr_prime: [u8; 64] = kem_sha3_512_2(&m_prime, &h_stored);
+    let mut kr_prime: [u8; 64] = kem_sha3_512_2(&m_prime, &h_stored);
     let mut k_prime: [u8; 32] = [0u8; 32];
     let mut r_prime: [u8; 32] = [0u8; 32];
     let mut ki: usize = 0usize;
@@ -1773,9 +2262,19 @@ pub fn ml_kem_1024_decaps(
         r_prime[ki] = kr_prime[32usize + ki];
         ki = ki + 1usize;
     }
-    let k_bar: [u8; 32] = kem_shake256_j(&z, ct);
+    let mut k_bar: [u8; 32] = kem_shake256_j(&z, ct);
     let mut ct_prime: [u8; 1568] = [0u8; 1568];
     if !kem_kpke_encrypt(&ek, &m_prime, &r_prime, &mut ct_prime) {
+        tls13_zeroize_u8_slice(&mut ek);
+        tls13_zeroize_u8_32(&mut h_stored);
+        tls13_zeroize_u8_32(&mut z);
+        tls13_zeroize_u8_32(&mut h_calc);
+        tls13_zeroize_u8_32(&mut m_prime);
+        tls13_zeroize_u8_slice(&mut kr_prime);
+        tls13_zeroize_u8_32(&mut k_prime);
+        tls13_zeroize_u8_32(&mut r_prime);
+        tls13_zeroize_u8_32(&mut k_bar);
+        tls13_zeroize_u8_slice(&mut ct_prime);
         return false;
     }
     let mut diff: u8 = 0u8;
@@ -1796,5 +2295,15 @@ pub fn ml_kem_1024_decaps(
         barriers.compiler_fence();
         si = si + 1usize;
     }
+    tls13_zeroize_u8_slice(&mut ek);
+    tls13_zeroize_u8_32(&mut h_stored);
+    tls13_zeroize_u8_32(&mut z);
+    tls13_zeroize_u8_32(&mut h_calc);
+    tls13_zeroize_u8_32(&mut m_prime);
+    tls13_zeroize_u8_slice(&mut kr_prime);
+    tls13_zeroize_u8_32(&mut k_prime);
+    tls13_zeroize_u8_32(&mut r_prime);
+    tls13_zeroize_u8_32(&mut k_bar);
+    tls13_zeroize_u8_slice(&mut ct_prime);
     return true;
 }

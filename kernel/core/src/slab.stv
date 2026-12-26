@@ -67,6 +67,7 @@ pub fn class_for_request(size: usize, alignment: usize) -> Option<usize> {
 
 const MAX_ADDR_USIZE: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
 const MIN_PER_CORE_BYTES: usize = 264usize;
+const FREE_NODE_MAGIC: u32 = 0x4652_4545u32;
 
 fn pool_free_count_addr(state_addr: usize) -> Option<usize> {
     if state_addr == 0usize || state_addr > MAX_ADDR_USIZE - MIN_PER_CORE_BYTES {
@@ -126,7 +127,20 @@ pub fn push_remote_mpsc(target: *mut PerCoreState, node_addr: usize, size_class:
     if node_addr > MAX_ADDR_USIZE - CLASS_SIZES[size_class] {
         return false;
     }
-    if !scrub_slab_range(node_addr, 12usize, CLASS_SIZES[size_class]) {
+    match hw_state.slab_read_u32_checked(node_addr + 12usize) {
+        Option.Some(tag) => {
+            if tag == FREE_NODE_MAGIC {
+                return false;
+            }
+        }
+        Option.None => {
+            return false;
+        }
+    }
+    if !hw_state.slab_write_u32_checked(node_addr + 12usize, FREE_NODE_MAGIC) {
+        return false;
+    }
+    if !scrub_slab_range(node_addr, 16usize, CLASS_SIZES[size_class]) {
         return false;
     }
     if !hw_state.slab_write_u32_checked(node_addr + 8usize, size_class as% u32) {
@@ -209,7 +223,7 @@ fn drain_remote_mpsc(state: *mut PerCoreState) -> bool {
             list_head = next_addr;
             continue;
         }
-        if !hw_state.slab_write_u32_checked(list_head + 12usize, 0u32) {
+        if !hw_state.slab_write_u32_checked(list_head + 12usize, FREE_NODE_MAGIC) {
             ok = false;
             list_head = next_addr;
             continue;
@@ -462,13 +476,27 @@ pub fn free(
     if CLASS_SIZES[cls] < 16usize || node_addr > MAX_ADDR_USIZE - CLASS_SIZES[cls] {
         return;
     }
-    if !hw_state.slab_write_u32_checked(node_addr + 12usize, 0u32) {
+    let irq = hw_state.irq_save_disable();
+    match hw_state.slab_read_u32_checked(node_addr + 12usize) {
+        Option.Some(tag) => {
+            if tag == FREE_NODE_MAGIC {
+                hw_state.irq_restore_checked(irq);
+                return;
+            }
+        }
+        Option.None => {
+            hw_state.irq_restore_checked(irq);
+            return;
+        }
+    }
+    if !hw_state.slab_write_u32_checked(node_addr + 12usize, FREE_NODE_MAGIC) {
+        hw_state.irq_restore_checked(irq);
         return;
     }
     if !scrub_slab_range(node_addr, 16usize, CLASS_SIZES[cls]) {
+        hw_state.irq_restore_checked(irq);
         return;
     }
-    let irq = hw_state.irq_save_disable();
     let Option.Some(cur_val) = hw_state.slab_read_u64_checked(head_addr) else {
         hw_state.irq_restore_checked(irq);
         return;
@@ -492,4 +520,178 @@ pub fn free(
         Option.None => {}
     }
     hw_state.irq_restore_checked(irq);
+}
+
+pub const MAX_PHYS_PAGES: usize = 256usize;
+pub const PHYS_RAM_MIN_PA: usize = 0x4000_0000usize;
+pub const PHYS_RAM_MAX_PA: usize = 0x0000_8000_0000_0000usize;
+pub const KERNEL_VA_OFFSET: usize = 0xFFFF_8000_0000_0000usize;
+
+pub struct PhysPagePool {
+    pub base_pa: usize,
+    pub va_base: usize,
+    pub total_pages: usize,
+    pub free_count: usize,
+    pub alloc_count: u64,
+    pub allocated_bits: [u64; 4],
+    pub seeded: bool,
+}
+
+impl Copy for PhysPagePool {}
+
+pub fn phys_pool_init() -> PhysPagePool {
+    return PhysPagePool.{
+        base_pa: 0usize,
+        va_base: 0usize,
+        total_pages: 0usize,
+        free_count: 0usize,
+        alloc_count: 0u64,
+        allocated_bits: [0u64; 4],
+        seeded: false,
+    };
+}
+
+pub fn phys_page_seed(pool: &mut PhysPagePool, base_pa: usize, count: usize) -> bool {
+    if pool.seeded || base_pa == 0usize || (base_pa & 0xFFFusize) != 0usize {
+        return false;
+    }
+    if base_pa < PHYS_RAM_MIN_PA || base_pa >= PHYS_RAM_MAX_PA {
+        return false;
+    }
+    if count == 0usize || count > MAX_PHYS_PAGES {
+        return false;
+    }
+    let span = count * PAGE_BYTES;
+    if span > PHYS_RAM_MAX_PA - base_pa {
+        return false;
+    }
+    pool.base_pa = base_pa;
+    pool.va_base = 0usize;
+    pool.total_pages = count;
+    pool.free_count = count;
+    pool.alloc_count = 0u64;
+    pool.allocated_bits = [0u64; 4];
+    pool.seeded = true;
+    return true;
+}
+
+pub fn phys_page_bind_va(pool: &mut PhysPagePool, va_base: usize) -> bool {
+    if !pool.seeded || pool.va_base != 0usize || pool.free_count != pool.total_pages {
+        return false;
+    }
+    if va_base == 0usize || (va_base & 0xFFFusize) != 0usize {
+        return false;
+    }
+    if va_base != pool.base_pa + KERNEL_VA_OFFSET {
+        return false;
+    }
+    let span = pool.total_pages * PAGE_BYTES;
+    if va_base > MAX_ADDR_USIZE - span {
+        return false;
+    }
+    if !hw_state.scrub_raw_range_checked(va_base, 0usize, span) {
+        return false;
+    }
+    pool.va_base = va_base;
+    return true;
+}
+
+pub fn phys_page_pa_to_va(pool: &PhysPagePool, pa: usize) -> Option<usize> {
+    if !pool.seeded || pool.va_base == 0usize || (pa & 0xFFFusize) != 0usize {
+        return Option.None;
+    }
+    if pa < pool.base_pa {
+        return Option.None;
+    }
+    let off = pa - pool.base_pa;
+    let span = pool.total_pages * PAGE_BYTES;
+    if off >= span {
+        return Option.None;
+    }
+    return Option.Some(pool.va_base + off);
+}
+
+pub fn phys_alloc_page(pool: &mut PhysPagePool) -> Option<usize> {
+    if !pool.seeded || pool.va_base == 0usize || pool.free_count == 0usize {
+        return Option.None;
+    }
+    let mut idx: usize = 0usize;
+    while idx < pool.total_pages {
+        let word = idx >> 6;
+        let bit = 1u64 << ((idx & 63usize) as u64);
+        if (pool.allocated_bits[word] & bit) == 0u64 {
+            let off = idx * PAGE_BYTES;
+            if !hw_state.scrub_raw_range_checked(pool.va_base + off, 0usize, PAGE_BYTES) {
+                return Option.None;
+            }
+            pool.allocated_bits[word] = pool.allocated_bits[word] | bit;
+            pool.free_count = pool.free_count - 1usize;
+            pool.alloc_count = pool.alloc_count +% 1u64;
+            return Option.Some(pool.base_pa + off);
+        }
+        idx = idx + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn phys_free_page(pool: &mut PhysPagePool, pa: usize) -> bool {
+    if !pool.seeded || pool.va_base == 0usize || (pa & 0xFFFusize) != 0usize || pa < pool.base_pa {
+        return false;
+    }
+    let off = pa - pool.base_pa;
+    let idx = off >> 12;
+    if idx >= pool.total_pages {
+        return false;
+    }
+    let word = idx >> 6;
+    let bit = 1u64 << ((idx & 63usize) as u64);
+    if (pool.allocated_bits[word] & bit) == 0u64 {
+        return false;
+    }
+    if !hw_state.scrub_raw_range_checked(pool.va_base + off, 0usize, PAGE_BYTES) {
+        return false;
+    }
+    pool.allocated_bits[word] = pool.allocated_bits[word] & (~bit);
+    pool.free_count = pool.free_count + 1usize;
+    return true;
+}
+
+pub fn phys_alloc_contiguous(pool: &mut PhysPagePool, pages: usize) -> Option<usize> {
+    if !pool.seeded || pool.va_base == 0usize || pages == 0usize || pages > pool.total_pages || pool.free_count < pages {
+        return Option.None;
+    }
+    let max_start = pool.total_pages - pages;
+    let mut start: usize = 0usize;
+    while start <= max_start {
+        let mut run: usize = 0usize;
+        while run < pages {
+            let idx = start + run;
+            let word = idx >> 6;
+            let bit = 1u64 << ((idx & 63usize) as u64);
+            if (pool.allocated_bits[word] & bit) != 0u64 {
+                break;
+            }
+            run = run + 1usize;
+        }
+        if run == pages {
+            let start_off = start * PAGE_BYTES;
+            let total_bytes = pages * PAGE_BYTES;
+            if !hw_state.scrub_raw_range_checked(pool.va_base + start_off, 0usize, total_bytes) {
+                return Option.None;
+            }
+            let mut k: usize = 0usize;
+            while k < pages {
+                let idx = start + k;
+                let word = idx >> 6;
+                let bit = 1u64 << ((idx & 63usize) as u64);
+                pool.allocated_bits[word] = pool.allocated_bits[word] | bit;
+                k = k + 1usize;
+            }
+            pool.free_count = pool.free_count - pages;
+            pool.alloc_count = pool.alloc_count +% (pages as u64);
+            return Option.Some(pool.base_pa + start_off);
+        }
+        start = start + run + 1usize;
+    }
+    return Option.None;
 }

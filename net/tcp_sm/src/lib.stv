@@ -646,3 +646,30 @@ pub fn count_valid_net_slots(slots: &[NetRingSlot], dma_buf_len: u32) -> usize {
     }
     return valid;
 }
+
+pub fn tcp_state_is_established(tcb: TcpTcb) -> bool {
+    return match tcb.state {
+        TcpState.Established => true,
+        _ => false,
+    };
+}
+
+pub fn tcp_state_is_closed(tcb: TcpTcb) -> bool {
+    return match tcb.state {
+        TcpState.Closed => true,
+        _ => false,
+    };
+}
+
+pub fn tcp_advance_snd_nxt(tcb: TcpTcb, sent_len: u32) -> TcpTcb {
+    return TcpTcb.{
+        state: tcb.state,
+        snd_una: tcb.snd_una,
+        snd_nxt: tcb.snd_nxt +% sent_len,
+        rcv_nxt: tcb.rcv_nxt,
+        rcv_wnd: tcb.rcv_wnd,
+        iss: tcb.iss,
+        irs: tcb.irs,
+        passive_open: tcb.passive_open,
+    };
+}

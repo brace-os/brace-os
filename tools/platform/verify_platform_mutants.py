@@ -423,6 +423,24 @@ def verify_verified_boot_source_guards(text):
         ("ab_stage_slot", [
             ("valid_slot_check", "is_valid_slot(target_slot)"),
             ("avb_header_check", "verify_avb_header("),
+            ("active_rollback_check", "rollback_idx < active_meta.rollback_idx"),
+            ("target_rollback_check", "rollback_idx < target_meta.rollback_idx"),
+        ]),
+        ("ab_stage_slot_cnsa2", [
+            ("root_alg_call", "verify_boot_root_alg_cnsa2("),
+        ]),
+        ("verify_dm_verity_merkle_path", [
+            ("block_len_check", "block_bytes.len() != VERITY_BLOCK_BYTES"),
+            ("leaf_hash", "verity_hash_leaf("),
+            ("node_hash", "verity_hash_node("),
+            ("ct_root_eq", "!ct_digest_eq_48(&cur, expected_root)"),
+        ]),
+        ("verify_verity_block_cnsa2", [
+            ("root_alg_call", "verify_boot_root_alg_cnsa2("),
+            ("lms_ots_call", "lms_ots_sha384_w8_derive_pub("),
+            ("lms_merkle_call", "lms_sha384_verify_merkle_root("),
+            ("lms_replay_call", "lms_consume_leaf_index("),
+            ("verity_merkle_call", "verify_dm_verity_merkle_path("),
         ]),
         ("select_boot_slot", [
             ("valid_slot_check", "is_valid_slot(state.active_slot)"),
@@ -488,6 +506,19 @@ def verify_wireless_source_guards(text):
             ("locked_guard", "PTK_STATE_INSTALLED_LOCKED"),
             ("replay_guard", "replay_counter <= st.replay_counter"),
         ]),
+        ("wpa3_on_eapol_msg1_with_pmk", [
+            ("pmk_guard", "pmk_digest != st.pmk_digest"),
+            ("max_replay_guard", "replay_counter == MAX_U64_VAL"),
+            ("pre_replay_save", "st.pre_negotiation_replay_counter = st.replay_counter;"),
+        ]),
+        ("wpa3_timeout_negotiation", [
+            ("timeout_const", "EAPOL_NEGOTIATION_TIMEOUT_TICKS"),
+            ("restore_replay", "st.replay_counter = st.pre_negotiation_replay_counter;"),
+        ]),
+        ("wpa3_on_eapol_msg2", [
+            ("replay_msg2_guard", "if st.msg2_verified"),
+            ("replay_err", "WifiError.ReplayDetected"),
+        ]),
         ("wpa3_on_eapol_msg3", [
             ("eapol_version", "key_version != EAPOL_KEY_VERSION"),
             ("mic_guard", "if !mic_ok"),
@@ -502,15 +533,29 @@ def verify_wireless_source_guards(text):
             ("mic_guard", "if !mic_ok"),
             ("locked_guard", "PTK_STATE_INSTALLED_LOCKED"),
         ]),
+        ("wpa3_on_gtk_rekey", [
+            ("epoch_guard", "gtk_epoch <= st.gtk_epoch"),
+            ("replay_err", "WifiError.ReplayDetected"),
+        ]),
         ("wpa3_next_tx_pn", [
             ("locked_guard", "PTK_STATE_INSTALLED_LOCKED"),
             ("pn_exhaust_guard", "EAPOL_MAX_TX_PN"),
         ]),
         ("bt_check_enc_key_strength", [
             ("min_key_guard", "enc_key_bytes < BT_MIN_ENC_KEY_BYTES"),
+            ("max_key_guard", "enc_key_bytes > BT_MIN_ENC_KEY_BYTES"),
+        ]),
+        ("bt_check_enc_key_policy", [
+            ("enc_enabled_guard", "if !encryption_enabled"),
+            ("mitm_guard", "if !mitm_authenticated"),
+        ]),
+        ("is_valid_l2cap_cid", [
+            ("ctrl_cid_call", "is_l2cap_control_cid("),
+            ("dyn_cid_range", "BT_L2CAP_CID_DYN_MAX"),
         ]),
         ("parse_l2cap_header_with_mtu", [
             ("hdr_len_guard", "buf.len() < BT_L2CAP_HDR_LEN"),
+            ("cid_guard", "!is_valid_l2cap_cid(channel_id)"),
             ("zero_payload_guard", "payload_len == 0usize"),
             ("mtu_guard", "payload_len > effective_mtu"),
             ("avail_guard", "payload_len > avail"),
@@ -526,7 +571,10 @@ def verify_wireless_source_guards(text):
         ("validate_ipv6_ndp_packet", [
             ("icmpv6_guard", "IPV6_NEXT_HDR_ICMPV6"),
             ("ndp_type_guard", "is_ndp_icmpv6_type("),
+            ("mcast_src_guard", "buf[IPV6_SRC_ADDR_OFF] == 0xFFu8"),
             ("hop_limit_call", "validate_ndp_hop_limit("),
+            ("zero_opt_len_guard", "if opt_len_units == 0usize"),
+            ("icmpv6_csum_call", "if !verify_icmpv6_checksum(buf)"),
         ]),
         ("parse_dns_header", [
             ("min_hdr_guard", "buf.len() < DNS_HDR_LEN"),
@@ -538,9 +586,15 @@ def verify_wireless_source_guards(text):
             ("qname_guard", "resp_qname_hash != expected_qname_hash"),
             ("bailiwick_guard", "if !in_bailiwick"),
         ]),
+        ("validate_dns_rdata_bailiwick", [
+            ("svcb_https_check", "DNS_TYPE_HTTPS"),
+            ("fail_closed_rr", "return Result.Err(DnsError.InvalidQtype);"),
+        ]),
         ("validate_dns_response_packet", [
+            ("qclass_guard", "qclass != DNS_CLASS_IN"),
+            ("qtype_guard", "qtype == DNS_TYPE_ANY"),
             ("tuple_call", "validate_dns_response("),
-            ("bailiwick_call", "validate_dns_bailiwick_bytes("),
+            ("bailiwick_call", "validate_dns_rr_section("),
         ]),
     ]
     check_fn_guards(label, funcs, specs, errors)
@@ -578,6 +632,10 @@ def verify_trusted_ime_source_guards(text):
             ("net_cap_gate", "policy.net_caps != IME_ALLOWED_NET_CAPS"),
             ("ipc_escape_gate", "if policy.ipc_escape_allowed"),
             ("clipboard_gate", "if policy.clipboard_snooping_allowed"),
+            ("clipboard_write_gate", "policy.clipboard_write_allowed"),
+            ("storage_write_gate", "if policy.storage_write_allowed"),
+            ("log_export_gate", "if policy.log_export_allowed"),
+            ("shared_mem_gate", "if policy.shared_mem_egress_allowed"),
             ("accessibility_gate", "if policy.accessibility_leak_allowed"),
             ("isolated_uid_gate", "if !policy.isolated_uid"),
             ("trusted_surface_gate", "if !policy.trusted_surface"),
@@ -603,18 +661,24 @@ def verify_trusted_ime_source_guards(text):
             ("session_nonzero", "session_id == 0u64"),
             ("field_valid", "is_valid_field_kind(field_kind)"),
         ]),
+        ("ime_attach_focus", [
+            ("opt_in_default_false", "false);"),
+        ]),
         ("ime_push_char", [
             ("sandbox_gate", "validate_ime_sandbox(state.sandbox)"),
+            ("sandbox_lose_focus", "ime_lose_focus(state);"),
             ("focus_gate", "!state.focus.focused"),
             ("buffer_overflow_guard", "state.buffer_len >= MAX_IME_BUFFER_CHARS"),
         ]),
         ("ime_record_dictionary_word", [
             ("sandbox_gate", "validate_ime_sandbox(state.sandbox)"),
+            ("sandbox_lose_focus", "ime_lose_focus(state);"),
             ("password_incognito_block", "state.focus.field_kind == IME_FIELD_PASSWORD_PIN || state.focus.field_kind == IME_FIELD_PRIVATE_INCOGNITO"),
             ("policy_learn_gate", "ime_can_learn_with_policy("),
         ]),
         ("ime_send_ipc_to_app", [
             ("sandbox_gate", "validate_ime_sandbox(state.sandbox)"),
+            ("sandbox_lose_focus", "ime_lose_focus(state);"),
             ("dest_domain_guard", "dest_domain == 0u32 || dest_domain != state.focus.target_domain"),
         ]),
         ("ime_commit_and_clear", [
@@ -633,15 +697,22 @@ def verify_trusted_ime_source_guards(text):
         ]),
         ("verify_autofill_gate", [
             ("sandbox_gate", "validate_ime_sandbox(req.sandbox)"),
+            ("cose_alg_gate", "verify_passkey_cose_alg_cnsa2("),
             ("valid_guard", "if !cred.valid"),
             ("revoked_guard", "if cred.revoked"),
+            ("origin_https_guard", "if !req.origin_is_https"),
             ("origin_match_guard", "req.target_rp_id_hash != cred.rp_id_hash"),
             ("signer_match_guard", "req.caller_signer_hash != cred.app_signer_hash"),
-            ("uv_guard", "if !cred.user_verified"),
+            ("uv_guard", "if !cred.user_verified || (cred.requires_user_verification && !req.user_verified)"),
+            ("sign_count_guard", "req.sign_count <= cred.sign_count"),
             ("window_focused_guard", "if !req.window_focused"),
             ("overlay_guard", "if req.overlay_obscured"),
             ("gesture_guard", "if !req.user_gesture_confirmed"),
             ("dwell_gate", "req.dwell_ms < AUTOFILL_MIN_DWELL_MS"),
+            ("derived_dwell_gate", "derived_dwell_ms < (AUTOFILL_MIN_DWELL_MS as u64)"),
+        ]),
+        ("passkey_authorize_autofill", [
+            ("challenge_replay_guard", "is_challenge_used(store, req.challenge)"),
         ]),
     ]
     check_fn_guards(label, funcs, specs, errors)
@@ -1135,6 +1206,18 @@ def evaluate_invariants(m):
     check("pk_gesture", not passkey_verify_autofill(True, True, 0x1111, 0x2222, 0x1111, 0x2222, AUTOFILL_MIN_DWELL_MS, False, False, False, True, True, m))
     check("pk_dwell_249", not passkey_verify_autofill(True, True, 0x1111, 0x2222, 0x1111, 0x2222, 249, True, False, False, True, True, m))
 
+    check("ab_stage_active_rollback", bool(m.get("ab_stage_below_active_rollback")) is False)
+    check("wpa3_msg2_replay", bool(m.get("wpa3_msg2_replay_accepted")) is False)
+    check("bt_mitm_unauth", bool(m.get("bt_unauthenticated_mitm_accepted")) is False)
+    check("bt_invalid_cid", bool(m.get("bt_invalid_l2cap_cid_accepted")) is False)
+    check("ndp_tlv_zero_len", bool(m.get("ndp_tlv_zero_len_accepted")) is False)
+    check("ndp_bad_checksum", bool(m.get("ndp_bad_icmpv6_checksum_accepted")) is False)
+    check("dns_qtype_any", bool(m.get("dns_qtype_any_accepted")) is False)
+    check("ime_egress_write_blocked", bool(m.get("ime_egress_channels_unblocked")) is False)
+    check("pk_challenge_replay", bool(m.get("passkey_challenge_replay_accepted")) is False)
+    check("pk_sign_count_regress", bool(m.get("passkey_sign_count_regression_accepted")) is False)
+    check("pk_non_https", bool(m.get("passkey_non_https_origin_accepted")) is False)
+
     return failed
 
 
@@ -1211,6 +1294,17 @@ MUTATIONS = [
     "passkey_overlay_obscured_accepted",
     "passkey_missing_gesture_accepted",
     "passkey_short_dwell_249ms_accepted",
+    "ab_stage_below_active_rollback",
+    "wpa3_msg2_replay_accepted",
+    "bt_unauthenticated_mitm_accepted",
+    "bt_invalid_l2cap_cid_accepted",
+    "ndp_tlv_zero_len_accepted",
+    "ndp_bad_icmpv6_checksum_accepted",
+    "dns_qtype_any_accepted",
+    "ime_egress_channels_unblocked",
+    "passkey_challenge_replay_accepted",
+    "passkey_sign_count_regression_accepted",
+    "passkey_non_https_origin_accepted",
 ]
 
 

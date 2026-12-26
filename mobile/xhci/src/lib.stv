@@ -83,6 +83,7 @@ pub enum XhciFault {
     ResetTimeout,
     NotReadyTimeout,
     BadRingSize,
+    RingFull,
     BadSlotId,
     InvalidInterrupter,
     AddressingUnsupported,
@@ -174,7 +175,7 @@ impl<const DOM: u32> XhciBar<DOM> {
     }
 
     pub fn read_u64_split(&self, off: usize) -> Result<u64, XhciFault> {
-        if (off & 7usize) != 0usize {
+        if (off & 3usize) != 0usize {
             return Result.Err(XhciFault.Unaligned);
         }
         if off > self.size() || self.size() - off < 8usize {
@@ -186,7 +187,7 @@ impl<const DOM: u32> XhciBar<DOM> {
     }
 
     pub fn write_u64_split(&self, off: usize, val: u64) -> Result<(), XhciFault> {
-        if (off & 7usize) != 0usize {
+        if (off & 3usize) != 0usize {
             return Result.Err(XhciFault.Unaligned);
         }
         if off > self.size() || self.size() - off < 8usize {
@@ -336,6 +337,9 @@ pub struct XhciProdRing {
     region: dma_ring.DmaRegion,
     ring_len: u32,
     enq_idx: u32,
+    deq_idx: u32,
+    enq_lap: u32,
+    deq_lap: u32,
     pcs: u32,
     coherent: bool,
 }
@@ -352,6 +356,9 @@ impl XhciProdRing {
             region: region,
             ring_len: ring_len,
             enq_idx: 0u32,
+            deq_idx: 0u32,
+            enq_lap: 0u32,
+            deq_lap: 0u32,
             pcs: 1u32,
             coherent: coherent,
         });
@@ -380,6 +387,18 @@ impl XhciProdRing {
         return self.enq_idx;
     }
 
+    pub fn deq_idx(&self) -> u32 {
+        return self.deq_idx;
+    }
+
+    pub fn enq_lap(&self) -> u32 {
+        return self.enq_lap;
+    }
+
+    pub fn deq_lap(&self) -> u32 {
+        return self.deq_lap;
+    }
+
     pub fn pcs(&self) -> u32 {
         return self.pcs;
     }
@@ -388,26 +407,56 @@ impl XhciProdRing {
         return self.ring_len;
     }
 
-    pub fn enqueue(&mut self, trb: XhciTrb) -> Result<u32, XhciFault> {
-        if self.ring_len < 2u32 || self.enq_idx >= self.ring_len - 1u32 {
+    pub fn inflight_trbs(&self) -> u32 {
+        let link_idx = self.ring_len - 1u32;
+        if self.enq_lap == self.deq_lap {
+            if self.enq_idx >= self.deq_idx {
+                return self.enq_idx - self.deq_idx;
+            }
+            return 0u32;
+        }
+        return (link_idx - self.deq_idx) + self.enq_idx;
+    }
+
+    pub fn advance_deq_trbs(&mut self, count: u32) -> Result<u32, XhciFault> {
+        let link_idx = self.ring_len - 1u32;
+        let inflight = self.inflight_trbs();
+        if count > inflight {
             return Result.Err(XhciFault.BadRingSize);
         }
-        let slot = self.enq_idx;
-        let slot_off = (slot as usize) * TRB_BYTES;
+        let mut i: u32 = 0u32;
+        while i < count {
+            let next = self.deq_idx +% 1u32;
+            if next == link_idx {
+                self.deq_idx = 0u32;
+                self.deq_lap = self.deq_lap +% 1u32;
+            } else {
+                self.deq_idx = next;
+            }
+            i = i + 1u32;
+        }
+        return Result.Ok(self.deq_idx);
+    }
+
+    pub fn enqueue(&mut self, trb: XhciTrb) -> Result<u32, XhciFault> {
+        if self.ring_len < 2u32 {
+            return Result.Err(XhciFault.BadRingSize);
+        }
         let link_idx = self.ring_len - 1u32;
+        if self.enq_idx >= link_idx {
+            return Result.Err(XhciFault.BadRingSize);
+        }
+        if self.enq_lap != self.deq_lap {
+            if self.enq_lap != self.deq_lap +% 1u32 || self.enq_idx >= self.deq_idx {
+                return Result.Err(XhciFault.RingFull);
+            }
+        }
         if trb_type(trb.control) == TRB_TYPE_LINK {
-            let target_iova = ((trb.param_lo & 0xFFFF_FFF0u32) as u64) | ((trb.param_hi as u64) <<% 32u64);
-            if target_iova != self.region.iova() {
-                return Result.Err(XhciFault.BadRingSize);
-            }
-            write_trb_ordered_dma(&self.region, slot_off, trb, self.pcs, self.coherent)?;
-            self.enq_idx = 0u32;
-            if (trb.control & LINK_TC_BIT) != 0u32 {
-                self.pcs = self.pcs ^ 1u32;
-            }
-            return Result.Ok(slot);
+            return Result.Err(XhciFault.BadRingSize);
         }
 
+        let slot = self.enq_idx;
+        let slot_off = (slot as usize) * TRB_BYTES;
         write_trb_ordered_dma(&self.region, slot_off, trb, self.pcs, self.coherent)?;
         let next = slot +% 1u32;
         if next == link_idx {
@@ -415,9 +464,8 @@ impl XhciProdRing {
             let link_trb = make_link_trb(self.region.iova(), self.pcs, true);
             write_trb_ordered_dma(&self.region, link_off, link_trb, self.pcs, self.coherent)?;
             self.enq_idx = 0u32;
-            if (link_trb.control & LINK_TC_BIT) != 0u32 {
-                self.pcs = self.pcs ^ 1u32;
-            }
+            self.pcs = self.pcs ^ 1u32;
+            self.enq_lap = self.enq_lap +% 1u32;
         } else {
             self.enq_idx = next;
         }
@@ -485,7 +533,7 @@ impl XhciEventRing {
     pub fn poll_event(&mut self) -> Option<XhciTrb> {
         let slot_off = (self.deq_idx as usize) * TRB_BYTES;
         if !self.coherent {
-            match self.region.clean_inval_cache_range(slot_off, TRB_BYTES, barriers.DEFAULT_CACHE_LINE) {
+            match self.region.inval_cache_range(slot_off, TRB_BYTES, barriers.DEFAULT_CACHE_LINE) {
                 Result.Ok(()) => {}
                 Result.Err(_) => {
                     return Option.None;
@@ -505,7 +553,7 @@ impl XhciEventRing {
         if (ctrl & TRB_CYCLE_BIT) != (self.ccs & TRB_CYCLE_BIT) {
             return Option.None;
         }
-        barriers.dmb_ishld();
+        barriers.dmb_oshld();
         let mut param_lo: u32 = 0u32;
         match self.region.read_once_u32(slot_off) {
             Result.Ok(v) => {
@@ -583,7 +631,7 @@ pub struct XhciController<const DOM: u32> {
 impl<const DOM: u32> XhciController<DOM> {
     pub fn probe(bar: XhciBar<DOM>, coherent: bool) -> Result<XhciController<DOM>, XhciFault> {
         let caplength = bar.read_u8(CAP_CAPLENGTH)? as usize;
-        if caplength < MIN_CAPLENGTH || caplength > bar.size() || bar.size() - caplength < OP_MIN_SPAN {
+        if caplength < MIN_CAPLENGTH || (caplength & 3usize) != 0usize || caplength > bar.size() || bar.size() - caplength < OP_MIN_SPAN {
             return Result.Err(XhciFault.InvalidCapRegs);
         }
         let hciversion = bar.read_u16(CAP_HCIVERSION)?;

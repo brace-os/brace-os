@@ -1,22 +1,31 @@
 import hal.hw_state;
+import kernel_core.slab;
 
 pub const PTE_VALID: u64 = 1u64 << 0;
 pub const PTE_TABLE: u64 = 1u64 << 1;
 pub const PTE_PAGE: u64 = 1u64 << 1;
+pub const PTE_SH_INNER: u64 = 3u64 << 8;
 pub const PTE_AF: u64 = 1u64 << 10;
 pub const PTE_NG: u64 = 1u64 << 11;
 pub const PTE_PXN: u64 = 1u64 << 53;
 pub const PTE_UXN: u64 = 1u64 << 54;
 pub const PTE_ADDR_MASK: u64 = 0x0000_ffff_ffff_f000u64;
+pub const PTE_DBM: u64 = 1u64 << 51;
+pub const PTE_CONTIGUOUS: u64 = 1u64 << 52;
+pub const PTE_NT: u64 = 1u64 << 16;
+pub const PTE_RES0_MASK: u64 = (0x1FFu64 << 55) | (0x7u64 << 48) | PTE_NT;
+pub const PTE_AP_USER_RW: u8 = 1u8;
+pub const PTE_AP_USER_RO: u8 = 3u8;
+pub const EL0_VA_LIMIT: u64 = 0x0001_0000_0000_0000u64;
 
-pub const MAIR_IDX_DEVICE_NGNRNE: u64 = 0u64;
+pub const MAIR_IDX_NORMAL_WB: u64 = 0u64;
 pub const MAIR_IDX_NORMAL_NC: u64 = 1u64;
-pub const MAIR_IDX_NORMAL_WB: u64 = 2u64;
+pub const MAIR_IDX_DEVICE_NGNRNE: u64 = 2u64;
 
 pub const MAIR_EL1_VALUE: u64 =
-    (0x00u64 << 0) |
+    (0xffu64 << 0) |
     (0x44u64 << 8) |
-    (0xffu64 << 16);
+    (0x00u64 << 16);
 
 pub enum MemAttr {
     DeviceNGnRnE,
@@ -39,9 +48,34 @@ pub enum VmsaError {
     UnalignedPa,
     MissingQuiescence,
     AsidExhausted,
+    InvalidVa,
+    WxViolation,
+    OutOfMemory,
+    AlreadyMapped,
+    NotMapped,
+    BadTableDesc,
 }
 
 impl Copy for VmsaError {}
+
+pub enum El0PagePerm {
+    ReadOnly,
+    ReadWrite,
+    ReadExec,
+}
+
+impl Copy for El0PagePerm {}
+
+pub struct El0DomainPt {
+    pub domain_id: u32,
+    pub asid: u16,
+    pub asid_generation: u64,
+    pub l0_pa: u64,
+    pub mapped_pages: u32,
+    pub pt_pages: u32,
+}
+
+impl Copy for El0DomainPt {}
 
 pub struct PteSlot {
     pub state: PteState,
@@ -74,9 +108,19 @@ pub fn mair_index(attr: MemAttr) -> u64 {
 }
 
 pub fn encode_leaf_pte(pa: u64, attr: MemAttr, ap: u8, uxn: bool, pxn: bool) -> u64 {
+    let ap_bits = ap & 3u8;
     let mut desc = (pa & PTE_ADDR_MASK) | PTE_VALID | PTE_PAGE | PTE_AF;
     desc = desc | (mair_index(attr) << 2);
-    desc = desc | (((ap & 3u8) as u64) << 6);
+    desc = desc | ((ap_bits as u64) << 6);
+    if ap_bits == PTE_AP_USER_RW || ap_bits == PTE_AP_USER_RO {
+        desc = desc | PTE_NG;
+    }
+    match attr {
+        MemAttr.DeviceNGnRnE => {}
+        _ => {
+            desc = desc | PTE_SH_INNER;
+        }
+    }
     if pxn {
         desc = desc | PTE_PXN;
     }
@@ -109,7 +153,6 @@ pub fn bbm_break(slot: &mut PteSlot, pte_addr: usize) -> Result<(), VmsaError> {
     slot.isb_done = false;
     return Result.Ok(());
 }
-
 pub fn bbm_tlbi_and_sync(slot: &mut PteSlot, asid: u16, va: u64) -> Result<(), VmsaError> {
     match slot.state {
         PteState.Breaking => {}
@@ -120,14 +163,17 @@ pub fn bbm_tlbi_and_sync(slot: &mut PteSlot, asid: u16, va: u64) -> Result<(), V
             return Result.Err(VmsaError.InvalidTransition);
         }
     }
-    hw_state.tlbi_vae1is_leaf(asid, va);
+    if asid == 0u16 {
+        hw_state.tlbi_vmalle1is_all();
+    } else {
+        hw_state.tlbi_vae1is_leaf(asid, va);
+    }
     slot.tlbi_done = true;
     slot.dsb_done = true;
     slot.isb_done = true;
     slot.state = PteState.Invalid;
     return Result.Ok(());
 }
-
 pub fn bbm_make(
     slot: &mut PteSlot,
     pte_addr: usize,
@@ -146,8 +192,21 @@ pub fn bbm_make(
             return Result.Err(VmsaError.MissingQuiescence);
         }
     }
-    if (new_pa & 0xfffu64) != 0u64 {
+    if new_pa == 0u64 || (new_pa & 0xfffu64) != 0u64 || (new_pa & (~PTE_ADDR_MASK)) != 0u64 {
         return Result.Err(VmsaError.UnalignedPa);
+    }
+    let ap_bits = ap & 3u8;
+    let is_writable = ap_bits == 0u8 || ap_bits == PTE_AP_USER_RW;
+    let is_user = ap_bits == PTE_AP_USER_RW || ap_bits == PTE_AP_USER_RO;
+    let is_device = match attr {
+        MemAttr.DeviceNGnRnE => true,
+        _ => false,
+    };
+    if (is_writable && (!uxn || !pxn)) || (is_user && !pxn) || (is_device && (!uxn || !pxn)) {
+        return Result.Err(VmsaError.WxViolation);
+    }
+    if slot.pa != 0u64 && (!slot.tlbi_done || !slot.dsb_done || !slot.isb_done) {
+        return Result.Err(VmsaError.MissingQuiescence);
     }
     let desc = encode_leaf_pte(new_pa, attr, ap, uxn, pxn);
     if !hw_state.bbm_install_pte_addr(pte_addr, desc) {
@@ -159,9 +218,11 @@ pub fn bbm_make(
     slot.ap = ap;
     slot.uxn = uxn;
     slot.pxn = pxn;
+    slot.tlbi_done = false;
+    slot.dsb_done = false;
+    slot.isb_done = false;
     return Result.Ok(());
 }
-
 pub fn sync_icache_for_range(va: usize, len: usize) {
     let _ = hw_state.sync_icache_pou_range(va, len);
 }
@@ -175,17 +236,305 @@ pub fn asid_alloc_init() -> AsidAllocator {
 }
 
 pub fn asid_alloc_next(alloc: &mut AsidAllocator) -> (u16, u64, bool) {
+    if alloc.generation == 0u64 {
+        alloc.generation = 1u64;
+    }
     if alloc.next_asid < alloc.max_asid {
         let asid = alloc.next_asid;
         alloc.next_asid = asid +% 1u16;
         return (asid, alloc.generation, false);
     }
     hw_state.tlbi_vmalle1is_all();
-    alloc.generation = alloc.generation +% 1u64;
+    if alloc.generation >= 0xFFFF_FFFF_FFFF_FFFFu64 {
+        alloc.generation = 1u64;
+    } else {
+        alloc.generation = alloc.generation + 1u64;
+    }
     alloc.next_asid = 2u16;
     return (1u16, alloc.generation, true);
 }
 
 pub fn flush_asid(asid: u16) {
     hw_state.tlbi_aside1is_single(asid);
+}
+
+pub fn encode_el0_leaf_pte(pa: u64, attr: MemAttr, perm: El0PagePerm, asid: u16) -> Option<u64> {
+    if asid == 0u16 || pa == 0u64 || (pa & 0xfffu64) != 0u64 || (pa & (~PTE_ADDR_MASK)) != 0u64 {
+        return Option.None;
+    }
+    let is_exec = match perm {
+        El0PagePerm.ReadExec => true,
+        _ => false,
+    };
+    let is_device = match attr {
+        MemAttr.DeviceNGnRnE => true,
+        _ => false,
+    };
+    if is_exec && is_device {
+        return Option.None;
+    }
+    let ap = match perm {
+        El0PagePerm.ReadOnly => PTE_AP_USER_RO,
+        El0PagePerm.ReadWrite => PTE_AP_USER_RW,
+        El0PagePerm.ReadExec => PTE_AP_USER_RO,
+    };
+    let uxn = match perm {
+        El0PagePerm.ReadOnly => true,
+        El0PagePerm.ReadWrite => true,
+        El0PagePerm.ReadExec => false,
+    };
+    let desc = encode_leaf_pte(pa, attr, ap, uxn, true);
+    return Option.Some(desc);
+}
+
+pub fn encode_el0_leaf_pte_flags(pa: u64, attr: MemAttr, write: bool, exec: bool, asid: u16) -> Option<u64> {
+    if write && exec {
+        return Option.None;
+    }
+    let perm = if write then El0PagePerm.ReadWrite else if exec then El0PagePerm.ReadExec else El0PagePerm.ReadOnly;
+    return encode_el0_leaf_pte(pa, attr, perm, asid);
+}
+
+pub fn verify_el0_leaf_pte(desc: u64) -> bool {
+    if (desc & PTE_VALID) == 0u64 || (desc & PTE_PAGE) == 0u64 || (desc & PTE_AF) == 0u64 {
+        return false;
+    }
+    if (desc & PTE_NG) == 0u64 || (desc & PTE_PXN) == 0u64 {
+        return false;
+    }
+    if (desc & PTE_RES0_MASK) != 0u64 || (desc & PTE_CONTIGUOUS) != 0u64 || (desc & PTE_DBM) != 0u64 {
+        return false;
+    }
+    if (desc & PTE_ADDR_MASK) == 0u64 {
+        return false;
+    }
+    let attr_idx = (desc >> 2) & 7u64;
+    if attr_idx > MAIR_IDX_DEVICE_NGNRNE {
+        return false;
+    }
+    if attr_idx == MAIR_IDX_DEVICE_NGNRNE {
+        if (desc & PTE_UXN) == 0u64 || (desc & PTE_PXN) == 0u64 {
+            return false;
+        }
+    } else {
+        let sh = (desc >> 8) & 3u64;
+        if sh != 3u64 {
+            return false;
+        }
+    }
+    let ap = (desc >> 6) & 3u64;
+    if ap != (PTE_AP_USER_RW as u64) && ap != (PTE_AP_USER_RO as u64) {
+        return false;
+    }
+    if ap == (PTE_AP_USER_RW as u64) && (desc & PTE_UXN) == 0u64 {
+        return false;
+    }
+    return true;
+}
+
+pub fn init_el0_domain_pt_with_gen(
+    pool: &mut slab.PhysPagePool,
+    asid: u16,
+    asid_generation: u64,
+    domain_id: u32,
+) -> Option<El0DomainPt> {
+    if asid == 0u16 || asid_generation == 0u64 || domain_id == 0u32 || pool.va_base == 0usize {
+        return Option.None;
+    }
+    let Option.Some(l0_pa) = slab.phys_alloc_page(pool) else {
+        return Option.None;
+    };
+    return Option.Some(El0DomainPt.{
+        domain_id: domain_id,
+        asid: asid,
+        asid_generation: asid_generation,
+        l0_pa: l0_pa as u64,
+        mapped_pages: 0u32,
+        pt_pages: 1u32,
+    });
+}
+
+pub fn init_el0_domain_pt(pool: &mut slab.PhysPagePool, asid: u16, domain_id: u32) -> Option<El0DomainPt> {
+    return init_el0_domain_pt_with_gen(pool, asid, 1u64, domain_id);
+}
+
+fn ensure_next_pt_level(
+    pool: &mut slab.PhysPagePool,
+    pt: &mut El0DomainPt,
+    table_pa: u64,
+    idx: usize,
+) -> Result<u64, VmsaError> {
+    if idx >= 512usize {
+        return Result.Err(VmsaError.InvalidVa);
+    }
+    let Option.Some(table_va) = slab.phys_page_pa_to_va(pool, table_pa as usize) else {
+        return Result.Err(VmsaError.UnalignedPa);
+    };
+    let entry_va = table_va + (idx * 8usize);
+    let Option.Some(cur) = hw_state.slab_read_u64_checked(entry_va) else {
+        return Result.Err(VmsaError.UnalignedPa);
+    };
+    if (cur & PTE_VALID) == 0u64 {
+        let Option.Some(next_pa) = slab.phys_alloc_page(pool) else {
+            return Result.Err(VmsaError.OutOfMemory);
+        };
+        let table_desc = ((next_pa as u64) & PTE_ADDR_MASK) | PTE_VALID | PTE_TABLE;
+        if !hw_state.bbm_install_pte_addr(entry_va, table_desc) {
+            let _ = slab.phys_free_page(pool, next_pa);
+            return Result.Err(VmsaError.UnalignedPa);
+        }
+        pt.pt_pages = pt.pt_pages +% 1u32;
+        return Result.Ok(next_pa as u64);
+    }
+    if (cur & PTE_TABLE) == 0u64 {
+        return Result.Err(VmsaError.BadTableDesc);
+    }
+    return Result.Ok(cur & PTE_ADDR_MASK);
+}
+
+pub fn map_el0_page(
+    pt: &mut El0DomainPt,
+    pool: &mut slab.PhysPagePool,
+    va: u64,
+    pa: u64,
+    attr: MemAttr,
+    perm: El0PagePerm,
+) -> Result<(), VmsaError> {
+    if pt.l0_pa == 0u64 || pt.asid == 0u16 || pt.domain_id == 0u32 {
+        return Result.Err(VmsaError.InvalidTransition);
+    }
+    if va >= EL0_VA_LIMIT || (va & 0xfffu64) != 0u64 {
+        return Result.Err(VmsaError.InvalidVa);
+    }
+    if pa == 0u64 || (pa & 0xfffu64) != 0u64 || (pa & (~PTE_ADDR_MASK)) != 0u64 {
+        return Result.Err(VmsaError.UnalignedPa);
+    }
+    let Option.Some(leaf_desc) = encode_el0_leaf_pte(pa, attr, perm, pt.asid) else {
+        return Result.Err(VmsaError.WxViolation);
+    };
+    if !verify_el0_leaf_pte(leaf_desc) {
+        return Result.Err(VmsaError.WxViolation);
+    }
+    let l0_idx = ((va >> 39) & 0x1ffu64) as usize;
+    let l1_idx = ((va >> 30) & 0x1ffu64) as usize;
+    let l2_idx = ((va >> 21) & 0x1ffu64) as usize;
+    let l3_idx = ((va >> 12) & 0x1ffu64) as usize;
+
+    let l0_pa = pt.l0_pa;
+    let mut l1_pa: u64 = 0u64;
+    match ensure_next_pt_level(pool, pt, l0_pa, l0_idx) {
+        Result.Ok(v) => {
+            l1_pa = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut l2_pa: u64 = 0u64;
+    match ensure_next_pt_level(pool, pt, l1_pa, l1_idx) {
+        Result.Ok(v) => {
+            l2_pa = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut l3_pa: u64 = 0u64;
+    match ensure_next_pt_level(pool, pt, l2_pa, l2_idx) {
+        Result.Ok(v) => {
+            l3_pa = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let Option.Some(l3_va) = slab.phys_page_pa_to_va(pool, l3_pa as usize) else {
+        return Result.Err(VmsaError.UnalignedPa);
+    };
+    let entry_va = l3_va + (l3_idx * 8usize);
+    let Option.Some(cur_leaf) = hw_state.slab_read_u64_checked(entry_va) else {
+        return Result.Err(VmsaError.UnalignedPa);
+    };
+    if (cur_leaf & PTE_VALID) != 0u64 {
+        return Result.Err(VmsaError.AlreadyMapped);
+    }
+    if !hw_state.bbm_install_pte_addr(entry_va, leaf_desc) {
+        return Result.Err(VmsaError.UnalignedPa);
+    }
+    pt.mapped_pages = pt.mapped_pages +% 1u32;
+    return Result.Ok(());
+}
+fn walk_el0_l3_entry_va(pt: &El0DomainPt, pool: &slab.PhysPagePool, va: u64) -> Option<usize> {
+    if pt.l0_pa == 0u64 || va >= EL0_VA_LIMIT || (va & 0xfffu64) != 0u64 {
+        return Option.None;
+    }
+    let l0_idx = ((va >> 39) & 0x1ffu64) as usize;
+    let l1_idx = ((va >> 30) & 0x1ffu64) as usize;
+    let l2_idx = ((va >> 21) & 0x1ffu64) as usize;
+    let l3_idx = ((va >> 12) & 0x1ffu64) as usize;
+
+    let Option.Some(l0_va) = slab.phys_page_pa_to_va(pool, pt.l0_pa as usize) else {
+        return Option.None;
+    };
+    let Option.Some(d0) = hw_state.slab_read_u64_checked(l0_va + (l0_idx * 8usize)) else {
+        return Option.None;
+    };
+    if (d0 & PTE_VALID) == 0u64 || (d0 & PTE_TABLE) == 0u64 {
+        return Option.None;
+    }
+    let Option.Some(l1_va) = slab.phys_page_pa_to_va(pool, (d0 & PTE_ADDR_MASK) as usize) else {
+        return Option.None;
+    };
+    let Option.Some(d1) = hw_state.slab_read_u64_checked(l1_va + (l1_idx * 8usize)) else {
+        return Option.None;
+    };
+    if (d1 & PTE_VALID) == 0u64 || (d1 & PTE_TABLE) == 0u64 {
+        return Option.None;
+    }
+    let Option.Some(l2_va) = slab.phys_page_pa_to_va(pool, (d1 & PTE_ADDR_MASK) as usize) else {
+        return Option.None;
+    };
+    let Option.Some(d2) = hw_state.slab_read_u64_checked(l2_va + (l2_idx * 8usize)) else {
+        return Option.None;
+    };
+    if (d2 & PTE_VALID) == 0u64 || (d2 & PTE_TABLE) == 0u64 {
+        return Option.None;
+    }
+    let Option.Some(l3_va) = slab.phys_page_pa_to_va(pool, (d2 & PTE_ADDR_MASK) as usize) else {
+        return Option.None;
+    };
+    return Option.Some(l3_va + (l3_idx * 8usize));
+}
+
+pub fn lookup_el0_leaf_pte(pt: &El0DomainPt, pool: &slab.PhysPagePool, va: u64) -> Option<u64> {
+    let Option.Some(entry_va) = walk_el0_l3_entry_va(pt, pool, va) else {
+        return Option.None;
+    };
+    let Option.Some(leaf) = hw_state.slab_read_u64_checked(entry_va) else {
+        return Option.None;
+    };
+    if (leaf & PTE_VALID) == 0u64 {
+        return Option.None;
+    }
+    return Option.Some(leaf);
+}
+
+pub fn unmap_el0_page(pt: &mut El0DomainPt, pool: &slab.PhysPagePool, va: u64) -> Result<(), VmsaError> {
+    let Option.Some(entry_va) = walk_el0_l3_entry_va(pt, pool, va) else {
+        return Result.Err(VmsaError.NotMapped);
+    };
+    let Option.Some(cur) = hw_state.slab_read_u64_checked(entry_va) else {
+        return Result.Err(VmsaError.NotMapped);
+    };
+    if (cur & PTE_VALID) == 0u64 {
+        return Result.Err(VmsaError.NotMapped);
+    }
+    if !hw_state.bbm_clear_pte_addr(entry_va) {
+        return Result.Err(VmsaError.UnalignedPa);
+    }
+    hw_state.tlbi_vae1is_leaf(pt.asid, va);
+    if pt.mapped_pages > 0u32 {
+        pt.mapped_pages = pt.mapped_pages - 1u32;
+    }
+    return Result.Ok(());
 }

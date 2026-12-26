@@ -11,8 +11,17 @@ pub struct FutexKey {
 
 impl Copy for FutexKey {}
 
+pub struct FutexGenKey {
+    pub backing_obj_id: u64,
+    pub obj_gen: u32,
+    pub byte_offset: u64,
+}
+
+impl Copy for FutexGenKey {}
+
 pub struct FutexWaiter {
     pub key: FutexKey,
+    pub obj_gen: u32,
     pub tid: u32,
     pub domain_id: u32,
     pub active: bool,
@@ -58,6 +67,7 @@ pub struct BraceBroker {
 pub fn broker_new() -> BraceBroker {
     let empty_waiter = FutexWaiter.{
         key: FutexKey.{ backing_obj_id: 0u64, byte_offset: 0u64 },
+        obj_gen: 0u32,
         tid: 0u32,
         domain_id: 0u32,
         active: false,
@@ -87,17 +97,25 @@ pub fn futex_key_eq(a: FutexKey, b: FutexKey) -> bool {
     return a.backing_obj_id == b.backing_obj_id && a.byte_offset == b.byte_offset;
 }
 
-pub fn broker_futex_wait(
+pub fn futex_gen_key_eq(a: FutexGenKey, b: FutexGenKey) -> bool {
+    return a.backing_obj_id == b.backing_obj_id && a.obj_gen == b.obj_gen && a.byte_offset == b.byte_offset;
+}
+
+pub fn broker_futex_wait_gen(
     broker: &mut BraceBroker,
-    key: FutexKey,
+    key: FutexGenKey,
     tid: u32,
     domain_id: u32,
 ) -> Result<(), BrokerError> {
+    if domain_id == 0u32 || key.obj_gen == 0u32 || (key.byte_offset & 3u64) != 0u64 {
+        return Result.Err(BrokerError.CapDenied);
+    }
     let mut i: usize = 0usize;
     while i < MAX_WAITERS {
         if !broker.waiters[i].active {
             broker.waiters[i] = FutexWaiter.{
-                key: key,
+                key: FutexKey.{ backing_obj_id: key.backing_obj_id, byte_offset: key.byte_offset },
+                obj_gen: key.obj_gen,
                 tid: tid,
                 domain_id: domain_id,
                 active: true,
@@ -109,11 +127,37 @@ pub fn broker_futex_wait(
     return Result.Err(BrokerError.TableFull);
 }
 
-pub fn broker_futex_wake(broker: &mut BraceBroker, key: FutexKey, max_wake: u32) -> u32 {
+pub fn broker_futex_wait(
+    broker: &mut BraceBroker,
+    key: FutexKey,
+    tid: u32,
+    domain_id: u32,
+) -> Result<(), BrokerError> {
+    return broker_futex_wait_gen(
+        broker,
+        FutexGenKey.{ backing_obj_id: key.backing_obj_id, obj_gen: 1u32, byte_offset: key.byte_offset },
+        tid,
+        domain_id,
+    );
+}
+
+pub fn broker_futex_wake_gen(
+    broker: &mut BraceBroker,
+    key: FutexGenKey,
+    domain_id: u32,
+    max_wake: u32,
+) -> u32 {
+    if domain_id == 0u32 || key.obj_gen == 0u32 || (key.byte_offset & 3u64) != 0u64 || max_wake == 0u32 {
+        return 0u32;
+    }
+    let fk = FutexKey.{ backing_obj_id: key.backing_obj_id, byte_offset: key.byte_offset };
     let mut woken: u32 = 0u32;
     let mut i: usize = 0usize;
     while i < MAX_WAITERS && woken < max_wake {
-        if broker.waiters[i].active && futex_key_eq(broker.waiters[i].key, key) {
+        if broker.waiters[i].active
+            && broker.waiters[i].domain_id == domain_id
+            && broker.waiters[i].obj_gen == key.obj_gen
+            && futex_key_eq(broker.waiters[i].key, fk) {
             broker.waiters[i].active = false;
             woken = woken +% 1u32;
         }
@@ -122,12 +166,118 @@ pub fn broker_futex_wake(broker: &mut BraceBroker, key: FutexKey, max_wake: u32)
     return woken;
 }
 
+pub fn broker_futex_wake(broker: &mut BraceBroker, key: FutexKey, max_wake: u32) -> u32 {
+    let mut woken: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_WAITERS && woken < max_wake {
+        if broker.waiters[i].active && broker.waiters[i].obj_gen == 1u32 && futex_key_eq(broker.waiters[i].key, key) {
+            broker.waiters[i].active = false;
+            woken = woken +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    return woken;
+}
+
+pub fn broker_futex_wake_domain(broker: &mut BraceBroker, key: FutexKey, domain_id: u32, max_wake: u32) -> u32 {
+    return broker_futex_wake_gen(
+        broker,
+        FutexGenKey.{ backing_obj_id: key.backing_obj_id, obj_gen: 1u32, byte_offset: key.byte_offset },
+        domain_id,
+        max_wake,
+    );
+}
+
+pub fn broker_reap_domain(broker: &mut BraceBroker, domain_id: u32) -> u32 {
+    if domain_id == 0u32 {
+        return 0u32;
+    }
+    let mut reaped: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_WAITERS {
+        if broker.waiters[i].active && broker.waiters[i].domain_id == domain_id {
+            broker.waiters[i].active = false;
+            reaped = reaped +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    let mut j: usize = 0usize;
+    while j < MAX_WAIT_STATUS {
+        if broker.exits[j].valid && broker.exits[j].domain_id == domain_id {
+            broker.exits[j].valid = false;
+            reaped = reaped +% 1u32;
+        }
+        j = j + 1usize;
+    }
+    return reaped;
+}
+
+pub fn broker_scm_rights_transfer_from(
+    cs: &mut cap.CSpace,
+    caller_domain: u32,
+    src: cap.CapHandle,
+    attenuated_rights: u32,
+    target_domain: u32,
+) -> Result<cap.CapHandle, BrokerError> {
+    if caller_domain == 0u32 || target_domain == 0u32 {
+        return Result.Err(BrokerError.CapDenied);
+    }
+    let mut entry = cap.empty_entry();
+    match cap.cspace_lookup(cs, src, cap.RIGHT_GRANT) {
+        Result.Ok(e) => {
+            entry = e;
+        }
+        Result.Err(_) => {
+            return Result.Err(BrokerError.CapDenied);
+        }
+    }
+    if entry.domain_id != caller_domain {
+        return Result.Err(BrokerError.CrossDomainDenied);
+    }
+    let transfer_ok = match entry.kind {
+        cap.CapKind.Frame => true,
+        cap.CapKind.VSpace => true,
+        cap.CapKind.Endpoint => true,
+        cap.CapKind.IrqLine => true,
+        cap.CapKind.MmioWindow => true,
+        _ => false,
+    };
+    if !transfer_ok {
+        return Result.Err(BrokerError.CapDenied);
+    }
+    match cap.cspace_attenuate_from(cs, caller_domain, src, attenuated_rights, target_domain) {
+        Result.Ok(h) => {
+            return Result.Ok(h);
+        }
+        Result.Err(_) => {
+            return Result.Err(BrokerError.CapDenied);
+        }
+    }
+}
+
 pub fn broker_scm_rights_transfer(
     cs: &mut cap.CSpace,
     src: cap.CapHandle,
     attenuated_rights: u32,
     target_domain: u32,
 ) -> Result<cap.CapHandle, BrokerError> {
+    if target_domain == 0u32 {
+        return Result.Err(BrokerError.CapDenied);
+    }
+    match cap.cspace_lookup(cs, src, cap.RIGHT_GRANT) {
+        Result.Ok(e) => {
+            let deny = match e.kind {
+                cap.CapKind.BrokerObject => true,
+                _ => false,
+            };
+            if deny {
+                return Result.Err(BrokerError.CapDenied);
+            }
+        }
+        Result.Err(_) => {
+            return Result.Err(BrokerError.CapDenied);
+        }
+    }
     match cap.cspace_attenuate(cs, src, attenuated_rights, target_domain) {
         Result.Ok(h) => {
             return Result.Ok(h);
@@ -143,6 +293,9 @@ pub fn broker_pipe_open(
     src_domain: u32,
     dst_domain: u32,
 ) -> Result<u64, BrokerError> {
+    if src_domain == 0u32 || dst_domain == 0u32 {
+        return Result.Err(BrokerError.CapDenied);
+    }
     let mut i: usize = 0usize;
     while i < MAX_PIPES {
         if !broker.pipes[i].open {
@@ -163,6 +316,9 @@ pub fn broker_pipe_open(
 }
 
 pub fn broker_kill_check(cs: &cap.CSpace, target_cap: cap.CapHandle, target_domain: u32) -> Result<(), BrokerError> {
+    if target_domain == 0u32 {
+        return Result.Err(BrokerError.CapDenied);
+    }
     let mut entry = cap.empty_entry();
     match cap.cspace_lookup(cs, target_cap, cap.RIGHT_WRITE) {
         Result.Ok(e) => {
@@ -172,13 +328,51 @@ pub fn broker_kill_check(cs: &cap.CSpace, target_cap: cap.CapHandle, target_doma
             return Result.Err(BrokerError.CapDenied);
         }
     }
+    let is_broker = match entry.kind {
+        cap.CapKind.BrokerObject => true,
+        _ => false,
+    };
+    if !is_broker {
+        return Result.Err(BrokerError.CapDenied);
+    }
     if entry.domain_id != target_domain {
         return Result.Err(BrokerError.CrossDomainDenied);
     }
     return Result.Ok(());
 }
 
+pub fn broker_kill_check_from(
+    cs: &cap.CSpace,
+    caller_domain: u32,
+    target_cap: cap.CapHandle,
+    target_domain: u32,
+) -> Result<(), BrokerError> {
+    if caller_domain == 0u32 || target_domain == 0u32 {
+        return Result.Err(BrokerError.CapDenied);
+    }
+    let mut entry = cap.empty_entry();
+    match cap.cspace_lookup(cs, target_cap, cap.RIGHT_WRITE) {
+        Result.Ok(e) => {
+            entry = e;
+        }
+        Result.Err(_) => {
+            return Result.Err(BrokerError.CapDenied);
+        }
+    }
+    let is_broker = match entry.kind {
+        cap.CapKind.BrokerObject => true,
+        _ => false,
+    };
+    if !is_broker || entry.domain_id != caller_domain || entry.obj_id != (target_domain as u64) {
+        return Result.Err(BrokerError.CrossDomainDenied);
+    }
+    return Result.Ok(());
+}
+
 pub fn broker_record_exit(broker: &mut BraceBroker, pid: u32, domain_id: u32, status: i32) -> Result<(), BrokerError> {
+    if domain_id == 0u32 {
+        return Result.Err(BrokerError.CapDenied);
+    }
     let mut i: usize = 0usize;
     while i < MAX_WAIT_STATUS {
         if !broker.exits[i].valid {
@@ -196,6 +390,9 @@ pub fn broker_record_exit(broker: &mut BraceBroker, pid: u32, domain_id: u32, st
 }
 
 pub fn broker_wait4_reap(broker: &mut BraceBroker, domain_id: u32, pid: u32) -> Option<i32> {
+    if domain_id == 0u32 {
+        return Option.None;
+    }
     let mut i: usize = 0usize;
     while i < MAX_WAIT_STATUS {
         let e = broker.exits[i];

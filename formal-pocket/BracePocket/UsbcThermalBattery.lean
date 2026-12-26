@@ -866,4 +866,30 @@ theorem witness_system_power_badusb_overheat_overcharge :
     next.charge = .stoppedTempCutoff := by
   decide
 
+def usbFirewallAllowXhciPacket
+    (lock : LockState) (cableAttached phyDataMode dataLinesEnabled userDataAuthorized hasDataPayload : Bool) : Bool :=
+  if lock != .unlocked || !cableAttached then
+    false
+  else
+    let dataAllowed := phyDataMode && dataLinesEnabled && userDataAuthorized
+    if !hasDataPayload then dataAllowed else dataAllowed
+
+theorem usbFirewallAllowXhciPacket_blocks_when_locked_or_unauth
+    (lock : LockState) (cableAttached phyDataMode dataLinesEnabled userDataAuthorized hasDataPayload : Bool)
+    (hDeny : lock ≠ .unlocked ∨ cableAttached = false ∨ userDataAuthorized = false) :
+    usbFirewallAllowXhciPacket lock cableAttached phyDataMode dataLinesEnabled userDataAuthorized hasDataPayload = false := by
+  unfold usbFirewallAllowXhciPacket
+  rcases hDeny with hLock | hCable | hAuth
+  · simp [hLock]
+  · simp [hCable]
+  · cases hasDataPayload <;> simp [hAuth]
+
+theorem trackB_usbc_thermal_exploit_rejections :
+    usbFirewallAllowXhciPacket .screenLocked true true true true false = false ∧
+      usbFirewallAllowXhciPacket .bfu true true true true false = false ∧
+      usbFirewallAllowXhciPacket .unlocked true false false false false = false ∧
+      usbFirewallAllowXhciPacket .unlocked true true true false false = false ∧
+      (stepSystemPower initialSystemPower .unlocked .requestDataMtp true 85000 35000 50 true).thermal.policy.compositorQuotaUs = 0 := by
+  decide
+
 end BracePocket
