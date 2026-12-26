@@ -1427,13 +1427,19 @@ def brfsVersion : BitVec 32 := 1#32
 def brfsBlockBytes : Nat := 4096
 def brfsSectorBytes : Nat := 512
 def brfsSectorsPerBlock : Nat := 8
-def brfsDataStartBlock : Nat := 130
+def brfsDataStartBlock : Nat := 258
 def brfsInodeABlk0 : Nat := 2
-def brfsInodeBBlk0 : Nat := 66
-def brfsInodeTableBlocks : Nat := 64
+def brfsInodeBBlk0 : Nat := 130
+def brfsInodeTableBlocks : Nat := 128
 def brfsInodeBytes : Nat := 256
 def brfsInodesPerBlock : Nat := 16
-def brfsMaxInodes : Nat := 1024
+def brfsMaxInodes : Nat := 2048
+def inodeKindFree : Nat := 0
+def inodeKindFile : Nat := 1
+def inodeKindDir : Nat := 2
+def inodeKindSymlink : Nat := 3
+def maxSymlinkDepth : Nat := 8
+def maxSymlinkTargetBytes : Nat := 256
 def brfsMaxExtents : Nat := 12
 def brfsDirBlocks : Nat := 4
 def brfsDirBytes : Nat := 16384
@@ -1918,8 +1924,8 @@ theorem rwData_rejects_exec :
     dirCapRightsRwData.canExec = false := rfl
 
 theorem witness_brfs_sector_mapping_2blocks :
-    extentToSectorRangeU64 { startBlock := 130#64, blockCount := 2#64 } 256#64 =
-      some { startSector := 1040#64, sectorCount := 16#64 } := rfl
+    extentToSectorRangeU64 { startBlock := 258#64, blockCount := 2#64 } 512#64 =
+      some { startSector := 2064#64, sectorCount := 16#64 } := rfl
 
 def brfsU64Max : Nat := 0xFFFFFFFFFFFFFFFF
 
@@ -2125,10 +2131,10 @@ theorem capVfsWriteBoundsOk64_rejects_past_eof_or_max
 theorem witness_brfs_trackb_exploits_rejected :
     brfsNextDirGen64 (BitVec.ofNat 64 brfsU64Max) = none ∧
     brfsFlushMetadata64 { activeSlot := 0, commitSeq := BitVec.ofNat 64 brfsU64Max
-                          totalBlocks := BitVec.ofNat 64 256, nextFreeBlock := BitVec.ofNat 64 130, inodes := [] } = none ∧
+                          totalBlocks := BitVec.ofNat 64 512, nextFreeBlock := BitVec.ofNat 64 258, inodes := [] } = none ∧
     allExtentsPairwiseDisjoint64
-      [{ startBlock := BitVec.ofNat 64 130, blockCount := BitVec.ofNat 64 3 },
-       { startBlock := BitVec.ofNat 64 132, blockCount := BitVec.ofNat 64 2 }] = false ∧
+      [{ startBlock := BitVec.ofNat 64 258, blockCount := BitVec.ofNat 64 3 },
+       { startBlock := BitVec.ofNat 64 260, blockCount := BitVec.ofNat 64 2 }] = false ∧
     capVfsReadBoundsOk64 (BitVec.ofNat 64 100) (BitVec.ofNat 64 101) (BitVec.ofNat 64 1) = false ∧
     capVfsWriteBoundsOk64 (BitVec.ofNat 64 100) (BitVec.ofNat 64 101) (BitVec.ofNat 64 1) = false := by
   decide
@@ -2516,5 +2522,251 @@ theorem mountWithStandbyFallback_always_valid_and_crc_verified
             exact hvp.1.1.1.1
           exact ⟨hd, Or.inr ⟨rfl, hvp⟩⟩
         · simp only [hvp, Bool.false_eq_true, ↓reduceIte] at h; cases h
+
+inductive SymlinkStepErr where
+  | symlinkLoop
+  | pathEscape
+  | depthLimitExceeded
+  | notFound
+  | notDir
+  deriving DecidableEq, Repr
+
+def resolveSymlinkTargetBounded
+    (tree : List (List Nat × FsNodeKind))
+    (symDepth maxSteps : Nat)
+    (curStack : List Nat)
+    (target : List PathSeg) : Except SymlinkStepErr (List Nat) :=
+  if symDepth ≥ maxSymlinkDepth then
+    Except.error .symlinkLoop
+  else
+    match target with
+    | [] => Except.error .pathEscape
+    | .rootSlash :: _ => Except.error .pathEscape
+    | .parentDotDot :: _ =>
+      match curStack with
+      | [] => Except.error .pathEscape
+      | _ =>
+        match resolveRelGoChecked tree maxSteps curStack target with
+        | some p => Except.ok p
+        | none => Except.error .symlinkLoop
+    | _ =>
+      match resolveRelGoChecked tree maxSteps curStack target with
+      | some p => Except.ok p
+      | none => Except.error .pathEscape
+
+theorem resolveSymlinkTargetBounded_depth_overflow
+    (tree : List (List Nat × FsNodeKind))
+    (symDepth maxSteps : Nat)
+    (curStack : List Nat)
+    (target : List PathSeg)
+    (hge : symDepth ≥ maxSymlinkDepth) :
+    resolveSymlinkTargetBounded tree symDepth maxSteps curStack target =
+      Except.error .symlinkLoop := by
+  unfold resolveSymlinkTargetBounded
+  simp [hge]
+
+theorem resolveSymlinkTargetBounded_rejects_abs_target
+    (tree : List (List Nat × FsNodeKind))
+    (symDepth maxSteps : Nat)
+    (curStack : List Nat)
+    (rest : List PathSeg)
+    (hlt : symDepth < maxSymlinkDepth) :
+    resolveSymlinkTargetBounded tree symDepth maxSteps curStack (.rootSlash :: rest) =
+      Except.error .pathEscape := by
+  unfold resolveSymlinkTargetBounded
+  have hnot : ¬ (symDepth ≥ maxSymlinkDepth) := Nat.not_le_of_gt hlt
+  simp [hnot]
+
+theorem resolveSymlinkTargetBounded_rejects_root_escape
+    (tree : List (List Nat × FsNodeKind))
+    (symDepth maxSteps : Nat)
+    (rest : List PathSeg)
+    (hlt : symDepth < maxSymlinkDepth) :
+    resolveSymlinkTargetBounded tree symDepth maxSteps [] (.parentDotDot :: rest) =
+      Except.error .pathEscape := by
+  unfold resolveSymlinkTargetBounded
+  have hnot : ¬ (symDepth ≥ maxSymlinkDepth) := Nat.not_le_of_gt hlt
+  simp [hnot]
+
+theorem brfs_symlink_constants_exact :
+    inodeKindFree = 0 ∧
+    inodeKindFile = 1 ∧
+    inodeKindDir = 2 ∧
+    inodeKindSymlink = 3 ∧
+    maxSymlinkDepth = 8 ∧
+    maxSymlinkTargetBytes = 256 ∧
+    brfsMaxInodes = 2048 ∧
+    brfsInodeTableBlocks = 128 ∧
+    brfsInodeABlk0 = 2 ∧
+    brfsInodeBBlk0 = 130 ∧
+    brfsDataStartBlock = 258 := by
+  decide
+
+theorem witness_symlink_depth_and_escape_rejected :
+    let tree : List (List Nat × FsNodeKind) := [([1], .symlink [.normal 1])]
+    resolveSymlinkTargetBounded tree 8 16 [] [.normal 1] = Except.error .symlinkLoop ∧
+    resolveSymlinkTargetBounded tree 0 16 [] [.rootSlash, .normal 1] = Except.error .pathEscape ∧
+    resolveSymlinkTargetBounded tree 0 16 [] [.parentDotDot, .normal 1] = Except.error .pathEscape :=
+  ⟨rfl, rfl, rfl⟩
+
+def resolveSymGo
+    (tree : List (List Nat × FsNodeKind))
+    (fuel symDepth maxDepth : Nat)
+    (stack : List Nat)
+    (tokens : List PathSeg)
+    (followLast : Bool) : Except SymlinkStepErr (List Nat) :=
+  match fuel with
+  | 0 => Except.error .symlinkLoop
+  | fuel' + 1 =>
+    match tokens with
+    | [] => Except.ok stack.reverse
+    | .rootSlash :: _ => Except.error .pathEscape
+    | .curDot :: rest => resolveSymGo tree fuel' symDepth maxDepth stack rest followLast
+    | .parentDotDot :: rest =>
+      match stack with
+      | [] => Except.error .pathEscape
+      | _ :: parent => resolveSymGo tree fuel' symDepth maxDepth parent rest followLast
+    | .normal name :: rest =>
+      let nextStack := name :: stack
+      match lookupFsNode tree nextStack.reverse with
+      | none => Except.error .notFound
+      | some .dir =>
+        if nextStack.length > maxDepth then Except.error .depthLimitExceeded
+        else resolveSymGo tree fuel' symDepth maxDepth nextStack rest followLast
+      | some .file =>
+        match rest with
+        | [] =>
+          if nextStack.length > maxDepth then Except.error .depthLimitExceeded
+          else Except.ok nextStack.reverse
+        | _ => Except.error .notDir
+      | some (.symlink target) =>
+        match rest with
+        | [] =>
+          if !followLast then
+            if nextStack.length > maxDepth then Except.error .depthLimitExceeded
+            else Except.ok nextStack.reverse
+          else if symDepth ≥ maxSymlinkDepth then
+            Except.error .symlinkLoop
+          else
+            match target with
+            | [] => Except.error .pathEscape
+            | .rootSlash :: _ => Except.error .pathEscape
+            | _ => resolveSymGo tree fuel' (symDepth + 1) maxDepth stack (target ++ rest) followLast
+        | _ =>
+          if symDepth ≥ maxSymlinkDepth then
+            Except.error .symlinkLoop
+          else
+            match target with
+            | [] => Except.error .pathEscape
+            | .rootSlash :: _ => Except.error .pathEscape
+            | _ => resolveSymGo tree fuel' (symDepth + 1) maxDepth stack (target ++ rest) followLast
+
+theorem resolveSymGo_result_depth_bounded
+    (tree : List (List Nat × FsNodeKind))
+    (fuel symDepth maxDepth : Nat)
+    (stack : List Nat)
+    (tokens : List PathSeg)
+    (followLast : Bool)
+    (out : List Nat)
+    (hst : stack.length ≤ maxDepth)
+    (h : resolveSymGo tree fuel symDepth maxDepth stack tokens followLast = Except.ok out) :
+    out.length ≤ maxDepth := by
+  induction fuel generalizing symDepth stack tokens with
+  | zero => simp [resolveSymGo] at h
+  | succ fuel' ih =>
+    unfold resolveSymGo at h
+    cases tokens with
+    | nil =>
+      simp only [Except.ok.injEq] at h
+      subst h
+      rw [List.length_reverse]
+      exact hst
+    | cons seg rest =>
+      cases seg with
+      | rootSlash => simp at h
+      | curDot =>
+        exact ih symDepth stack rest hst h
+      | parentDotDot =>
+        cases stack with
+        | nil => simp at h
+        | cons hd tl =>
+          have htl : tl.length ≤ maxDepth := by
+            simp only [List.length_cons] at hst
+            omega
+          exact ih symDepth tl rest htl h
+      | normal name =>
+        simp only [List.reverse_cons] at h
+        cases hlk : lookupFsNode tree (stack.reverse ++ [name]) with
+        | none => simp [hlk] at h
+        | some k =>
+          cases k with
+          | dir =>
+            simp only [hlk] at h
+            by_cases hgt : maxDepth < stack.length + 1
+            · simp [hgt] at h
+            · simp [hgt] at h
+              have hnext : (name :: stack).length ≤ maxDepth := by
+                simp only [List.length_cons]
+                omega
+              exact ih symDepth (name :: stack) rest hnext h
+          | file =>
+            cases rest with
+            | nil =>
+              simp only [hlk] at h
+              by_cases hgt : maxDepth < stack.length + 1
+              · simp [hgt] at h
+              · simp [hgt] at h
+                subst h
+                simp only [List.length_append, List.length_reverse, List.length_singleton]
+                omega
+            | cons _ _ => simp [hlk] at h
+          | symlink target =>
+            cases rest with
+            | nil =>
+              simp only [hlk] at h
+              by_cases hf : followLast = false
+              · subst hf
+                simp only [Bool.not_false, ↓reduceIte] at h
+                by_cases hgt : maxDepth < stack.length + 1
+                · simp [hgt] at h
+                · simp [hgt] at h
+                  subst h
+                  simp only [List.length_append, List.length_reverse, List.length_singleton]
+                  omega
+              · have hfT : followLast = true := by cases followLast <;> simp_all
+                subst hfT
+                simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                by_cases hd : symDepth ≥ maxSymlinkDepth
+                · simp [hd] at h
+                · simp [hd] at h
+                  cases target with
+                  | nil => simp at h
+                  | cons th tt =>
+                    cases th with
+                    | rootSlash => simp at h
+                    | curDot => exact ih (symDepth + 1) stack (PathSeg.curDot :: tt) hst h
+                    | parentDotDot => exact ih (symDepth + 1) stack (PathSeg.parentDotDot :: tt) hst h
+                    | normal tn => exact ih (symDepth + 1) stack (PathSeg.normal tn :: tt) hst h
+            | cons rh rt =>
+              simp only [hlk] at h
+              by_cases hd : symDepth ≥ maxSymlinkDepth
+              · simp [hd] at h
+              · simp [hd] at h
+                cases target with
+                | nil => simp at h
+                | cons th tt =>
+                  cases th with
+                  | rootSlash => simp at h
+                  | curDot => exact ih (symDepth + 1) stack (PathSeg.curDot :: tt ++ rh :: rt) hst h
+                  | parentDotDot => exact ih (symDepth + 1) stack (PathSeg.parentDotDot :: tt ++ rh :: rt) hst h
+                  | normal tn => exact ih (symDepth + 1) stack (PathSeg.normal tn :: tt ++ rh :: rt) hst h
+
+theorem witness_resolveSymGo_nofollow_and_loop :
+    let tree : List (List Nat × FsNodeKind) :=
+      [([1], .dir), ([1, 2], .symlink [.normal 3]), ([1, 3], .file), ([1, 4], .symlink [.normal 4])]
+    resolveSymGo tree 32 0 8 [] [.normal 1, .normal 2] false = Except.ok [1, 2] ∧
+    resolveSymGo tree 32 0 8 [] [.normal 1, .normal 2] true = Except.ok [1, 3] ∧
+    resolveSymGo tree 32 0 8 [] [.normal 1, .normal 4] true = Except.error .symlinkLoop :=
+  ⟨rfl, rfl, rfl⟩
 
 end BraceSys

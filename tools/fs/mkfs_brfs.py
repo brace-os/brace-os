@@ -10,25 +10,28 @@ BRFS_MAGIC = 0x42524653
 BRFS_VERSION = 1
 BRFS_DIR_MAGIC = 0x42524449
 BRFS_BLOCK_BYTES = 4096
-BRFS_MAX_INODES = 1024
+BRFS_MAX_INODES = 2048
 BRFS_MAX_DIR_ENTRIES = 128
 BRFS_MAX_NAME_LEN = 64
 BRFS_MAX_EXTENTS = 12
 BRFS_INODE_BYTES = 256
 BRFS_INODES_PER_BLOCK = 16
-BRFS_INODE_TABLE_BLOCKS = 64
+BRFS_INODE_TABLE_BLOCKS = 128
 BRFS_INODE_A_BLK0 = 2
-BRFS_INODE_B_BLK0 = 66
+BRFS_INODE_B_BLK0 = 130
 BRFS_DIR_BLOCKS = 4
 BRFS_DIR_BYTES = 16384
 BRFS_DIR_BLK_CRC_OFF = 16380
 BRFS_DIR_HDR_BYTES = 64
 BRFS_DIR_ENTRY_BYTES = 96
-BRFS_DATA_START_BLOCK = 130
+BRFS_DATA_START_BLOCK = 258
 BRFS_ROOT_INODE = 1
 
 INODE_KIND_FILE = 1
 INODE_KIND_DIR = 2
+INODE_KIND_SYMLINK = 3
+MAX_SYMLINK_DEPTH = 8
+MAX_SYMLINK_TARGET_BYTES = 256
 INODE_FLAG_READONLY = 1
 INODE_FLAG_EXEC = 2
 
@@ -120,8 +123,31 @@ def validate_rel_parts(rel_posix):
     return tuple(parts)
 
 
-def collect_from_directory(input_dir):
-    root = Path(input_dir)
+def validate_symlink_target(parent_parts, target_str):
+    if not target_str:
+        raise ValueError("empty symlink target")
+    if "\x00" in target_str or "\\" in target_str:
+        raise ValueError(f"forbidden character in symlink target '{target_str}'")
+    if target_str.startswith("/"):
+        raise ValueError(f"absolute symlink target escapes root: '{target_str}'")
+    target_bytes = target_str.encode("utf-8")
+    if len(target_bytes) > MAX_SYMLINK_TARGET_BYTES:
+        raise ValueError(f"symlink target exceeds {MAX_SYMLINK_TARGET_BYTES} bytes: '{target_str}'")
+    depth = len(parent_parts)
+    for comp in target_str.split("/"):
+        if not comp or comp == ".":
+            continue
+        if comp == "..":
+            if depth == 0:
+                raise ValueError(f"symlink target escapes root: '{target_str}'")
+            depth -= 1
+        else:
+            depth += 1
+    return target_bytes
+
+
+def collect_from_directory(input_dir, dereference_external=False):
+    root = Path(input_dir).resolve()
     if not root.is_dir():
         raise ValueError(f"input directory does not exist: {input_dir}")
     entries = {}
@@ -131,21 +157,45 @@ def collect_from_directory(input_dir):
         cur_path = Path(cur)
         for name in dirs:
             p = cur_path / name
-            if p.is_symlink():
-                raise ValueError(f"symlinks are not permitted in BRFS image: {p}")
             rel = p.relative_to(root).as_posix()
             parts = validate_rel_parts(rel)
+            if p.is_symlink():
+                target_str = os.readlink(p)
+                try:
+                    tbytes = validate_symlink_target(parts[:-1], target_str)
+                    entries[parts] = (INODE_KIND_SYMLINK, 0o777, tbytes)
+                except ValueError:
+                    if not dereference_external:
+                        raise
+                    resolved = p.resolve(strict=True)
+                    st = os.stat(resolved)
+                    if not stat.S_ISREG(st.st_mode):
+                        raise ValueError(f"unsupported external symlink target in BRFS image: {p} -> {resolved}")
+                    entries[parts] = (INODE_KIND_FILE, stat.S_IMODE(st.st_mode), resolved.read_bytes())
+                continue
             st = os.lstat(p)
             entries[parts] = (INODE_KIND_DIR, stat.S_IMODE(st.st_mode), b"")
         for name in files:
             p = cur_path / name
+            rel = p.relative_to(root).as_posix()
+            parts = validate_rel_parts(rel)
             if p.is_symlink():
-                raise ValueError(f"symlinks are not permitted in BRFS image: {p}")
+                target_str = os.readlink(p)
+                try:
+                    tbytes = validate_symlink_target(parts[:-1], target_str)
+                    entries[parts] = (INODE_KIND_SYMLINK, 0o777, tbytes)
+                except ValueError:
+                    if not dereference_external:
+                        raise
+                    resolved = p.resolve(strict=True)
+                    st = os.stat(resolved)
+                    if not stat.S_ISREG(st.st_mode):
+                        raise ValueError(f"unsupported external symlink target in BRFS image: {p} -> {resolved}")
+                    entries[parts] = (INODE_KIND_FILE, stat.S_IMODE(st.st_mode), resolved.read_bytes())
+                continue
             st = os.lstat(p)
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError(f"unsupported non-regular file in BRFS image: {p}")
-            rel = p.relative_to(root).as_posix()
-            parts = validate_rel_parts(rel)
             entries[parts] = (INODE_KIND_FILE, stat.S_IMODE(st.st_mode), p.read_bytes())
     return entries
 
@@ -155,9 +205,9 @@ def collect_from_tar(tar_path):
     with tarfile.open(tar_path, "r:*") as tf:
         members = sorted(tf.getmembers(), key=lambda m: m.name)
         for m in members:
-            if m.issym() or m.islnk():
-                raise ValueError(f"links are not permitted in BRFS tar input: {m.name}")
-            if not (m.isdir() or m.isfile()):
+            if m.islnk():
+                raise ValueError(f"hardlinks are not permitted in BRFS tar input: {m.name}")
+            if not (m.isdir() or m.isfile() or m.issym()):
                 raise ValueError(f"unsupported tar member type: {m.name}")
             if m.name.startswith("/") or "\x00" in m.name or "\\" in m.name:
                 raise ValueError(f"invalid tar member path: {m.name}")
@@ -177,6 +227,9 @@ def collect_from_tar(tar_path):
                 raise ValueError(f"duplicate normalized path in BRFS tar input: {m.name}")
             if m.isdir():
                 entries[parts] = (INODE_KIND_DIR, m.mode & 0o777, b"")
+            elif m.issym():
+                tbytes = validate_symlink_target(parts[:-1], m.linkname)
+                entries[parts] = (INODE_KIND_SYMLINK, 0o777, tbytes)
             else:
                 fh = tf.extractfile(m)
                 if fh is None:
@@ -250,7 +303,7 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
             "kind": kind,
             "flags": flags,
             "inode_id": ino_id,
-            "size_bytes": len(data) if kind == INODE_KIND_FILE else 0,
+            "size_bytes": len(data) if kind in (INODE_KIND_FILE, INODE_KIND_SYMLINK) else 0,
             "dir_gen": 1,
             "parent_inode": parent_id,
             "mode": mode & 0o777,
@@ -288,6 +341,17 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
                 data_blocks[cursor] = bytes(blk[p_blk * BRFS_BLOCK_BYTES:(p_blk + 1) * BRFS_BLOCK_BYTES])
                 cursor += 1
             ino["extents"] = [(start_dir_blk, BRFS_DIR_BLOCKS)]
+        elif ino["kind"] == INODE_KIND_SYMLINK:
+            payload = ino["data"]
+            if len(payload) == 0 or len(payload) > MAX_SYMLINK_TARGET_BYTES:
+                raise ValueError("invalid symlink target length")
+            if b"\x00" in payload or b"\\" in payload:
+                raise ValueError("invalid character in symlink target")
+            start_blk = cursor
+            chunk = payload + b"\x00" * (BRFS_BLOCK_BYTES - len(payload))
+            data_blocks[cursor] = chunk
+            cursor += 1
+            ino["extents"] = [(start_blk, 1)]
         elif ino["kind"] == INODE_KIND_FILE:
             payload = ino["data"]
             if len(payload) > 0:
@@ -310,9 +374,9 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
             raise ValueError("specify either --size-mb or --blocks, not conflicting values")
         total_blocks = req_blocks
     if total_blocks is None:
-        total_blocks = max(256, next_free_block + 32)
-    if total_blocks < next_free_block:
-        raise ValueError(f"image needs at least {next_free_block} blocks, got {total_blocks}")
+        total_blocks = max(512, next_free_block + 32)
+    if total_blocks < BRFS_DATA_START_BLOCK or total_blocks < next_free_block:
+        raise ValueError(f"image needs at least {max(BRFS_DATA_START_BLOCK, next_free_block)} blocks, got {total_blocks}")
 
     ino_table = bytearray(BRFS_INODE_TABLE_BLOCKS * BRFS_BLOCK_BYTES)
     for idx in range(BRFS_MAX_INODES):
@@ -383,10 +447,10 @@ def pack_brfs_bytes(entries, total_blocks=None, size_mb=None, ro_prefixes=("/usr
     return bytes(image)
 
 
-def build_image(input_path, output_path, total_blocks=None, size_mb=None, ro_prefixes=("/usr", "/lib"), commit_seq=1):
+def build_image(input_path, output_path, total_blocks=None, size_mb=None, ro_prefixes=("/usr", "/lib"), commit_seq=1, dereference_external=False):
     src = Path(input_path)
     if src.is_dir():
-        entries = collect_from_directory(src)
+        entries = collect_from_directory(src, dereference_external=dereference_external)
     elif src.is_file():
         entries = collect_from_tar(src)
     else:
@@ -412,6 +476,7 @@ def main(argv=None):
     parser.add_argument("--blocks", type=int, default=None, help="Total 4 KiB blocks in image")
     parser.add_argument("--readonly-prefixes", default="/usr,/lib", help="Comma-separated read-only path prefixes")
     parser.add_argument("--commit-seq", type=int, default=1, help="Initial superblock commit sequence")
+    parser.add_argument("--dereference-external", action="store_true", default=False, help="Materialize external or absolute symlinks as regular files")
     args = parser.parse_args(argv)
 
     ro_prefixes = normalize_ro_prefixes(args.readonly_prefixes)
@@ -422,6 +487,7 @@ def main(argv=None):
         size_mb=args.size_mb,
         ro_prefixes=ro_prefixes,
         commit_seq=args.commit_seq,
+        dereference_external=args.dereference_external,
     )
     print(f"mkfs_brfs: wrote {args.output} ({n_blocks} blocks, {n_blocks * BRFS_BLOCK_BYTES} bytes)")
     return 0

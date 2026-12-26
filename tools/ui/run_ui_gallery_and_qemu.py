@@ -839,6 +839,7 @@ def render_os_bin_stv(fb_w=QEMU_WIDTH, fb_h=QEMU_HEIGHT, scale_q8=QEMU_SCALE_Q8)
         "        35u16 => { return 49u8; }",
         "        37u16 => { return 107u8; }",
         "        38u16 => { return 48u8; }",
+        "        45u16 => { return 120u8; }",
         "        46u16 => { return 51u8; }",
         "        48u16 => { return 98u8; }",
         "        57u16 => { return 32u8; }",

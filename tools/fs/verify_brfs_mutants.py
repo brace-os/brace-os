@@ -130,7 +130,7 @@ def render_oracle_stv():
         "}",
         "",
         "fn check_roundtrip_and_caps(img: &mut [u8], vol: &mut cow_flash.BrfsVolume, remount_vol: &mut cow_flash.BrfsVolume) -> i32 {",
-        "    if cow_flash.BRFS_MAX_INODES != 1024usize || cow_flash.BRFS_MAX_EXTENTS != 12usize || cow_flash.MAX_DIR_ENTRIES != 128usize || cow_flash.BRFS_INODE_TABLE_BLOCKS != 64u64 || cow_flash.BRFS_DATA_START_BLOCK != 130u64 {",
+        "    if cow_flash.BRFS_MAX_INODES != 2048usize || cow_flash.BRFS_MAX_EXTENTS != 12usize || cow_flash.MAX_DIR_ENTRIES != 128usize || cow_flash.BRFS_INODE_TABLE_BLOCKS != 128u64 || cow_flash.BRFS_DATA_START_BLOCK != 258u64 {",
         "        return 9i32;",
         "    }",
         "    cow_flash.brfs_volume_init_in_place(vol);",
@@ -141,10 +141,10 @@ def render_oracle_stv():
         "    if vol.active_slot != 0u8 || vol.disk_sb.sb.commit_seq != 1u64 {",
         "        return 11i32;",
         "    }",
-        "    let Option.Some(s_range) = cow_flash.extent_to_sector_range(cow_flash.Extent.{ start_block: 130u64, block_count: 2u64 }, vol.disk_sb.total_blocks) else {",
+        "    let Option.Some(s_range) = cow_flash.extent_to_sector_range(cow_flash.Extent.{ start_block: 258u64, block_count: 2u64 }, vol.disk_sb.total_blocks) else {",
         "        return 12i32;",
         "    };",
-        "    if s_range.start_sector != 1040u64 || s_range.sector_count != 16u64 {",
+        "    if s_range.start_sector != 2064u64 || s_range.sector_count != 16u64 {",
         "        return 13i32;",
         "    }",
         "    let bad_ext = cow_flash.Extent.{ start_block: vol.disk_sb.total_blocks - 1u64, block_count: 2u64 };",
@@ -517,7 +517,7 @@ def render_oracle_stv():
         "        sb_b_chk[bi] = img[4096usize +% bi];",
         "        bi = bi +% 1usize;",
         "    }",
-        "    let tbl_bytes: usize = 64usize * 4096usize;",
+        "    let tbl_bytes: usize = 128usize * 4096usize;",
         "    let tbl_a_start: usize = 8192usize;",
         "    let tbl_b_start: usize = tbl_a_start + tbl_bytes;",
         "    let tbl_b_end: usize = tbl_b_start + tbl_bytes;",
@@ -694,10 +694,10 @@ def render_oracle_stv():
         "",
         "    let mut sb_a_buf: [u8; 4096] = [0u8; 4096];",
         "    let mut sb_b_buf: [u8; 4096] = [0u8; 4096];",
-        "    let Option.Some(dsb_a) = cow_flash.build_disk_superblock_slot(7u64, 1u64, 256u64, cow_flash.BRFS_INODE_A_BLK0, 140u64, 0u32, 0u32) else {",
+        "    let Option.Some(dsb_a) = cow_flash.build_disk_superblock_slot(7u64, 1u64, 512u64, cow_flash.BRFS_INODE_A_BLK0, 270u64, 0u32, 0u32) else {",
         "        return 73i32;",
         "    };",
-        "    let Option.Some(dsb_b) = cow_flash.build_disk_superblock_slot(7u64, 2u64, 256u64, cow_flash.BRFS_INODE_B_BLK0, 140u64, 0u32, 0u32) else {",
+        "    let Option.Some(dsb_b) = cow_flash.build_disk_superblock_slot(7u64, 2u64, 512u64, cow_flash.BRFS_INODE_B_BLK0, 270u64, 0u32, 0u32) else {",
         "        return 74i32;",
         "    };",
         "    let _ = cow_flash.serialize_superblock_block(&dsb_a, &mut sb_a_buf);",
@@ -710,7 +710,7 @@ def render_oracle_stv():
         "        cow_flash.RecoveryResult.SplitBrainConflict => {}",
         "        _ => { return 75i32; }",
         "    }",
-        "    let Option.Some(dsb_hi) = cow_flash.build_disk_superblock_slot(0x8000_0000_0000_0010u64, 1u64, 256u64, cow_flash.BRFS_INODE_B_BLK0, 140u64, 0u32, 0u32) else {",
+        "    let Option.Some(dsb_hi) = cow_flash.build_disk_superblock_slot(0x8000_0000_0000_0010u64, 1u64, 512u64, cow_flash.BRFS_INODE_B_BLK0, 270u64, 0u32, 0u32) else {",
         "        return 75i32;",
         "    };",
         "    let _ = cow_flash.serialize_superblock_block(&dsb_hi, &mut sb_b_buf);",
@@ -726,7 +726,7 @@ def render_oracle_stv():
         "    }",
         "    sl[8192] = base_img[8192];",
         "",
-        "    let last_slot_a_off: usize = 65usize *% 4096usize;",
+        "    let last_slot_a_off: usize = 129usize *% 4096usize;",
         "    sl[last_slot_a_off] = sl[last_slot_a_off] ^ 1u8;",
         "    match cow_flash.brfs_mount_image(sl, vol) {",
         "        Result.Err(cow_flash.BrfsError.BadChecksum) => {}",
@@ -750,16 +750,16 @@ def render_oracle_stv():
         "    }",
         "    sl[dir_off +% 64usize] = base_img[dir_off +% 64usize];",
         "",
-        "    let mut fake_ino_tbl: vec.Vec<u8> = vec.Vec::<u8>.with_capacity(64usize *% 4096usize);",
+        "    let mut fake_ino_tbl: vec.Vec<u8> = vec.Vec::<u8>.with_capacity(128usize *% 4096usize);",
         "    let mut ti: usize = 0usize;",
-        "    while ti < 64usize *% 4096usize {",
+        "    while ti < 128usize *% 4096usize {",
         "        fake_ino_tbl.push(0u8);",
         "        ti = ti +% 1usize;",
         "    }",
         "    cow_flash.brfs_volume_init_in_place(vol2);",
         "    vol2.inodes[0] = root_ino;",
         "    let mut exts_1: [cow_flash.Extent; 12] = [cow_flash.empty_extent(); 12];",
-        "    exts_1[0] = cow_flash.Extent.{ start_block: 250u64, block_count: 10u64 };",
+        "    exts_1[0] = cow_flash.Extent.{ start_block: 500u64, block_count: 20u64 };",
         "    vol2.inodes[1] = cow_flash.BrfsInode.{",
         "        valid: true,",
         "        kind: cow_flash.INODE_KIND_FILE,",
@@ -776,13 +776,13 @@ def render_oracle_stv():
         "        return 80i32;",
         "    };",
         "    cow_flash.brfs_volume_init_in_place(vol);",
-        "    match cow_flash.deserialize_inode_table_blocks(fake_ino_tbl.as_slice(), bad_crc, 256u64, 130u64, 256u64, &mut vol.inodes) {",
+        "    match cow_flash.deserialize_inode_table_blocks(fake_ino_tbl.as_slice(), bad_crc, 512u64, 258u64, 512u64, &mut vol.inodes) {",
         "        Result.Err(cow_flash.BrfsError.CorruptInodeTable) => {}",
         "        _ => { return 81i32; }",
         "    }",
-        "    vol2.inodes[1].extents[0] = cow_flash.Extent.{ start_block: 140u64, block_count: 2u64 };",
+        "    vol2.inodes[1].extents[0] = cow_flash.Extent.{ start_block: 270u64, block_count: 2u64 };",
         "    let mut exts_2: [cow_flash.Extent; 12] = [cow_flash.empty_extent(); 12];",
-        "    exts_2[0] = cow_flash.Extent.{ start_block: 141u64, block_count: 2u64 };",
+        "    exts_2[0] = cow_flash.Extent.{ start_block: 271u64, block_count: 2u64 };",
         "    vol2.inodes[2] = cow_flash.BrfsInode.{",
         "        valid: true,",
         "        kind: cow_flash.INODE_KIND_FILE,",
@@ -798,7 +798,7 @@ def render_oracle_stv():
         "    let Result.Ok(ovl_crc) = cow_flash.serialize_inode_table_blocks(&vol2.inodes, fake_ino_tbl.as_mut_slice()) else {",
         "        return 90i32;",
         "    };",
-        "    match cow_flash.deserialize_inode_table_blocks(fake_ino_tbl.as_slice(), ovl_crc, 256u64, 130u64, 256u64, &mut vol.inodes) {",
+        "    match cow_flash.deserialize_inode_table_blocks(fake_ino_tbl.as_slice(), ovl_crc, 512u64, 258u64, 512u64, &mut vol.inodes) {",
         "        Result.Err(cow_flash.BrfsError.CorruptInodeTable) => {}",
         "        _ => { return 91i32; }",
         "    }",
@@ -806,15 +806,15 @@ def render_oracle_stv():
         "    let mut exts_12: [cow_flash.Extent; 12] = [cow_flash.empty_extent(); 12];",
         "    let mut ei12: usize = 0usize;",
         "    while ei12 < 12usize {",
-        "        exts_12[ei12] = cow_flash.Extent.{ start_block: 150u64 + (ei12 as u64), block_count: 1u64 };",
+        "        exts_12[ei12] = cow_flash.Extent.{ start_block: 280u64 + (ei12 as u64), block_count: 1u64 };",
         "        ei12 = ei12 +% 1usize;",
         "    }",
-        "    vol2.inodes[1023] = cow_flash.BrfsInode.{",
+        "    vol2.inodes[2047] = cow_flash.BrfsInode.{",
         "        valid: true,",
         "        kind: cow_flash.INODE_KIND_FILE,",
         "        flags: 0u16,",
         "        extent_count: 12u8,",
-        "        inode_id: 1024u64,",
+        "        inode_id: 2048u64,",
         "        size_bytes: 12u64 * 4096u64,",
         "        dir_gen: 1u64,",
         "        parent_inode: 1u64,",
@@ -825,13 +825,13 @@ def render_oracle_stv():
         "        return 96i32;",
         "    };",
         "    cow_flash.brfs_volume_init_in_place(vol);",
-        "    let Result.Ok(()) = cow_flash.deserialize_inode_table_blocks(fake_ino_tbl.as_slice(), ok12_crc, 256u64, 130u64, 256u64, &mut vol.inodes) else {",
+        "    let Result.Ok(()) = cow_flash.deserialize_inode_table_blocks(fake_ino_tbl.as_slice(), ok12_crc, 512u64, 258u64, 512u64, &mut vol.inodes) else {",
         "        return 97i32;",
         "    };",
-        "    let Option.Some(m12) = cow_flash.file_offset_to_block_and_sector(&vol.inodes[1023], 11u64 * 4096u64 + 128u64, 256u64) else {",
+        "    let Option.Some(m12) = cow_flash.file_offset_to_block_and_sector(&vol.inodes[2047], 11u64 * 4096u64 + 128u64, 512u64) else {",
         "        return 98i32;",
         "    };",
-        "    if m12.phys_block != 161u64 || m12.in_block_offset != 128u64 {",
+        "    if m12.phys_block != 291u64 || m12.in_block_offset != 128u64 {",
         "        return 99i32;",
         "    }",
         "    cow_flash.brfs_volume_init_in_place(vol2);",
@@ -863,6 +863,66 @@ def render_oracle_stv():
         "        Result.Err(cow_flash.BrfsError.Overflow) => {}",
         "        _ => { return 95i32; }",
         "    }",
+        "    let Result.Ok(root_rw) = cap_vfs.vfs_root_cap(vol, cap_vfs.RIGHTS_RW_DATA, 8usize) else {",
+        "        return 130i32;",
+        "    };",
+        "    let Result.Ok(sym_dir_id) = cow_flash.brfs_image_mkdir(vol, sl, 1u64, b\"symdir\", 493u32, 0u16) else {",
+        "        return 131i32;",
+        "    };",
+        "    let Result.Ok(sym_tgt_id) = cow_flash.brfs_image_create_file(vol, sl, sym_dir_id, b\"target.txt\", 420u32, 0u16) else {",
+        "        return 132i32;",
+        "    };",
+        "    let Result.Ok(_sym_w) = cow_flash.brfs_image_pwrite(vol, sl, sym_tgt_id, 0u64, b\"SYMLINK_OK\") else {",
+        "        return 133i32;",
+        "    };",
+        "    let Result.Ok(_sym_id) = cow_flash.brfs_image_create_symlink(vol, sl, sym_dir_id, b\"link_ok\", b\"target.txt\", 0u16) else {",
+        "        return 134i32;",
+        "    };",
+        "    let mut rl_buf: [u8; 64] = [0u8; 64];",
+        "    let Result.Ok(rl_len) = cap_vfs.vfs_readlinkat(vol, sl, root_rw, b\"symdir/link_ok\", &mut rl_buf) else {",
+        "        return 135i32;",
+        "    };",
+        "    if rl_len != 10usize || rl_buf[0] != 116u8 || rl_buf[9] != 116u8 {",
+        "        return 136i32;",
+        "    }",
+        "    let Result.Ok(sym_open) = cap_vfs.vfs_openat(vol, sl, root_rw, b\"symdir/link_ok\", cap_vfs.O_RDONLY, 0u32) else {",
+        "        return 137i32;",
+        "    };",
+        "    let mut sym_data: [u8; 16] = [0u8; 16];",
+        "    let Result.Ok(snread) = cap_vfs.vfs_pread_file(vol, sl, sym_open.file_cap, 0u64, &mut sym_data) else {",
+        "        return 138i32;",
+        "    };",
+        "    if snread != 10usize || sym_data[0] != 83u8 || sym_data[9] != 75u8 {",
+        "        return 139i32;",
+        "    }",
+        "    match cap_vfs.vfs_openat(vol, sl, root_rw, b\"symdir/link_ok\", cap_vfs.O_RDONLY | cap_vfs.O_NOFOLLOW, 0u32) {",
+        "        Result.Err(cap_vfs.VfsError.SymlinkLoop) => {}",
+        "        _ => { return 140i32; }",
+        "    }",
+        "    let Result.Ok(_sym_esc) = cow_flash.brfs_image_create_symlink(vol, sl, sym_dir_id, b\"link_esc\", b\"../../etc/passwd\", 0u16) else {",
+        "        return 141i32;",
+        "    };",
+        "    match cap_vfs.vfs_openat(vol, sl, root_rw, b\"symdir/link_esc\", cap_vfs.O_RDONLY, 0u32) {",
+        "        Result.Err(cap_vfs.VfsError.PathEscape) => {}",
+        "        _ => { return 142i32; }",
+        "    }",
+        "    let Result.Ok(_sym_abs) = cow_flash.brfs_image_create_symlink(vol, sl, sym_dir_id, b\"link_abs\", b\"/etc/passwd\", 0u16) else {",
+        "        return 143i32;",
+        "    };",
+        "    match cap_vfs.vfs_openat(vol, sl, root_rw, b\"symdir/link_abs\", cap_vfs.O_RDONLY, 0u32) {",
+        "        Result.Err(cap_vfs.VfsError.PathEscape) => {}",
+        "        _ => { return 144i32; }",
+        "    }",
+        "    let Result.Ok(_sym_loop_a) = cow_flash.brfs_image_create_symlink(vol, sl, sym_dir_id, b\"loop_a\", b\"loop_b\", 0u16) else {",
+        "        return 145i32;",
+        "    };",
+        "    let Result.Ok(_sym_loop_b) = cow_flash.brfs_image_create_symlink(vol, sl, sym_dir_id, b\"loop_b\", b\"loop_a\", 0u16) else {",
+        "        return 146i32;",
+        "    };",
+        "    match cap_vfs.vfs_openat(vol, sl, root_rw, b\"symdir/loop_a\", cap_vfs.O_RDONLY, 0u32) {",
+        "        Result.Err(cap_vfs.VfsError.SymlinkLoop) => {}",
+        "        _ => { return 147i32; }",
+        "    }",
         "    return 0i32;",
         "}",
         "",
@@ -884,13 +944,13 @@ def render_oracle_stv():
         "        total_sectors: 0u64,",
         "        is_sparse: false,",
         "        slot_count: 0usize,",
-        "        slot_blocks: [0u64; 256],",
-        "        slot_used: [false; 256],",
+        "        slot_blocks: [0u64; 512],",
+        "        slot_used: [false; 512],",
         "    };",
         "    let Result.Ok(()) = cow_flash.brfs_block_io_init_sparse(&mut bio, total_4g_blocks) else {",
         "        return 103i32;",
         "    };",
-        "    let backing_len: usize = 256usize *% 4096usize;",
+        "    let backing_len: usize = 512usize *% 4096usize;",
         "    let mut backing: vec.Vec<u8> = vec.Vec::<u8>.with_capacity(backing_len);",
         "    let mut bi: usize = 0usize;",
         "    while bi < backing_len {",
@@ -928,7 +988,7 @@ def render_oracle_stv():
         "    let mut ino_crc: u32 = 0xFFFF_FFFFu32;",
         "    let mut blk_tmp: [u8; 4096] = [0u8; 4096];",
         "    let mut tb: usize = 0usize;",
-        "    while tb < 64usize {",
+        "    while tb < 128usize {",
         "        let Result.Ok(()) = cow_flash.serialize_inode_table_block_slice(&seed_vol.inodes, tb, &mut blk_tmp) else {",
         "            return 106i32;",
         "        };",
@@ -939,9 +999,9 @@ def render_oracle_stv():
         "        };",
         "        tb = tb +% 1usize;",
         "    }",
-        "    let mut tbl_raw: vec.Vec<u8> = vec.Vec::<u8>.with_capacity(64usize *% 4096usize);",
+        "    let mut tbl_raw: vec.Vec<u8> = vec.Vec::<u8>.with_capacity(128usize *% 4096usize);",
         "    let mut ti2: usize = 0usize;",
-        "    while ti2 < 64usize *% 4096usize {",
+        "    while ti2 < 128usize *% 4096usize {",
         "        tbl_raw.push(0u8);",
         "        ti2 = ti2 +% 1usize;",
         "    }",
@@ -1152,6 +1212,30 @@ def check_mkfs_negative_cases(work_dir):
     except ValueError:
         pass
 
+    sym_root = work_dir / "sym_root"
+    sym_root.mkdir()
+    (sym_root / "sub").mkdir()
+    (sym_root / "sub" / "real.txt").write_bytes(b"HELLO")
+    os.symlink("real.txt", sym_root / "sub" / "good_link")
+    entries_sym = mkfs_brfs.collect_from_directory(sym_root)
+    assert entries_sym[("sub", "good_link")] == (mkfs_brfs.INODE_KIND_SYMLINK, 0o777, b"real.txt")
+    packed_sym = mkfs_brfs.pack_brfs_bytes(entries_sym)
+    assert len(packed_sym) >= 512 * 4096
+
+    ext_file = work_dir / "external.txt"
+    ext_file.write_bytes(b"EXTERNAL_DATA")
+    ext_root = work_dir / "ext_root"
+    ext_root.mkdir()
+    os.symlink(str(ext_file), ext_root / "ext_link")
+    try:
+        mkfs_brfs.collect_from_directory(ext_root, dereference_external=False)
+        raise AssertionError("external symlink without --dereference-external must be rejected")
+    except ValueError:
+        pass
+    entries_ext = mkfs_brfs.collect_from_directory(ext_root, dereference_external=True)
+    assert entries_ext[("ext_link",)][0] == mkfs_brfs.INODE_KIND_FILE
+    assert entries_ext[("ext_link",)][2] == b"EXTERNAL_DATA"
+
     dup_tar = work_dir / "bad_dup.tar"
     with tarfile.open(dup_tar, "w") as tf:
         t1 = tarfile.TarInfo("data/dup.txt")
@@ -1193,8 +1277,8 @@ def prepare_test_inputs(work_dir):
 
     img_dir = work_dir / "from_dir.img"
     img_dir_2 = work_dir / "from_dir_2.img"
-    mkfs_brfs.build_image(tree, img_dir, total_blocks=512, ro_prefixes=("/usr", "/lib"))
-    mkfs_brfs.build_image(tree, img_dir_2, total_blocks=512, ro_prefixes=("/usr", "/lib"))
+    mkfs_brfs.build_image(tree, img_dir, total_blocks=1024, ro_prefixes=("/usr", "/lib"))
+    mkfs_brfs.build_image(tree, img_dir_2, total_blocks=1024, ro_prefixes=("/usr", "/lib"))
     b1 = img_dir.read_bytes()
     b2 = img_dir_2.read_bytes()
     assert b1 == b2, "mkfs_brfs output is not deterministic across repeated runs"
@@ -1204,9 +1288,9 @@ def prepare_test_inputs(work_dir):
         for p in sorted(tree.rglob("*")):
             tf.add(p, arcname=p.relative_to(tree).as_posix(), recursive=False)
     img_tar = work_dir / "from_tar.img"
-    mkfs_brfs.build_image(tar_path, img_tar, total_blocks=512, ro_prefixes=("/usr", "/lib"))
+    mkfs_brfs.build_image(tar_path, img_tar, total_blocks=1024, ro_prefixes=("/usr", "/lib"))
     b_tar = img_tar.read_bytes()
-    assert len(b_tar) == 512 * 4096
+    assert len(b_tar) == 1024 * 4096
     assert b_tar == b1, "tar-packed BRFS image differs from directory-packed BRFS image"
 
     entries_128 = {("d128", f"f_{i:03d}"): (mkfs_brfs.INODE_KIND_FILE, 0o644, b"x") for i in range(128)}

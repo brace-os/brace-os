@@ -3,5 +3,6 @@ import BraceUx.NavLayoutTheme
 import BraceUx.SecureHudNotify
 import BraceUx.VectorGfxTypography
 import BraceUx.WidgetsChromeScreens
+import BraceUx.OskOverlay
 
 set_option autoImplicit false

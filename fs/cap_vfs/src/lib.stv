@@ -15,6 +15,8 @@ pub const RIGHTS_RW_DATA: u32 = RIGHT_READ | RIGHT_WRITE | RIGHT_APPEND | RIGHT_
 
 pub const MAX_SEGMENT_LEN: usize = 64usize;
 pub const MAX_PATH_DEPTH: usize = 16usize;
+pub const MAX_SYMLINK_DEPTH: usize = 8usize;
+pub const MAX_SYMLINK_TARGET_BYTES: usize = 256usize;
 pub const BRFS_BLOCK_BYTES: u64 = 4096u64;
 pub const MAX_FILE_SIZE: u64 = 0xFFFF_FFFF_FFFF_F000u64;
 
@@ -35,8 +37,10 @@ pub const AT_REMOVEDIR: u32 = 512u32;
 pub const S_IFMT: u32 = 0xF000u32;
 pub const S_IFDIR: u32 = 0x4000u32;
 pub const S_IFREG: u32 = 0x8000u32;
+pub const S_IFLNK: u32 = 0xA000u32;
 pub const DT_DIR: u8 = 4u8;
 pub const DT_REG: u8 = 8u8;
+pub const DT_LNK: u8 = 10u8;
 pub const LINUX_STAT_SIZE: usize = 128usize;
 
 const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325u64;
@@ -77,6 +81,7 @@ pub enum VfsError {
     InvalidFlags,
     WxViolation,
     NotMounted,
+    SymlinkLoop,
 }
 
 impl Copy for VfsError {}
@@ -454,19 +459,123 @@ pub fn vfs_root_cap(vol: &cow_flash.BrfsVolume, rights: u32, max_depth: usize) -
     return Result.Ok(cap);
 }
 
-fn walk_segments_checked(
+fn parse_symlink_target_segments(
+    target: &[u8],
+    out_segs: &mut [PathSegment; 16],
+) -> Result<usize, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let tlen: usize = target.len();
+    if tlen == 0usize || tlen > MAX_SYMLINK_TARGET_BYTES {
+        return Result.Err(VfsError.InvalidChar);
+    }
+    if target[0] == BYTE_SLASH {
+        return Result.Err(VfsError.PathEscape);
+    }
+    let mut count: usize = 0usize;
+    let mut seg_start: usize = 0usize;
+    let mut i: usize = 0usize;
+    while i <= tlen {
+        let at_end: bool = i == tlen;
+        let is_sep: bool = if at_end then true else target[i] == BYTE_SLASH;
+        if !at_end {
+            let b: u8 = target[i];
+            if b == BYTE_NUL {
+                return Result.Err(VfsError.NullByte);
+            }
+            if b == BYTE_BACKSLASH {
+                return Result.Err(VfsError.InvalidChar);
+            }
+        }
+        if is_sep {
+            let slen: usize = i - seg_start;
+            if slen > 0usize {
+                if slen != 1usize || target[seg_start] != BYTE_DOT {
+                    if count >= MAX_PATH_DEPTH {
+                        return Result.Err(VfsError.DepthLimitExceeded);
+                    }
+                    let mut seg: PathSegment = empty_path_segment();
+                    match build_path_segment(target, seg_start, i) {
+                        Result.Ok(s) => {
+                            seg = s;
+                        }
+                        Result.Err(e) => {
+                            return Result.Err(e);
+                        }
+                    }
+                    out_segs[count] = seg;
+                    count = count +% 1usize;
+                }
+            }
+            seg_start = if at_end then i else i +% 1usize;
+        }
+        if at_end {
+            break;
+        }
+        i = i +% 1usize;
+    }
+    if count == 0usize {
+        return Result.Err(VfsError.EmptyPath);
+    }
+    return Result.Ok(count);
+}
+
+fn seg_is_dotdot(seg: &PathSegment) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    return seg.len == 2u8 && seg.bytes[0] == BYTE_DOT && seg.bytes[1] == BYTE_DOT;
+}
+
+fn walk_segments_follow(
     vol: &cow_flash.BrfsVolume,
     image: &[u8],
-    start_dir: u64,
+    cap: DirCap,
     segs: &[PathSegment],
     count: usize,
+    follow_last: bool,
 ) -> Result<WalkResult, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
-    let mut cur: u64 = start_dir;
+    if count == 0usize {
+        return Result.Ok(WalkResult.{
+            inode_id: cap.dir_inode_id,
+            depth: 0usize,
+            any_readonly_dir: false,
+        });
+    }
+    let mut pending: [PathSegment; 64] = [empty_path_segment(); 64];
+    let mut pending_len: usize = 0usize;
+    if count > 64usize {
+        return Result.Err(VfsError.SegmentBufferFull);
+    }
+    let mut ri: usize = 0usize;
+    while ri < count {
+        pending[ri] = segs[count - 1usize - ri];
+        ri = ri +% 1usize;
+    }
+    pending_len = count;
+    let mut dir_stack: [u64; 17] = [0u64; 17];
+    let mut ro_stack: [bool; 17] = [false; 17];
+    dir_stack[0] = cap.dir_inode_id;
+    let mut cur_depth: usize = 0usize;
+    let mut cur_ino_id: u64 = cap.dir_inode_id;
     let mut any_ro: bool = false;
-    let mut idx: usize = 0usize;
-    while idx < count {
+    let mut sym_expansions: usize = 0usize;
+    let mut total_steps: usize = 0usize;
+    let max_steps: usize = (MAX_SYMLINK_DEPTH +% 1usize) *% (MAX_PATH_DEPTH +% 2usize);
+    while pending_len > 0usize {
+        if total_steps >= max_steps {
+            return Result.Err(VfsError.SymlinkLoop);
+        }
+        total_steps = total_steps +% 1usize;
+        pending_len = pending_len - 1usize;
+        let seg: PathSegment = pending[pending_len];
+        let is_last: bool = pending_len == 0usize;
+        if seg_is_dotdot(&seg) {
+            if cur_depth == 0usize {
+                return Result.Err(VfsError.PathEscape);
+            }
+            cur_depth = cur_depth - 1usize;
+            cur_ino_id = dir_stack[cur_depth];
+            any_ro = ro_stack[cur_depth];
+            continue;
+        }
         let mut dir_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
-        match cow_flash.brfs_get_inode(vol, cur) {
+        match cow_flash.brfs_get_inode(vol, cur_ino_id) {
             Result.Ok(v) => {
                 dir_ino = v;
             }
@@ -477,34 +586,93 @@ fn walk_segments_checked(
         if dir_ino.kind != cow_flash.INODE_KIND_DIR {
             return Result.Err(VfsError.NotDirectory);
         }
-        if (dir_ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16 {
-            any_ro = true;
-        }
-        let seg: PathSegment = segs[idx];
+        let next_ro: bool = any_ro || ((dir_ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16);
         let slen: usize = seg.len as usize;
-        match cow_flash.brfs_image_lookup(vol, image, cur, &seg.bytes[0usize..slen]) {
-            Result.Ok(next_id) => {
-                cur = next_id;
+        let mut next_id: u64 = 0u64;
+        match cow_flash.brfs_image_lookup(vol, image, cur_ino_id, &seg.bytes[0usize..slen]) {
+            Result.Ok(id) => {
+                next_id = id;
             }
             Result.Err(e) => {
                 return Result.Err(map_brfs_err(e));
             }
         }
-        idx = idx +% 1usize;
+        let mut next_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+        match cow_flash.brfs_get_inode(vol, next_id) {
+            Result.Ok(v) => {
+                next_ino = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(map_brfs_err(e));
+            }
+        }
+        if next_ino.kind == cow_flash.INODE_KIND_SYMLINK && (follow_last || !is_last) {
+            if sym_expansions >= MAX_SYMLINK_DEPTH {
+                return Result.Err(VfsError.SymlinkLoop);
+            }
+            sym_expansions = sym_expansions +% 1usize;
+            let mut tbuf: [u8; 256] = [0u8; 256];
+            let mut tlen: usize = 0usize;
+            match cow_flash.brfs_image_read_symlink(vol, image, next_id, &mut tbuf) {
+                Result.Ok(n) => {
+                    tlen = n;
+                }
+                Result.Err(e) => {
+                    return Result.Err(map_brfs_err(e));
+                }
+            }
+            let mut tsegs: [PathSegment; 16] = [empty_path_segment(); 16];
+            let mut tcount: usize = 0usize;
+            match parse_symlink_target_segments(&tbuf[0usize..tlen], &mut tsegs) {
+                Result.Ok(c) => {
+                    tcount = c;
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            if pending_len +% tcount > 64usize {
+                return Result.Err(VfsError.SymlinkLoop);
+            }
+            let mut ti: usize = 0usize;
+            while ti < tcount {
+                pending[pending_len] = tsegs[tcount - 1usize - ti];
+                pending_len = pending_len +% 1usize;
+                ti = ti +% 1usize;
+            }
+            any_ro = next_ro || ((next_ino.flags & cow_flash.INODE_FLAG_READONLY) != 0u16);
+            continue;
+        }
+        if is_last {
+            return Result.Ok(WalkResult.{
+                inode_id: next_id,
+                depth: cur_depth +% 1usize,
+                any_readonly_dir: next_ro,
+            });
+        }
+        if cur_depth >= cap.max_depth || cur_depth >= MAX_PATH_DEPTH {
+            return Result.Err(VfsError.DepthLimitExceeded);
+        }
+        cur_depth = cur_depth +% 1usize;
+        dir_stack[cur_depth] = next_id;
+        ro_stack[cur_depth] = next_ro;
+        cur_ino_id = next_id;
+        any_ro = next_ro;
     }
     return Result.Ok(WalkResult.{
-        inode_id: cur,
-        depth: count,
+        inode_id: cur_ino_id,
+        depth: cur_depth,
         any_readonly_dir: any_ro,
     });
 }
 
-fn resolve_in_volume_checked(
+fn resolve_in_volume_checked_mode(
     vol: &cow_flash.BrfsVolume,
     image: &[u8],
     cap: DirCap,
     rel_path: &[u8],
     out_segments: &mut [PathSegment],
+    follow_last: bool,
 ) -> Result<WalkResult, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     let mut start_ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
     match validate_dir_cap(vol, cap) {
@@ -525,7 +693,7 @@ fn resolve_in_volume_checked(
         }
     }
     let mut wr: WalkResult = WalkResult.{ inode_id: cap.dir_inode_id, depth: 0usize, any_readonly_dir: false };
-    match walk_segments_checked(vol, image, cap.dir_inode_id, out_segments, depth) {
+    match walk_segments_follow(vol, image, cap, out_segments, depth, follow_last) {
         Result.Ok(w) => {
             wr = w;
         }
@@ -537,6 +705,16 @@ fn resolve_in_volume_checked(
         wr.any_readonly_dir = true;
     }
     return Result.Ok(wr);
+}
+
+fn resolve_in_volume_checked(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: DirCap,
+    rel_path: &[u8],
+    out_segments: &mut [PathSegment],
+) -> Result<WalkResult, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    return resolve_in_volume_checked_mode(vol, image, cap, rel_path, out_segments, true);
 }
 
 pub fn vfs_resolve_in_volume(
@@ -608,7 +786,7 @@ fn resolve_parent_and_leaf(
         return Result.Err(VfsError.IsDirectory);
     }
     let mut wr: WalkResult = WalkResult.{ inode_id: cap.dir_inode_id, depth: 0usize, any_readonly_dir: false };
-    match walk_segments_checked(vol, image, cap.dir_inode_id, &segs, depth - 1usize) {
+    match walk_segments_follow(vol, image, cap, &segs, depth - 1usize, true) {
         Result.Ok(w) => {
             wr = w;
         }
@@ -694,7 +872,8 @@ pub fn vfs_derive_subdir_cap(
 
 fn inode_to_stat(ino: cow_flash.BrfsInode) -> VfsStat without(unsafe, alloc, rec, lock, io, block, park) {
     let is_dir: bool = ino.kind == cow_flash.INODE_KIND_DIR;
-    let ifmt: u32 = if is_dir then S_IFDIR else S_IFREG;
+    let is_lnk: bool = ino.kind == cow_flash.INODE_KIND_SYMLINK;
+    let ifmt: u32 = if is_dir then S_IFDIR else (if is_lnk then S_IFLNK else S_IFREG);
     let full_mode: u32 = ifmt | (ino.mode & 0x0FFFu32);
     let tail_blk: u64 = if (ino.size_bytes % 512u64) != 0u64 then 1u64 else 0u64;
     let blocks_512: u64 = if is_dir then (cow_flash.BRFS_DIR_BLOCKS * cow_flash.BRFS_SECTORS_PER_BLOCK) else ((ino.size_bytes / 512u64) + tail_blk);
@@ -856,7 +1035,8 @@ pub fn vfs_openat(
     let mut walked_depth: usize = 0usize;
     let mut any_ro_dir: bool = false;
     let mut found: bool = false;
-    match resolve_in_volume_checked(vol, image, cap, rel_path, &mut segs) {
+    let follow_last: bool = (flags & O_NOFOLLOW) == 0u32;
+    match resolve_in_volume_checked_mode(vol, image, cap, rel_path, &mut segs, follow_last) {
         Result.Ok(wr) => {
             target_id = wr.inode_id;
             walked_depth = wr.depth;
@@ -910,6 +1090,9 @@ pub fn vfs_openat(
         Result.Err(e) => {
             return Result.Err(map_brfs_err(e));
         }
+    }
+    if ino.kind == cow_flash.INODE_KIND_SYMLINK {
+        return Result.Err(VfsError.SymlinkLoop);
     }
     if ino.kind == cow_flash.INODE_KIND_DIR {
         if need_write || need_creat {
@@ -1117,6 +1300,8 @@ pub fn vfs_getdents_range(
                 Result.Ok(child_ino) => {
                     if child_ino.kind == cow_flash.INODE_KIND_DIR {
                         dt = DT_DIR;
+                    } else if child_ino.kind == cow_flash.INODE_KIND_SYMLINK {
+                        dt = DT_LNK;
                     }
                 }
                 Result.Err(e) => {
@@ -1148,6 +1333,63 @@ pub fn vfs_getdents(
         }
         Result.Err(e) => {
             return Result.Err(e);
+        }
+    }
+}
+
+pub fn vfs_readlinkat(
+    vol: &cow_flash.BrfsVolume,
+    image: &[u8],
+    cap: DirCap,
+    rel_path: &[u8],
+    out_buf: &mut [u8],
+) -> Result<usize, VfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match validate_dir_cap(vol, cap) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (cap.rights & RIGHT_READ) == 0u32 {
+        return Result.Err(VfsError.InsufficientRights);
+    }
+    let mut pl: ParentLeaf = ParentLeaf.{ parent_inode: 0u64, leaf: empty_path_segment(), depth: 0usize, any_readonly_dir: false };
+    match resolve_parent_and_leaf(vol, image, cap, rel_path) {
+        Result.Ok(v) => {
+            pl = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let llen: usize = pl.leaf.len as usize;
+    let mut target_id: u64 = 0u64;
+    match cow_flash.brfs_image_lookup(vol, image, pl.parent_inode, &pl.leaf.bytes[0usize..llen]) {
+        Result.Ok(id) => {
+            target_id = id;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    let mut ino: cow_flash.BrfsInode = cow_flash.empty_brfs_inode();
+    match cow_flash.brfs_get_inode(vol, target_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
+        }
+    }
+    if ino.kind != cow_flash.INODE_KIND_SYMLINK {
+        return Result.Err(VfsError.InvalidChar);
+    }
+    match cow_flash.brfs_image_read_symlink(vol, image, target_id, out_buf) {
+        Result.Ok(n) => {
+            return Result.Ok(n);
+        }
+        Result.Err(e) => {
+            return Result.Err(map_brfs_err(e));
         }
     }
 }

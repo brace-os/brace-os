@@ -16,14 +16,14 @@ pub const BRFS_SB_B_BLOCK: u64 = 1u64;
 pub const BRFS_INODE_BLK0: u64 = 2u64;
 pub const BRFS_INODE_BLK1: u64 = 3u64;
 pub const BRFS_INODE_A_BLK0: u64 = 2u64;
-pub const BRFS_INODE_B_BLK0: u64 = 66u64;
+pub const BRFS_INODE_B_BLK0: u64 = 130u64;
 pub const BRFS_INODE_TABLE_A_START: u64 = 2u64;
-pub const BRFS_INODE_TABLE_B_START: u64 = 66u64;
-pub const BRFS_INODE_TABLE_BLOCKS: u64 = 64u64;
-pub const BRFS_INODE_TABLE_BLOCKS_USIZE: usize = 64usize;
-pub const BRFS_DATA_START_BLOCK: u64 = 130u64;
+pub const BRFS_INODE_TABLE_B_START: u64 = 130u64;
+pub const BRFS_INODE_TABLE_BLOCKS: u64 = 128u64;
+pub const BRFS_INODE_TABLE_BLOCKS_USIZE: usize = 128usize;
+pub const BRFS_DATA_START_BLOCK: u64 = 258u64;
 pub const BRFS_ROOT_INODE: u64 = 1u64;
-pub const BRFS_MAX_INODES: usize = 1024usize;
+pub const BRFS_MAX_INODES: usize = 2048usize;
 pub const BRFS_MAX_EXTENTS: usize = 12usize;
 pub const BRFS_INODE_BYTES: usize = 256usize;
 pub const BRFS_INODES_PER_BLOCK: usize = 16usize;
@@ -33,10 +33,13 @@ pub const BRFS_DIR_BYTES: usize = 16384usize;
 pub const BRFS_DIR_BLK_CRC_OFF: usize = 16380usize;
 pub const BRFS_DIR_HDR_BYTES: usize = 64usize;
 pub const BRFS_DIR_ENTRY_BYTES: usize = 96usize;
-pub const BRFS_MAX_SPARSE_SLOTS: usize = 256usize;
+pub const BRFS_MAX_SPARSE_SLOTS: usize = 512usize;
 pub const INODE_KIND_FREE: u8 = 0u8;
 pub const INODE_KIND_FILE: u8 = 1u8;
 pub const INODE_KIND_DIR: u8 = 2u8;
+pub const INODE_KIND_SYMLINK: u8 = 3u8;
+pub const MAX_SYMLINK_DEPTH: usize = 8usize;
+pub const MAX_SYMLINK_TARGET_BYTES: usize = 256usize;
 pub const INODE_FLAG_READONLY: u16 = 1u16;
 pub const INODE_FLAG_EXEC: u16 = 2u16;
 pub const BRFS_VOL_FLAG_READONLY: u32 = 1u32;
@@ -175,7 +178,7 @@ pub struct BrfsVolume {
     pub mounted: bool,
     pub active_slot: u8,
     pub disk_sb: BrfsDiskSuperblock,
-    pub inodes: [BrfsInode; 1024],
+    pub inodes: [BrfsInode; 2048],
 }
 
 pub struct BrfsInodeTableCursor {
@@ -194,8 +197,8 @@ pub struct BrfsBlockIo {
     pub total_sectors: u64,
     pub is_sparse: bool,
     pub slot_count: usize,
-    pub slot_blocks: [u64; 256],
-    pub slot_used: [bool; 256],
+    pub slot_blocks: [u64; 512],
+    pub slot_used: [bool; 512],
 }
 
 pub struct SectorRange {
@@ -937,7 +940,7 @@ pub fn brfs_volume_empty() -> BrfsVolume without(unsafe, alloc, rec, lock, io, b
         mounted: false,
         active_slot: 0u8,
         disk_sb: empty_disk_superblock(),
-        inodes: [empty_brfs_inode(); 1024],
+        inodes: [empty_brfs_inode(); 2048],
     };
 }
 
@@ -1209,6 +1212,14 @@ fn inode_extent_capacity_ok(ino: &BrfsInode, total_blocks: u64, data_start_block
     if ino.kind == INODE_KIND_DIR && (ecnt != 1usize || ino.extents[0].block_count != BRFS_DIR_BLOCKS) {
         return false;
     }
+    if ino.kind == INODE_KIND_SYMLINK {
+        if ecnt != 1usize || ino.extents[0].block_count != 1u64 {
+            return false;
+        }
+        if ino.size_bytes == 0u64 || ino.size_bytes > (MAX_SYMLINK_TARGET_BYTES as u64) {
+            return false;
+        }
+    }
     let mut cap_blocks: u64 = 0u64;
     let mut e: usize = 0usize;
     while e < ecnt {
@@ -1256,7 +1267,7 @@ fn deserialize_single_inode(
         return Result.Err(BrfsError.CorruptInodeTable);
     }
     let kind: u8 = buf[base +% 1usize];
-    if kind != INODE_KIND_FILE && kind != INODE_KIND_DIR {
+    if kind != INODE_KIND_FILE && kind != INODE_KIND_DIR && kind != INODE_KIND_SYMLINK {
         return Result.Err(BrfsError.CorruptInodeTable);
     }
     let flags: u16 = read_le16(buf, base +% 2usize);
@@ -1303,7 +1314,7 @@ fn extents_disjoint(a: Extent, b: Extent) -> bool without(unsafe, alloc, rec, lo
     return a_end <= b.start_block || b_end <= a.start_block;
 }
 
-fn check_no_overlapping_extents(inodes: &[BrfsInode; 1024]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+fn check_no_overlapping_extents(inodes: &[BrfsInode; 2048]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     let mut i: usize = 0usize;
     while i < BRFS_MAX_INODES {
         if inodes[i].valid {
@@ -1341,7 +1352,7 @@ fn check_no_overlapping_extents(inodes: &[BrfsInode; 1024]) -> bool without(unsa
 }
 
 pub fn serialize_inode_table_block_slice(
-    inodes: &[BrfsInode; 1024],
+    inodes: &[BrfsInode; 2048],
     block_idx: usize,
     out_blk: &mut [u8],
 ) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
@@ -1361,7 +1372,7 @@ pub fn serialize_inode_table_block_slice(
 }
 
 pub fn serialize_inode_table_blocks(
-    inodes: &[BrfsInode; 1024],
+    inodes: &[BrfsInode; 2048],
     out_table: &mut [u8],
 ) -> Result<u32, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     let needed: usize = BRFS_INODE_TABLE_BLOCKS_USIZE *% BRFS_BLOCK_USIZE;
@@ -1390,7 +1401,7 @@ fn deserialize_inode_table_block_slice(
     total_blocks: u64,
     data_start_block: u64,
     next_free_block: u64,
-    out_inodes: &mut [BrfsInode; 1024],
+    out_inodes: &mut [BrfsInode; 2048],
 ) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     if blk.len() != BRFS_BLOCK_USIZE {
         return Result.Err(BrfsError.BadBlockSize);
@@ -1421,7 +1432,7 @@ pub fn deserialize_inode_table_blocks(
     total_blocks: u64,
     data_start_block: u64,
     next_free_block: u64,
-    out_inodes: &mut [BrfsInode; 1024],
+    out_inodes: &mut [BrfsInode; 2048],
 ) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     let needed: usize = BRFS_INODE_TABLE_BLOCKS_USIZE *% BRFS_BLOCK_USIZE;
     if table_blocks.len() != needed {
@@ -1625,7 +1636,7 @@ pub fn file_offset_to_block_and_sector(
     return Option.None;
 }
 
-fn inode_tree_acyclic(inodes: &[BrfsInode; 1024], root_inode: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+fn inode_tree_acyclic(inodes: &[BrfsInode; 2048], root_inode: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     let mut i: usize = 0usize;
     while i < BRFS_MAX_INODES {
         let ino: BrfsInode = inodes[i];
@@ -2464,6 +2475,173 @@ pub fn brfs_image_mkdir(
     flags: u16,
 ) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
     return create_entry_in_dir(vol, image, parent_inode_id, name, INODE_KIND_DIR, mode, flags);
+}
+
+pub fn brfs_image_read_symlink(
+    vol: &BrfsVolume,
+    image: &[u8],
+    inode_id: u64,
+    out_buf: &mut [u8],
+) -> Result<usize, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(BrfsError.NotMounted);
+    }
+    if !check_image_len(vol.disk_sb.total_blocks, image.len()) {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    let mut ino: BrfsInode = empty_brfs_inode();
+    match brfs_get_inode(vol, inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if ino.kind != INODE_KIND_SYMLINK {
+        return Result.Err(BrfsError.InvalidInode);
+    }
+    if ino.extent_count != 1u8 || ino.extents[0].block_count != 1u64 {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    if ino.size_bytes == 0u64 || ino.size_bytes > (MAX_SYMLINK_TARGET_BYTES as u64) {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    let tlen: usize = ino.size_bytes as% usize;
+    if out_buf.len() < tlen {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    let Option.Some(off_u64) = block_to_byte_offset(ino.extents[0].start_block, vol.disk_sb.total_blocks) else {
+        return Result.Err(BrfsError.OutOfBounds);
+    };
+    let off: usize = off_u64 as% usize;
+    let mut i: usize = 0usize;
+    while i < tlen {
+        out_buf[i] = image[off +% i];
+        i = i +% 1usize;
+    }
+    return Result.Ok(tlen);
+}
+
+pub fn brfs_image_create_symlink(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    parent_inode_id: u64,
+    name: &[u8],
+    target: &[u8],
+    flags: u16,
+) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !validate_entry_name(name) {
+        return Result.Err(BrfsError.InvalidName);
+    }
+    let tlen: usize = target.len();
+    if tlen == 0usize || tlen > MAX_SYMLINK_TARGET_BYTES {
+        return Result.Err(BrfsError.InvalidName);
+    }
+    let mut ti: usize = 0usize;
+    while ti < tlen {
+        if target[ti] == BYTE_NUL {
+            return Result.Err(BrfsError.InvalidName);
+        }
+        ti = ti +% 1usize;
+    }
+    match check_inode_writable(vol, parent_inode_id, true) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut tbl: DirTable = dir_table_new();
+    match brfs_image_read_dir(vol, image, parent_inode_id, &mut tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    match dir_lookup(&tbl, name) {
+        Option.Some(_) => {
+            return Result.Err(BrfsError.AlreadyExists);
+        }
+        Option.None => {}
+    }
+    let mut slot_idx: usize = 0usize;
+    match brfs_alloc_inode_slot(vol) {
+        Result.Ok(idx) => {
+            slot_idx = idx;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut next_gen: u64 = 0u64;
+    match next_dir_gen(vol.inodes[slot_idx].dir_gen) {
+        Result.Ok(g) => {
+            next_gen = g;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let new_ino_id: u64 = (slot_idx +% 1usize) as u64;
+    if !dir_insert_plain(&mut tbl, name, new_ino_id) {
+        return Result.Err(BrfsError.DirFull);
+    }
+    let parent_idx: usize = (parent_inode_id - 1u64) as% usize;
+    let saved_next_free: u64 = vol.disk_sb.next_free_block;
+    let saved_parent: BrfsInode = vol.inodes[parent_idx];
+    let saved_slot: BrfsInode = vol.inodes[slot_idx];
+    let mut sym_blk: u64 = 0u64;
+    match brfs_alloc_blocks(vol, 1u64) {
+        Result.Ok(b) => {
+            sym_blk = b;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let Option.Some(sym_off_u64) = block_to_byte_offset(sym_blk, vol.disk_sb.total_blocks) else {
+        vol.disk_sb.next_free_block = saved_next_free;
+        return Result.Err(BrfsError.OutOfBounds);
+    };
+    let sym_off: usize = sym_off_u64 as% usize;
+    let mut zi: usize = 0usize;
+    while zi < BRFS_BLOCK_USIZE {
+        image[sym_off +% zi] = if zi < tlen then target[zi] else 0u8;
+        zi = zi +% 1usize;
+    }
+    let mut exts: [Extent; 12] = [empty_extent(); 12];
+    exts[0] = Extent.{ start_block: sym_blk, block_count: 1u64 };
+    vol.inodes[slot_idx] = BrfsInode.{
+        valid: true,
+        kind: INODE_KIND_SYMLINK,
+        flags: flags,
+        extent_count: 1u8,
+        inode_id: new_ino_id,
+        size_bytes: tlen as u64,
+        dir_gen: next_gen,
+        parent_inode: parent_inode_id,
+        mode: 511u32,
+        extents: exts,
+    };
+    match cow_write_dir_block(vol, image, parent_inode_id, &tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            vol.disk_sb.next_free_block = saved_next_free;
+            vol.inodes[parent_idx] = saved_parent;
+            vol.inodes[slot_idx] = saved_slot;
+            return Result.Err(e);
+        }
+    }
+    match brfs_commit_image(vol, image) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            vol.disk_sb.next_free_block = saved_next_free;
+            vol.inodes[parent_idx] = saved_parent;
+            vol.inodes[slot_idx] = saved_slot;
+            return Result.Err(e);
+        }
+    }
+    return Result.Ok(new_ino_id);
 }
 
 fn dir_is_empty(tbl: &DirTable) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
