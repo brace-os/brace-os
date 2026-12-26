@@ -331,9 +331,6 @@ pub fn unix_recv_msg(
     let recv_fds_cap = out_fds.len();
     let avail_fds = src.pending_rights_count;
     let delivered_fds = if avail_fds <= recv_fds_cap then avail_fds else recv_fds_cap;
-    if avail_fds > recv_fds_cap {
-        out_flags = out_flags | MSG_CTRUNC;
-    }
     for i in 0usize..delivered_fds {
         let mut xfer = src.pending_rights[i];
         if apply_cloexec {
@@ -341,14 +338,18 @@ pub fn unix_recv_msg(
         }
         out_fds[i] = xfer;
     }
-    let rem_fds = avail_fds - delivered_fds;
-    for i in 0usize..rem_fds {
-        src.pending_rights[i] = src.pending_rights[delivered_fds + i];
+    if avail_fds > recv_fds_cap {
+        out_flags = out_flags | MSG_CTRUNC;
+        for i in 0usize..SCM_MAX_FD {
+            src.pending_rights[i] = empty_cap_transfer();
+        }
+        src.pending_rights_count = 0usize;
+    } else {
+        for i in 0usize..SCM_MAX_FD {
+            src.pending_rights[i] = empty_cap_transfer();
+        }
+        src.pending_rights_count = 0usize;
     }
-    for i in rem_fds..SCM_MAX_FD {
-        src.pending_rights[i] = empty_cap_transfer();
-    }
-    src.pending_rights_count = rem_fds;
     return Result.Ok((to_copy, out_flags, delivered_fds));
 }
 
@@ -578,4 +579,39 @@ pub fn pty_read_slave(pty: &mut PtyPair, out: &mut [u8]) -> isize {
         pty.line_ready = pty.m2s_len > 0usize;
     }
     return to_read as% isize;
+}
+
+pub fn pty_read_master(pty: &mut PtyPair, out: &mut [u8]) -> isize {
+    if !pty.active {
+        return -nr.EBADF;
+    }
+    if pty.s2m_len == 0usize {
+        return -nr.EAGAIN;
+    }
+    let to_read = if out.len() < pty.s2m_len then out.len() else pty.s2m_len;
+    for i in 0usize..to_read {
+        out[i] = pty.slave_to_master[i];
+    }
+    let rem = pty.s2m_len - to_read;
+    for i in 0usize..rem {
+        pty.slave_to_master[i] = pty.slave_to_master[to_read + i];
+    }
+    pty.s2m_len = rem;
+    return to_read as% isize;
+}
+
+pub fn pty_write_slave(pty: &mut PtyPair, data: &[u8]) -> isize {
+    if !pty.active {
+        return -nr.EBADF;
+    }
+    let mut written: usize = 0usize;
+    for i in 0usize..data.len() {
+        if pty.s2m_len >= PTY_BUF {
+            return if written == 0usize then -nr.EAGAIN else (written as% isize);
+        }
+        pty.slave_to_master[pty.s2m_len] = data[i];
+        pty.s2m_len = pty.s2m_len + 1usize;
+        written = written + 1usize;
+    }
+    return written as% isize;
 }

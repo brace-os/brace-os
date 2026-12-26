@@ -1083,6 +1083,8 @@ def grantScopedPerm (perm requestedMode : Nat) (appState : Nat) : Option Nat :=
     none
   else if requestedMode == grantDenied then
     some grantDenied
+  else if appState == appStateTerminated then
+    none
   else if !isValidGrantMode requestedMode then
     none
   else if isForegroundOnlyPerm perm && appState != appStateForeground then
@@ -1184,17 +1186,32 @@ theorem grantScopedPerm_fg_only_requires_foreground
   · by_cases hDen : requestedMode = grantDenied
     · simp [hG, hDen] at hGrant
       exact False.elim (hNotDenied hGrant.symm)
-    · by_cases hMode : isValidGrantMode requestedMode = true
-      · by_cases hState : (appState != appStateForeground) = true
-        · simp [hG, hDen, hMode, hFg, hState] at hGrant
-        · simp [hG, hDen, hMode, hFg, hState] at hGrant
-          subst hGrant
-          have hStateEq : appState = appStateForeground := by
-            simpa [bne_iff_ne] using hState
-          unfold isValidGrantMode at hMode
-          simp only [Bool.or_eq_true, beq_iff_eq] at hMode
-          exact ⟨hStateEq, hMode⟩
-      · simp [hG, hDen, hMode] at hGrant
+    · by_cases hTerm : appState = appStateTerminated
+      · simp [hDen, hTerm] at hGrant
+      · by_cases hMode : isValidGrantMode requestedMode = true
+        · by_cases hState : (appState != appStateForeground) = true
+          · simp [hG, hDen, hTerm, hMode, hFg, hState] at hGrant
+          · simp [hG, hDen, hTerm, hMode, hFg, hState] at hGrant
+            subst hGrant
+            have hStateEq : appState = appStateForeground := by
+              simpa [bne_iff_ne] using hState
+            unfold isValidGrantMode at hMode
+            simp only [Bool.or_eq_true, beq_iff_eq] at hMode
+            exact ⟨hStateEq, hMode⟩
+        · simp [hG, hDen, hTerm, hMode] at hGrant
+
+theorem grantScopedPerm_terminated_rejected
+    (perm requestedMode : Nat) (hNotDenied : requestedMode ≠ grantDenied) :
+    grantScopedPerm perm requestedMode appStateTerminated = none := by
+  unfold grantScopedPerm
+  by_cases hG : (!isKnownPerm perm || !isValidAppState appStateTerminated) = true
+  · simp [hG]
+  · simp [hG, hNotDenied]
+
+theorem grantScopedPerm_localNet_terminated_rejected
+    (requestedMode : Nat) (hNotDenied : requestedMode ≠ grantDenied) :
+    grantScopedPerm permLocalNet requestedMode appStateTerminated = none :=
+  grantScopedPerm_terminated_rejected permLocalNet requestedMode hNotDenied
 
 theorem effectivePermActive_denied_always_false
     (perm appState : Nat) (consumed : Bool) :
@@ -1548,5 +1565,240 @@ theorem witness_clean_data_invalidates_old_picker_cap :
     authorizePickerAccess (mintPickerCap 101 42 old.permEpoch) 101 next.permEpoch 42 false = false ∧
     authorizePickerAccess (mintPickerCap 101 42 next.permEpoch) 202 next.permEpoch 42 false = false := by
   decide
+
+def encodeLe32 (v : BitVec 32) : List (BitVec 8) :=
+  [ BitVec.setWidth 8 v
+  , BitVec.setWidth 8 (v >>> 8)
+  , BitVec.setWidth 8 (v >>> 16)
+  , BitVec.setWidth 8 (v >>> 24) ]
+
+def encodeLe64 (v : BitVec 64) : List (BitVec 8) :=
+  [ BitVec.setWidth 8 v
+  , BitVec.setWidth 8 (v >>> 8)
+  , BitVec.setWidth 8 (v >>> 16)
+  , BitVec.setWidth 8 (v >>> 24)
+  , BitVec.setWidth 8 (v >>> 32)
+  , BitVec.setWidth 8 (v >>> 40)
+  , BitVec.setWidth 8 (v >>> 48)
+  , BitVec.setWidth 8 (v >>> 56) ]
+
+def brapkDomainTag : List (BitVec 8) :=
+  [0x42#8, 0x52#8, 0x41#8, 0x50#8, 0x4B#8, 0x30#8, 0x30#8, 0x31#8]
+
+structure ApkHashInput where
+  appId : BitVec 32
+  versionCode : BitVec 64
+  signerCert : List (BitVec 8)
+  prefixBytes : List (BitVec 8)
+  centralDirTail : List (BitVec 8)
+deriving DecidableEq, Repr
+
+def serializeApkSectionsForSha384 (inp : ApkHashInput) : List (BitVec 8) :=
+  brapkDomainTag ++
+  encodeLe32 inp.appId ++
+  encodeLe64 inp.versionCode ++
+  encodeLe64 (BitVec.ofNat 64 inp.signerCert.length) ++
+  inp.signerCert ++
+  encodeLe64 (BitVec.ofNat 64 inp.prefixBytes.length) ++
+  inp.prefixBytes ++
+  encodeLe64 (BitVec.ofNat 64 inp.centralDirTail.length) ++
+  inp.centralDirTail
+
+theorem encodeLe32_injective (a b : BitVec 32) (h : encodeLe32 a = encodeLe32 b) : a = b := by
+  unfold encodeLe32 at h
+  simp only [List.cons.injEq, and_true] at h
+  rcases h with ⟨h0, h1, h2, h3⟩
+  apply BitVec.eq_of_toNat_eq
+  have ha := a.isLt
+  have hb := b.isLt
+  have t0 := congrArg BitVec.toNat h0
+  have t1 := congrArg BitVec.toNat h1
+  have t2 := congrArg BitVec.toNat h2
+  have t3 := congrArg BitVec.toNat h3
+  simp only [BitVec.toNat_setWidth, BitVec.toNat_ushiftRight] at t0 t1 t2 t3
+  omega
+
+theorem encodeLe64_injective (a b : BitVec 64) (h : encodeLe64 a = encodeLe64 b) : a = b := by
+  unfold encodeLe64 at h
+  simp only [List.cons.injEq, and_true] at h
+  rcases h with ⟨h0, h1, h2, h3, h4, h5, h6, h7⟩
+  apply BitVec.eq_of_toNat_eq
+  have ha := a.isLt
+  have hb := b.isLt
+  have t0 := congrArg BitVec.toNat h0
+  have t1 := congrArg BitVec.toNat h1
+  have t2 := congrArg BitVec.toNat h2
+  have t3 := congrArg BitVec.toNat h3
+  have t4 := congrArg BitVec.toNat h4
+  have t5 := congrArg BitVec.toNat h5
+  have t6 := congrArg BitVec.toNat h6
+  have t7 := congrArg BitVec.toNat h7
+  simp only [BitVec.toNat_setWidth, BitVec.toNat_ushiftRight] at t0 t1 t2 t3 t4 t5 t6 t7
+  omega
+
+theorem list_append_eq_of_same_len {α : Type} :
+    ∀ {xs1 xs2 ys1 ys2 : List α}, xs1.length = xs2.length → xs1 ++ ys1 = xs2 ++ ys2 → xs1 = xs2 ∧ ys1 = ys2
+  | [], [], _, _, _, he => ⟨rfl, he⟩
+  | x :: xs, y :: ys, ys1, ys2, hlen, he => by
+    simp only [List.length_cons, Nat.succ.injEq] at hlen
+    simp only [List.cons_append, List.cons.injEq] at he
+    have ih := list_append_eq_of_same_len hlen he.2
+    rw [he.1, ih.1]
+    exact ⟨rfl, ih.2⟩
+
+theorem serializeApkSectionsForSha384_binds_app_and_version
+    (i1 i2 : ApkHashInput)
+    (hne : i1.appId ≠ i2.appId ∨ i1.versionCode ≠ i2.versionCode) :
+    serializeApkSectionsForSha384 i1 ≠ serializeApkSectionsForSha384 i2 := by
+  intro heq
+  unfold serializeApkSectionsForSha384 at heq
+  have h1 := list_append_eq_of_same_len (xs1 := brapkDomainTag) (xs2 := brapkDomainTag) rfl heq
+  have h2 := list_append_eq_of_same_len (xs1 := encodeLe32 i1.appId) (xs2 := encodeLe32 i2.appId) rfl h1.2
+  have h3 := list_append_eq_of_same_len (xs1 := encodeLe64 i1.versionCode) (xs2 := encodeLe64 i2.versionCode) rfl h2.2
+  rcases hne with ha | hv
+  · exact ha (encodeLe32_injective _ _ h2.1)
+  · exact hv (encodeLe64_injective _ _ h3.1)
+
+structure AppGenHwm where
+  valid : Bool
+  appId : BitVec 32
+  dataDirGen : BitVec 64
+  keySlotGen : BitVec 64
+  permEpoch : BitVec 64
+deriving DecidableEq, Repr
+
+structure InstallRegistryHwm where
+  installed : Option InstalledApp
+  hwm : Option AppGenHwm
+deriving DecidableEq, Repr
+
+def uninstallPreservingHwm (st : InstallRegistryHwm) : Option InstallRegistryHwm :=
+  match st.installed with
+  | none => none
+  | some old =>
+    let nextHwm : AppGenHwm := match st.hwm with
+      | none => {
+          valid := true
+          appId := BitVec.ofNat 32 old.appId
+          dataDirGen := BitVec.ofNat 64 old.dataDirGen
+          keySlotGen := BitVec.ofNat 64 old.keySlotGen
+          permEpoch := BitVec.ofNat 64 old.permEpoch
+        }
+      | some cur =>
+        if cur.appId != BitVec.ofNat 32 old.appId then cur
+        else {
+          valid := true
+          appId := cur.appId
+          dataDirGen := BitVec.ofNat 64 (max old.dataDirGen cur.dataDirGen.toNat)
+          keySlotGen := BitVec.ofNat 64 (max old.keySlotGen cur.keySlotGen.toNat)
+          permEpoch := BitVec.ofNat 64 (max old.permEpoch cur.permEpoch.toNat)
+        }
+    some { installed := none, hwm := some nextHwm }
+
+def reinstallAfterUninstallWithHwm (st : InstallRegistryHwm) (pkg : LocalPkg) :
+    Option (InstallRegistryHwm × InstalledApp) :=
+  if hasDexMagicAtZero pkg.first4BytesLe || !pkg.sigVerified || !isValidSigScheme pkg.schemeId ||
+     pkg.signerHash == 0 || pkg.versionCode == 0 || pkg.appId == 0 then
+    none
+  else if st.installed.isSome then
+    none
+  else
+    let (nextD, nextK, nextP) := match st.hwm with
+      | none => (some 1, some 1, some 1)
+      | some hwm =>
+        if !hwm.valid || hwm.appId != BitVec.ofNat 32 pkg.appId then
+          (some 1, some 1, some 1)
+        else if hwm.dataDirGen.toNat ≥ maxGenU64 ||
+                hwm.keySlotGen.toNat ≥ maxGenU64 ||
+                hwm.permEpoch.toNat ≥ maxGenU64 then
+          (none, none, none)
+        else
+          (some (hwm.dataDirGen.toNat + 1),
+           some (hwm.keySlotGen.toNat + 1),
+           some (hwm.permEpoch.toNat + 1))
+    match nextD, nextK, nextP with
+    | some d, some k, some p =>
+      let ins : InstalledApp := {
+        appId := pkg.appId
+        signerHash := pkg.signerHash
+        versionCode := pkg.versionCode
+        dataDirGen := d
+        keySlotGen := k
+        permEpoch := p
+      }
+      let hwm' : AppGenHwm := {
+        valid := true
+        appId := BitVec.ofNat 32 pkg.appId
+        dataDirGen := BitVec.ofNat 64 d
+        keySlotGen := BitVec.ofNat 64 k
+        permEpoch := BitVec.ofNat 64 p
+      }
+      some ({ installed := some ins, hwm := some hwm' }, ins)
+    | _, _, _ => none
+
+theorem uninstall_reinstall_rotates_past_preuninstall_hwm
+    (old ins : InstalledApp) (pkg : LocalPkg) (st1 st2 : InstallRegistryHwm)
+    (hApp : pkg.appId = old.appId)
+    (hBounded : old.appId < 2 ^ 32 ∧ old.dataDirGen < maxGenU64 ∧
+      old.keySlotGen < maxGenU64 ∧ old.permEpoch < maxGenU64)
+    (hun : uninstallPreservingHwm { installed := some old, hwm := none } = some st1)
+    (hre : reinstallAfterUninstallWithHwm st1 pkg = some (st2, ins)) :
+    ins.dataDirGen = old.dataDirGen + 1 ∧
+    ins.keySlotGen = old.keySlotGen + 1 ∧
+    ins.permEpoch = old.permEpoch + 1 := by
+  unfold uninstallPreservingHwm at hun
+  injection hun with hst1
+  subst hst1
+  unfold reinstallAfterUninstallWithHwm at hre
+  dsimp only at hre
+  split at hre
+  · contradiction
+  · split at hre
+    · contradiction
+    · have hId : BitVec.ofNat 32 old.appId = BitVec.ofNat 32 pkg.appId := by rw [hApp]
+      have hD : (BitVec.ofNat 64 old.dataDirGen).toNat = old.dataDirGen := by
+        simp [BitVec.toNat_ofNat]; unfold maxGenU64 at hBounded; omega
+      have hK : (BitVec.ofNat 64 old.keySlotGen).toNat = old.keySlotGen := by
+        simp [BitVec.toNat_ofNat]; unfold maxGenU64 at hBounded; omega
+      have hP : (BitVec.ofNat 64 old.permEpoch).toNat = old.permEpoch := by
+        simp [BitVec.toNat_ofNat]; unfold maxGenU64 at hBounded; omega
+      have hNotSat : (decide (old.dataDirGen ≥ maxGenU64) ||
+          decide (old.keySlotGen ≥ maxGenU64) ||
+          decide (old.permEpoch ≥ maxGenU64)) = false := by
+        simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]
+        omega
+      simp only [Bool.not_true, bne_self_eq_false, Bool.false_or, hId, hD, hK, hP,
+        Bool.false_eq_true, ↓reduceIte, hNotSat] at hre
+      cases hre
+      exact ⟨rfl, rfl, rfl⟩
+
+theorem uninstall_reinstall_rejects_stale_preuninstall_picker_cap
+    (old ins : InstalledApp) (pkg : LocalPkg) (st1 st2 : InstallRegistryHwm)
+    (inodeId reqInode : Nat) (reqWrite : Bool)
+    (hApp : pkg.appId = old.appId)
+    (hBounded : old.appId < 2 ^ 32 ∧ old.dataDirGen < maxGenU64 ∧
+      old.keySlotGen < maxGenU64 ∧ old.permEpoch < maxGenU64)
+    (hun : uninstallPreservingHwm { installed := some old, hwm := none } = some st1)
+    (hre : reinstallAfterUninstallWithHwm st1 pkg = some (st2, ins)) :
+    authorizePickerAccess (mintPickerCap old.appId inodeId old.permEpoch) ins.appId ins.permEpoch reqInode reqWrite = false := by
+  have hrot := uninstall_reinstall_rotates_past_preuninstall_hwm old ins pkg st1 st2 hApp hBounded hun hre
+  exact authorizePickerAccess_stale_gen_rejected
+    (mintPickerCap old.appId inodeId old.permEpoch) ins.appId ins.permEpoch reqInode reqWrite
+    (by simp [mintPickerCap_gen]; omega)
+
+theorem uninstall_reinstall_rejects_hwm_overflow
+    (hwm : AppGenHwm) (pkg : LocalPkg)
+    (hValid : hwm.valid = true)
+    (hId : hwm.appId = BitVec.ofNat 32 pkg.appId)
+    (hSat : hwm.permEpoch.toNat ≥ maxGenU64) :
+    reinstallAfterUninstallWithHwm { installed := none, hwm := some hwm } pkg = none := by
+  unfold reinstallAfterUninstallWithHwm
+  dsimp only
+  split
+  · rfl
+  · split
+    · contradiction
+    · have hAppF : (hwm.appId != BitVec.ofNat 32 pkg.appId) = false := by simp [hId]
+      simp [hValid, hAppF, hSat]
 
 end BraceSec

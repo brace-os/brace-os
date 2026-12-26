@@ -4,6 +4,12 @@ defaultTargets = ["BraceDex", "Axioms"]
 [leanOptions]
 autoImplicit = false
 
+[[require]]
+name = "stavecore"
+git = "https://github.com/stave-lang/stave"
+subDir = "formal"
+rev = "48ffc11200febf196b5e763ec667adcaf996aedf"
+
 [[lean_lib]]
 name = "BraceDex"
 

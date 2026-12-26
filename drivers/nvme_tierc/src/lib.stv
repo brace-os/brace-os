@@ -21,6 +21,8 @@ pub enum TierCError {
     PasidRequired,
     StreamMismatch,
     BufferTooSmall,
+    BufferUnaligned,
+    BufferOverlap,
     QueueFull,
     OffsetOutOfRange,
     MmioFailed,
@@ -29,6 +31,16 @@ pub enum TierCError {
 }
 
 impl Copy for TierCError {}
+
+pub struct NvmeCqe {
+    pub dw0: u32,
+    pub sq_head: u16,
+    pub sq_id: u16,
+    pub cid: u16,
+    pub status: u16,
+}
+
+impl Copy for NvmeCqe {}
 
 pub struct TierCCapability {
     pub has_sriov_vf: bool,
@@ -60,6 +72,12 @@ impl<T: Flat, const DOM: u32> BoundDmaBuf<T, DOM> {
             Result.Err(e) => {
                 return Result.Err((inner, e));
             }
+        }
+        if inner.epoch == 0u64 {
+            return Result.Err((inner, TierCError.ReclaimUnsafe));
+        }
+        if (iova & ((NVME_PAGE_SIZE as u64) - 1u64)) != 0u64 {
+            return Result.Err((inner, TierCError.BufferUnaligned));
         }
         if iova > dma_ring.MAX_ADDR_U64 - (inner.len_bytes as u64) {
             return Result.Err((inner, TierCError.OffsetOutOfRange));
@@ -136,7 +154,9 @@ pub struct NvmeUserQueuePair<const DOM: u32> {
     qid: u16,
     qdepth: u32,
     sq_tail: u32,
+    sq_head: u32,
     cq_head: u32,
+    cq_phase: u16,
     sq_buf: BoundDmaBuf<u8, DOM>,
     cq_buf: BoundDmaBuf<u8, DOM>,
     db_window: DoorbellWindow<DOM>,
@@ -178,19 +198,19 @@ fn checked_add_usize(a: usize, b: usize) -> Result<usize, TierCError> {
     return Result.Ok(a + b);
 }
 
-fn checked_db_qid_offset(qid: u16, stride_bytes: usize, window_span: usize, is_vf_isolated: bool) -> Result<usize, TierCError> {
-    if stride_bytes < NVME_STD_DB_STRIDE || (stride_bytes & (stride_bytes - 1usize)) != 0usize {
+fn checked_db_qid_offset(qid: u16, stride_bytes: usize, window_span: usize) -> Result<usize, TierCError> {
+    if qid == 0u16 {
+        return Result.Err(TierCError.AdminRegMappingForbidden);
+    }
+    if stride_bytes < NVME_STD_DB_STRIDE || stride_bytes >= NVME_PAGE_SIZE || (stride_bytes & (stride_bytes - 1usize)) != 0usize {
         return Result.Err(TierCError.InvalidDoorbellStride);
     }
-    let mut rel_off: usize = 0usize;
-    if !(is_vf_isolated && stride_bytes >= NVME_PAGE_SIZE) {
-        let idx = (qid as usize) * 2usize;
-        if idx > 0usize && stride_bytes > mmio.MMIO_MAX_ADDR / idx {
-            return Result.Err(TierCError.OffsetOutOfRange);
-        }
-        rel_off = idx * stride_bytes;
+    let idx = (qid as usize) * 2usize;
+    if stride_bytes > mmio.MMIO_MAX_ADDR / idx {
+        return Result.Err(TierCError.OffsetOutOfRange);
     }
-    if rel_off > window_span || window_span - rel_off < 4usize {
+    let rel_off = idx * stride_bytes;
+    if rel_off > window_span || window_span - rel_off < stride_bytes + 4usize {
         return Result.Err(TierCError.DoorbellOutOfBounds);
     }
     return Result.Ok(rel_off);
@@ -225,8 +245,14 @@ pub fn setup_user_sq_cq_from_region<const DOM: u32>(
             return Result.Err((sq_buf, cq_buf, e));
         }
     }
-    let eff_stride = if cap.db_stride_bytes == 0usize then NVME_STD_DB_STRIDE else cap.db_stride_bytes;
-    match checked_db_qid_offset(qid, eff_stride, db_span, cap.has_sriov_vf) {
+    if qid == 0u16 {
+        return Result.Err((sq_buf, cq_buf, TierCError.AdminRegMappingForbidden));
+    }
+    if cap.db_stride_bytes == 0usize {
+        return Result.Err((sq_buf, cq_buf, TierCError.InvalidDoorbellStride));
+    }
+    let eff_stride = cap.db_stride_bytes;
+    match checked_db_qid_offset(qid, eff_stride, db_span) {
         Result.Ok(_) => {}
         Result.Err(e) => {
             return Result.Err((sq_buf, cq_buf, e));
@@ -235,16 +261,35 @@ pub fn setup_user_sq_cq_from_region<const DOM: u32>(
     if qdepth < NVME_MIN_QDEPTH || qdepth > NVME_MAX_QDEPTH {
         return Result.Err((sq_buf, cq_buf, TierCError.InvalidQueueDepth));
     }
+    if sq_buf.epoch() == 0u64 || cq_buf.epoch() == 0u64 {
+        return Result.Err((sq_buf, cq_buf, TierCError.ReclaimUnsafe));
+    }
     if sq_buf.stream_id() != cap.stream_id || sq_buf.pasid() != cap.pasid {
         return Result.Err((sq_buf, cq_buf, TierCError.StreamMismatch));
     }
     if cq_buf.stream_id() != cap.stream_id || cq_buf.pasid() != cap.pasid {
         return Result.Err((sq_buf, cq_buf, TierCError.StreamMismatch));
     }
+    let page_mask_u64 = (NVME_PAGE_SIZE as u64) - 1u64;
+    if (sq_buf.iova() & page_mask_u64) != 0u64 || (cq_buf.iova() & page_mask_u64) != 0u64 {
+        return Result.Err((sq_buf, cq_buf, TierCError.BufferUnaligned));
+    }
+    if sq_buf.slot_id() == cq_buf.slot_id() {
+        return Result.Err((sq_buf, cq_buf, TierCError.BufferOverlap));
+    }
     let req_sq = (qdepth as usize) * NVME_SQE_BYTES;
     let req_cq = (qdepth as usize) * NVME_CQE_BYTES;
     if (sq_buf.len_bytes() as usize) < req_sq || (cq_buf.len_bytes() as usize) < req_cq {
         return Result.Err((sq_buf, cq_buf, TierCError.BufferTooSmall));
+    }
+    let sq_len_u64 = sq_buf.len_bytes() as u64;
+    let cq_len_u64 = cq_buf.len_bytes() as u64;
+    if sq_len_u64 > 0u64 && cq_len_u64 > 0u64 {
+        let sq_end = sq_buf.iova() + (sq_len_u64 - 1u64);
+        let cq_end = cq_buf.iova() + (cq_len_u64 - 1u64);
+        if sq_buf.iova() <= cq_end && cq_buf.iova() <= sq_end {
+            return Result.Err((sq_buf, cq_buf, TierCError.BufferOverlap));
+        }
     }
     let mut db_reg = bar;
     match bar.subregion(db_offset, db_span) {
@@ -261,7 +306,9 @@ pub fn setup_user_sq_cq_from_region<const DOM: u32>(
         qid: qid,
         qdepth: qdepth,
         sq_tail: 0u32,
+        sq_head: 0u32,
         cq_head: 0u32,
+        cq_phase: 1u16,
         sq_buf: sq_buf,
         cq_buf: cq_buf,
         db_window: DoorbellWindow::<DOM>.{
@@ -354,8 +401,16 @@ impl<const DOM: u32> NvmeUserQueuePair<DOM> {
         return self.sq_tail;
     }
 
+    pub fn sq_head(&self) -> u32 {
+        return self.sq_head;
+    }
+
     pub fn cq_head(&self) -> u32 {
         return self.cq_head;
+    }
+
+    pub fn cq_phase(&self) -> u16 {
+        return self.cq_phase;
     }
 
     pub fn sq_iova(&self) -> u64 {
@@ -381,6 +436,9 @@ impl<const DOM: u32> NvmeUserQueuePair<DOM> {
         if self.has_pasid && !self.has_sriov_vf && self.pasid == 0u32 {
             return Result.Err(TierCError.PasidRequired);
         }
+        if self.qid == 0u16 {
+            return Result.Err(TierCError.AdminRegMappingForbidden);
+        }
         if self.db_window.offset < NVME_ADMIN_BAR_LIMIT {
             return Result.Err(TierCError.AdminRegMappingForbidden);
         }
@@ -393,14 +451,19 @@ impl<const DOM: u32> NvmeUserQueuePair<DOM> {
         if next_tail >= self.qdepth {
             return Result.Err(TierCError.QueueFull);
         }
-        let qid_off = checked_db_qid_offset(self.qid, self.db_window.stride_bytes, self.db_window.span, self.has_sriov_vf)?;
+        let used_before = if self.sq_tail >= self.sq_head then (self.sq_tail - self.sq_head) else (self.qdepth - self.sq_head + self.sq_tail);
+        let delta = if next_tail >= self.sq_tail then (next_tail - self.sq_tail) else (self.qdepth - self.sq_tail + next_tail);
+        if delta == 0u32 || used_before + delta >= self.qdepth {
+            return Result.Err(TierCError.QueueFull);
+        }
+        let qid_off = checked_db_qid_offset(self.qid, self.db_window.stride_bytes, self.db_window.span)?;
         let total_off = checked_add_usize(self.db_window.offset, qid_off)?;
         if total_off < NVME_ADMIN_BAR_LIMIT {
             return Result.Err(TierCError.AdminRegMappingForbidden);
         }
         let db_addr = checked_add_usize(self.db_window.bar_base, self.db_window.offset)?;
         let _ = checked_add_usize(db_addr, qid_off)?;
-        barriers.dmb_oshst();
+        barriers.dsb_oshst();
         match self.db_window.reg.write_u32(qid_off, next_tail) {
             Result.Ok(()) => {}
             Result.Err(_) => {
@@ -412,7 +475,87 @@ impl<const DOM: u32> NvmeUserQueuePair<DOM> {
         return Result.Ok(());
     }
 
+    pub fn poll_cq(&mut self, cq_cpu_base: usize, coherent: bool) -> Result<Option<NvmeCqe>, TierCError> {
+        if cq_cpu_base == 0usize || (cq_cpu_base & 15usize) != 0usize {
+            return Result.Err(TierCError.BufferUnaligned);
+        }
+        let cq_bytes = (self.qdepth as usize) * NVME_CQE_BYTES;
+        let cq_reg: dma_ring.DmaRegion;
+        match dma_ring.claim_dma_region(self.cq_buf.slot_id(), cq_cpu_base, cq_bytes, self.cq_buf.epoch(), self.cq_buf.iova(), self.stream_id) {
+            Option.Some(r) => {
+                cq_reg = r;
+            }
+            Option.None => {
+                return Result.Err(TierCError.OffsetOutOfRange);
+            }
+        }
+        let cqe_off = (self.cq_head as usize) * NVME_CQE_BYTES;
+        if !coherent {
+            match cq_reg.inval_cache_range(cqe_off, NVME_CQE_BYTES, barriers.DEFAULT_CACHE_LINE) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {
+                    return Result.Err(TierCError.OffsetOutOfRange);
+                }
+            }
+            barriers.dsb_osh();
+        }
+        let mut dw3: u32 = 0u32;
+        match cq_reg.read_once_u32(cqe_off + 12usize) {
+            Result.Ok(v) => { dw3 = v; }
+            Result.Err(_) => { return Result.Err(TierCError.OffsetOutOfRange); }
+        }
+        let status = (dw3 >>% 16u32) as% u16;
+        let cid = (dw3 & 0xFFFFu32) as% u16;
+        if (status & 1u16) != self.cq_phase {
+            return Result.Ok(Option.None);
+        }
+        barriers.dmb_oshld();
+        let mut dw0: u32 = 0u32;
+        let mut dw2: u32 = 0u32;
+        match cq_reg.read_once_u32(cqe_off) {
+            Result.Ok(v) => { dw0 = v; }
+            Result.Err(_) => { return Result.Err(TierCError.OffsetOutOfRange); }
+        }
+        match cq_reg.read_once_u32(cqe_off + 8usize) {
+            Result.Ok(v) => { dw2 = v; }
+            Result.Err(_) => { return Result.Err(TierCError.OffsetOutOfRange); }
+        }
+        let new_sq_head = dw2 & 0xFFFFu32;
+        if new_sq_head >= self.qdepth {
+            return Result.Err(TierCError.InvalidQueueDepth);
+        }
+        let new_sq_id = (dw2 >>% 16u32) as% u16;
+        let mut next_cq_head = self.cq_head + 1u32;
+        let mut next_phase = self.cq_phase;
+        if next_cq_head >= self.qdepth {
+            next_cq_head = 0u32;
+            next_phase = next_phase ^ 1u16;
+        }
+        let qid_off = checked_db_qid_offset(self.qid, self.db_window.stride_bytes, self.db_window.span)?;
+        let cq_db_off = checked_add_usize(qid_off, self.db_window.stride_bytes)?;
+        barriers.dsb_oshst();
+        match self.db_window.reg.write_u32(cq_db_off, next_cq_head) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                return Result.Err(TierCError.MmioFailed);
+            }
+        }
+        self.sq_head = new_sq_head;
+        self.cq_head = next_cq_head;
+        self.cq_phase = next_phase;
+        return Result.Ok(Option.Some(NvmeCqe.{
+            dw0: dw0,
+            sq_head: new_sq_head as% u16,
+            sq_id: new_sq_id,
+            cid: cid,
+            status: status,
+        }));
+    }
+
     pub fn reclaim_safe(&self, smmu: &smmuv3.Smmuv3) -> bool {
+        if self.sq_buf.epoch() == 0u64 || self.cq_buf.epoch() == 0u64 {
+            return false;
+        }
         return smmu.dma_reclaim_safe(self.sq_buf.epoch(), self.has_ats)
             && smmu.dma_reclaim_safe(self.cq_buf.epoch(), self.has_ats);
     }
@@ -430,7 +573,9 @@ impl<const DOM: u32> NvmeUserQueuePair<DOM> {
             qid: _,
             qdepth: _,
             sq_tail: _,
+            sq_head: _,
             cq_head: _,
+            cq_phase: _,
             sq_buf,
             cq_buf,
             db_window: _,

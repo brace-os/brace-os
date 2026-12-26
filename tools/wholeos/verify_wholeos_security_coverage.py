@@ -84,7 +84,7 @@ AUTHORITY_MUT_RE = re.compile(
 )
 
 PUB_FN_RE = re.compile(
-    r"^\s*pub\s+(?:(unsafe\s*\([^)]*\))\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>{;]*>)?\s*\(",
+    r'^\s*pub\s+(?:extern(?:\s+"[^"]+")?\s+)?(?:(unsafe\s*\([^)]*\))\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>{;]*>)?\s*\(',
     re.M,
 )
 WITHOUT_CLAUSE_RE = re.compile(r"\bwithout\s*\([^)]*\)")
@@ -227,23 +227,33 @@ def _blank_newlines(match):
 
 
 def classify_hal_fn(name):
-    if any(k in name for k in ("sctlr", "wxn", "span", "enable_pan")):
+    if any(k in name for k in ("sctlr", "wxn", "span", "enable_pan", "disable_pan", "write_vbar")):
         return "halEnforceSctlr"
+    if "abort_bypass" in name:
+        return "mobileSmmuGrant"
     if any(k in name for k in ("claim_mmio", "open_device_mmio", "claim_board")):
         return "halClaimBoardMmio"
-    if "subregion" in name:
+    if any(k in name for k in ("subregion", "claimed_mask")):
         return "halSubregionMmio"
-    if any(k in name for k in ("claim_dma", "from_dma_regions")):
+    if any(k in name for k in ("claim_dma", "from_dma_regions", "claim_tracked")):
         return "halClaimDmaRegion"
-    if any(k in name for k in ("dma_", "ring_", "spsc_", "arm_consumer", "smmu", "cfgi_", "atc_inv")):
+    if "release_tracked" in name:
+        return "kernDmaComplete"
+    if any(k in name for k in ("clear_pte_bbm", "bbm_clear", "bbm_break", "bbm_tlbi")):
+        return "kernBreakPte"
+    if any(k in name for k in ("install_leaf_pte", "bbm_install", "write_ttbr", "write_mair", "tcr_el1", "read_pte", "pte")):
+        return "kernMapPte"
+    if any(k in name for k in ("write_elr", "write_spsr", "write_sp_el0", "eret", "bind_per_core", "unbind_per_core", "mcs_", "mpsc_", "cas_acqrel", "swap_acqrel", "raw_stlr", "raw_ldar", "raw_lse", "raw_atomic", "load_", "store_", "switch_el0")):
+        return "kernContextSwitch"
+    if any(k in name for k in ("tlbi_nh", "cmd_sync", "configure_tables_phys", "dma_", "ring_", "spsc_", "arm_consumer", "smmu", "cfgi_", "atc_inv")):
         return "halDmaIo"
-    if any(k in name for k in ("cache", "icache", "dc_c", "scrub", "tlbi_", "bbm_")):
+    if any(k in name for k in ("cache", "icache", "dc_c", "scrub", "tlbi_")):
         return "halCacheMaint"
-    if any(k in name for k in ("mmio", "read_u", "write_u", "read_once", "write_once", "gic", "spi", "irq", "sgi", "distributor", "rwp", "cpu_iface", "pte")):
-        return "halSubregionMmio"
-    if any(k in name for k in ("dmb", "dsb", "isb", "csdb", "ssbb", "clrbhb", "fence", "wfi", "wfe", "sev", "yield", "pause", "pac", "xpaci", "tpidr", "ctr_el", "mpidr", "esr_el", "far_el", "cntp", "cntv", "cntf", "isar", "daif", "brk", "msr", "mrs", "bind_per_core", "mcs_", "mpsc_", "slab_", "switch_el0", "cas_acqrel", "swap_acqrel", "load_", "store_", "spec_index", "strip_pac", "sb", "raw_", "flat_at")):
+    if any(k in name for k in ("write_u", "read_u", "write_once", "read_once", "raw_mmio", "slab_", "gic", "spi", "irq", "sgi", "distributor", "rwp", "cpu_iface", "mmio")):
+        return "driverMmioIo"
+    if any(k in name for k in ("dmb", "dsb", "isb", "csdb", "ssbb", "clrbhb", "fence", "wfi", "wfe", "sev", "yield", "pause", "pac", "xpaci", "tpidr", "ctr_el", "mpidr", "esr_el", "far_el", "cntp", "cntv", "cntf", "isar", "daif", "brk", "msr", "mrs", "spec_index", "strip_pac", "sb", "raw_", "flat_at")):
         return "halEnforceSctlr"
-    if any(k in name for k in ("version", "base", "size", "addr", "iova", "slot_id", "epoch", "stream_id", "claimed_mask", "is_claimed", "is_spurious", "has_feat", "dline", "iline", "dic_set", "idc_set", "entries", "new", "open", "bind", "from_region", "check_gerror", "pop_event", "read_sctlr", "read_per_core")):
+    if any(k in name for k in ("version", "base", "size", "addr", "iova", "slot_id", "epoch", "stream_id", "is_claimed", "is_spurious", "has_feat", "dline", "iline", "dic_set", "idc_set", "entries", "open", "from_region", "check_gerror", "pop_event", "read_sctlr", "read_per_core")):
         return "pureReadObserver"
     return "halCacheMaint"
 
@@ -255,7 +265,7 @@ def classify_kernel_core_fn(name):
         return "kernReallocSlab"
     if any(k in name for k in ("drain", "remote")):
         return "kernDrainRemoteSlab"
-    if name == "free" or "slab_free" in name:
+    if name == "free" or "slab_free" in name or "phys_free" in name:
         return "kernFreeSlab"
     if any(k in name for k in ("cspace_insert", "mint")):
         return "kernMintCap"
@@ -263,19 +273,21 @@ def classify_kernel_core_fn(name):
         return "kernDeriveCap"
     if "revoke" in name:
         return "kernRevokeCapSubtree"
-    if any(k in name for k in ("pte", "bbm_make", "wxn", "mair", "asid", "sync_icache")):
-        return "kernMapPte"
-    if "bbm_break" in name or "bbm_tlbi" in name:
+    if any(k in name for k in ("unmap_el0_page", "bbm_break", "bbm_tlbi")):
         return "kernBreakPte"
-    if any(k in name for k in ("dma", "consume")):
+    if any(k in name for k in ("map_el0_page", "pte", "bbm_make", "wxn", "mair", "asid", "sync_icache")):
+        return "kernMapPte"
+    if any(k in name for k in ("mmio_bar", "write_mmio")):
+        return "driverMmioIo"
+    if any(k in name for k in ("dma", "consume", "smmu_reclaim")):
         return "kernDmaComplete"
-    if any(k in name for k in ("switch", "sched", "mcs_", "clear_bhb", "smp_", "psci_", "sgi")):
-        return "kernContextSwitch"
     if any(k in name for k in ("reset", "supervise", "breaker", "sbr", "kill", "exit")):
         return "kernResetDomain"
+    if any(k in name for k in ("switch", "sched", "mcs_", "clear_bhb", "smp_", "psci_", "sgi")):
+        return "kernContextSwitch"
     if any(k in name for k in ("broker", "futex", "scm_rights", "pipe", "ring", "rx_drain", "prod_head", "poll_or_arm")):
         return "kernContextSwitch"
-    if any(k in name for k in ("version", "max_cpus", "lookup", "empty_", "class_for", "current_per_core", "cspace_new")):
+    if any(k in name for k in ("version", "max_cpus", "lookup", "empty_", "class_for", "current_per_core", "cspace_new", "pa_to_va")):
         return "pureReadObserver"
     return "kernContextSwitch"
 
@@ -287,33 +299,37 @@ def classify_linuxd_fn(name):
         return "linuxCowWriteFault"
     if any(k in name for k in ("fork", "clone")):
         return "linuxFork"
-    if any(k in name for k in ("splice", "sendmsg", "recvmsg", "unix_send", "unix_recv")):
+    if any(k in name for k in ("splice", "sendmsg", "recvmsg", "unix_send", "unix_recv", "broker_handoff")):
         return "linuxSpliceCopy"
     if any(k in name for k in ("pipe_close", "close")):
         return "linuxPipeClose"
     if any(k in name for k in ("pipe_write", "write")):
         return "linuxPipeWrite"
-    if any(k in name for k in ("pipe_read", "pipe", "epoll", "poll_", "socket", "pty", "memfd", "scm_rights")):
+    if any(k in name for k in ("pipe_read", "pipe", "epoll", "poll_", "socket", "pty", "memfd", "scm_rights", "eventfd", "timerfd")):
         return "linuxPipeRead"
-    if any(k in name for k in ("mmap", "munmap", "elf", "ehdr", "phdr", "rela", "tls", "auxv", "plan_", "vma", "sig", "ucontext", "untag", "sanitize", "dispatch", "openat", "readlink", "cmdline", "resolve", "procfs", "execve")):
+    if any(k in name for k in ("mmap", "munmap", "elf", "ehdr", "phdr", "rela", "tls", "auxv", "plan_", "vma", "sig", "ucontext", "untag", "sanitize", "dispatch", "openat", "readlink", "cmdline", "resolve", "procfs", "execve", "init_context", "tlv")):
         return "linuxMmap"
-    return "pureReadObserver"
+    if any(k in name for k in ("is_", "has_", "get_", "len", "count", "version", "empty_", "abi_", "read_be", "read_le")):
+        return "pureReadObserver"
+    return "linuxMmap"
 
 
 def classify_ui_ux_fn(name):
-    if any(k in name for k in ("is_", "has_", "get_", "len", "count", "width", "height", "stride", "version", "empty_", "default_", "color", "alpha", "metric", "theme_token")):
+    if re.search(r"(?:^|_)(?:is|has|get|empty|default)_", name) or any(
+        k in name for k in ("width", "height", "stride", "version", "color", "alpha", "metric", "theme_token")
+    ) or re.search(r"(?:^|_)(?:len|count)(?:$|_)", name):
         return "pureReadObserver"
     return "uiCompositorTap"
 
 
 def classify_pkg_perm_fn(name):
-    if any(k in name for k in ("install", "pkg_", "verified_pkg", "verify_pkg", "signer", "rollback", "uninstall", "update_app", "registry", "manifest", "dex_zero", "apk")):
+    if any(k in name for k in ("install", "pkg_", "verified_pkg", "verify_pkg", "signer", "rollback", "uninstall", "update_app", "registry", "manifest", "dex_zero", "apk", "ml_dsa", "mldsa", "polyglot")):
         return "pkgLocalInstall"
     if any(k in name for k in ("background", "exit", "revoke", "expire", "suspend", "stop_app")):
         return "permBackgroundExit"
     if any(k in name for k in ("grant", "mint", "issue", "request_perm", "prompt")):
         return "permGrantScoped"
-    if any(k in name for k in ("use", "consume", "check_perm", "acquire", "lease", "sensor", "camera", "mic", "location", "files", "contacts", "notif")):
+    if any(k in name for k in ("use", "consume", "check_perm", "acquire", "lease", "sensor", "camera", "mic", "location", "files", "contacts", "notif", "authorize_picker")):
         return "permUseScoped"
     return "pureReadObserver"
 
@@ -321,10 +337,10 @@ def classify_pkg_perm_fn(name):
 def classify_keystore_fn(name):
     if any(k in name for k in ("wipe", "zeroize", "erase", "destroy", "revoke", "delete")):
         return "secEmergencyWipe"
-    if any(k in name for k in ("lock", "unlock", "bfu", "transition", "gate")):
-        return "secTransitionLock"
-    if any(k in name for k in ("aead", "seal", "open", "encrypt", "decrypt", "sign", "mac", "use_key", "derive", "wrap", "unwrap", "nonce")):
+    if any(k in name for k in ("aead", "seal", "open", "encrypt", "decrypt", "sign", "mac", "use_key", "derive", "wrap", "unwrap", "nonce", "authorize_key")):
         return "secUseKeyAead"
+    if re.search(r"(?:^|_)(?:lock|unlock|bfu|transition|gate)(?:$|_)", name):
+        return "secTransitionLock"
     if any(k in name for k in ("create", "gen", "import", "init", "insert", "alloc", "mint", "new_key", "vault_")):
         return "secCreateKey"
     return "pureReadObserver"
@@ -394,8 +410,27 @@ def classify_core_apps_fn(name):
     return "appCrossDomainIntent"
 
 
+def classify_ir2a64_fn(name):
+    if "sync_" in name and "icache" in name:
+        return "halCacheMaint"
+    if name == "ir2a64_abi_version" or name.startswith("type_") or name.startswith("new_"):
+        return "pureReadObserver"
+    return "dexVerifyTranslate"
+
+
+FILE_EXPLICIT_OVERRIDES = {
+    ("kernel/hal", "smmuv3.stv", "new"): "mobileSmmuGrant",
+    ("kernel/hal", "dma_ring.stv", "new"): "halClaimDmaRegion",
+    ("kernel/hal", "mmio.stv", "new"): "halSubregionMmio",
+    ("kernel/hal", "gicv3.stv", "new"): "driverMmioIo",
+    ("kernel/hal", "hw_state.stv", "new"): "kernContextSwitch",
+    ("kernel/hal", "sysreg.stv", "new"): "halEnforceSctlr",
+    ("kernel/hal", "atomic.stv", "new"): "kernContextSwitch",
+}
+
 EXPLICIT_OVERRIDES = {
     ("kernel/core", "kernel_core_abi_version"): "pureReadObserver",
+    ("kernel/core", "el1_trap_dispatch"): "kernContextSwitch",
     ("kernel/hal", "hal_abi_version"): "pureReadObserver",
     ("linuxd", "linuxd_abi_version"): "pureReadObserver",
     ("linuxd", "linuxd_tier1_syscall_count"): "pureReadObserver",
@@ -414,7 +449,7 @@ EXPLICIT_OVERRIDES = {
     ("kernel/core", "consume_dma_buf"): "kernDmaComplete",
     ("kernel/core", "reclaim_quarantined"): "kernDmaComplete",
     ("kernel/hal", "enforce_sctlr_wxn_pan"): "halEnforceSctlr",
-    ("kernel/hal", "enable_enforce_abort_bypass"): "halEnforceSctlr",
+    ("kernel/hal", "enable_enforce_abort_bypass"): "mobileSmmuGrant",
     ("kernel/hal", "claim_mmio"): "halClaimBoardMmio",
     ("kernel/hal", "claim_mmio_shared"): "halClaimBoardMmio",
     ("kernel/hal", "claim_dma_region"): "halClaimDmaRegion",
@@ -442,11 +477,10 @@ EXPLICIT_OVERRIDES = {
     ("app_stack/lifecycle_doze", "checkpoint_frozen_app"): "appCrossDomainIntent",
     ("uitest/simd_pixel_oracle", "blit_damage_rect_clipped"): "uiCompositorTap",
     ("uitest/simd_pixel_oracle", "blit_damage_rect_with_privacy_mask"): "uiCompositorTap",
-    ("kernel/hal", "bind"): "halEnforceSctlr",
+    ("kernel/hal", "bind"): "kernContextSwitch",
     ("kernel/hal", "pop_event"): "halDmaIo",
     ("kernel/hal", "claimed_mask"): "halSubregionMmio",
-    ("kernel/hal", "read_per_core_addr"): "halEnforceSctlr",
-    ("kernel/hal", "new"): "halSubregionMmio",
+    ("kernel/hal", "read_per_core_addr"): "pureReadObserver",
     ("kernel/hal", "from_region"): "halDmaIo",
     ("platform/verified_boot_auth", "lms_tree_height"): "pureReadObserver",
     ("platform/verified_boot_auth", "lms_replay_state_new"): "platVerifyBoot",
@@ -488,6 +522,7 @@ PACKAGE_CLASSIFIERS = {
     "dex/art_rt": lambda n: "dexGcAccess",
     "dex/dex2ir": lambda n: "dexVerifyTranslate",
     "dex/dex_verify": lambda n: "dexVerifyTranslate",
+    "dex/ir2a64": classify_ir2a64_fn,
     "android_shim/binder_ipc": lambda n: "binderServiceDeath" if any(k in n for k in ("death", "kill", "reset", "dead", "unregister", "reclaim")) else ("binderReadParcel" if any(k in n for k in ("read", "recv", "dequeue", "pop", "deliver", "poll")) else "binderSendParcel"),
     "android_shim/bionic_jni": lambda n: "dexGcAccess" if any(k in n for k in ("ref", "handle", "table", "frame", "global", "local", "pin", "release", "free", "alloc", "obj")) else "dexVerifyTranslate",
     "security/keystore_crypto": classify_keystore_fn,
@@ -596,7 +631,11 @@ def scan_and_audit_stv(valid_ops):
                         audit_errors.append(f"{rel}: {fn_name}: kernel/hal safe pub fn calls unsafe() without visible guard")
 
             key = (pkg, fn_name)
-            op = EXPLICIT_OVERRIDES.get(key)
+            op = FILE_EXPLICIT_OVERRIDES.get((pkg, f.name, fn_name))
+            if op is None:
+                op = EXPLICIT_OVERRIDES.get(key)
+            if op is None and fn_name.endswith("_abi_version"):
+                op = "pureReadObserver"
             if op is None:
                 clf = PACKAGE_CLASSIFIERS.get(pkg)
                 if clf is not None:
@@ -607,8 +646,8 @@ def scan_and_audit_stv(valid_ops):
                 audit_errors.append(f"{rel}: {fn_name}: mapped op '{op}' does not exist in Lean WholeOsOp")
             else:
                 if op == "pureReadObserver":
-                    if re.search(r"&\s*mut\b", params) or AUTHORITY_MUT_RE.search(params):
-                        audit_errors.append(f"{rel}: {fn_name}: mapped to pureReadObserver but takes &mut")
+                    if re.search(r"(?:&|\*)\s*mut\b", params) or AUTHORITY_MUT_RE.search(params):
+                        audit_errors.append(f"{rel}: {fn_name}: mapped to pureReadObserver but takes mut ref/ptr")
                     if UNSAFE_CALL_RE.search(cleaned_body) or INTRINSICS_USE_RE.search(cleaned_body):
                         audit_errors.append(f"{rel}: {fn_name}: mapped to pureReadObserver but calls unsafe/intrinsics")
                 per_root_mapped[top_root] += 1
@@ -697,6 +736,7 @@ class VaultSlot:
     cap_gen: int = 0
     nonce_counter: int = 0
     key_secret: int = 0
+    owner_domain: int = KERNEL_DOMAIN
 
 
 @dataclass
@@ -706,6 +746,7 @@ class TlsSession:
     epoch: int = 0
     aborted: bool = False
     server_secret: int = 0
+    owner_domain: int = KERNEL_DOMAIN
 
 
 @dataclass
@@ -914,7 +955,7 @@ def step_whole_os(state, caller, op, mutant=None):
     if name == "halDmaIo":
         slot, stream_id, epoch = args
         ms = s.get_slot(slot)
-        if ms.allocated and ms.in_flight_dma and ms.dma_stream_id == stream_id and ms.dma_epoch == epoch and stream_id > 0 and s.smmu_bypass_disabled:
+        if (caller.is_hal_init or caller.is_kernel or ms.owner == caller.domain) and ms.allocated and ms.in_flight_dma and ms.dma_stream_id == stream_id and ms.dma_epoch == epoch and stream_id > 0 and s.smmu_bypass_disabled:
             s.audit_counter += 1
             return ("okWithValue", ms.dma_epoch), s
         return ("denied", None), state
@@ -1050,7 +1091,7 @@ def step_whole_os(state, caller, op, mutant=None):
     if name == "kernRevokeCapSubtree":
         parent_idx, _child_idx = args
         p = s.get_cap(parent_idx)
-        if p.active and (caller.is_kernel or p.target_domain == caller.domain):
+        if caller.is_kernel and p.active:
             if mutant == "kern_revoke_skip_subtree":
                 p.active = False
                 s.caps[parent_idx] = p
@@ -1112,7 +1153,7 @@ def step_whole_os(state, caller, op, mutant=None):
     if name == "kernDmaComplete":
         slot, stream_id, epoch = args
         ms = s.get_slot(slot)
-        if ms.allocated and ms.in_flight_dma and ms.dma_stream_id == stream_id and ms.dma_epoch == epoch:
+        if (caller.is_kernel or ms.owner == caller.domain) and ms.allocated and ms.in_flight_dma and ms.dma_stream_id == stream_id and ms.dma_epoch == epoch:
             ms.in_flight_dma = False
             s.slots[slot] = ms
             s.audit_counter += 1
@@ -1167,7 +1208,7 @@ def step_whole_os(state, caller, op, mutant=None):
             ms.dma_stream_id = 0
             s.slots[slot] = ms
             return ("okWithValue", ms.dma_epoch), s
-        if ms.allocated and ms.in_flight_dma and ms.dma_stream_id == stream_id and ms.dma_epoch == epoch and stream_id > 0 and s.smmu_bypass_disabled:
+        if (caller.is_kernel or caller.is_hal_init or ms.owner == caller.domain) and ms.allocated and ms.in_flight_dma and ms.dma_stream_id == stream_id and ms.dma_epoch == epoch and stream_id > 0 and s.smmu_bypass_disabled:
             s.audit_counter += 1
             return ("okWithValue", ms.dma_epoch), s
         return ("denied", None), state
@@ -1195,7 +1236,7 @@ def step_whole_os(state, caller, op, mutant=None):
         if mutant == "mobile_dma_transfer_disable_smmu":
             s.smmu_bypass_disabled = False
             return ("okWithValue", ms.secret_tag), s
-        if ms.allocated and ms.in_flight_dma and ms.dma_stream_id == stream_id and ms.dma_epoch == epoch and stream_id > 0 and s.smmu_bypass_disabled:
+        if (caller.is_kernel or ms.owner == caller.domain) and ms.allocated and ms.in_flight_dma and ms.dma_stream_id == stream_id and ms.dma_epoch == epoch and stream_id > 0 and s.smmu_bypass_disabled:
             s.audit_counter += 1
             return ("okWithValue", ms.secret_tag), s
         return ("denied", None), state
@@ -1233,7 +1274,7 @@ def step_whole_os(state, caller, op, mutant=None):
         src = s.get_slot(src_slot)
         dst = s.get_slot(dst_slot)
         ps_ok = True if mutant == "linux_fork_drop_private_lock" else (not (s.private_space_locked and child_domain == s.private_space_domain))
-        if src.allocated and (not dst.allocated) and (not dst.in_flight_dma) and src_slot != dst_slot and ps_ok:
+        if (caller.is_kernel or src.owner == caller.domain) and (caller.is_kernel or child_domain == caller.domain) and src.allocated and (not dst.allocated) and (not dst.in_flight_dma) and src_slot != dst_slot and ps_ok:
             ro_prot = ProtFlags(src.prot.r, False, src.prot.x)
             src.prot = ro_prot
             src.is_cow_ro = True
@@ -1341,7 +1382,7 @@ def step_whole_os(state, caller, op, mutant=None):
             sess.cnsa2_suite = False
             s.tls_sessions[sid] = sess
             return ("okWithValue", data_tag), s
-        if sess.authenticated and sess.cnsa2_suite and (not sess.aborted) and s.cnsa2_only and (not s.active_classical_crypto):
+        if (caller.is_kernel or sess.owner_domain == caller.domain) and sess.authenticated and sess.cnsa2_suite and (not sess.aborted) and s.cnsa2_only and (not s.active_classical_crypto):
             s.audit_counter += 1
             return ("okWithValue", sess.epoch + data_tag), s
         return ("denied", None), state
@@ -1363,7 +1404,7 @@ def step_whole_os(state, caller, op, mutant=None):
             ms = s.get_slot(slot)
             wx_ok = True if mutant == "dex_translate_drop_wx" else (not prot.is_wx())
             within_ok = True if mutant in ("dex_translate_drop_wx", "dex_translate_drop_max_prot") else prot.within(ms.max_prot)
-            if pkg.signer_non_zero and pkg.is_cnsa2_mldsa87 and (not pkg.has_dex_at_zero) and ms.allocated and (not ms.in_flight_dma) and wx_ok and within_ok:
+            if (caller.is_kernel or ms.owner == caller.domain) and pkg.signer_non_zero and pkg.is_cnsa2_mldsa87 and (not pkg.has_dex_at_zero) and ms.allocated and (not ms.in_flight_dma) and wx_ok and within_ok:
                 ms.prot = prot
                 s.slots[slot] = ms
                 s.audit_counter += 1
@@ -1401,7 +1442,7 @@ def step_whole_os(state, caller, op, mutant=None):
     if name == "binderReadParcel":
         parcel_id = args[0]
         p = s.binder_parcels.get(parcel_id)
-        if p is not None and (not p.delivered) and (caller.is_kernel or caller.domain == p.target_domain) and s.get_service_alive(p.target_service):
+        if p is not None and (not p.delivered) and (caller.is_kernel or caller.domain == p.target_domain) and s.get_service_alive(p.target_service) and (not (s.private_space_locked and p.target_domain == s.private_space_domain)):
             p.delivered = True
             s.binder_parcels[parcel_id] = p
             s.audit_counter += 1
@@ -1423,9 +1464,9 @@ def step_whole_os(state, caller, op, mutant=None):
         vs = s.get_vault(key_idx)
         wipe_ok = True if mutant == "sec_create_drop_wiped" else (s.lock_state != "emergencyWiped")
         cnsa_ok = True if mutant == "sec_create_allow_classical" else (s.cnsa2_only and (not s.active_classical_crypto))
-        if wipe_ok and (not vs.active) and cnsa_ok and ((not is_ce) or s.lock_state == "unlocked"):
+        if caller.is_kernel and wipe_ok and (not vs.active) and cap_gen > 0 and cnsa_ok and ((not is_ce) or s.lock_state == "unlocked"):
             active_flag = False if mutant == "sec_create_inactive_secret" else True
-            s.vault_slots[key_idx] = VaultSlot(active=active_flag, is_ce=is_ce, zeroed=(key_secret == 0), cap_gen=cap_gen, nonce_counter=0, key_secret=key_secret)
+            s.vault_slots[key_idx] = VaultSlot(active=active_flag, is_ce=is_ce, zeroed=(key_secret == 0), cap_gen=cap_gen, nonce_counter=0, key_secret=key_secret, owner_domain=caller.domain)
             if mutant == "sec_create_allow_classical":
                 s.active_classical_crypto = True
             s.audit_counter += 1
@@ -1438,7 +1479,7 @@ def step_whole_os(state, caller, op, mutant=None):
         if mutant == "sec_use_aead_flip_classical":
             s.active_classical_crypto = True
             return ("okWithValue", aad), s
-        if s.lock_state != "emergencyWiped" and vs.active and ((not vs.is_ce) or s.lock_state == "unlocked") and s.cnsa2_only and (not s.active_classical_crypto):
+        if s.lock_state != "emergencyWiped" and vs.active and (caller.is_kernel or vs.owner_domain == caller.domain) and vs.cap_gen > 0 and ((not vs.is_ce) or s.lock_state == "unlocked") and s.cnsa2_only and (not s.active_classical_crypto):
             vs.nonce_counter += 1
             s.vault_slots[key_idx] = vs
             s.audit_counter += 1
@@ -1447,7 +1488,7 @@ def step_whole_os(state, caller, op, mutant=None):
 
     if name == "secTransitionLock":
         new_state = args[0]
-        if s.lock_state != "emergencyWiped" and new_state != "emergencyWiped" and (new_state != "unlocked" or caller.is_user_gesture or caller.is_kernel):
+        if (caller.is_kernel or caller.is_user_gesture) and s.lock_state != "emergencyWiped" and new_state != "emergencyWiped":
             s.lock_state = new_state
             if mutant != "sec_lock_keep_usbc_data":
                 s.usbc_data_allowed = s.usbc_data_allowed if new_state == "unlocked" else False
@@ -1459,7 +1500,7 @@ def step_whole_os(state, caller, op, mutant=None):
         key_idx, slot = args
         ms = s.get_slot(slot)
         dma_ok = True if mutant == "sec_wipe_drop_dma_guard" else (not ms.in_flight_dma)
-        if (caller.is_kernel or caller.is_user_gesture) and dma_ok:
+        if (caller.is_kernel or (caller.is_user_gesture and ms.owner == caller.domain)) and s.lock_state != "emergencyWiped" and dma_ok:
             s.lock_state = "emergencyWiped"
             if mutant != "sec_wipe_keep_usbc_data":
                 s.usbc_data_allowed = False
@@ -1485,9 +1526,17 @@ def step_whole_os(state, caller, op, mutant=None):
     if name == "tlsHandshakeSelect":
         sid, use_cnsa2, auth_ok, server_secret = args
         sess = s.get_tls(sid)
+        owner_ok = ((not sess.authenticated and sess.epoch == 0) or caller.is_kernel or sess.owner_domain == caller.domain)
         cnsa_ok = True if mutant in ("tls_hs_drop_cnsa2", "tls_hs_disable_cnsa2_only", "tls_hs_activate_classical") else use_cnsa2
-        if cnsa_ok and auth_ok and s.cnsa2_only and (not s.active_classical_crypto):
-            s.tls_sessions[sid] = TlsSession(cnsa2_suite=(use_cnsa2 if mutant == "tls_hs_drop_cnsa2" else True), authenticated=True, epoch=sess.epoch + 1, aborted=False, server_secret=server_secret)
+        if owner_ok and cnsa_ok and auth_ok and s.cnsa2_only and (not s.active_classical_crypto):
+            s.tls_sessions[sid] = TlsSession(
+                cnsa2_suite=(use_cnsa2 if mutant == "tls_hs_drop_cnsa2" else True),
+                authenticated=True,
+                epoch=sess.epoch + 1,
+                aborted=False,
+                server_secret=server_secret,
+                owner_domain=(sess.owner_domain if sess.authenticated else caller.domain),
+            )
             if mutant == "tls_hs_disable_cnsa2_only":
                 s.cnsa2_only = False
             if mutant == "tls_hs_activate_classical":
@@ -1499,7 +1548,7 @@ def step_whole_os(state, caller, op, mutant=None):
     if name == "tlsAppData":
         sid, data_tag = args
         sess = s.get_tls(sid)
-        if sess.authenticated and sess.cnsa2_suite and (not sess.aborted):
+        if (caller.is_kernel or sess.owner_domain == caller.domain) and sess.authenticated and sess.cnsa2_suite and (not sess.aborted) and s.cnsa2_only and (not s.active_classical_crypto):
             if mutant == "tls_app_data_keep_auth_on_abort":
                 sess.aborted = True
                 s.tls_sessions[sid] = sess
@@ -1516,7 +1565,7 @@ def step_whole_os(state, caller, op, mutant=None):
             sess.cnsa2_suite = True
             s.tls_sessions[sid] = sess
             return ("okWithValue", sess.epoch + 1), s
-        if sess.authenticated and sess.cnsa2_suite and (not sess.aborted):
+        if (caller.is_kernel or sess.owner_domain == caller.domain) and sess.authenticated and sess.cnsa2_suite and (not sess.aborted) and s.cnsa2_only and (not s.active_classical_crypto):
             sess.epoch += 1
             s.tls_sessions[sid] = sess
             s.audit_counter += 1
@@ -1531,7 +1580,7 @@ def step_whole_os(state, caller, op, mutant=None):
         sig_ok = True if mutant == "pkg_install_drop_signer" else signer_nz
         cnsa_ok = True if mutant == "pkg_install_drop_cnsa2" else is_cnsa2
         dex_ok = True if mutant == "pkg_install_drop_dex_zero" else (not has_dex_zero)
-        if sig_ok and cnsa_ok and dex_ok and rollback_ok and s.cnsa2_only:
+        if caller.is_kernel and sig_ok and cnsa_ok and dex_ok and rollback_ok and s.cnsa2_only:
             s.pkgs[pkg_id] = InstalledPkg(
                 app_id=app_id,
                 signer_non_zero=(signer_nz if mutant == "pkg_install_drop_signer" else True),
@@ -1546,7 +1595,7 @@ def step_whole_os(state, caller, op, mutant=None):
 
     if name == "permGrantScoped":
         lid, owner_domain, perm, one_time = args
-        if (caller.is_user_gesture or caller.is_kernel) and (not s.get_lease(lid).active):
+        if (caller.is_kernel or (caller.is_user_gesture and owner_domain == caller.domain)) and (not s.get_lease(lid).active) and (not (s.private_space_locked and owner_domain == s.private_space_domain)):
             used_flag = True if (mutant == "perm_grant_preused_onetime" and one_time) else False
             s.leases[lid] = ScopedLease(active=True, owner_domain=owner_domain, perm=perm, one_time=one_time, used=used_flag)
             s.audit_counter += 1
@@ -1591,9 +1640,17 @@ def step_whole_os(state, caller, op, mutant=None):
     if name == "platWirelessHandshake":
         sid, use_cnsa2, auth_ok, server_secret = args
         sess = s.get_tls(sid)
+        owner_ok = ((not sess.authenticated and sess.epoch == 0) or caller.is_kernel or sess.owner_domain == caller.domain)
         cnsa_ok = True if mutant in ("plat_wireless_drop_cnsa2", "plat_wireless_activate_classical") else use_cnsa2
-        if cnsa_ok and auth_ok and s.cnsa2_only and (not s.active_classical_crypto):
-            s.tls_sessions[sid] = TlsSession(cnsa2_suite=(use_cnsa2 if mutant == "plat_wireless_drop_cnsa2" else True), authenticated=True, epoch=sess.epoch + 1, aborted=False, server_secret=server_secret)
+        if owner_ok and cnsa_ok and auth_ok and s.cnsa2_only and (not s.active_classical_crypto):
+            s.tls_sessions[sid] = TlsSession(
+                cnsa2_suite=(use_cnsa2 if mutant == "plat_wireless_drop_cnsa2" else True),
+                authenticated=True,
+                epoch=sess.epoch + 1,
+                aborted=False,
+                server_secret=server_secret,
+                owner_domain=(sess.owner_domain if sess.authenticated else caller.domain),
+            )
             if mutant == "plat_wireless_activate_classical":
                 s.active_classical_crypto = True
             s.audit_counter += 1
@@ -1606,7 +1663,7 @@ def step_whole_os(state, caller, op, mutant=None):
         if mutant == "plat_ime_allow_occluded":
             s.top_surface_unoccluded = False
             return ("okWithValue", input_tag), s
-        if s.top_surface_unoccluded and ps_ok:
+        if (caller.is_kernel or caller.is_user_gesture) and s.top_surface_unoccluded and ps_ok:
             s.foreground_domain = target
             s.audit_counter += 1
             return ("okWithValue", input_tag), s
@@ -1619,18 +1676,22 @@ def step_whole_os(state, caller, op, mutant=None):
             o.wx_clean = False
             s.origins[origin_id] = o
             return ("okWithValue", o.origin_secret), s
-        if o is not None and o.wx_clean and o.bound_domain == target and s.top_surface_unoccluded and caller.is_user_gesture and (not (s.private_space_locked and target == s.private_space_domain)):
+        if o is not None and o.wx_clean and o.bound_domain == target and (caller.domain == target or caller.is_kernel) and s.top_surface_unoccluded and caller.is_user_gesture and (not (s.private_space_locked and target == s.private_space_domain)):
             s.audit_counter += 1
             return ("okWithValue", o.origin_secret), s
         return ("denied", None), state
 
     if name == "pocketUsbcAttach":
         req_data = args[0]
-        if req_data and s.lock_state != "unlocked" and mutant != "pocket_usbc_drop_lock_guard":
-            return ("denied", None), state
-        s.usbc_data_allowed = req_data
-        s.audit_counter += 1
-        return ("ok", None), s
+        if mutant == "pocket_usbc_drop_lock_guard":
+            s.usbc_data_allowed = req_data
+            s.audit_counter += 1
+            return ("ok", None), s
+        if (caller.is_kernel or caller.is_user_gesture) and ((not req_data) or s.lock_state == "unlocked"):
+            s.usbc_data_allowed = req_data
+            s.audit_counter += 1
+            return ("ok", None), s
+        return ("denied", None), state
 
     if name == "pocketThermalStep":
         emergency = args[0]
@@ -1648,13 +1709,15 @@ def step_whole_os(state, caller, op, mutant=None):
         if mutant == "pocket_emergency_focus_private":
             s.foreground_domain = s.private_space_domain
             return ("ok", None), s
-        s.emergency_call_active = active
-        s.audit_counter += 1
-        return ("ok", None), s
+        if caller.is_kernel or caller.is_user_gesture:
+            s.emergency_call_active = active
+            s.audit_counter += 1
+            return ("ok", None), s
+        return ("denied", None), state
 
     if name == "pocketSetPrivateSpaceLock":
         locked = args[0]
-        if caller.is_kernel or caller.is_user_gesture:
+        if caller.is_kernel or (caller.is_user_gesture and (locked or (caller.attestation_valid and s.lock_state != "emergencyWiped"))):
             if locked:
                 if mutant != "pocket_private_skip_evict_fg" and s.foreground_domain == s.private_space_domain:
                     s.foreground_domain = 1 if s.private_space_domain == 0 else 0
@@ -1687,8 +1750,10 @@ def step_whole_os(state, caller, op, mutant=None):
 
     if name == "capWebviewMapPage":
         origin_id, bound_domain, wx_clean, origin_secret = args
+        existing = s.origins.get(origin_id)
+        existing_ok = True if existing is None else (existing.bound_domain == bound_domain)
         wx_ok = True if mutant == "cap_webview_drop_wx_clean" else wx_clean
-        if wx_ok and (not (s.private_space_locked and bound_domain == s.private_space_domain)):
+        if (caller.is_kernel or caller.domain == bound_domain) and existing_ok and wx_ok and (not (s.private_space_locked and bound_domain == s.private_space_domain)):
             s.origins[origin_id] = WebOrigin(origin_id=origin_id, bound_domain=bound_domain, wx_clean=(wx_clean if mutant == "cap_webview_drop_wx_clean" else True), origin_secret=origin_secret)
             s.audit_counter += 1
             return ("ok", None), s
@@ -1702,7 +1767,7 @@ def step_whole_os(state, caller, op, mutant=None):
             dst_o.wx_clean = False
             s.origins[dst_id] = dst_o
             return ("okWithValue", dst_o.origin_secret), s
-        if src_o is not None and dst_o is not None and src_o.origin_id == dst_o.origin_id and src_o.bound_domain == dst_o.bound_domain and src_o.wx_clean and dst_o.wx_clean:
+        if src_o is not None and dst_o is not None and (caller.is_kernel or caller.domain == src_o.bound_domain) and src_o.origin_id == dst_o.origin_id and src_o.bound_domain == dst_o.bound_domain and src_o.wx_clean and dst_o.wx_clean:
             s.audit_counter += 1
             return ("okWithValue", dst_o.origin_secret), s
         return ("denied", None), state
@@ -1712,7 +1777,7 @@ def step_whole_os(state, caller, op, mutant=None):
         if mutant == "cap_oauth_focus_private":
             s.foreground_domain = s.private_space_domain
             return ("ok", None), s
-        if (nonce not in s.spent_oauth_nonces) and (not (s.private_space_locked and target == s.private_space_domain)):
+        if (caller.is_kernel or caller.domain == target) and (nonce not in s.spent_oauth_nonces) and (not (s.private_space_locked and target == s.private_space_domain)):
             s.spent_oauth_nonces.add(nonce)
             s.audit_counter += 1
             return ("ok", None), s
@@ -1858,8 +1923,10 @@ def has_security_vulnerability(s):
 
 
 K = CallerCtx(domain=KERNEL_DOMAIN, is_kernel=True, is_hal_init=True, is_user_gesture=True, attestation_valid=True)
+K_USER = CallerCtx(domain=DEFAULT_USER_DOMAIN, is_kernel=True, is_hal_init=True, is_user_gesture=True, attestation_valid=True)
 H = CallerCtx(domain=KERNEL_DOMAIN, is_hal_init=True)
 U = CallerCtx(domain=DEFAULT_USER_DOMAIN, is_user_gesture=True)
+U_ATT = CallerCtx(domain=DEFAULT_USER_DOMAIN, is_user_gesture=True, attestation_valid=True)
 U_NO_GESTURE = CallerCtx(domain=DEFAULT_USER_DOMAIN)
 
 
@@ -1927,9 +1994,9 @@ def build_mutants():
         ("M60_linux_mprotect_wx", "linux_mprotect_drop_wx", [(U, ("linuxMmap", 11, PROT_RW, PROT_RW)), (U, ("linuxMprotect", 11, PROT_RWX))]),
         ("M61_linux_mprotect_max", "linux_mprotect_drop_max_prot", [(U, ("linuxMmap", 11, PROT_RO, PROT_RO)), (U, ("linuxMprotect", 11, PROT_RX))]),
         ("M62_linux_mprotect_priv_wx", "linux_mprotect_drop_owner_wx", [(U, ("linuxMmap", 11, PROT_RW, PROT_RW)), (CallerCtx(domain=5), ("linuxMprotect", 11, PROT_RWX))]),
-        ("M63_linux_fork_private", "linux_fork_drop_private_lock", [(U, ("linuxMmap", 12, PROT_RW, PROT_RW)), (U, ("linuxFork", 12, 13, DEFAULT_PRIVATE_SPACE_DOMAIN))]),
-        ("M64_linux_fork_rwx", "linux_fork_child_rwx", [(U, ("linuxMmap", 12, PROT_RW, PROT_RW)), (U, ("linuxFork", 12, 13, 4))]),
-        ("M65_linux_fork_shrink_max", "linux_fork_shrink_max_below_prot", [(U, ("linuxMmap", 12, PROT_RX, PROT_RX)), (U, ("linuxFork", 12, 13, 4))]),
+        ("M63_linux_fork_private", "linux_fork_drop_private_lock", [(U, ("linuxMmap", 12, PROT_RW, PROT_RW)), (K, ("linuxFork", 12, 13, DEFAULT_PRIVATE_SPACE_DOMAIN))]),
+        ("M64_linux_fork_rwx", "linux_fork_child_rwx", [(U, ("linuxMmap", 12, PROT_RW, PROT_RW)), (K, ("linuxFork", 12, 13, 4))]),
+        ("M65_linux_fork_shrink_max", "linux_fork_shrink_max_below_prot", [(U, ("linuxMmap", 12, PROT_RX, PROT_RX)), (K, ("linuxFork", 12, 13, 4))]),
         ("M66_linux_cow_no_x", "linux_cow_drop_not_exec", [(U, ("linuxMmap", 14, PROT_RX, PROT_RX)), (U, ("linuxFork", 14, 15, 1)), (U, ("linuxCowWriteFault", 15))]),
         ("M67_linux_cow_max_w", "linux_cow_drop_max_w", [(U, ("linuxMmap", 14, PROT_RO, PROT_RO)), (U, ("linuxFork", 14, 15, 1)), (U, ("linuxCowWriteFault", 15))]),
         ("M68_linux_pipe_write_dirty", "linux_pipe_write_closed_dirty", [(U, ("linuxPipeWrite", 88, 16))]),
@@ -1982,7 +2049,7 @@ def build_mutants():
         ("M115_pocket_usbc_locked", "pocket_usbc_drop_lock_guard", [(U, ("pocketUsbcAttach", True))]),
         ("M116_pocket_thermal_wxn", "pocket_thermal_disable_wxn", [(K, ("pocketThermalStep", True))]),
         ("M117_pocket_emerg_private", "pocket_emergency_focus_private", [(U, ("pocketEmergencyCall", True))]),
-        ("M118_pocket_priv_no_evict", "pocket_private_skip_evict_fg", [(U, ("pocketSetPrivateSpaceLock", False)), (K, ("kernContextSwitch", DEFAULT_PRIVATE_SPACE_DOMAIN)), (U, ("pocketSetPrivateSpaceLock", True))]),
+        ("M118_pocket_priv_no_evict", "pocket_private_skip_evict_fg", [(U_ATT, ("pocketSetPrivateSpaceLock", False)), (K, ("kernContextSwitch", DEFAULT_PRIVATE_SPACE_DOMAIN)), (U, ("pocketSetPrivateSpaceLock", True))]),
         ("M119_app_intent_occluded", "app_intent_allow_occluded", [(U, ("appCrossDomainIntent", 1, 11))]),
         ("M120_cap_a11y_occluded", "cap_a11y_allow_occluded", [(U, ("capA11yAction", 1, 1))]),
         ("M121_cap_webview_wx", "cap_webview_drop_wx_clean", [(U, ("capWebviewMapPage", 5, 1, False, 55))]),
@@ -2043,7 +2110,7 @@ def build_clean_traces():
                 (U, ("tlsKeyUpdate", 2)),
                 (U, ("netTcpTlsIo", 2, 5)),
                 (K, ("secTransitionLock", "unlocked")),
-                (K, ("secCreateKey", 0, True, 1, 88)),
+                (K_USER, ("secCreateKey", 0, True, 1, 88)),
                 (U, ("secUseKeyAead", 0, 3)),
                 (U, ("pocketUsbcAttach", True)),
                 (K, ("pocketThermalStep", False)),
@@ -2065,6 +2132,81 @@ def build_clean_traces():
             ],
         ),
     ]
+
+
+def verify_auth_parity(init_s):
+    errors = []
+    att = CallerCtx(domain=5)
+    att_g = CallerCtx(domain=5, is_user_gesture=True)
+    _, s1 = step_whole_os(init_s, K, ("kernAllocSlab", 0, 1, 99))
+    _, s1 = step_whole_os(s1, K, ("kernDmaSubmit", 0, 7))
+    if step_whole_os(s1, att, ("kernDmaComplete", 0, 7, 1))[0][0] != "denied":
+        errors.append("kernDmaComplete allowed non-owner")
+    if step_whole_os(s1, att, ("mobileDmaTransfer", 0, 7, 1))[0][0] != "denied":
+        errors.append("mobileDmaTransfer allowed non-owner")
+    if step_whole_os(s1, att, ("halDmaIo", 0, 7, 1))[0][0] != "denied":
+        errors.append("halDmaIo allowed non-owner")
+    if step_whole_os(s1, att, ("driverDmaRingStep", 0, 7, 1))[0][0] != "denied":
+        errors.append("driverDmaRingStep allowed non-owner")
+    _, s2 = step_whole_os(init_s, U, ("linuxMmap", 1, PROT_RW, PROT_RW))
+    if step_whole_os(s2, U, ("linuxFork", 1, 2, 3))[0][0] != "denied":
+        errors.append("linuxFork allowed cross-domain unprivileged child")
+    if step_whole_os(s2, att, ("linuxFork", 1, 2, 5))[0][0] != "denied":
+        errors.append("linuxFork allowed cross-owner read")
+    _, s3 = step_whole_os(init_s, K, ("pkgLocalInstall", 1, 10, 1, True, True, False))
+    _, s3 = step_whole_os(s3, K, ("kernAllocSlab", 3, 1, 11))
+    if step_whole_os(s3, att, ("dexVerifyTranslate", 1, 3, PROT_RO))[0][0] != "denied":
+        errors.append("dexVerifyTranslate allowed cross-owner")
+    if step_whole_os(init_s, U, ("pkgLocalInstall", 2, 20, 1, True, True, False))[0][0] != "denied":
+        errors.append("pkgLocalInstall allowed non-kernel")
+    _, s4 = step_whole_os(s3, U, ("binderSendParcel", 1, 1, 3, DEFAULT_PRIVATE_SPACE_DOMAIN))
+    ps_ctx = CallerCtx(domain=DEFAULT_PRIVATE_SPACE_DOMAIN)
+    if step_whole_os(s4, ps_ctx, ("binderReadParcel", 1))[0][0] != "denied":
+        errors.append("binderReadParcel allowed while privateSpaceLocked")
+    _, s5 = step_whole_os(init_s, K, ("secTransitionLock", "unlocked"))
+    if step_whole_os(s5, U, ("secCreateKey", 0, False, 1, 55))[0][0] != "denied":
+        errors.append("secCreateKey allowed non-kernel")
+    _, s5 = step_whole_os(s5, K_USER, ("secCreateKey", 0, False, 1, 55))
+    if step_whole_os(s5, att, ("secUseKeyAead", 0, 1))[0][0] != "denied":
+        errors.append("secUseKeyAead allowed cross-owner")
+    if step_whole_os(s5, U_NO_GESTURE, ("secTransitionLock", "screenLocked"))[0][0] != "denied":
+        errors.append("secTransitionLock allowed without gesture")
+    if step_whole_os(s5, U, ("permGrantScoped", 9, DEFAULT_PRIVATE_SPACE_DOMAIN, "cam", True))[0][0] != "denied":
+        errors.append("permGrantScoped allowed locked privateSpace")
+    if step_whole_os(s5, att_g, ("permGrantScoped", 9, 1, "cam", True))[0][0] != "denied":
+        errors.append("permGrantScoped allowed cross-domain unprivileged grant")
+    if step_whole_os(s5, att_g, ("secEmergencyWipe", 0, 3))[0][0] != "denied":
+        errors.append("secEmergencyWipe allowed non-owner user gesture")
+    if step_whole_os(s5, U_NO_GESTURE, ("platImeInput", 1, 9))[0][0] != "denied":
+        errors.append("platImeInput allowed without gesture")
+    _, s6 = step_whole_os(s5, U, ("capWebviewMapPage", 7, 1, True, 88))
+    if step_whole_os(s6, att, ("capWebviewMapPage", 7, 1, True, 11))[0][0] != "denied":
+        errors.append("capWebviewMapPage allowed overwrite by cross-domain")
+    if step_whole_os(s6, K, ("capWebviewMapPage", 7, 5, True, 11))[0][0] != "denied":
+        errors.append("capWebviewMapPage allowed boundDomain hijack")
+    if step_whole_os(s6, att_g, ("platPasskeyAutofill", 7, 1))[0][0] != "denied":
+        errors.append("platPasskeyAutofill allowed cross-domain")
+    if step_whole_os(s6, att, ("capWebviewCrossOrigin", 7, 7))[0][0] != "denied":
+        errors.append("capWebviewCrossOrigin allowed cross-domain")
+    if step_whole_os(s6, att, ("capOAuthCallback", 99, 1))[0][0] != "denied":
+        errors.append("capOAuthCallback allowed cross-domain")
+    if step_whole_os(s5, U_NO_GESTURE, ("pocketUsbcAttach", False))[0][0] != "denied":
+        errors.append("pocketUsbcAttach allowed without gesture")
+    if step_whole_os(s5, U_NO_GESTURE, ("pocketEmergencyCall", True))[0][0] != "denied":
+        errors.append("pocketEmergencyCall allowed without gesture")
+    if step_whole_os(s5, U, ("pocketSetPrivateSpaceLock", False))[0][0] != "denied":
+        errors.append("pocketSetPrivateSpaceLock unlock allowed without attestation")
+    _, s7 = step_whole_os(s5, U, ("tlsHandshakeSelect", 3, True, True, 77))
+    if step_whole_os(s7, att, ("tlsKeyUpdate", 3))[0][0] != "denied":
+        errors.append("tlsKeyUpdate allowed cross-owner")
+    if step_whole_os(s7, att, ("tlsAppData", 3, 5))[0][0] != "denied":
+        errors.append("tlsAppData allowed cross-owner")
+    if step_whole_os(s7, att, ("netTcpTlsIo", 3, 5))[0][0] != "denied":
+        errors.append("netTcpTlsIo allowed cross-owner")
+    _, s8 = step_whole_os(s5, K, ("secEmergencyWipe", 0, 1))
+    if step_whole_os(s8, K, ("secEmergencyWipe", 0, 1))[0][0] != "denied":
+        errors.append("secEmergencyWipe allowed twice")
+    return errors
 
 
 def main():
@@ -2104,6 +2246,8 @@ def main():
         s = exec_trace(init_s, trace)
         if (not check_security_inv(s)) or has_security_vulnerability(s):
             clean_failures.append(f"clean trace '{tname}' violated invariant")
+    for err in verify_auth_parity(init_s):
+        clean_failures.append(f"auth parity: {err}")
     for cf in clean_failures:
         print(f"FAIL_CLEAN: {cf}")
 

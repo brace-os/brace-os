@@ -332,8 +332,11 @@ pub fn usb_firewall_request_mode(
 }
 
 pub fn usb_firewall_allow_xhci_packet(state: &UsbFirewallState, has_data_payload: bool) -> bool without(unsafe, alloc, rec, block) {
+    if state.lock_state != LOCK_STATE_UNLOCKED || !state.cable_attached {
+        return false;
+    }
     if !has_data_payload {
-        return true;
+        return usb_firewall_is_data_allowed(state);
     }
     return usb_firewall_is_data_allowed(state);
 }
@@ -818,8 +821,8 @@ pub fn power_policy_snapshot(
     let safe_usb_mode: u32 = if base_usb_mode == USB_MODE_DATA_ENABLED && usb_firewall_is_data_allowed(usb)
         then USB_MODE_DATA_ENABLED
         else USB_MODE_CHARGE_ONLY;
-    let safe_quota: u32 = clamp_compositor_quota_us(thermal.compositor_quota_us);
     let crit: bool = thermal.critical_shutdown_latched || battery.critical_shutdown_latched;
+    let safe_quota: u32 = if crit then 0u32 else clamp_compositor_quota_us(thermal.compositor_quota_us);
     let safe_decision: u32 = evaluate_charge_decision(
         battery.soc_pct,
         battery.battery_temp_mc,

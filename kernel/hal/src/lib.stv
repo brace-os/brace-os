@@ -1,5 +1,11 @@
+import hal.trap_frame;
+
 pub const HAL_ABI_VERSION: u32 = 1u32;
 
 pub fn hal_abi_version() -> u32 {
     return HAL_ABI_VERSION;
+}
+
+pub fn hal_trap_frame_bytes() -> usize {
+    return trap_frame.TRAP_FRAME_BYTES;
 }

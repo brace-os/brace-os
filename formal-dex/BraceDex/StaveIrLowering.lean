@@ -1495,4 +1495,417 @@ theorem attack_unchecked_trap_op_in_fn_rejected :
     staveIrStructureValid { emitStaveIrModule IrMode.debug IrLevel.lowered 2 1 1 with fns := [badFn] } = false := by
   decide
 
+def lowerMemAccess64 (base idx : BitVec 32) (slen : Nat) : DivOutcome Nat :=
+  let base64 : BitVec 64 := BitVec.signExtend 64 base
+  let idx64 : BitVec 64 := BitVec.signExtend 64 idx
+  let eff64 : BitVec 64 := base64 + idx64
+  if slen == 0 then DivOutcome.throwExc excBounds
+  else if eff64.toInt < 0 then DivOutcome.throwExc excBounds
+  else if eff64.toNat ≥ slen then DivOutcome.throwExc excBounds
+  else DivOutcome.ok eff64.toNat
+
+theorem lowerMemAccess64_ok_spec (base idx : BitVec 32) (slen res : Nat)
+    (h : lowerMemAccess64 base idx slen = DivOutcome.ok res) :
+    0 < slen ∧
+    0 ≤ (BitVec.signExtend 64 base + BitVec.signExtend 64 idx).toInt ∧
+    res < slen ∧
+    checkBoundsTrap res slen = some res := by
+  unfold lowerMemAccess64 at h
+  dsimp only at h
+  split at h
+  · simp at h
+  · rename_i hne0
+    have h0 : 0 < slen := by
+      have : slen ≠ 0 := by intro hz; subst hz; simp at hne0
+      omega
+    split at h
+    · simp at h
+    · rename_i hnonneg
+      split at h
+      · simp at h
+      · rename_i hlt
+        simp only [DivOutcome.ok.injEq] at h
+        subst h
+        have hlt' : (BitVec.signExtend 64 base + BitVec.signExtend 64 idx).toNat < slen := by omega
+        refine ⟨h0, by omega, hlt', ?_⟩
+        unfold checkBoundsTrap
+        rw [ite_eq_left hlt']
+
+theorem lowerMemAccess64_rejects_empty_slice (base idx : BitVec 32) :
+    lowerMemAccess64 base idx 0 = DivOutcome.throwExc excBounds := by
+  simp [lowerMemAccess64]
+
+theorem lowerMemAccess64_rejects_i32_wraparound_exploit :
+    ((0x80000000#32 + 0x80000002#32 : BitVec 32) = 2#32) ∧
+    lowerMemAccess64 0x80000000#32 0x80000002#32 8 = DivOutcome.throwExc excBounds := by
+  exact ⟨by decide, by decide⟩
+
+structure LoweredMethodSlots where
+  regSlotCount : Nat
+  hasLastResSlot : Bool
+  b0Ops : List IrOpKind
+  b0InitedLastRes : Bool
+  deriving DecidableEq, Repr
+
+def emitMethodB0Slots (regCount : Nat) (hasMoveRes : Bool) : LoweredMethodSlots :=
+  let totalSlots := if hasMoveRes then regCount + 1 else regCount
+  { regSlotCount := regCount
+    hasLastResSlot := hasMoveRes
+    b0Ops := List.replicate totalSlots IrOpKind.slot ++ [IrOpKind.store]
+    b0InitedLastRes := hasMoveRes }
+
+theorem emitMethodB0Slots_slots_prefix (regCount : Nat) (hasMoveRes : Bool) :
+    slotsArePrefix (emitMethodB0Slots regCount hasMoveRes).b0Ops = true := by
+  unfold emitMethodB0Slots
+  dsimp only
+  apply slotsArePrefix_prefix_slots
+  intro op hop
+  simp only [List.mem_singleton] at hop
+  subst hop
+  rfl
+
+def CfgEdge (blocks : List IrBlock) (u v : Nat) : Prop :=
+  ∃ b ∈ blocks, b.id = u ∧ v ∈ b.targets
+
+inductive CfgPath (blocks : List IrBlock) : Nat → Nat → List Nat → Prop where
+  | nil (u : Nat) : CfgPath blocks u u [u]
+  | cons {u w v : Nat} {path : List Nat} :
+      CfgEdge blocks u w → CfgPath blocks w v path → CfgPath blocks u v (u :: path)
+
+def stepLastRes (m : LoweredMethodSlots) (inited : Bool) (bid : Nat) : Bool :=
+  if bid == 0 then m.b0InitedLastRes else inited
+
+def execLastResOnPath (m : LoweredMethodSlots) : Bool → List Nat → Bool
+  | inited, [] => inited
+  | inited, bid :: rest => execLastResOnPath m (stepLastRes m inited bid) rest
+
+theorem cfgEdge_of_findBlockTargets (blocks : List IrBlock) (u v : Nat)
+    (hv : v ∈ findBlockTargets blocks u) : CfgEdge blocks u v := by
+  unfold findBlockTargets at hv
+  cases hfind : blocks.find? (fun b => b.id == u) with
+  | none => simp [hfind] at hv
+  | some b =>
+    rw [hfind] at hv
+    have hmem : b ∈ blocks := List.mem_of_find?_eq_some hfind
+    have hid : b.id = u := by simpa using List.find?_some hfind
+    exact ⟨b, hmem, hid, hv⟩
+
+theorem cfgPath_snoc_step (blocks : List IrBlock) (u w v : Nat) (path : List Nat)
+    (hp : CfgPath blocks u w path) (he : CfgEdge blocks w v) :
+    ∃ path', CfgPath blocks u v path' := by
+  induction hp with
+  | nil x => exact ⟨[x, v], CfgPath.cons he (CfgPath.nil v)⟩
+  | @cons u0 _ _ _ h0w _ ih =>
+    obtain ⟨p', hp'⟩ := ih he
+    exact ⟨u0 :: p', CfgPath.cons h0w hp'⟩
+
+theorem reachableBlocksAux_preserves_cfgReachable (blocks : List IrBlock) :
+    ∀ (fuel : Nat) (visited worklist : List Nat),
+      (∀ x ∈ visited, ∃ path, CfgPath blocks 0 x path) →
+      (∀ x ∈ worklist, ∃ path, CfgPath blocks 0 x path) →
+      ∀ y ∈ reachableBlocksAux blocks fuel visited worklist,
+        ∃ path, CfgPath blocks 0 y path := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro visited worklist hvis _ y hy
+    simp [reachableBlocksAux] at hy
+    exact hvis y hy
+  | succ k ih =>
+    intro visited worklist hvis hwork y hy
+    cases worklist with
+    | nil =>
+      simp [reachableBlocksAux] at hy
+      exact hvis y hy
+    | cons bid rest =>
+      unfold reachableBlocksAux at hy
+      by_cases hvisb : visited.contains bid = true
+      · rw [ite_eq_left hvisb] at hy
+        exact ih visited rest hvis (fun x hx => hwork x (List.mem_cons_of_mem bid hx)) y hy
+      · have hvisf : visited.contains bid = false := Bool.eq_false_iff.mpr hvisb
+        simp only [hvisf, Bool.false_eq_true, ↓reduceIte] at hy
+        have hbid : ∃ path, CfgPath blocks 0 bid path := hwork bid List.mem_cons_self
+        apply ih (bid :: visited) (findBlockTargets blocks bid ++ rest)
+        · intro x hx
+          rcases List.mem_cons.mp hx with rfl | hxt
+          · exact hbid
+          · exact hvis x hxt
+        · intro x hx
+          rcases List.mem_append.mp hx with hs | hr
+          · obtain ⟨pbid, hpbid⟩ := hbid
+            exact cfgPath_snoc_step blocks 0 bid x pbid hpbid (cfgEdge_of_findBlockTargets blocks bid x hs)
+          · exact hwork x (List.mem_cons_of_mem bid hr)
+        · exact hy
+
+theorem allBlocksReachableFromB0_gives_cfgPath (blocks : List IrBlock)
+    (hReach : allBlocksReachableFromB0 blocks = true) :
+    ∀ b ∈ blocks, ∃ path, CfgPath blocks 0 b.id path := by
+  intro b hb
+  cases blocks with
+  | nil => cases hb
+  | cons b0 rest =>
+    unfold allBlocksReachableFromB0 at hReach
+    dsimp only at hReach
+    simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hReach
+    have hb0 : b0.id = 0 := hReach.1.1.1
+    have hmemId : b.id ∈ (b0 :: rest).map (·.id) := List.mem_map.mpr ⟨b, hb, rfl⟩
+    have hcont : ((reachableBlocksAux (b0 :: rest)
+        ((b0 :: rest).length + (b0 :: rest).foldl (fun acc b => acc + b.targets.length) 0 + 1)
+        [] [b0.id]).contains b.id) = true := hReach.2 b.id hmemId
+    have hy : b.id ∈ reachableBlocksAux (b0 :: rest)
+        ((b0 :: rest).length + (b0 :: rest).foldl (fun acc b => acc + b.targets.length) 0 + 1)
+        [] [b0.id] := List.contains_iff_mem.mp hcont
+    apply reachableBlocksAux_preserves_cfgReachable (b0 :: rest) _ [] [b0.id]
+    · intro x hx; cases hx
+    · intro x hx
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+      subst hx
+      rw [hb0]
+      exact ⟨[0], CfgPath.nil 0⟩
+    · exact hy
+
+theorem b0HasNoPredecessors_no_edge_to_0 (blocks : List IrBlock)
+    (hNoPred : b0HasNoPredecessors blocks = true) :
+    ∀ u, ¬ CfgEdge blocks u 0 := by
+  intro u ⟨b, hb, _, h0⟩
+  unfold b0HasNoPredecessors at hNoPred
+  rw [List.all_eq_true] at hNoPred
+  have hn := hNoPred b hb
+  have hc : b.targets.contains 0 = true := List.contains_iff_mem.mpr h0
+  rw [hc] at hn
+  contradiction
+
+theorem cfgPath_from_0_dominates_and_never_reenters (blocks : List IrBlock)
+    (hNoPred : b0HasNoPredecessors blocks = true)
+    (v : Nat) (path : List Nat) (hp : CfgPath blocks 0 v path) :
+    path.head? = some 0 ∧ 0 ∈ path ∧ (∀ x ∈ path.tail, x ≠ 0) := by
+  cases hp with
+  | nil _ => exact ⟨rfl, List.mem_cons_self, fun _ hx => by cases hx⟩
+  | @cons _ w _ path0 he hp2 =>
+    have aux : ∀ a b0 p, CfgPath blocks a b0 p → a ≠ 0 → ∀ x ∈ p, x ≠ 0 := by
+      intro a b0 p hsub
+      induction hsub with
+      | nil u =>
+        intro ha x hx
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+        subst hx; exact ha
+      | @cons u0 w0 _ _ e0 _ ih =>
+        intro ha x hx
+        rcases List.mem_cons.mp hx with rfl | hxt
+        · exact ha
+        · have hw : w0 ≠ 0 := fun hzw => b0HasNoPredecessors_no_edge_to_0 blocks hNoPred u0 (hzw ▸ e0)
+          exact ih hw x hxt
+    have hwne : w ≠ 0 := fun hzw => b0HasNoPredecessors_no_edge_to_0 blocks hNoPred 0 (hzw ▸ he)
+    exact ⟨rfl, List.mem_cons_self, aux w v path0 hp2 hwne⟩
+
+theorem execLastResOnPath_monotone (m : LoweredMethodSlots) (hm : m.b0InitedLastRes = true)
+    (path : List Nat) :
+    execLastResOnPath m true path = true := by
+  induction path with
+  | nil => rfl
+  | cons bid rest ih =>
+    unfold execLastResOnPath stepLastRes
+    by_cases h0 : (bid == 0) = true
+    · simp [h0, hm, ih]
+    · simp [h0, ih]
+
+theorem cfgPath_bypasses_0_uninitialized (regCount : Nat) (blocks : List IrBlock)
+    (u v : Nat) (path : List Nat)
+    (hNoPred : b0HasNoPredecessors blocks = true)
+    (hne0 : u ≠ 0)
+    (hp : CfgPath blocks u v path) :
+    0 ∉ path ∧ execLastResOnPath (emitMethodB0Slots regCount true) false path = false := by
+  induction hp with
+  | nil x =>
+    refine ⟨?_, ?_⟩
+    · simp [hne0.symm]
+    · unfold execLastResOnPath stepLastRes
+      have hx : (x == 0) = false := beq_false_of_ne hne0
+      simp [hx]; rfl
+  | @cons u0 w0 _ p0 he _ ih =>
+    have hw0 : w0 ≠ 0 := fun hzw => b0HasNoPredecessors_no_edge_to_0 blocks hNoPred u0 (hzw ▸ he)
+    obtain ⟨hmem, hexec⟩ := ih hw0
+    refine ⟨?_, ?_⟩
+    · simp [hne0.symm, hmem]
+    · unfold execLastResOnPath stepLastRes
+      have hu : (u0 == 0) = false := beq_false_of_ne hne0
+      simp [hu, hexec]
+
+theorem lastResSlot_dominates_all_blocks (regCount : Nat) (blocks : List IrBlock)
+    (hNonEmpty : blocks ≠ [])
+    (hB0Id : blocks.head?.map (·.id) = some 0)
+    (hNoPred : b0HasNoPredecessors blocks = true)
+    (hReach : allBlocksReachableFromB0 blocks = true) :
+    let m := emitMethodB0Slots regCount true
+    m.hasLastResSlot = true ∧ m.b0InitedLastRes = true ∧
+    (∀ b ∈ blocks, ∃ path, CfgPath blocks 0 b.id path ∧ path.head? = some 0 ∧ 0 ∈ path ∧
+      (∀ x ∈ path.tail, x ≠ 0) ∧
+      (∀ init0 : Bool, execLastResOnPath m init0 path = true)) := by
+  let _ := hNonEmpty
+  let _ := hB0Id
+  refine ⟨rfl, rfl, ?_⟩
+  intro b hb
+  obtain ⟨path, hp⟩ := allBlocksReachableFromB0_gives_cfgPath blocks hReach b hb
+  obtain ⟨hh, hm, ht⟩ := cfgPath_from_0_dominates_and_never_reenters blocks hNoPred b.id path hp
+  refine ⟨path, hp, hh, hm, ht, ?_⟩
+  intro init0
+  cases path with
+  | nil => simp at hh
+  | cons x rest =>
+    simp only [List.head?, Option.some.injEq] at hh
+    subst hh
+    unfold execLastResOnPath stepLastRes
+    simp only [beq_self_eq_true, ↓reduceIte]
+    exact execLastResOnPath_monotone (emitMethodB0Slots regCount true) rfl rest
+
+def packedSwitchEffSz (firstKey : Int) (rawSz : Nat) : Nat :=
+  let maxK : Int := 2147483647 - firstKey + 1
+  if maxK ≤ 0 then 0
+  else if (rawSz : Int) > maxK then maxK.toNat else rawSz
+
+theorem packedSwitchEffSz_no_i32_wrap (firstKey : Int) (rawSz : Nat)
+    (hlo : -(2147483648 : Int) ≤ firstKey) (hhi : firstKey ≤ 2147483647) :
+    ∀ k < packedSwitchEffSz firstKey rawSz, firstKey + (k : Int) ≤ 2147483647 := by
+  let _ := hlo
+  unfold packedSwitchEffSz
+  dsimp only
+  split
+  · intro k hk; omega
+  · split
+    · intro k hk; omega
+    · intro k hk; omega
+
+theorem packedSwitchEffSz_attack_wrap_clamped :
+    packedSwitchEffSz 2147483647 2 = 1 := by
+  decide
+
+structure SwitchChunk where
+  chunkBlk : Nat
+  arms : List (Int × Nat)
+  defaultBlk : Nat
+  hasMore : Bool
+  hasSafepoint : Bool
+  deriving DecidableEq, Repr
+
+def splitChunksAux (fuel : Nat) (arms : List (Int × Nat)) : List (List (Int × Nat)) :=
+  match fuel with
+  | 0 => []
+  | fuel' + 1 =>
+    match arms with
+    | [] => []
+    | _ =>
+      let chunk := arms.take 7
+      let rest := arms.drop 7
+      chunk :: splitChunksAux fuel' rest
+
+def lowerSwitchChunks (startBlk fallBlk : Nat) (arms : List (Int × Nat)) : List SwitchChunk :=
+  let chunks := splitChunksAux (arms.length + 1) arms
+  let rec build (curBlk : Nat) : List (List (Int × Nat)) → List SwitchChunk
+    | [] =>
+      [{ chunkBlk := curBlk
+         arms := []
+         defaultBlk := fallBlk
+         hasMore := false
+         hasSafepoint := decide (fallBlk ≤ curBlk) }]
+    | [c] =>
+      let back := c.any (fun a => decide (a.2 ≤ curBlk)) || decide (fallBlk ≤ curBlk)
+      [{ chunkBlk := curBlk
+         arms := c
+         defaultBlk := fallBlk
+         hasMore := false
+         hasSafepoint := back }]
+    | c :: rest =>
+      let back := c.any (fun a => decide (a.2 ≤ curBlk))
+      let nxt := curBlk + 1
+      { chunkBlk := curBlk
+        arms := c
+        defaultBlk := nxt
+        hasMore := true
+        hasSafepoint := back } :: build nxt rest
+  build startBlk chunks
+
+theorem lowerSwitchChunks_every_backedge_has_safepoint (startBlk fallBlk : Nat)
+    (arms : List (Int × Nat)) :
+    ∀ ch ∈ lowerSwitchChunks startBlk fallBlk arms,
+      ((∃ a ∈ ch.arms, a.2 ≤ ch.chunkBlk) ∨ (!ch.hasMore ∧ ch.defaultBlk ≤ ch.chunkBlk)) →
+      ch.hasSafepoint = true := by
+  unfold lowerSwitchChunks
+  dsimp only
+  have aux : ∀ (curBlk : Nat) (cs : List (List (Int × Nat))),
+      ∀ ch ∈ lowerSwitchChunks.build fallBlk curBlk cs,
+        ((∃ a ∈ ch.arms, a.2 ≤ ch.chunkBlk) ∨ (!ch.hasMore ∧ ch.defaultBlk ≤ ch.chunkBlk)) →
+        ch.hasSafepoint = true := by
+    intro curBlk cs
+    induction cs generalizing curBlk with
+    | nil =>
+      intro ch hmem hback
+      simp only [lowerSwitchChunks.build, List.mem_singleton] at hmem
+      subst hmem
+      rcases hback with ⟨a, ha, _⟩ | ⟨_, hdef⟩
+      · cases ha
+      · simp [hdef]
+    | cons c rest ih =>
+      cases rest with
+      | nil =>
+        intro ch hmem hback
+        simp only [lowerSwitchChunks.build, List.mem_singleton] at hmem
+        subst hmem
+        rcases hback with ⟨a, ha, hle⟩ | ⟨_, hdef⟩
+        · simp only [Bool.or_eq_true, List.any_eq_true, decide_eq_true_eq]
+          left; exact ⟨a, ha, hle⟩
+        · simp [hdef]
+      | cons c2 rest2 =>
+        intro ch hmem hback
+        simp only [lowerSwitchChunks.build, List.mem_cons] at hmem
+        rcases hmem with rfl | htail
+        · rcases hback with ⟨a, ha, hle⟩ | ⟨hnot, _⟩
+          · simp only [List.any_eq_true, decide_eq_true_eq]
+            exact ⟨a, ha, hle⟩
+          · simp at hnot
+        · exact ih (curBlk + 1) ch htail hback
+  exact aux startBlk (splitChunksAux (arms.length + 1) arms)
+
+theorem lowerSwitchChunks_attack_chunk2_backedge_has_safepoint :
+    let arms : List (Int × Nat) := [(0, 10), (1, 10), (2, 10), (3, 10), (4, 10), (5, 10), (6, 10), (7, 1)]
+    let chunks := lowerSwitchChunks 5 20 arms
+    chunks.length = 2 ∧
+    (chunks[1]?.map (fun c => (c.chunkBlk, c.hasSafepoint))) = some (6, true) := by
+  decide
+
+def abiPureI32 : Nat := 0
+def abiArrayI32 : Nat := 1
+
+def validateDexMethodAbi (abiKind regCount insCount : Nat) : Bool :=
+  let maxIns := if abiKind == abiArrayI32 then 7 else 8
+  decide (abiKind == abiPureI32 ∨ abiKind == abiArrayI32) &&
+  decide (regCount ≤ maxDexRegs) &&
+  decide (insCount ≤ regCount) &&
+  decide (insCount ≤ maxIns)
+
+def validateDexCallAbi (callerAbi calleeAbi : Nat) (callerHasSlice : Bool) : Bool :=
+  if calleeAbi == abiArrayI32 then callerHasSlice && (callerAbi == abiArrayI32) else true
+
+def validateReturnOpcode (returnsVoid : Bool) (op : Nat) : Bool :=
+  if op == 0x0E then returnsVoid
+  else if op == 0x0F || op == 0x11 then !returnsVoid
+  else false
+
+theorem validateDexMethodAbi_attack_array_8_args_rejected :
+    validateDexMethodAbi abiArrayI32 8 8 = false := by
+  decide
+
+theorem validateDexMethodAbi_pure_8_args_ok :
+    validateDexMethodAbi abiPureI32 8 8 = true := by
+  decide
+
+theorem validateDexCallAbi_attack_pure_calls_array_rejected :
+    validateDexCallAbi abiPureI32 abiArrayI32 false = false := by
+  decide
+
+theorem validateReturnOpcode_void_vs_value :
+    validateReturnOpcode true 0x0E = true ∧
+    validateReturnOpcode false 0x0E = false ∧
+    validateReturnOpcode true 0x0F = false := by
+  decide
+
 end BraceDex

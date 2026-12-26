@@ -1,0 +1,486 @@
+import dex_verify;
+
+pub const ZIP_LFH_SIG: u32 = 0x0403_4B50u32;
+pub const ZIP_CD_SIG: u32 = 0x0201_4B50u32;
+pub const ZIP_EOCD_SIG: u32 = 0x0605_4B50u32;
+
+pub const ZIP_METHOD_STORE: u16 = 0u16;
+pub const ZIP_FLAG_ENCRYPTED: u16 = 0x0001u16;
+pub const ZIP_FLAG_DATA_DESC: u16 = 0x0008u16;
+
+pub const MAX_ZIP_ENTRIES: usize = 256usize;
+pub const MAX_ZIP_COMMENT_BYTES: usize = 65535usize;
+pub const MAX_EXTRACTED_DEX_BYTES: usize = 131072usize;
+
+const CRC32_IEEE_POLY: u32 = 0xEDB8_8320u32;
+
+pub enum ZipDexError {
+    TooSmall,
+    JanusPolyglotDetected,
+    MissingEocd,
+    MultipleEocd,
+    TrailingGarbage,
+    BadCentralDir,
+    BadLocalHeader,
+    HeaderMismatch,
+    OverlappingEntry,
+    EncryptedEntry,
+    DataDescriptorUnsupported,
+    UnsupportedCompression,
+    MissingClassesDex,
+    DuplicateClassesDex,
+    BadCrc32,
+    DexVerifyFailed,
+    OutputBufferTooSmall,
+}
+
+impl Copy for ZipDexError {}
+
+pub struct ZipDexSlice {
+    pub data_off: usize,
+    pub data_len: usize,
+    pub crc32: u32,
+    pub dex_header: dex_verify.DexHeader,
+}
+
+impl Copy for ZipDexSlice {}
+
+fn read_le_int(bytes: &[u8], off: usize, nbytes: usize) -> Option<u32> {
+    if off > bytes.len() || bytes.len() - off < nbytes {
+        return Option.None;
+    }
+    let mut acc: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < nbytes {
+        acc = acc | ((bytes[off + i] as u32) << ((i as% u32) * 8u32));
+        i = i + 1usize;
+    }
+    return Option.Some(acc);
+}
+
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    let Option.Some(v) = read_le_int(bytes, off, 2usize) else {
+        return Option.None;
+    };
+    return Option.Some(v as% u16);
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    return read_le_int(bytes, off, 4usize);
+}
+
+pub fn compute_zip_crc32(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFFu32;
+    let mut i: usize = 0usize;
+    while i < bytes.len() {
+        crc = crc ^ (bytes[i] as u32);
+        let mut bit: usize = 0usize;
+        while bit < 8usize {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1u32) ^ CRC32_IEEE_POLY;
+            } else {
+                crc = crc >> 1u32;
+            }
+            bit = bit + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return ~crc;
+}
+
+fn slice_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+
+fn is_classes_dex_name(name: &[u8]) -> bool {
+    let expected: [u8; 11] = [99u8, 108u8, 97u8, 115u8, 115u8, 101u8, 115u8, 46u8, 100u8, 101u8, 120u8];
+    return slice_eq(name, &expected);
+}
+
+fn ranges_overlap_usize(a0: usize, a_len: usize, b0: usize, b_len: usize) -> bool {
+    if a_len == 0usize || b_len == 0usize {
+        return false;
+    }
+    if a0 <= b0 {
+        return b0 - a0 < a_len;
+    }
+    return a0 - b0 < b_len;
+}
+
+fn read_u64_le(bytes: &[u8], off: usize) -> Option<u64> {
+    let Option.Some(lo) = read_u32_le(bytes, off) else {
+        return Option.None;
+    };
+    let Option.Some(hi) = read_u32_le(bytes, off + 4usize) else {
+        return Option.None;
+    };
+    return Option.Some((lo as u64) | ((hi as u64) << 32u64));
+}
+
+fn check_zip_extra_safe(bytes: &[u8], off: usize, elen: usize) -> bool {
+    if elen == 0usize {
+        return true;
+    }
+    if off > bytes.len() || elen > bytes.len() - off {
+        return false;
+    }
+    let mut pos: usize = 0usize;
+    while pos < elen {
+        if elen - pos < 4usize {
+            return false;
+        }
+        let Option.Some(tag) = read_u16_le(bytes, off + pos) else {
+            return false;
+        };
+        let Option.Some(slen) = read_u16_le(bytes, off + pos + 2usize) else {
+            return false;
+        };
+        if tag == 0x0001u16 || tag == 0x7075u16 {
+            return false;
+        }
+        let sub_sz = 4usize + (slen as usize);
+        if sub_sz > elen - pos {
+            return false;
+        }
+        pos = pos + sub_sz;
+    }
+    return true;
+}
+
+fn is_valid_apk_sig_block_gap(bytes: &[u8], gap_start: usize, cd_off: usize) -> bool {
+    if gap_start >= cd_off || cd_off > bytes.len() {
+        return false;
+    }
+    let block_sz = cd_off - gap_start;
+    if block_sz < 32usize {
+        return false;
+    }
+    let Option.Some(sz_top) = read_u64_le(bytes, gap_start) else {
+        return false;
+    };
+    let Option.Some(sz_bot) = read_u64_le(bytes, cd_off - 24usize) else {
+        return false;
+    };
+    let Option.Some(magic_lo) = read_u64_le(bytes, cd_off - 16usize) else {
+        return false;
+    };
+    let Option.Some(magic_hi) = read_u64_le(bytes, cd_off - 8usize) else {
+        return false;
+    };
+    if magic_lo != 0x2067_6953_204B_5041u64 || magic_hi != 0x3234_206B_636F_6C42u64 {
+        return false;
+    }
+    if sz_top != sz_bot || sz_bot < 24u64 {
+        return false;
+    }
+    return sz_bot == (block_sz as u64) - 8u64;
+}
+
+fn find_eocd_checked(zip_bytes: &[u8]) -> Result<(usize, u16, u32, u32), ZipDexError> {
+    if zip_bytes.len() < 22usize {
+        return Result.Err(ZipDexError.TooSmall);
+    }
+    let max_scan = zip_bytes.len() - 22usize;
+    let min_scan = if max_scan > MAX_ZIP_COMMENT_BYTES then max_scan - MAX_ZIP_COMMENT_BYTES else 0usize;
+    let mut found = false;
+    let mut saw_bad_eocd = false;
+    let mut eocd_off: usize = 0usize;
+    let mut pos: usize = max_scan;
+    while true {
+        let Option.Some(sig) = read_u32_le(zip_bytes, pos) else {
+            return Result.Err(ZipDexError.TooSmall);
+        };
+        if sig == ZIP_EOCD_SIG {
+            let Option.Some(clen) = read_u16_le(zip_bytes, pos + 20usize) else {
+                return Result.Err(ZipDexError.MissingEocd);
+            };
+            if pos + 22usize + (clen as usize) == zip_bytes.len() {
+                if found {
+                    return Result.Err(ZipDexError.MultipleEocd);
+                }
+                found = true;
+                eocd_off = pos;
+            } else {
+                saw_bad_eocd = true;
+            }
+        }
+        if pos == min_scan {
+            break;
+        }
+        pos = pos - 1usize;
+    }
+    if !found {
+        if saw_bad_eocd {
+            return Result.Err(ZipDexError.TrailingGarbage);
+        }
+        return Result.Err(ZipDexError.MissingEocd);
+    }
+    let Option.Some(disk_num) = read_u16_le(zip_bytes, eocd_off + 4usize) else {
+        return Result.Err(ZipDexError.MissingEocd);
+    };
+    let Option.Some(cd_disk) = read_u16_le(zip_bytes, eocd_off + 6usize) else {
+        return Result.Err(ZipDexError.MissingEocd);
+    };
+    let Option.Some(disk_entries) = read_u16_le(zip_bytes, eocd_off + 8usize) else {
+        return Result.Err(ZipDexError.MissingEocd);
+    };
+    let Option.Some(total_entries) = read_u16_le(zip_bytes, eocd_off + 10usize) else {
+        return Result.Err(ZipDexError.MissingEocd);
+    };
+    let Option.Some(cd_size) = read_u32_le(zip_bytes, eocd_off + 12usize) else {
+        return Result.Err(ZipDexError.BadCentralDir);
+    };
+    let Option.Some(cd_off) = read_u32_le(zip_bytes, eocd_off + 16usize) else {
+        return Result.Err(ZipDexError.BadCentralDir);
+    };
+    if disk_num != 0u16 || cd_disk != 0u16 || disk_entries != total_entries || total_entries == 0u16 {
+        return Result.Err(ZipDexError.BadCentralDir);
+    }
+    if (total_entries as usize) > MAX_ZIP_ENTRIES {
+        return Result.Err(ZipDexError.BadCentralDir);
+    }
+    let cd_off_sz = cd_off as usize;
+    let cd_size_sz = cd_size as usize;
+    if cd_off_sz > eocd_off || cd_size_sz > eocd_off - cd_off_sz || cd_off_sz + cd_size_sz != eocd_off {
+        return Result.Err(ZipDexError.BadCentralDir);
+    }
+    return Result.Ok((eocd_off, total_entries, cd_off, cd_size));
+}
+
+pub fn extract_classes_dex_slice(zip_bytes: &[u8]) -> Result<ZipDexSlice, ZipDexError> {
+    if zip_bytes.len() < 30usize {
+        return Result.Err(ZipDexError.TooSmall);
+    }
+    let Option.Some(first_sig) = read_u32_le(zip_bytes, 0usize) else {
+        return Result.Err(ZipDexError.TooSmall);
+    };
+    if first_sig != ZIP_LFH_SIG {
+        return Result.Err(ZipDexError.JanusPolyglotDetected);
+    }
+    let (eocd_off, total_entries, cd_off_u32, cd_size_u32) = find_eocd_checked(zip_bytes)?;
+    let cd_off = cd_off_u32 as usize;
+    let cd_end = cd_off + (cd_size_u32 as usize);
+    let _ = eocd_off;
+
+    let mut entry_starts = [0usize; 256];
+    let mut entry_lens = [0usize; 256];
+    let mut total_entries_bytes: usize = 0usize;
+    let mut seen_zero_lfh = false;
+    let mut found_dex = false;
+    let mut dex_data_off: usize = 0usize;
+    let mut dex_data_len: usize = 0usize;
+    let mut dex_crc32: u32 = 0u32;
+
+    let mut cd_cur = cd_off;
+    let mut idx: usize = 0usize;
+    while idx < (total_entries as usize) {
+        if cd_cur > cd_end || cd_end - cd_cur < 46usize {
+            return Result.Err(ZipDexError.BadCentralDir);
+        }
+        let Option.Some(cd_sig) = read_u32_le(zip_bytes, cd_cur) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        if cd_sig != ZIP_CD_SIG {
+            return Result.Err(ZipDexError.BadCentralDir);
+        }
+        let Option.Some(cd_flags) = read_u16_le(zip_bytes, cd_cur + 8usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        let Option.Some(cd_method) = read_u16_le(zip_bytes, cd_cur + 10usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        let Option.Some(cd_crc) = read_u32_le(zip_bytes, cd_cur + 16usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        let Option.Some(cd_comp) = read_u32_le(zip_bytes, cd_cur + 20usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        let Option.Some(cd_uncomp) = read_u32_le(zip_bytes, cd_cur + 24usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        let Option.Some(cd_nlen) = read_u16_le(zip_bytes, cd_cur + 28usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        let Option.Some(cd_elen) = read_u16_le(zip_bytes, cd_cur + 30usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        let Option.Some(cd_clen) = read_u16_le(zip_bytes, cd_cur + 32usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        let Option.Some(lfh_off_u32) = read_u32_le(zip_bytes, cd_cur + 42usize) else {
+            return Result.Err(ZipDexError.BadCentralDir);
+        };
+        if (cd_flags & ZIP_FLAG_ENCRYPTED) != 0u16 {
+            return Result.Err(ZipDexError.EncryptedEntry);
+        }
+        if (cd_flags & ZIP_FLAG_DATA_DESC) != 0u16 {
+            return Result.Err(ZipDexError.DataDescriptorUnsupported);
+        }
+        let cd_name_off = cd_cur + 46usize;
+        let cd_extra_bytes = (cd_nlen as usize) + (cd_elen as usize) + (cd_clen as usize);
+        if cd_extra_bytes > cd_end - cd_name_off {
+            return Result.Err(ZipDexError.BadCentralDir);
+        }
+        let cd_name = &zip_bytes[cd_name_off..(cd_name_off + (cd_nlen as usize))];
+
+        let lfh_off = lfh_off_u32 as usize;
+        if lfh_off == 0usize {
+            seen_zero_lfh = true;
+        }
+        if lfh_off > cd_off || cd_off - lfh_off < 30usize {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        }
+        let Option.Some(lfh_sig) = read_u32_le(zip_bytes, lfh_off) else {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        };
+        if lfh_sig != ZIP_LFH_SIG {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        }
+        let Option.Some(lfh_flags) = read_u16_le(zip_bytes, lfh_off + 6usize) else {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        };
+        let Option.Some(lfh_method) = read_u16_le(zip_bytes, lfh_off + 8usize) else {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        };
+        let Option.Some(lfh_crc) = read_u32_le(zip_bytes, lfh_off + 14usize) else {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        };
+        let Option.Some(lfh_comp) = read_u32_le(zip_bytes, lfh_off + 18usize) else {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        };
+        let Option.Some(lfh_uncomp) = read_u32_le(zip_bytes, lfh_off + 22usize) else {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        };
+        let Option.Some(lfh_nlen) = read_u16_le(zip_bytes, lfh_off + 26usize) else {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        };
+        let Option.Some(lfh_elen) = read_u16_le(zip_bytes, lfh_off + 28usize) else {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        };
+        if lfh_flags != cd_flags
+            || lfh_method != cd_method
+            || lfh_crc != cd_crc
+            || lfh_comp != cd_comp
+            || lfh_uncomp != cd_uncomp
+            || lfh_nlen != cd_nlen
+            || lfh_elen != cd_elen {
+            return Result.Err(ZipDexError.HeaderMismatch);
+        }
+        let lfh_name_off = lfh_off + 30usize;
+        let lfh_hdr_var = (lfh_nlen as usize) + (lfh_elen as usize);
+        if lfh_hdr_var > cd_off - lfh_name_off {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        }
+        if !check_zip_extra_safe(zip_bytes, lfh_name_off + (lfh_nlen as usize), lfh_elen as usize)
+            || !check_zip_extra_safe(zip_bytes, cd_name_off + (cd_nlen as usize), cd_elen as usize) {
+            return Result.Err(ZipDexError.HeaderMismatch);
+        }
+        let lfh_name = &zip_bytes[lfh_name_off..(lfh_name_off + (lfh_nlen as usize))];
+        if !slice_eq(cd_name, lfh_name) {
+            return Result.Err(ZipDexError.HeaderMismatch);
+        }
+        let data_off = lfh_name_off + lfh_hdr_var;
+        let comp_sz = cd_comp as usize;
+        if comp_sz > cd_off - data_off {
+            return Result.Err(ZipDexError.BadLocalHeader);
+        }
+        let total_entry_len = (data_off - lfh_off) + comp_sz;
+        let mut prev: usize = 0usize;
+        while prev < idx {
+            if ranges_overlap_usize(entry_starts[prev], entry_lens[prev], lfh_off, total_entry_len) {
+                return Result.Err(ZipDexError.OverlappingEntry);
+            }
+            prev = prev + 1usize;
+        }
+        entry_starts[idx] = lfh_off;
+        entry_lens[idx] = total_entry_len;
+        if total_entry_len > cd_off - total_entries_bytes {
+            return Result.Err(ZipDexError.TrailingGarbage);
+        }
+        total_entries_bytes = total_entries_bytes + total_entry_len;
+
+        if is_classes_dex_name(cd_name) {
+            if found_dex {
+                return Result.Err(ZipDexError.DuplicateClassesDex);
+            }
+            if cd_method != ZIP_METHOD_STORE {
+                return Result.Err(ZipDexError.UnsupportedCompression);
+            }
+            if cd_comp != cd_uncomp || cd_uncomp == 0u32 {
+                return Result.Err(ZipDexError.HeaderMismatch);
+            }
+            if comp_sz > MAX_EXTRACTED_DEX_BYTES {
+                return Result.Err(ZipDexError.OutputBufferTooSmall);
+            }
+            found_dex = true;
+            dex_data_off = data_off;
+            dex_data_len = comp_sz;
+            dex_crc32 = cd_crc;
+        }
+
+        cd_cur = cd_name_off + cd_extra_bytes;
+        idx = idx + 1usize;
+    }
+
+    if cd_cur != cd_end {
+        return Result.Err(ZipDexError.BadCentralDir);
+    }
+    if total_entries_bytes != cd_off {
+        if !is_valid_apk_sig_block_gap(zip_bytes, total_entries_bytes, cd_off) {
+            return Result.Err(ZipDexError.JanusPolyglotDetected);
+        }
+        let mut ei: usize = 0usize;
+        while ei < (total_entries as usize) {
+            if entry_starts[ei] > total_entries_bytes || entry_lens[ei] > total_entries_bytes - entry_starts[ei] {
+                return Result.Err(ZipDexError.JanusPolyglotDetected);
+            }
+            ei = ei + 1usize;
+        }
+    }
+    if !seen_zero_lfh {
+        return Result.Err(ZipDexError.JanusPolyglotDetected);
+    }
+    if !found_dex {
+        return Result.Err(ZipDexError.MissingClassesDex);
+    }
+    let dex_slice = &zip_bytes[dex_data_off..(dex_data_off + dex_data_len)];
+    if compute_zip_crc32(dex_slice) != dex_crc32 {
+        return Result.Err(ZipDexError.BadCrc32);
+    }
+    match dex_verify.parse_dex_header(dex_slice) {
+        Result.Ok(hdr) => {
+            return Result.Ok(ZipDexSlice.{
+                data_off: dex_data_off,
+                data_len: dex_data_len,
+                crc32: dex_crc32,
+                dex_header: hdr,
+            });
+        }
+        Result.Err(_) => {
+            return Result.Err(ZipDexError.DexVerifyFailed);
+        }
+    }
+}
+
+pub fn extract_classes_dex_into(zip_bytes: &[u8], out_dex: &mut [u8]) -> Result<ZipDexSlice, ZipDexError> {
+    let info = extract_classes_dex_slice(zip_bytes)?;
+    if info.data_len > out_dex.len() || info.data_len > MAX_EXTRACTED_DEX_BYTES {
+        return Result.Err(ZipDexError.OutputBufferTooSmall);
+    }
+    let mut i: usize = 0usize;
+    while i < info.data_len {
+        out_dex[i] = zip_bytes[info.data_off + i];
+        i = i + 1usize;
+    }
+    return Result.Ok(info);
+}

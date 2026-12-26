@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceSys
 
 def zSplitDivider : Nat := 300
@@ -206,7 +208,7 @@ def sliceLayoutCost (surfaceCount admittedNotifs : Nat) : Nat :=
   if decide (surfaceCount ≤ maxSurfacesPerTick) && decide (admittedNotifs ≤ maxAdmittedNotifsPerTick) then
     surfaceCount * 30 + admittedNotifs * 35
   else
-    sliceLayoutUs + (surfaceCount - maxSurfacesPerTick) * 40 + (admittedNotifs - maxAdmittedNotifsPerTick) * 50
+    sliceLayoutUs + (surfaceCount - maxSurfacesPerTick) * 40 + (admittedNotifs - maxAdmittedNotifsPerTick) * 50 + 1
 
 def sliceGpuEncCost (dirtyCount : Nat) : Nat :=
   if dirtyCount == 0 then 0
@@ -238,7 +240,8 @@ def selectScanoutMode (surfaces : List ShellSurface) (screenStride : Nat)
     else
       .directZeroCopyApp s.surfaceId
   | none =>
-    if anyPrivacyActive sensors && hwOverlayActive then .blitComposite dirtyCount
+    if anyPrivacyActive sensors then
+      if surfaces.isEmpty && !hwOverlayActive then .idleNoDamage else .blitComposite dirtyCount
     else if dirtyCount == 0 then .idleNoDamage
     else .blitComposite dirtyCount
 
@@ -463,12 +466,10 @@ theorem selectScanoutMode_privacy_no_fullscreen_cases
     (hfs : findTopDirectCandidate surfaces screenStride = none) :
     selectScanoutMode surfaces screenStride sensors hwOverlayActive = .idleNoDamage ∨
     ∃ n, selectScanoutMode surfaces screenStride sensors hwOverlayActive = .blitComposite n := by
-  simp only [selectScanoutMode, hfs, hpriv, Bool.true_and]
+  simp only [selectScanoutMode, hfs, hpriv, ↓reduceIte]
   split
+  · left; rfl
   · right; exact ⟨countDirty surfaces, rfl⟩
-  · split
-    · left; rfl
-    · right; exact ⟨countDirty surfaces, rfl⟩
 
 theorem runShellFrameTick_privacy_never_directZeroCopy
     (inp : ShellFrameInput) (hpriv : anyPrivacyActive inp.sensors = true) (sid : Nat) :
@@ -1090,6 +1091,62 @@ theorem witness_spring_clamp_saturates :
     clampSpringPosQ16 (-999999999) = -maxPosQ16 ∧
     clampSpringVelQ16 999999999 = maxVelQ16 ∧
     clampSpringVelQ16 (-999999999) = -maxVelQ16 := by
+  decide
+
+def registerCompositorSurface32 (domainId zOrder : BitVec 32) : Bool :=
+  if domainId.toNat != 0 && zOrder.toNat >= zSplitDivider then false
+  else if domainId.toNat == 0 && zOrder.toNat > zHardwareOverlay then false
+  else true
+
+def selectScanoutWithSystemOverlay
+    (surfaces : List ShellSurface) (screenStride : Nat)
+    (sensors : SensorState) (hwOverlayActive : Bool) : ShellScanoutMode :=
+  let hasSystemOverlay := surfaces.any (fun s => s.z ≥ zSplitDivider)
+  if hasSystemOverlay then
+    .blitComposite (countDirty surfaces)
+  else
+    selectScanoutMode (sanitizeAppSurfaces surfaces) screenStride sensors hwOverlayActive
+
+def routeTouchHitTestNoCrossDomainTie (surfaces : List ShellSurface) : Option Nat :=
+  let rec go (bestId bestZ bestDom : Nat) (found tie : Bool) : List ShellSurface → Option Nat
+    | [] => if found && !tie then some bestId else none
+    | s :: rest =>
+      if !found || s.z > bestZ then
+        go s.surfaceId s.z s.domainId true false rest
+      else if s.z == bestZ then
+        if s.domainId != bestDom then
+          go bestId bestZ bestDom true true rest
+        else if s.surfaceId ≥ bestId then
+          go s.surfaceId bestZ bestDom true tie rest
+        else
+          go bestId bestZ bestDom true tie rest
+      else
+        go bestId bestZ bestDom found tie rest
+  go 0 0 0 false false surfaces
+
+theorem registerCompositorSurface32_rejects_client_z_ge_300 (dom z : BitVec 32)
+    (hclient : dom.toNat ≠ 0) (hz : z.toNat ≥ zSplitDivider) :
+    registerCompositorSurface32 dom z = false := by
+  unfold registerCompositorSurface32
+  simp [hclient, hz]
+
+theorem selectScanoutWithSystemOverlay_blocks_directZeroCopy_on_z_ge_300
+    (surfaces : List ShellSurface) (s : ShellSurface) (stride : Nat)
+    (sensors : SensorState) (hw : Bool)
+    (hmem : s ∈ surfaces) (hz : s.z ≥ zSplitDivider) (sid : Nat) :
+    selectScanoutWithSystemOverlay surfaces stride sensors hw ≠ .directZeroCopyApp sid := by
+  unfold selectScanoutWithSystemOverlay
+  have hany : surfaces.any (fun x => decide (x.z ≥ zSplitDivider)) = true :=
+    List.any_eq_true.mpr ⟨s, hmem, decide_eq_true hz⟩
+  simp [hany]
+
+theorem witness_shell_trackb_z300_and_cross_domain_tie_rejected :
+    registerCompositorSurface32 (BitVec.ofNat 32 1) (BitVec.ofNat 32 300) = false ∧
+    registerCompositorSurface32 (BitVec.ofNat 32 1) (BitVec.ofNat 32 1000) = false ∧
+    selectScanoutWithSystemOverlay
+      [witnessSurfB, { witnessSurfA with z := 300 }] 1920 noSensors false = .blitComposite 2 ∧
+    routeTouchHitTestNoCrossDomainTie
+      [{ witnessSurfA with z := 200 }, { witnessSurfB with z := 200 }] = none := by
   decide
 
 end BraceSys

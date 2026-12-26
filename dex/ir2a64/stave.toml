@@ -1,0 +1,7 @@
+name = "ir2a64"
+kind = "lib"
+
+[dependencies]
+hal = { path = "../../kernel/hal" }
+dex_verify = { path = "../dex_verify" }
+dex2ir = { path = "../dex2ir" }

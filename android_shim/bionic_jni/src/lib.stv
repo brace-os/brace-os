@@ -1,3 +1,5 @@
+import art_rt;
+
 pub const BRACE_BIONIC_JNI_ABI_VERSION: u32 = 1u32;
 
 pub const MAX_JNI_LOCAL_REFS: usize = 64usize;
@@ -90,6 +92,7 @@ pub enum JniError {
     SymAlreadyExists,
     InvalidSymbolName,
     InvalidStubId,
+    Aborted,
 }
 
 impl Copy for JniError {}
@@ -201,21 +204,35 @@ fn empty_sym_entry() -> BionicSymEntry {
 }
 
 pub fn validate_obj_handle(obj_handle: u64) -> Result<(), JniError> {
-    if obj_handle == NULL_OBJ_HANDLE {
-        return Result.Err(JniError.NullHandle);
+    match art_rt.decode_handle(obj_handle) {
+        Result.Ok(_) => { return Result.Ok(()); }
+        Result.Err(err) => {
+            match err {
+                art_rt.ArtError.NullHandle => { return Result.Err(JniError.NullHandle); }
+                _ => { return Result.Err(JniError.InvalidHandle); }
+            }
+        }
     }
-    if (obj_handle >> HANDLE_UPPER_SHIFT) != 0u64 {
-        return Result.Err(JniError.InvalidHandle);
+}
+
+pub fn validate_obj_handle_in_heap(
+    heap: &art_rt.ManagedHeap,
+    obj_handle: u64,
+) -> Result<art_rt.DecodedHandle, JniError> {
+    match art_rt.deref_slot(heap, obj_handle) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            match err {
+                art_rt.ArtError.NullHandle => { return Result.Err(JniError.NullHandle); }
+                art_rt.ArtError.StaleHandle => { return Result.Err(JniError.StaleRef); }
+                _ => { return Result.Err(JniError.InvalidHandle); }
+            }
+        }
     }
-    let mte_tag: u8 = ((obj_handle >> HANDLE_TAG_SHIFT) & HANDLE_TAG_MASK) as% u8;
-    if mte_tag < MTE_TAG_MIN || mte_tag > MTE_TAG_MAX {
-        return Result.Err(JniError.InvalidHandle);
+    match art_rt.decode_handle(obj_handle) {
+        Result.Ok(dec) => { return Result.Ok(dec); }
+        Result.Err(_) => { return Result.Err(JniError.InvalidHandle); }
     }
-    let slot_idx: u32 = (obj_handle & HANDLE_SLOT_MASK) as% u32;
-    if (slot_idx as usize) >= MAX_HEAP_SLOTS {
-        return Result.Err(JniError.InvalidHandle);
-    }
-    return Result.Ok(());
 }
 
 pub fn jni_table_init(table_id: u64) -> JniHandleTable {
@@ -277,17 +294,29 @@ pub fn push_local_frame(table: &mut JniHandleTable) -> Result<usize, JniError> {
     return Result.Ok(table.frame_depth);
 }
 
-pub fn new_local_ref(table: &mut JniHandleTable, obj_handle: u64) -> Result<JniRef, JniError> {
-    match validate_obj_handle(obj_handle) {
-        Result.Ok(_) => {}
-        Result.Err(err) => {
-            return Result.Err(err);
-        }
-    }
+pub fn new_local_ref(
+    table: &mut JniHandleTable,
+    heap: &art_rt.ManagedHeap,
+    obj_handle: u64,
+) -> Result<JniRef, JniError> {
+    let _ = validate_obj_handle_in_heap(heap, obj_handle)?;
     if table.frame_depth == 0usize {
         return Result.Err(JniError.NoActiveFrame);
     }
     let cur_depth: u32 = table.frame_depth as% u32;
+    let mut di: usize = 0usize;
+    while di < MAX_JNI_LOCAL_REFS {
+        let existing = table.locals[di];
+        if existing.active && !existing.retired && existing.frame_depth == cur_depth && existing.obj_handle == obj_handle {
+            return Result.Ok(JniRef.{
+                table_id: table.table_id,
+                is_global: false,
+                slot_idx: di as% u32,
+                gen_epoch: existing.gen_epoch,
+            });
+        }
+        di = di + 1usize;
+    }
     let mut saw_retired: bool = false;
     let mut i: usize = 0usize;
     while i < MAX_JNI_LOCAL_REFS {
@@ -411,12 +440,24 @@ pub fn pop_local_frame(table: &mut JniHandleTable) -> Result<usize, JniError> {
     return Result.Ok(invalidated);
 }
 
-pub fn new_global_ref(table: &mut JniHandleTable, obj_handle: u64) -> Result<JniRef, JniError> {
-    match validate_obj_handle(obj_handle) {
-        Result.Ok(_) => {}
-        Result.Err(err) => {
-            return Result.Err(err);
+pub fn new_global_ref(
+    table: &mut JniHandleTable,
+    heap: &art_rt.ManagedHeap,
+    obj_handle: u64,
+) -> Result<JniRef, JniError> {
+    let _ = validate_obj_handle_in_heap(heap, obj_handle)?;
+    let mut di: usize = 0usize;
+    while di < MAX_JNI_GLOBAL_REFS {
+        let existing = table.globals[di];
+        if existing.active && !existing.retired && existing.obj_handle == obj_handle {
+            return Result.Ok(JniRef.{
+                table_id: table.table_id,
+                is_global: true,
+                slot_idx: di as% u32,
+                gen_epoch: existing.gen_epoch,
+            });
         }
+        di = di + 1usize;
     }
     let mut saw_retired: bool = false;
     let mut i: usize = 0usize;
@@ -488,7 +529,11 @@ pub fn delete_global_ref(table: &mut JniHandleTable, jref: JniRef) -> Result<(),
     return Result.Ok(());
 }
 
-pub fn resolve_jni_ref(table: &JniHandleTable, jref: JniRef) -> Result<u64, JniError> {
+pub fn resolve_jni_ref(
+    table: &JniHandleTable,
+    heap: &art_rt.ManagedHeap,
+    jref: JniRef,
+) -> Result<u64, JniError> {
     if jref.table_id != table.table_id {
         return Result.Err(JniError.TableMismatch);
     }
@@ -507,12 +552,7 @@ pub fn resolve_jni_ref(table: &JniHandleTable, jref: JniRef) -> Result<u64, JniE
         if slot.gen_epoch != jref.gen_epoch {
             return Result.Err(JniError.StaleRef);
         }
-        match validate_obj_handle(slot.obj_handle) {
-            Result.Ok(_) => {}
-            Result.Err(err) => {
-                return Result.Err(err);
-            }
-        }
+        let _ = validate_obj_handle_in_heap(heap, slot.obj_handle)?;
         return Result.Ok(slot.obj_handle);
     }
     if idx >= MAX_JNI_LOCAL_REFS {
@@ -525,12 +565,7 @@ pub fn resolve_jni_ref(table: &JniHandleTable, jref: JniRef) -> Result<u64, JniE
     if slot.gen_epoch != jref.gen_epoch {
         return Result.Err(JniError.StaleRef);
     }
-    match validate_obj_handle(slot.obj_handle) {
-        Result.Ok(_) => {}
-        Result.Err(err) => {
-            return Result.Err(err);
-        }
-    }
+    let _ = validate_obj_handle_in_heap(heap, slot.obj_handle)?;
     return Result.Ok(slot.obj_handle);
 }
 
@@ -875,4 +910,263 @@ pub fn map_touch_to_motion_action(kind: u32) -> MotionAction {
         return MotionAction.Cancel;
     }
     return MotionAction.Unknown;
+}
+
+pub struct JniEnv {
+    refs: JniHandleTable,
+    syms: BionicSymTable,
+    thread_id: u64,
+    last_errno: i32,
+    aborted: bool,
+    stub_calls: u64,
+    scratch_mem: [u8; 256],
+    scratch_used: usize,
+    alloc_handles: [u64; 32],
+}
+
+pub fn jni_env_aborted(env: &JniEnv) -> bool {
+    return env.aborted;
+}
+
+pub fn jni_env_last_errno(env: &JniEnv) -> i32 {
+    return env.last_errno;
+}
+
+pub fn jni_env_write_scratch(env: &mut JniEnv, off: usize, bytes: &[u8]) -> Result<(), JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    if off > 256usize || bytes.len() > 256usize - off {
+        return Result.Err(JniError.InvalidSegmentBounds);
+    }
+    let mut i: usize = 0usize;
+    while i < bytes.len() {
+        env.scratch_mem[off + i] = bytes[i];
+        i = i + 1usize;
+    }
+    if off + bytes.len() > env.scratch_used {
+        env.scratch_used = off + bytes.len();
+    }
+    return Result.Ok(());
+}
+
+pub fn jni_env_init(table_id: u64, thread_id: u64) -> JniEnv {
+    return JniEnv.{
+        refs: jni_table_init(table_id),
+        syms: bionic_sym_table_init(),
+        thread_id: thread_id,
+        last_errno: 0i32,
+        aborted: false,
+        stub_calls: 0u64,
+        scratch_mem: [0u8; 256],
+        scratch_used: 0usize,
+        alloc_handles: [0u64; 32],
+    };
+}
+
+pub fn jni_env_push_local_frame(env: &mut JniEnv) -> Result<usize, JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    return push_local_frame(&mut env.refs);
+}
+
+pub fn jni_env_pop_local_frame(env: &mut JniEnv) -> Result<usize, JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    return pop_local_frame(&mut env.refs);
+}
+
+pub fn jni_env_new_local_ref(
+    env: &mut JniEnv,
+    heap: &art_rt.ManagedHeap,
+    obj_handle: u64,
+) -> Result<JniRef, JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    return new_local_ref(&mut env.refs, heap, obj_handle);
+}
+
+pub fn jni_env_new_global_ref(
+    env: &mut JniEnv,
+    heap: &art_rt.ManagedHeap,
+    obj_handle: u64,
+) -> Result<JniRef, JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    return new_global_ref(&mut env.refs, heap, obj_handle);
+}
+
+pub fn jni_env_delete_local_ref(env: &mut JniEnv, jref: JniRef) -> Result<(), JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    return delete_local_ref(&mut env.refs, jref);
+}
+
+pub fn jni_env_delete_global_ref(env: &mut JniEnv, jref: JniRef) -> Result<(), JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    return delete_global_ref(&mut env.refs, jref);
+}
+
+pub fn jni_env_resolve_obj(
+    env: &JniEnv,
+    heap: &art_rt.ManagedHeap,
+    jref: JniRef,
+) -> Result<u64, JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    return resolve_jni_ref(&env.refs, heap, jref);
+}
+
+pub fn dispatch_bionic_stub(
+    env: &mut JniEnv,
+    heap: &mut art_rt.ManagedHeap,
+    stub_id: u32,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+) -> Result<u64, JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    if stub_id < BIONIC_STUB_MIN || stub_id > BIONIC_STUB_MAX {
+        return Result.Err(JniError.InvalidStubId);
+    }
+    env.stub_calls = env.stub_calls +% 1u64;
+    if stub_id == BIONIC_STUB_MALLOC {
+        if arg0 == 0u64 || arg0 > 0xFFFF_FFFFu64 {
+            env.last_errno = 12i32;
+            return Result.Ok(0u64);
+        }
+        let mut free_a: usize = 32usize;
+        let mut ai: usize = 0usize;
+        while ai < 32usize {
+            if env.alloc_handles[ai] == 0u64 {
+                free_a = ai;
+                break;
+            }
+            ai = ai + 1usize;
+        }
+        if free_a >= 32usize {
+            env.last_errno = 12i32;
+            return Result.Ok(0u64);
+        }
+        match art_rt.alloc_array(heap, 1u32, arg0 as% u32) {
+            Result.Ok(h) => {
+                env.alloc_handles[free_a] = h;
+                return Result.Ok(h);
+            }
+            Result.Err(_) => {
+                env.last_errno = 12i32;
+                return Result.Ok(0u64);
+            }
+        }
+    }
+    if stub_id == BIONIC_STUB_FREE {
+        if arg0 == 0u64 {
+            return Result.Ok(0u64);
+        }
+        let mut found_a: usize = 32usize;
+        let mut ai: usize = 0usize;
+        while ai < 32usize {
+            if env.alloc_handles[ai] == arg0 {
+                found_a = ai;
+                break;
+            }
+            ai = ai + 1usize;
+        }
+        if found_a >= 32usize {
+            return Result.Err(JniError.InvalidHandle);
+        }
+        let _ = validate_obj_handle_in_heap(heap, arg0)?;
+        env.alloc_handles[found_a] = 0u64;
+        match art_rt.release_malloc_slot(heap, arg0) {
+            Result.Ok(()) => {}
+            Result.Err(_) => { return Result.Err(JniError.InvalidHandle); }
+        }
+        return Result.Ok(0u64);
+    }
+    if stub_id == BIONIC_STUB_MEMCPY || stub_id == BIONIC_STUB_MEMMOVE {
+        let dst = arg0 as usize;
+        let src = arg1 as usize;
+        let len = arg2 as usize;
+        if dst > 256usize || src > 256usize || len > 256usize - dst || len > 256usize - src {
+            env.last_errno = 22i32;
+            return Result.Err(JniError.InvalidSegmentBounds);
+        }
+        if stub_id == BIONIC_STUB_MEMMOVE && dst > src && dst < src + len {
+            let mut k: usize = len;
+            while k > 0usize {
+                k = k - 1usize;
+                env.scratch_mem[dst + k] = env.scratch_mem[src + k];
+            }
+        } else {
+            let mut k: usize = 0usize;
+            while k < len {
+                env.scratch_mem[dst + k] = env.scratch_mem[src + k];
+                k = k + 1usize;
+            }
+        }
+        return Result.Ok(arg0);
+    }
+    if stub_id == BIONIC_STUB_MEMSET {
+        let dst = arg0 as usize;
+        let val = (arg1 & 0xFFu64) as% u8;
+        let len = arg2 as usize;
+        if dst > 256usize || len > 256usize - dst {
+            env.last_errno = 22i32;
+            return Result.Err(JniError.InvalidSegmentBounds);
+        }
+        let mut k: usize = 0usize;
+        while k < len {
+            env.scratch_mem[dst + k] = val;
+            k = k + 1usize;
+        }
+        return Result.Ok(arg0);
+    }
+    if stub_id == BIONIC_STUB_STRLEN {
+        let start = arg0 as usize;
+        if start >= 256usize {
+            return Result.Err(JniError.InvalidSegmentBounds);
+        }
+        let mut n: usize = 0usize;
+        while start + n < 256usize && env.scratch_mem[start + n] != 0u8 {
+            n = n + 1usize;
+        }
+        return Result.Ok(n as u64);
+    }
+    if stub_id == BIONIC_STUB_PTHREAD_SELF {
+        return Result.Ok(env.thread_id);
+    }
+    if stub_id == BIONIC_STUB_DLOPEN || stub_id == BIONIC_STUB_DLSYM {
+        env.last_errno = 38i32;
+        return Result.Ok(0u64);
+    }
+    if stub_id == BIONIC_STUB_ERRNO {
+        return Result.Ok(env.last_errno as% u64);
+    }
+    env.aborted = true;
+    return Result.Ok(0u64);
+}
+
+pub fn route_bionic_stub_by_name(
+    env: &mut JniEnv,
+    heap: &mut art_rt.ManagedHeap,
+    sym_name: &[u8],
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+) -> Result<u64, JniError> {
+    if env.aborted {
+        return Result.Err(JniError.Aborted);
+    }
+    let stub_id = lookup_bionic_sym(&env.syms, sym_name)?;
+    return dispatch_bionic_stub(env, heap, stub_id, arg0, arg1, arg2);
 }

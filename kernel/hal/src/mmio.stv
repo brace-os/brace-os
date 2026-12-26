@@ -36,35 +36,38 @@ impl MmioRegion {
     }
 
     pub fn read_u16(&self, offset: usize) -> Result<u16, MmioError> {
-        if (offset & 1usize) != 0usize {
+        let addr = self.base +% offset;
+        if (addr & 1usize) != 0usize {
             return Result.Err(MmioError.Unaligned);
         }
         if offset > self.size || self.size - offset < 2usize {
             return Result.Err(MmioError.OutOfBounds);
         }
-        let val = unsafe("bounds and alignment checked for u16 MMIO read") intrinsics.raw_mmio_read_u16(self.base +% offset);
+        let val = unsafe("bounds and alignment checked for u16 MMIO read") intrinsics.raw_mmio_read_u16(addr);
         return Result.Ok(val);
     }
 
     pub fn read_u32(&self, offset: usize) -> Result<u32, MmioError> {
-        if (offset & 3usize) != 0usize {
+        let addr = self.base +% offset;
+        if (addr & 3usize) != 0usize {
             return Result.Err(MmioError.Unaligned);
         }
         if offset > self.size || self.size - offset < 4usize {
             return Result.Err(MmioError.OutOfBounds);
         }
-        let val = unsafe("bounds and alignment checked for u32 MMIO read") intrinsics.raw_mmio_read_u32(self.base +% offset);
+        let val = unsafe("bounds and alignment checked for u32 MMIO read") intrinsics.raw_mmio_read_u32(addr);
         return Result.Ok(val);
     }
 
     pub fn read_u64(&self, offset: usize) -> Result<u64, MmioError> {
-        if (offset & 7usize) != 0usize {
+        let addr = self.base +% offset;
+        if (addr & 7usize) != 0usize {
             return Result.Err(MmioError.Unaligned);
         }
         if offset > self.size || self.size - offset < 8usize {
             return Result.Err(MmioError.OutOfBounds);
         }
-        let val = unsafe("bounds and alignment checked for u64 MMIO read") intrinsics.raw_mmio_read_u64(self.base +% offset);
+        let val = unsafe("bounds and alignment checked for u64 MMIO read") intrinsics.raw_mmio_read_u64(addr);
         return Result.Ok(val);
     }
 
@@ -79,40 +82,43 @@ impl MmioRegion {
     }
 
     pub fn write_u16(&self, offset: usize, val: u16) -> Result<(), MmioError> {
-        if (offset & 1usize) != 0usize {
+        let addr = self.base +% offset;
+        if (addr & 1usize) != 0usize {
             return Result.Err(MmioError.Unaligned);
         }
         if offset > self.size || self.size - offset < 2usize {
             return Result.Err(MmioError.OutOfBounds);
         }
         unsafe("bounds and alignment checked for u16 MMIO write") {
-            intrinsics.raw_mmio_write_u16(self.base +% offset, val);
+            intrinsics.raw_mmio_write_u16(addr, val);
         }
         return Result.Ok(());
     }
 
     pub fn write_u32(&self, offset: usize, val: u32) -> Result<(), MmioError> {
-        if (offset & 3usize) != 0usize {
+        let addr = self.base +% offset;
+        if (addr & 3usize) != 0usize {
             return Result.Err(MmioError.Unaligned);
         }
         if offset > self.size || self.size - offset < 4usize {
             return Result.Err(MmioError.OutOfBounds);
         }
         unsafe("bounds and alignment checked for u32 MMIO write") {
-            intrinsics.raw_mmio_write_u32(self.base +% offset, val);
+            intrinsics.raw_mmio_write_u32(addr, val);
         }
         return Result.Ok(());
     }
 
     pub fn write_u64(&self, offset: usize, val: u64) -> Result<(), MmioError> {
-        if (offset & 7usize) != 0usize {
+        let addr = self.base +% offset;
+        if (addr & 7usize) != 0usize {
             return Result.Err(MmioError.Unaligned);
         }
         if offset > self.size || self.size - offset < 8usize {
             return Result.Err(MmioError.OutOfBounds);
         }
         unsafe("bounds and alignment checked for u64 MMIO write") {
-            intrinsics.raw_mmio_write_u64(self.base +% offset, val);
+            intrinsics.raw_mmio_write_u64(addr, val);
         }
         return Result.Ok(());
     }

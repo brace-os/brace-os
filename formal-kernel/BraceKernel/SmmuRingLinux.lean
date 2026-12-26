@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceKernel
 
 abbrev DomainId := Nat
@@ -1852,5 +1854,293 @@ theorem witness_fork_isolation_concrete :
     (forkPage .ordinaryAnon 10 20 42).childPa = some 10 ∧
     (forkPage .ordinaryAnon 10 20 42).childCowRo = true := by
   decide
+
+inductive SmmuCfgErr where
+  | ackTimeout
+  | atcOrderViolation
+  | reclaimUnsafe
+deriving DecidableEq, Repr
+
+structure SmmuV3QueueState where
+  strtabPa : BitVec 64
+  strtabLog2Size : BitVec 32
+  cmdqPa : BitVec 64
+  eventqPa : BitVec 64
+  cmdqLog2Size : BitVec 64
+  strtabBaseReg : BitVec 64
+  cmdqBaseReg : BitVec 64
+  nextEpoch : BitVec 64
+  cfgiEpoch : BitVec 64
+  tlbiEpoch : BitVec 64
+  atcInvEpoch : BitVec 64
+  syncEpoch : BitVec 64
+  gerrorPending : Bool
+  streamCfgi : BitVec 32 → BitVec 64
+  vmidTlbi : BitVec 16 → BitVec 64
+  streamAtc : BitVec 32 → BitVec 64
+
+def smmuConfigureTablesPhys (st : SmmuV3QueueState) (strtabPa : BitVec 64)
+    (strtabLog2 : BitVec 32) (cmdqPa eventqPa : BitVec 64) :
+    Except SmmuCfgErr SmmuV3QueueState :=
+  if strtabPa == 0#64 || (strtabPa &&& 63#64) != 0#64 || strtabLog2 > 32#32 then
+    .error .ackTimeout
+  else if cmdqPa == 0#64 || (cmdqPa &&& 31#64) != 0#64 ||
+          eventqPa == 0#64 || (eventqPa &&& 31#64) != 0#64 then
+    .error .ackTimeout
+  else
+    .ok {
+      st with
+      strtabPa := strtabPa
+      strtabLog2Size := strtabLog2
+      cmdqPa := cmdqPa
+      eventqPa := eventqPa
+      strtabBaseReg := strtabPa &&& 0x000f_ffff_ffff_ffc0#64
+      cmdqBaseReg := (cmdqPa &&& 0x000f_ffff_ffff_ffe0#64) ||| st.cmdqLog2Size
+    }
+
+def smmuIssueCfgiSte (st : SmmuV3QueueState) (sid : BitVec 32) : SmmuV3QueueState :=
+  let ep := st.nextEpoch
+  { st with
+    nextEpoch := st.nextEpoch + 1#64
+    cfgiEpoch := ep
+    streamCfgi := fun s => if s == sid then ep else st.streamCfgi s }
+
+def smmuIssueTlbiVmid (st : SmmuV3QueueState) (vmid : BitVec 16) : SmmuV3QueueState :=
+  let ep := st.nextEpoch
+  { st with
+    nextEpoch := st.nextEpoch + 1#64
+    tlbiEpoch := ep
+    vmidTlbi := fun v => if v == vmid then ep else st.vmidTlbi v }
+
+def smmuIssueAtcInv (st : SmmuV3QueueState) (sid : BitVec 32) (sizeLog2 : BitVec 8) :
+    Except SmmuCfgErr SmmuV3QueueState :=
+  if sizeLog2 > 52#8 then .error .atcOrderViolation
+  else
+    let sCfgi := st.streamCfgi sid
+    if sCfgi == 0#64 || st.syncEpoch ≤ sCfgi then .error .atcOrderViolation
+    else
+      let ep := st.nextEpoch
+      .ok {
+        st with
+        nextEpoch := st.nextEpoch + 1#64
+        atcInvEpoch := ep
+        streamAtc := fun s => if s == sid then ep else st.streamAtc s
+      }
+
+def smmuIssueCmdSync (st : SmmuV3QueueState) (requireAts : Bool) :
+    Except SmmuCfgErr SmmuV3QueueState :=
+  if requireAts && st.atcInvEpoch ≤ st.cfgiEpoch then .error .atcOrderViolation
+  else
+    let ep := st.nextEpoch
+    .ok { st with nextEpoch := st.nextEpoch + 1#64, syncEpoch := ep }
+
+def smmuDmaReclaimSafeForStream (st : SmmuV3QueueState) (sid : BitVec 32)
+    (vmid : BitVec 16) (grantEpoch : BitVec 64) (hasAts : Bool) : Bool :=
+  if grantEpoch == 0#64 || st.gerrorPending then false
+  else
+    let sCfgi := st.streamCfgi sid
+    let vTlbi := st.vmidTlbi vmid
+    let sAtc := st.streamAtc sid
+    if sCfgi < grantEpoch || vTlbi < grantEpoch then false
+    else if hasAts && (sAtc ≤ sCfgi || sAtc < grantEpoch) then false
+    else
+      let reqMax := if sCfgi > vTlbi then sCfgi else vTlbi
+      let finalMax := if hasAts && sAtc > reqMax then sAtc else reqMax
+      st.syncEpoch > finalMax
+
+inductive NvmeTierCErr where
+  | adminRegMappingForbidden
+  | invalidDoorbellStride
+  | doorbellOutOfBounds
+  | bufferUnaligned
+  | bufferOverlap
+  | reclaimUnsafe
+  | invalidQueueDepth
+deriving DecidableEq, Repr
+
+def nvmeStdDbStride : Nat := 4
+def nvmePageSize : Nat := 4096
+
+def checkedDbQidOffset (qid : BitVec 16) (strideBytes windowSpan : Nat) :
+    Except NvmeTierCErr Nat :=
+  if qid == 0#16 then .error .adminRegMappingForbidden
+  else if strideBytes < nvmeStdDbStride || strideBytes ≥ nvmePageSize ||
+          (strideBytes &&& (strideBytes - 1)) ≠ 0 then
+    .error .invalidDoorbellStride
+  else
+    let idx := qid.toNat * 2
+    let relOff := idx * strideBytes
+    if relOff > windowSpan || windowSpan - relOff < strideBytes + 4 then
+      .error .doorbellOutOfBounds
+    else
+      .ok relOff
+
+def setupUserSqCqChecked (qid : BitVec 16) (strideBytes windowSpan : Nat)
+    (sqSlot cqSlot : Nat) (sqEpoch cqEpoch : BitVec 64)
+    (sqIova cqIova sqLen cqLen : BitVec 64) : Except NvmeTierCErr Unit :=
+  match checkedDbQidOffset qid strideBytes windowSpan with
+  | .error e => .error e
+  | .ok _ =>
+    if sqEpoch == 0#64 || cqEpoch == 0#64 then .error .reclaimUnsafe
+    else if (sqIova &&& 0xFFF#64) != 0#64 || (cqIova &&& 0xFFF#64) != 0#64 then .error .bufferUnaligned
+    else if sqSlot == cqSlot then .error .bufferOverlap
+    else if sqLen > 0#64 && cqLen > 0#64 &&
+            sqIova ≤ cqIova + (cqLen - 1#64) &&
+            cqIova ≤ sqIova + (sqLen - 1#64) then
+      .error .bufferOverlap
+    else .ok ()
+
+structure NvmeCqPollState where
+  qdepth : Nat
+  cqHead : Nat
+  sqHead : Nat
+  cqPhase : BitVec 16
+deriving DecidableEq, Repr
+
+def nvmePollCqAdvance (st : NvmeCqPollState) (statusPhase : BitVec 16) (newSqHead : Nat) :
+    Except NvmeTierCErr (Option NvmeCqPollState) :=
+  if (statusPhase &&& 1#16) != st.cqPhase then .ok none
+  else if newSqHead ≥ st.qdepth then .error .invalidQueueDepth
+  else
+    let nextCqHead := st.cqHead + 1
+    if nextCqHead ≥ st.qdepth then
+      .ok (some { st with sqHead := newSqHead, cqHead := 0, cqPhase := st.cqPhase ^^^ 1#16 })
+    else
+      .ok (some { st with sqHead := newSqHead, cqHead := nextCqHead })
+
+theorem smmuConfigureTablesPhys_rejects_unaligned_or_zero_bases
+    (st : SmmuV3QueueState) (strtabPa : BitVec 64) (log2 : BitVec 32) (cmdqPa eventqPa : BitVec 64)
+    (hBad : strtabPa = 0#64 ∨ (strtabPa &&& 63#64) ≠ 0#64 ∨
+      cmdqPa = 0#64 ∨ (cmdqPa &&& 31#64) ≠ 0#64 ∨
+      eventqPa = 0#64 ∨ (eventqPa &&& 31#64) ≠ 0#64) :
+    smmuConfigureTablesPhys st strtabPa log2 cmdqPa eventqPa = .error .ackTimeout := by
+  unfold smmuConfigureTablesPhys
+  rcases hBad with h | h | h | h | h | h
+  · simp [h]
+  · simp [h]
+  · split
+    · rfl
+    · simp [h]
+  · split
+    · rfl
+    · simp [h]
+  · split
+    · rfl
+    · simp [h]
+  · split
+    · rfl
+    · simp [h]
+
+theorem smmuIssueAtcInv_rejects_missing_cmd_sync_after_cfgi
+    (st : SmmuV3QueueState) (sid : BitVec 32) (sizeLog2 : BitVec 8)
+    (hNoSync : st.syncEpoch ≤ st.streamCfgi sid) :
+    smmuIssueAtcInv st sid sizeLog2 = .error .atcOrderViolation := by
+  unfold smmuIssueAtcInv
+  dsimp only
+  split
+  · rfl
+  · simp [hNoSync]
+
+theorem smmuDmaReclaimSafeForStream_rejects_zero_epoch
+    (st : SmmuV3QueueState) (sid : BitVec 32) (vmid : BitVec 16) (hasAts : Bool) :
+    smmuDmaReclaimSafeForStream st sid vmid 0#64 hasAts = false := by
+  unfold smmuDmaReclaimSafeForStream
+  simp
+
+theorem smmuDmaReclaimSafeForStream_rejects_stale_sync_or_other_stream
+    (st : SmmuV3QueueState) (sid : BitVec 32) (vmid : BitVec 16)
+    (grantEpoch : BitVec 64) (hasAts : Bool)
+    (hNotSynced : st.syncEpoch ≤ st.streamCfgi sid ∨ st.syncEpoch ≤ st.vmidTlbi vmid) :
+    smmuDmaReclaimSafeForStream st sid vmid grantEpoch hasAts = false := by
+  unfold smmuDmaReclaimSafeForStream
+  dsimp only
+  split
+  · rfl
+  · split
+    · rfl
+    · split
+      · rfl
+      · rename_i hge hAts
+        simp only [decide_eq_false_iff_not]
+        change st.syncEpoch.toNat ≤ (st.streamCfgi sid).toNat ∨
+          st.syncEpoch.toNat ≤ (st.vmidTlbi vmid).toNat at hNotSynced
+        change ¬ ((if hasAts && decide ((if st.streamCfgi sid > st.vmidTlbi vmid then st.streamCfgi sid else st.vmidTlbi vmid) < st.streamAtc sid)
+          then st.streamAtc sid
+          else if st.streamCfgi sid > st.vmidTlbi vmid then st.streamCfgi sid else st.vmidTlbi vmid).toNat < st.syncEpoch.toNat)
+        by_cases hgt : (st.streamCfgi sid).toNat > (st.vmidTlbi vmid).toNat <;>
+          by_cases hA : (hasAts && decide ((if st.streamCfgi sid > st.vmidTlbi vmid then st.streamCfgi sid else st.vmidTlbi vmid) < st.streamAtc sid)) = true
+        · simp only [hA, ↓reduceIte]
+          have hlt : (st.streamCfgi sid).toNat < (st.streamAtc sid).toNat := by
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hA
+            have hlt' := hA.2
+            change (if (st.vmidTlbi vmid).toNat < (st.streamCfgi sid).toNat then st.streamCfgi sid else st.vmidTlbi vmid).toNat < (st.streamAtc sid).toNat at hlt'
+            split at hlt' <;> omega
+          omega
+        · simp only [hA, Bool.false_eq_true, ↓reduceIte]
+          have hc : st.streamCfgi sid > st.vmidTlbi vmid := hgt
+          simp only [hc, ↓reduceIte]
+          omega
+        · simp only [hA, ↓reduceIte]
+          have hlt : (st.vmidTlbi vmid).toNat < (st.streamAtc sid).toNat := by
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hA
+            have hlt' := hA.2
+            change (if (st.vmidTlbi vmid).toNat < (st.streamCfgi sid).toNat then st.streamCfgi sid else st.vmidTlbi vmid).toNat < (st.streamAtc sid).toNat at hlt'
+            split at hlt' <;> omega
+          omega
+        · simp only [hA, Bool.false_eq_true, ↓reduceIte]
+          have hc : ¬ (st.streamCfgi sid > st.vmidTlbi vmid) := by
+            change ¬ ((st.vmidTlbi vmid).toNat < (st.streamCfgi sid).toNat); omega
+          simp only [hc, ↓reduceIte]
+          omega
+
+theorem nvme_rejects_admin_qid0 (stride span : Nat)
+    (sqSlot cqSlot : Nat) (sqEp cqEp sqIova cqIova sqLen cqLen : BitVec 64) :
+    checkedDbQidOffset 0#16 stride span = .error .adminRegMappingForbidden ∧
+    setupUserSqCqChecked 0#16 stride span sqSlot cqSlot sqEp cqEp sqIova cqIova sqLen cqLen =
+      .error .adminRegMappingForbidden := by
+  exact ⟨rfl, rfl⟩
+
+theorem nvme_rejects_bad_doorbell_stride (qid : BitVec 16) (stride span : Nat)
+    (hq : qid ≠ 0#16)
+    (hBadStride : stride < nvmeStdDbStride ∨ stride ≥ nvmePageSize ∨ (stride &&& (stride - 1)) ≠ 0) :
+    checkedDbQidOffset qid stride span = .error .invalidDoorbellStride := by
+  unfold checkedDbQidOffset
+  have hnq : (qid == 0#16) = false := beq_eq_false_iff_ne.mpr hq
+  simp only [hnq, Bool.false_eq_true, ↓reduceIte]
+  rcases hBadStride with h | h | h
+  · simp [h]
+  · simp [h]
+  · simp [h]
+
+theorem nvme_rejects_iova_overlap (qid : BitVec 16) (stride span : Nat)
+    (sqSlot cqSlot : Nat) (sqEp cqEp sqIova cqIova sqLen cqLen : BitVec 64)
+    (hOkDb : ∃ off, checkedDbQidOffset qid stride span = .ok off)
+    (hEp : sqEp ≠ 0#64 ∧ cqEp ≠ 0#64)
+    (hAl : (sqIova &&& 0xFFF#64) = 0#64 ∧ (cqIova &&& 0xFFF#64) = 0#64)
+    (hDiffSlot : sqSlot ≠ cqSlot)
+    (hOvl : sqLen > 0#64 ∧ cqLen > 0#64 ∧
+      sqIova ≤ cqIova + (cqLen - 1#64) ∧ cqIova ≤ sqIova + (sqLen - 1#64)) :
+    setupUserSqCqChecked qid stride span sqSlot cqSlot sqEp cqEp sqIova cqIova sqLen cqLen =
+      .error .bufferOverlap := by
+  rcases hOkDb with ⟨off, hoff⟩
+  unfold setupUserSqCqChecked
+  have he1 : (sqEp == 0#64) = false := beq_eq_false_iff_ne.mpr hEp.1
+  have he2 : (cqEp == 0#64) = false := beq_eq_false_iff_ne.mpr hEp.2
+  simp [hoff, he1, he2, hAl.1, hAl.2, hDiffSlot, hOvl.1, hOvl.2.1, hOvl.2.2.1, hOvl.2.2.2]
+
+theorem nvmePollCqAdvance_toggles_phase_on_wrap (st st' : NvmeCqPollState)
+    (statusPhase : BitVec 16) (newSqHead : Nat)
+    (hWrap : st.cqHead + 1 ≥ st.qdepth)
+    (hOk : nvmePollCqAdvance st statusPhase newSqHead = .ok (some st')) :
+    st'.cqHead = 0 ∧ st'.cqPhase = st.cqPhase ^^^ 1#16 := by
+  unfold nvmePollCqAdvance at hOk
+  dsimp only at hOk
+  split at hOk
+  · cases hOk
+  · split at hOk
+    · cases hOk
+    · simp only [Except.ok.injEq, Option.some.injEq] at hOk
+      cases hOk
+      exact ⟨rfl, rfl⟩
 
 end BraceKernel

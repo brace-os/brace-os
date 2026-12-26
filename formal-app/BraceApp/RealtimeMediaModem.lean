@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceApp
 
 def audioSampleMinI32 : Int := -2147483648
@@ -659,6 +661,97 @@ theorem validateQmiPacket_rejects_bad_widths_and_diag_witness :
     validateQmiPacket 0x80 16 16 qmiSvcWds 1 [{ typeTag := 256, length := 6 }] = false ∧
     validateQmiPacket 0x80 16 12 qmiSvcWds 1 [{ typeTag := 1, length := 6 }] = false ∧
     validateQmiPacket 0x80 16 16 224 1 [{ typeTag := 1, length := 6 }] = false := by
+  decide
+
+structure GpuHistoryEntry where
+  contextId : BitVec 32
+  resetCount : Nat
+  quarantined : Bool
+  deriving DecidableEq
+
+structure GpuSchedulerTable64 where
+  activeContexts : List GpuHistoryEntry
+  history : List GpuHistoryEntry
+  deriving DecidableEq
+
+def findGpuHistory (hist : List GpuHistoryEntry) (cid : BitVec 32) : Option GpuHistoryEntry :=
+  hist.find? (fun e => e.contextId == cid)
+
+def upsertGpuHistory (hist : List GpuHistoryEntry) (entry : GpuHistoryEntry) : List GpuHistoryEntry :=
+  let merged :=
+    match findGpuHistory hist entry.contextId with
+    | none => entry
+    | some prev =>
+      let resets := Nat.max prev.resetCount entry.resetCount
+      let q := prev.quarantined || entry.quarantined || resets ≥ maxGpuResets
+      { contextId := entry.contextId, resetCount := resets, quarantined := q }
+  merged :: hist.filter (fun e => e.contextId != entry.contextId)
+
+def recordGpuTdrAndDeactivate (tbl : GpuSchedulerTable64) (cid : BitVec 32) : GpuSchedulerTable64 :=
+  let curResets :=
+    match findGpuHistory tbl.activeContexts cid, findGpuHistory tbl.history cid with
+    | some a, _ => a.resetCount + 1
+    | none, some h => h.resetCount + 1
+    | none, none => 1
+  let entry : GpuHistoryEntry :=
+    { contextId := cid, resetCount := curResets, quarantined := curResets ≥ maxGpuResets }
+  { activeContexts := tbl.activeContexts.filter (fun e => e.contextId != cid)
+    history := upsertGpuHistory tbl.history entry }
+
+def reactivateGpuContext (tbl : GpuSchedulerTable64) (cid : BitVec 32) : Option GpuSchedulerTable64 :=
+  match findGpuHistory tbl.history cid with
+  | some h =>
+    if h.quarantined || h.resetCount ≥ maxGpuResets then
+      none
+    else
+      some { tbl with activeContexts := h :: tbl.activeContexts.filter (fun e => e.contextId != cid) }
+  | none =>
+    let fresh : GpuHistoryEntry := { contextId := cid, resetCount := 0, quarantined := false }
+    some { tbl with activeContexts := fresh :: tbl.activeContexts }
+
+inductive ModemLockState where
+  | bfu
+  | unlocked
+  | screenLocked
+  | emergencyWiped
+  deriving DecidableEq
+
+def qmiNasEmergencyMsgMax : Nat := 31
+
+def isQmiAllowedForLockState
+    (svcId : Nat) (msgId : Nat) (lockState : ModemLockState) (emergencyCallActive : Bool) : Bool :=
+  if !isAllowedQmiService svcId then
+    false
+  else if lockState == .unlocked then
+    true
+  else if svcId == qmiSvcWds || svcId == qmiSvcUim then
+    false
+  else if svcId == qmiSvcNas then
+    emergencyCallActive && msgId ≤ qmiNasEmergencyMsgMax
+  else
+    false
+
+theorem isQmiAllowedForLockState_blocks_wds_uim_when_locked
+    (svcId msgId : Nat) (lockState : ModemLockState) (emerg : Bool)
+    (hLocked : lockState ≠ .unlocked)
+    (hSvc : svcId = qmiSvcWds ∨ svcId = qmiSvcUim) :
+    isQmiAllowedForLockState svcId msgId lockState emerg = false := by
+  unfold isQmiAllowedForLockState
+  rcases hSvc with hWds | hUim
+  · simp [hLocked, hWds]
+  · simp [hLocked, hUim]
+
+theorem trackB_media_modem_exploit_rejections :
+    let t0 : GpuSchedulerTable64 := { activeContexts := [], history := [] }
+    let t1 := recordGpuTdrAndDeactivate t0 (BitVec.ofNat 32 77)
+    let t2 := recordGpuTdrAndDeactivate t1 (BitVec.ofNat 32 77)
+    let t3 := recordGpuTdrAndDeactivate t2 (BitVec.ofNat 32 77)
+    reactivateGpuContext t3 (BitVec.ofNat 32 77) = none ∧
+      isQmiAllowedForLockState qmiSvcWds 1 .screenLocked false = false ∧
+      isQmiAllowedForLockState qmiSvcUim 1 .bfu true = false ∧
+      isQmiAllowedForLockState qmiSvcNas 10 .screenLocked false = false ∧
+      isQmiAllowedForLockState qmiSvcNas 32 .screenLocked true = false ∧
+      isQmiAllowedForLockState qmiSvcNas 10 .screenLocked true = true := by
   decide
 
 end BraceApp

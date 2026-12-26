@@ -98,6 +98,11 @@ pub const APGAKEYHI_EL1: u32 = (3u32 << 14) | (0u32 << 11) | (2u32 << 7) | (3u32
 pub const DAIF_F: u32 = 1u32;
 pub const DAIF_I: u32 = 2u32;
 pub const DAIF_A: u32 = 4u32;
+pub const TCR_EPD0_BIT: u64 = 1u64 << 7;
+pub const TCR_AS_16BIT: u64 = 1u64 << 36;
+pub const CPACR_FPEN_MASK: u64 = 3u64 << 20;
+pub const CPACR_ZEN_MASK: u64 = 3u64 << 16;
+pub const MAIR_KERNEL_STD: u64 = 0x44FFu64;
 pub const DAIF_D: u32 = 8u32;
 
 pub const SCTLR_M: u64 = 1u64 << 0;
@@ -235,9 +240,51 @@ pub unsafe("caller ensures saved DAIF corresponds to matching save") fn irq_rest
     }
 }
 
-pub fn enable_pan() {
-    unsafe("enabling PAN hardens EL1 against accidental EL0 access") {
+pub fn read_id_mmfr0_el1() -> u64 {
+    return unsafe("reading feature register ID_AA64MMFR0_EL1 is safe") intrinsics.raw_mrs_sys::<{ ID_AA64MMFR0_EL1 }>();
+}
+
+pub fn read_id_mmfr1_el1() -> u64 {
+    return unsafe("reading feature register ID_AA64MMFR1_EL1 is safe") intrinsics.raw_mrs_sys::<{ ID_AA64MMFR1_EL1 }>();
+}
+
+pub fn read_mair_el1() -> u64 {
+    return unsafe("EL1 read of MAIR_EL1 is safe") intrinsics.raw_mrs_sys::<{ MAIR_EL1 }>();
+}
+
+pub fn read_tcr_el1() -> u64 {
+    return unsafe("EL1 read of TCR_EL1 is safe") intrinsics.raw_mrs_sys::<{ TCR_EL1 }>();
+}
+
+pub fn read_cpacr_el1() -> u64 {
+    return unsafe("EL1 read of CPACR_EL1 is safe") intrinsics.raw_mrs_sys::<{ CPACR_EL1 }>();
+}
+
+pub fn has_feat_pan() -> bool {
+    let mmfr1 = read_id_mmfr1_el1();
+    return ((mmfr1 >> 20) & 0xfu64) != 0u64;
+}
+
+pub fn has_asid_16bit() -> bool {
+    let mmfr0 = read_id_mmfr0_el1();
+    return ((mmfr0 >> 4) & 0xfu64) >= 2u64;
+}
+
+pub fn enable_pan_checked() -> bool {
+    if !has_feat_pan() {
+        return false;
+    }
+    unsafe("enabling PAN when FEAT_PAN is present hardens EL1 against EL0 access") {
         intrinsics.raw_set_pan::<1u32>();
+    }
+    return true;
+}
+
+pub fn enable_pan() {
+    if has_feat_pan() {
+        unsafe("enabling PAN when FEAT_PAN is present hardens EL1 against EL0 access") {
+            intrinsics.raw_set_pan::<1u32>();
+        }
     }
 }
 
@@ -245,4 +292,269 @@ pub unsafe("caller ensures EL1 code intentionally accesses validated EL0 window"
     unsafe("scoped PAN drop authorized by caller") {
         intrinsics.raw_set_pan::<0u32>();
     }
+}
+
+pub fn is_valid_el0_elr(val: u64) -> bool {
+    return val != 0u64 && val < 0x0001_0000_0000_0000u64 && (val & 3u64) == 0u64;
+}
+
+pub fn is_valid_el0_spsr(val: u64) -> bool {
+    return (val & 0xFu64) == 0u64 && (val & 0x3C0u64) == 0u64 && (val & ~0xF000_0000u64) == 0u64;
+}
+
+pub fn is_valid_el0_sp(val: u64) -> bool {
+    return val != 0u64 && val < 0x0001_0000_0000_0000u64 && (val & 15u64) == 0u64;
+}
+
+pub fn is_valid_vbar_el1(val: u64) -> bool {
+    return val >= 0xFFFF_8000_0000_0000u64 && (val & 0x7FFu64) == 0u64;
+}
+
+pub fn is_valid_ttbr0_el1(val: u64) -> bool {
+    if val == 0u64 {
+        return true;
+    }
+    let asid = (val >> 48) & 0xFFFFu64;
+    let pa = val & 0x0000_ffff_ffff_ffffu64;
+    return asid != 0u64 && pa != 0u64 && (pa & 0xfffu64) == 0u64;
+}
+
+pub fn is_allowed_mrs_reg(reg: u32) -> bool {
+    return reg == CNTP_TVAL_EL0
+        || reg == CNTP_CTL_EL0
+        || reg == CNTP_CVAL_EL0
+        || reg == CNTV_TVAL_EL0
+        || reg == CNTV_CTL_EL0
+        || reg == CNTV_CVAL_EL0
+        || reg == CNTFRQ_EL0
+        || reg == CNTPCT_EL0
+        || reg == CNTVCT_EL0
+        || reg == ELR_EL1
+        || reg == SPSR_EL1
+        || reg == SP_EL0
+        || reg == TTBR0_EL1
+        || reg == TTBR1_EL1
+        || reg == TCR_EL1
+        || reg == MAIR_EL1
+        || reg == CPACR_EL1
+        || reg == VBAR_EL1
+        || reg == ESR_EL1
+        || reg == FAR_EL1
+        || reg == TPIDR_EL0
+        || reg == TPIDRRO_EL0
+        || reg == TPIDR_EL1
+        || reg == SCTLR_EL1
+        || reg == MPIDR_EL1
+        || reg == CTR_EL0
+        || reg == ID_AA64MMFR0_EL1
+        || reg == ID_AA64MMFR1_EL1;
+}
+
+pub fn mrs_sys_reg<const REG: u32>() -> Option<u64> {
+    if !is_allowed_mrs_reg(REG) {
+        return Option.None;
+    }
+    let val = unsafe("validated allowlisted sysreg read") intrinsics.raw_mrs_sys::<{ REG }>();
+    return Option.Some(val);
+}
+
+pub fn msr_sys_reg<const REG: u32>(val: u64) -> bool {
+    if REG == CNTP_TVAL_EL0 || REG == CNTV_TVAL_EL0 {
+        if val > 0xFFFF_FFFFu64 {
+            return false;
+        }
+        unsafe("validated timer TVAL_EL0 countdown write") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+            intrinsics.raw_isb();
+        }
+        return true;
+    }
+    if REG == CNTP_CTL_EL0 || REG == CNTV_CTL_EL0 {
+        if (val & ~0x7u64) != 0u64 {
+            return false;
+        }
+        unsafe("validated timer CTL_EL0 control write") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+            intrinsics.raw_isb();
+        }
+        return true;
+    }
+    if REG == ELR_EL1 {
+        if !is_valid_el0_elr(val) {
+            return false;
+        }
+        unsafe("validated user VA ELR_EL1 write") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+        }
+        return true;
+    }
+    if REG == SPSR_EL1 {
+        if !is_valid_el0_spsr(val) {
+            return false;
+        }
+        unsafe("validated sanitized EL0t SPSR_EL1 write") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+        }
+        return true;
+    }
+    if REG == SP_EL0 {
+        if !is_valid_el0_sp(val) {
+            return false;
+        }
+        unsafe("validated user VA aligned SP_EL0 write") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+        }
+        return true;
+    }
+    if REG == VBAR_EL1 {
+        if !is_valid_vbar_el1(val) {
+            return false;
+        }
+        unsafe("validated 2 KiB aligned kernel VA VBAR_EL1 write") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+            intrinsics.raw_isb();
+        }
+        return true;
+    }
+    if REG == TTBR0_EL1 {
+        if !is_valid_ttbr0_el1(val) {
+            return false;
+        }
+        unsafe("validated page-aligned TTBR0_EL1 write") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+            intrinsics.raw_isb();
+        }
+        return true;
+    }
+    if REG == MAIR_EL1 {
+        if (val & 0xFF_FFFFu64) != MAIR_KERNEL_STD {
+            return false;
+        }
+        unsafe("validated kernel standard MAIR_EL1 write with TLBI") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+            intrinsics.raw_isb();
+            intrinsics.raw_tlbi_vmalle1is();
+            intrinsics.raw_dsb_ish();
+            intrinsics.raw_isb();
+        }
+        return true;
+    }
+    if REG == TCR_EL1 {
+        if !has_asid_16bit() || (val & TCR_EPD0_BIT) != 0u64 || (val & TCR_AS_16BIT) == 0u64 {
+            return false;
+        }
+        unsafe("validated EL0-enabled 16-bit ASID TCR_EL1 write with TLBI") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+            intrinsics.raw_isb();
+            intrinsics.raw_tlbi_vmalle1is();
+            intrinsics.raw_dsb_ish();
+            intrinsics.raw_isb();
+        }
+        return true;
+    }
+    if REG == CPACR_EL1 {
+        if (val & (CPACR_FPEN_MASK | CPACR_ZEN_MASK)) != 0u64 {
+            return false;
+        }
+        unsafe("validated CPACR_EL1 FP/SVE trap write") {
+            intrinsics.raw_msr_sys::<{ REG }>(val);
+            intrinsics.raw_isb();
+        }
+        return true;
+    }
+    return false;
+}
+
+pub fn read_ttbr0_el1() -> u64 {
+    return unsafe("EL1 read of TTBR0_EL1 is safe") intrinsics.raw_mrs_sys::<{ TTBR0_EL1 }>();
+}
+
+pub fn write_vbar_el1(val: u64) -> bool {
+    return msr_sys_reg::<{ VBAR_EL1 }>(val);
+}
+
+pub fn read_elr_el1() -> u64 {
+    return unsafe("EL1 read of ELR_EL1 is safe") intrinsics.raw_mrs_sys::<{ ELR_EL1 }>();
+}
+
+pub fn read_spsr_el1() -> u64 {
+    return unsafe("EL1 read of SPSR_EL1 is safe") intrinsics.raw_mrs_sys::<{ SPSR_EL1 }>();
+}
+
+pub fn read_sp_el0() -> u64 {
+    return unsafe("EL1 read of SP_EL0 is safe") intrinsics.raw_mrs_sys::<{ SP_EL0 }>();
+}
+
+pub fn read_cntp_tval_el0() -> u64 {
+    return unsafe("EL1 read of CNTP_TVAL_EL0 is safe") intrinsics.raw_mrs_sys::<{ CNTP_TVAL_EL0 }>();
+}
+
+pub fn write_cntp_tval_el0(val: u64) -> bool {
+    return msr_sys_reg::<{ CNTP_TVAL_EL0 }>(val);
+}
+
+pub fn read_cntp_ctl_el0() -> u64 {
+    return unsafe("EL1 read of CNTP_CTL_EL0 is safe") intrinsics.raw_mrs_sys::<{ CNTP_CTL_EL0 }>();
+}
+
+pub fn write_cntp_ctl_el0(val: u64) -> bool {
+    return msr_sys_reg::<{ CNTP_CTL_EL0 }>(val);
+}
+
+pub fn read_cntv_tval_el0() -> u64 {
+    return unsafe("EL1 read of CNTV_TVAL_EL0 is safe") intrinsics.raw_mrs_sys::<{ CNTV_TVAL_EL0 }>();
+}
+
+pub fn write_cntv_tval_el0(val: u64) -> bool {
+    return msr_sys_reg::<{ CNTV_TVAL_EL0 }>(val);
+}
+
+pub fn read_cntv_ctl_el0() -> u64 {
+    return unsafe("EL1 read of CNTV_CTL_EL0 is safe") intrinsics.raw_mrs_sys::<{ CNTV_CTL_EL0 }>();
+}
+
+pub fn write_cntv_ctl_el0(val: u64) -> bool {
+    return msr_sys_reg::<{ CNTV_CTL_EL0 }>(val);
+}
+
+pub fn write_mair_el1(val: u64) -> bool {
+    return msr_sys_reg::<{ MAIR_EL1 }>(val);
+}
+
+pub fn configure_el0_tcr_el1() -> bool {
+    let cur = read_tcr_el1();
+    let next = (cur & ~TCR_EPD0_BIT) | TCR_AS_16BIT;
+    return msr_sys_reg::<{ TCR_EL1 }>(next);
+}
+
+pub fn write_cpacr_disable_fp_sve() -> bool {
+    let cur = read_cpacr_el1();
+    let next = cur & ~(CPACR_FPEN_MASK | CPACR_ZEN_MASK);
+    return msr_sys_reg::<{ CPACR_EL1 }>(next);
+}
+
+pub fn write_elr_el1_el0(val: u64) -> bool {
+    return msr_sys_reg::<{ ELR_EL1 }>(val);
+}
+
+pub fn write_spsr_el1_el0(val: u64) -> bool {
+    return msr_sys_reg::<{ SPSR_EL1 }>(val);
+}
+
+pub fn write_sp_el0(val: u64) -> bool {
+    return msr_sys_reg::<{ SP_EL0 }>(val);
+}
+
+pub fn validate_el0_eret_regs() -> bool {
+    let elr = read_elr_el1();
+    let spsr = read_spsr_el1();
+    let sp0 = read_sp_el0();
+    let ttbr0 = read_ttbr0_el1();
+    if !is_valid_el0_elr(elr) || !is_valid_el0_spsr(spsr) || !is_valid_el0_sp(sp0) {
+        return false;
+    }
+    if ttbr0 == 0u64 || !is_valid_ttbr0_el1(ttbr0) {
+        return false;
+    }
+    return true;
 }

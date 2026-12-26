@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceSys
 
 def ethHdrLen : Nat := 14

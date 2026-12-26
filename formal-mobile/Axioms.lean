@@ -1,6 +1,8 @@
 import Lean.Elab.Command
 import BraceMobile
 
+set_option autoImplicit false
+
 open Lean
 
 namespace Axioms

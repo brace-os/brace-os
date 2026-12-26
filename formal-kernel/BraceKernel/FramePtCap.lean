@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceKernel
 
 abbrev Pa := Nat
@@ -2759,5 +2761,279 @@ theorem witness_asid_8bit_and_rollover_wrap :
     switchTtbr0 sr 0 = none ∧
     (tlbiVmalle1is sr).flushRequired = false := by
   decide
+
+inductive BbmTlbiOp where
+  | none
+  | vmalle1isAll
+  | vae1isLeaf (asid : BitVec 16) (va : BitVec 64)
+deriving DecidableEq, Repr
+
+structure BbmPteSlot where
+  live : Bool
+  breaking : Bool
+  pteCleared : Bool
+  dsbIshstDone : Bool
+  tlbiOp : BbmTlbiOp
+  dsbIshDone : Bool
+  isbDone : Bool
+  refcount : Nat
+deriving DecidableEq, Repr
+
+inductive VmsaBbmErr where
+  | invalidTransition
+  | unalignedPa
+  | missingDsbIshst
+  | missingQuiescence
+  | wxViolation
+  | invalidVa
+  | alreadyMapped
+  | notMapped
+  | refcountPrematureDrop
+deriving DecidableEq, Repr
+
+def bbmBreakStep (s : BbmPteSlot) (paAligned : Bool) : Except VmsaBbmErr BbmPteSlot :=
+  if !s.live || s.breaking then .error .invalidTransition
+  else if !paAligned then .error .unalignedPa
+  else .ok {
+    s with
+    live := false
+    breaking := true
+    pteCleared := true
+    dsbIshstDone := false
+    tlbiOp := .none
+    dsbIshDone := false
+    isbDone := false
+  }
+
+def bbmDsbIshstStep (s : BbmPteSlot) : Except VmsaBbmErr BbmPteSlot :=
+  if !s.breaking || !s.pteCleared then .error .invalidTransition
+  else .ok { s with dsbIshstDone := true }
+
+def bbmTlbiAndSyncStep (s : BbmPteSlot) (asid : BitVec 16) (va : BitVec 64) :
+    Except VmsaBbmErr BbmPteSlot :=
+  if !s.breaking || !s.pteCleared then .error .invalidTransition
+  else if !s.dsbIshstDone then .error .missingDsbIshst
+  else
+    let op := if asid == 0#16 then .vmalle1isAll else .vae1isLeaf asid va
+    .ok {
+      s with
+      breaking := false
+      tlbiOp := op
+      dsbIshDone := true
+      isbDone := true
+    }
+
+def bbmReleaseRefcountStep (s : BbmPteSlot) : Except VmsaBbmErr BbmPteSlot :=
+  if s.live || s.breaking || (s.tlbiOp == .none) || !s.dsbIshDone || !s.isbDone then
+    .error .refcountPrematureDrop
+  else if s.refcount == 0 then
+    .error .invalidTransition
+  else
+    .ok { s with refcount := s.refcount - 1 }
+
+def capPtRevokeBbmProtocol (s : BbmPteSlot) (asid : BitVec 16) (va : BitVec 64) :
+    Except VmsaBbmErr BbmPteSlot := do
+  let s1 ← bbmBreakStep s true
+  let s2 ← bbmDsbIshstStep s1
+  let s3 ← bbmTlbiAndSyncStep s2 asid va
+  bbmReleaseRefcountStep s3
+
+def bbmMakeChecked (s : BbmPteSlot) (newPa : BitVec 64) (attr : Nat) (ap : BitVec 8)
+    (uxn pxn : Bool) : Except VmsaBbmErr BbmPteSlot :=
+  if s.live then .error .invalidTransition
+  else if s.breaking || !s.dsbIshDone || !s.isbDone then .error .missingQuiescence
+  else if newPa == 0#64 || (newPa &&& 0xFFF#64) != 0#64 ||
+          (newPa &&& ~~~0x0000_FFFF_FFFF_F000#64) != 0#64 then
+    .error .unalignedPa
+  else
+    let apBits := ap &&& 3#8
+    let isWritable := (apBits == 0#8) || (apBits == 1#8)
+    let isUser := (apBits == 1#8) || (apBits == 3#8)
+    let isDevice := attr == 2
+    if (isWritable && (!uxn || !pxn)) || (isUser && !pxn) || (isDevice && (!uxn || !pxn)) then
+      .error .wxViolation
+    else
+      .ok { s with live := true, breaking := false }
+
+structure AsidAllocState where
+  nextAsid : BitVec 16
+  generation : BitVec 64
+  maxAsid : BitVec 16
+  tlbiVmalle1isIssued : Bool
+deriving DecidableEq, Repr
+
+def asidAllocNextStep (a : AsidAllocState) : BitVec 16 × BitVec 64 × Bool × AsidAllocState :=
+  if a.nextAsid < a.maxAsid then
+    let asid := a.nextAsid
+    (asid, a.generation, false, { a with nextAsid := asid + 1#16, tlbiVmalle1isIssued := false })
+  else
+    let gen' := a.generation + 1#64
+    let genSafe := if gen' == 0#64 then 1#64 else gen'
+    (1#16, genSafe, true, { a with nextAsid := 2#16, generation := genSafe, tlbiVmalle1isIssued := true })
+
+structure El0DomainPtState where
+  domainId : BitVec 32
+  asid : BitVec 16
+  asidGeneration : BitVec 64
+  l0Pa : BitVec 64
+  mappedVas : List (BitVec 64)
+  ptPages : BitVec 32
+deriving DecidableEq, Repr
+
+def vmsaEl0VaLimit64 : BitVec 64 := 0x0001_0000_0000_0000#64
+
+def el0DomainMapPage (pt : El0DomainPtState) (va pa : BitVec 64) (attr : Nat) (permExec permWrite : Bool) :
+    Except VmsaBbmErr El0DomainPtState :=
+  if pt.domainId == 0#32 || pt.asid == 0#16 || pt.asidGeneration == 0#64 || pt.l0Pa == 0#64 then
+    .error .invalidTransition
+  else if va ≥ vmsaEl0VaLimit64 || (va &&& 0xFFF#64) != 0#64 then
+    .error .invalidVa
+  else if pa == 0#64 || (pa &&& 0xFFF#64) != 0#64 ||
+          (pa &&& ~~~0x0000_FFFF_FFFF_F000#64) != 0#64 then
+    .error .unalignedPa
+  else if permWrite && permExec then
+    .error .wxViolation
+  else if attr == 2 && permExec then
+    .error .wxViolation
+  else if pt.mappedVas.contains va then
+    .error .alreadyMapped
+  else
+    .ok { pt with mappedVas := va :: pt.mappedVas }
+
+def el0DomainUnmapPage (pt : El0DomainPtState) (va : BitVec 64) :
+    Except VmsaBbmErr El0DomainPtState :=
+  if va ≥ vmsaEl0VaLimit64 || (va &&& 0xFFF#64) != 0#64 then
+    .error .invalidVa
+  else if !pt.mappedVas.contains va then
+    .error .notMapped
+  else
+    .ok { pt with mappedVas := pt.mappedVas.filter (· != va) }
+
+theorem bbmTlbiAndSyncStep_rejects_missing_dsb_ishst (s : BbmPteSlot)
+    (asid : BitVec 16) (va : BitVec 64)
+    (hNoDsb : s.dsbIshstDone = false) :
+    bbmTlbiAndSyncStep s asid va = .error .missingDsbIshst ∨
+    bbmTlbiAndSyncStep s asid va = .error .invalidTransition := by
+  unfold bbmTlbiAndSyncStep
+  by_cases h1 : (!s.breaking || !s.pteCleared) = true
+  · right; simp [h1]
+  · left; simp [h1, hNoDsb]
+
+theorem bbmTlbiAndSyncStep_zero_asid_issues_vmalle1isAll (s s' : BbmPteSlot) (va : BitVec 64)
+    (h : bbmTlbiAndSyncStep s 0#16 va = .ok s') :
+    s'.tlbiOp = .vmalle1isAll ∧ s'.dsbIshDone = true ∧ s'.isbDone = true := by
+  unfold bbmTlbiAndSyncStep at h
+  split at h
+  · contradiction
+  · split at h
+    · contradiction
+    · cases h
+      exact ⟨rfl, rfl, rfl⟩
+
+theorem bbmMakeChecked_rejects_wx_user_or_device_exec (s : BbmPteSlot) (newPa : BitVec 64)
+    (attr : Nat) (ap : BitVec 8) (uxn pxn : Bool)
+    (hReady : s.live = false ∧ s.breaking = false ∧ s.dsbIshDone = true ∧ s.isbDone = true)
+    (hPa : newPa ≠ 0#64 ∧ (newPa &&& 0xFFF#64) = 0#64 ∧
+      (newPa &&& ~~~0x0000_FFFF_FFFF_F000#64) = 0#64)
+    (hBad : (((ap &&& 3#8) == 0#8 || (ap &&& 3#8) == 1#8) && (!uxn || !pxn)) = true ∨
+      (((ap &&& 3#8) == 1#8 || (ap &&& 3#8) == 3#8) && !pxn) = true ∨
+      (attr == 2 && (!uxn || !pxn)) = true) :
+    bbmMakeChecked s newPa attr ap uxn pxn = .error .wxViolation := by
+  unfold bbmMakeChecked
+  have hPa1 : (newPa == 0#64) = false := beq_eq_false_iff_ne.mpr hPa.1
+  have hPa2 : ((newPa &&& 0xFFF#64) != 0#64) = false := by simp [hPa.2.1]
+  have hPa3 : ((newPa &&& ~~~0x0000_FFFF_FFFF_F000#64) != 0#64) = false := by
+    rw [hPa.2.2]; rfl
+  simp only [hReady.1, hReady.2.1, hReady.2.2.1, hReady.2.2.2, hPa1, hPa2, hPa3,
+    Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+  rcases hBad with h | h | h <;> simp [h]
+
+theorem asidAllocNextStep_wrap_issues_vmalle1is_and_bumps_generation (a : AsidAllocState)
+    (hSat : ¬(a.nextAsid < a.maxAsid)) :
+    let (_, gen', cleared, a') := asidAllocNextStep a
+    cleared = true ∧ a'.tlbiVmalle1isIssued = true ∧ gen' ≠ 0#64 ∧ a'.nextAsid = 2#16 := by
+  unfold asidAllocNextStep
+  simp only [hSat, ↓reduceIte]
+  by_cases hz : (a.generation + 1#64 == 0#64) = true
+  · simp [hz]
+  · simp [hz]
+    exact beq_eq_false_iff_ne.mp (Bool.eq_false_iff.mpr hz)
+
+theorem bbmReleaseRefcountStep_rejects_live_or_unflushed_pte (s : BbmPteSlot)
+    (hUnsafe : s.live = true ∨ s.breaking = true ∨ s.tlbiOp = .none ∨
+      s.dsbIshDone = false ∨ s.isbDone = false) :
+    bbmReleaseRefcountStep s = .error .refcountPrematureDrop := by
+  unfold bbmReleaseRefcountStep
+  rcases hUnsafe with h | h | h | h | h
+  · simp [h]
+  · simp [h]
+  · simp [h]
+  · simp [h]
+  · simp [h]
+
+theorem capPtRevokeBbmProtocol_enforces_break_dsb_tlbi_before_refcount
+    (s s' : BbmPteSlot) (asid : BitVec 16) (va : BitVec 64)
+    (h : capPtRevokeBbmProtocol s asid va = .ok s') :
+    s.live = true ∧ s.refcount > 0 ∧
+    s'.live = false ∧ s'.breaking = false ∧
+    s'.dsbIshstDone = true ∧ s'.dsbIshDone = true ∧ s'.isbDone = true ∧
+    s'.refcount = s.refcount - 1 := by
+  unfold capPtRevokeBbmProtocol at h
+  cases hb : bbmBreakStep s true with
+  | error e => simp [hb, Bind.bind, Except.bind] at h
+  | ok s1 =>
+    cases hd : bbmDsbIshstStep s1 with
+    | error e => simp [hb, hd, Bind.bind, Except.bind] at h
+    | ok s2 =>
+      cases ht : bbmTlbiAndSyncStep s2 asid va with
+      | error e => simp [hb, hd, ht, Bind.bind, Except.bind] at h
+      | ok s3 =>
+        simp only [hb, hd, ht, Bind.bind, Except.bind] at h
+        unfold bbmBreakStep at hb
+        by_cases h1 : (!s.live || s.breaking) = true
+        · simp [h1] at hb
+        · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hb
+          cases hb
+          unfold bbmDsbIshstStep at hd
+          simp only [Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte] at hd
+          cases hd
+          unfold bbmTlbiAndSyncStep at ht
+          simp only [Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte] at ht
+          cases ht
+          unfold bbmReleaseRefcountStep at h
+          dsimp only at h
+          by_cases hAsid : (asid == 0#16) = true <;> by_cases hRef : (s.refcount == 0) = true
+          · simp [hAsid, hRef] at h
+          · simp only [hAsid, hRef, ↓reduceIte, Bool.false_or, Bool.not_true, Bool.or_self,
+              Bool.false_eq_true] at h
+            have hLive : s.live = true := by cases hl : s.live <;> simp_all
+            have hr : s.refcount > 0 := Nat.pos_of_ne_zero fun hz => hRef (beq_iff_eq.mpr hz)
+            cases h
+            exact ⟨hLive, hr, rfl, rfl, rfl, rfl, rfl, rfl⟩
+          · simp [hAsid, hRef] at h
+          · simp only [hAsid, hRef, Bool.false_eq_true, ↓reduceIte, Bool.false_or, Bool.not_true,
+              Bool.or_self] at h
+            have hLive : s.live = true := by cases hl : s.live <;> simp_all
+            have hr : s.refcount > 0 := Nat.pos_of_ne_zero fun hz => hRef (beq_iff_eq.mpr hz)
+            cases h
+            exact ⟨hLive, hr, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem el0DomainMapPage_rejects_kernel_va_wx_and_device_exec (pt : El0DomainPtState)
+    (va pa : BitVec 64) :
+    (va ≥ vmsaEl0VaLimit64 → el0DomainMapPage pt va pa 0 false false ≠ .ok pt) ∧
+    (el0DomainMapPage pt 0x1000#64 0x2000#64 0 true true ≠ .ok { pt with mappedVas := 0x1000#64 :: pt.mappedVas }) ∧
+    (el0DomainMapPage pt 0x1000#64 0x2000#64 2 true false ≠ .ok { pt with mappedVas := 0x1000#64 :: pt.mappedVas }) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hK hOk
+    unfold el0DomainMapPage at hOk
+    split at hOk
+    · contradiction
+    · simp [hK] at hOk
+  · intro hOk
+    unfold el0DomainMapPage at hOk
+    repeat (split at hOk <;> try contradiction)
+  · intro hOk
+    unfold el0DomainMapPage at hOk
+    repeat (split at hOk <;> try contradiction)
 
 end BraceKernel

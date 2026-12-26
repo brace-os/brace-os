@@ -20,19 +20,26 @@ run_elab do
     if targetMods.contains modName then
       let modData := env.header.moduleData[modIdx]!
       for cInfo in modData.constants do
-        if !cInfo.name.isInternal && !isPrivateName cInfo.name then
+        if !cInfo.name.isInternal then
+          if cInfo.isUnsafe then
+            opaqueViolations := cInfo.name :: opaqueViolations
           match cInfo with
           | ConstantInfo.opaqueInfo _ =>
             opaqueViolations := cInfo.name :: opaqueViolations
           | ConstantInfo.axiomInfo _ =>
             axiomViolations := cInfo.name :: axiomViolations
           | ConstantInfo.thmInfo _ =>
-            theoremCount := theoremCount + 1
+            if !isPrivateName cInfo.name then
+              theoremCount := theoremCount + 1
             let axs ← collectAxioms cInfo.name
             for ax in axs do
               if !allowed.contains ax then
                 disallowedAxioms := (cInfo.name, ax) :: disallowedAxioms
-          | _ => pure ()
+          | _ =>
+            let axs ← collectAxioms cInfo.name
+            for ax in axs do
+              if !allowed.contains ax then
+                disallowedAxioms := (cInfo.name, ax) :: disallowedAxioms
   if !opaqueViolations.isEmpty then
     throwError s!"opaque violations in BraceUiTest: {opaqueViolations}"
   if !axiomViolations.isEmpty then

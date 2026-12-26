@@ -2,10 +2,36 @@ import hal.barriers;
 
 pub const COW_FLASH_ABI_VERSION: u32 = 1u32;
 pub const BRFS_MAGIC: u32 = 0x4252_4653u32;
+pub const BRFS_VERSION: u32 = 1u32;
+pub const BRFS_DIR_MAGIC: u32 = 0x4252_4449u32;
 pub const MAX_DIR_ENTRIES: usize = 32usize;
 pub const MAX_NAME_LEN: usize = 64usize;
 pub const MAX_SEGMENTS: usize = 64usize;
 pub const BRFS_BLOCK_BYTES: u64 = 4096u64;
+pub const BRFS_BLOCK_USIZE: usize = 4096usize;
+pub const BRFS_SECTOR_BYTES: u64 = 512u64;
+pub const BRFS_SECTORS_PER_BLOCK: u64 = 8u64;
+pub const BRFS_SB_A_BLOCK: u64 = 0u64;
+pub const BRFS_SB_B_BLOCK: u64 = 1u64;
+pub const BRFS_INODE_BLK0: u64 = 2u64;
+pub const BRFS_INODE_BLK1: u64 = 3u64;
+pub const BRFS_INODE_A_BLK0: u64 = 2u64;
+pub const BRFS_INODE_A_BLK1: u64 = 3u64;
+pub const BRFS_INODE_B_BLK0: u64 = 4u64;
+pub const BRFS_INODE_B_BLK1: u64 = 5u64;
+pub const BRFS_DATA_START_BLOCK: u64 = 6u64;
+pub const BRFS_ROOT_INODE: u64 = 1u64;
+pub const BRFS_MAX_INODES: usize = 64usize;
+pub const BRFS_MAX_EXTENTS: usize = 4usize;
+pub const BRFS_INODE_BYTES: usize = 128usize;
+pub const BRFS_DIR_HDR_BYTES: usize = 64usize;
+pub const BRFS_DIR_ENTRY_BYTES: usize = 96usize;
+pub const INODE_KIND_FREE: u8 = 0u8;
+pub const INODE_KIND_FILE: u8 = 1u8;
+pub const INODE_KIND_DIR: u8 = 2u8;
+pub const INODE_FLAG_READONLY: u16 = 1u16;
+pub const INODE_FLAG_EXEC: u16 = 2u16;
+pub const BRFS_VOL_FLAG_READONLY: u32 = 1u32;
 const CRC32C_POLY: u32 = 0x82F6_3B78u32;
 const CRC32C_COMMIT_TAG: u8 = 0xA5u8;
 const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
@@ -14,6 +40,9 @@ const BYTE_NUL: u8 = 0u8;
 const BYTE_SLASH: u8 = 47u8;
 const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325u64;
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01B3u64;
+const SB_EXT_CRC_OFF: usize = 80usize;
+const SB_TRAILER_OFF: usize = 4088usize;
+const SB_BLOCK_CRC_OFF: usize = 4092usize;
 
 pub extern "C" fn brace_cow_flash_abi_version() -> u32 {
     return COW_FLASH_ABI_VERSION;
@@ -68,7 +97,95 @@ pub struct Extent {
 
 impl Copy for Extent {}
 
-fn crc32c_update_byte(crc_in: u32, b: u8) -> u32 {
+pub enum BrfsError {
+    BadBlockSize,
+    BadMagic,
+    UnsupportedVersion,
+    UncommittedBarrier,
+    BadChecksum,
+    BadCommitTrailer,
+    SplitBrain,
+    NoValidSuperblock,
+    CorruptInodeTable,
+    CorruptDirBlock,
+    InvalidInode,
+    InvalidName,
+    NotFound,
+    NotDirectory,
+    IsDirectory,
+    AlreadyExists,
+    DirFull,
+    DirNotEmpty,
+    TooManyExtents,
+    OutOfBounds,
+    NoSpace,
+    ReadOnlyInode,
+    Overflow,
+    NotMounted,
+}
+
+impl Copy for BrfsError {}
+
+pub struct BrfsDiskSuperblock {
+    pub sb: Superblock,
+    pub version: u32,
+    pub total_blocks: u64,
+    pub inode_table_start: u64,
+    pub inode_table_blocks: u64,
+    pub data_start_block: u64,
+    pub next_free_block: u64,
+    pub inode_table_crc: u32,
+    pub volume_flags: u32,
+}
+
+impl Copy for BrfsDiskSuperblock {}
+
+pub struct BrfsSuperblockPick {
+    pub slot: u8,
+    pub disk_sb: BrfsDiskSuperblock,
+}
+
+impl Copy for BrfsSuperblockPick {}
+
+pub struct BrfsInode {
+    pub valid: bool,
+    pub kind: u8,
+    pub flags: u16,
+    pub extent_count: u8,
+    pub inode_id: u64,
+    pub size_bytes: u64,
+    pub dir_gen: u64,
+    pub parent_inode: u64,
+    pub mode: u32,
+    pub extents: [Extent; 4],
+}
+
+impl Copy for BrfsInode {}
+
+pub struct BrfsVolume {
+    pub mounted: bool,
+    pub active_slot: u8,
+    pub disk_sb: BrfsDiskSuperblock,
+    pub inodes: [BrfsInode; 64],
+}
+
+pub struct SectorRange {
+    pub start_sector: u64,
+    pub sector_count: u64,
+}
+
+impl Copy for SectorRange {}
+
+pub struct BlockOffsetMapping {
+    pub phys_block: u64,
+    pub phys_sector: u64,
+    pub in_block_offset: u64,
+    pub contiguous_blocks: u64,
+}
+
+impl Copy for BlockOffsetMapping {}
+
+fn crc32c_update_byte(crc_in: u32, b: u8) -> u32 without(unsafe, alloc, rec, lock, io, block, park) {
     let mut crc: u32 = crc_in ^ (b as u32);
     let mut bit: u32 = 0u32;
     while bit < 8u32 {
@@ -82,7 +199,7 @@ fn crc32c_update_byte(crc_in: u32, b: u8) -> u32 {
     return crc;
 }
 
-fn crc32c_update_u32_le(crc_in: u32, val: u32) -> u32 {
+fn crc32c_update_u32_le(crc_in: u32, val: u32) -> u32 without(unsafe, alloc, rec, lock, io, block, park) {
     let mut crc: u32 = crc_in;
     let mut i: u32 = 0u32;
     while i < 4u32 {
@@ -94,7 +211,7 @@ fn crc32c_update_u32_le(crc_in: u32, val: u32) -> u32 {
     return crc;
 }
 
-fn crc32c_update_u64_le(crc_in: u32, val: u64) -> u32 {
+fn crc32c_update_u64_le(crc_in: u32, val: u64) -> u32 without(unsafe, alloc, rec, lock, io, block, park) {
     let mut crc: u32 = crc_in;
     let mut j: u64 = 0u64;
     while j < 8u64 {
@@ -106,18 +223,22 @@ fn crc32c_update_u64_le(crc_in: u32, val: u64) -> u32 {
     return crc;
 }
 
-pub fn crc32c_checksum(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFFu32;
+fn crc32c_update_slice(crc_in: u32, data: &[u8]) -> u32 without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut crc: u32 = crc_in;
     let len: usize = data.len();
     let mut i: usize = 0usize;
     while i < len {
         crc = crc32c_update_byte(crc, data[i]);
         i = i +% 1usize;
     }
-    return crc ^ 0xFFFF_FFFFu32;
+    return crc;
 }
 
-pub fn superblock_checksum(sb: Superblock) -> u32 {
+pub fn crc32c_checksum(data: &[u8]) -> u32 without(unsafe, alloc, rec, lock, io, block, park) {
+    return crc32c_update_slice(0xFFFF_FFFFu32, data) ^ 0xFFFF_FFFFu32;
+}
+
+pub fn superblock_checksum(sb: Superblock) -> u32 without(unsafe, alloc, rec, lock, io, block, park) {
     let mut crc: u32 = 0xFFFF_FFFFu32;
     crc = crc32c_update_u32_le(crc, sb.magic);
     crc = crc32c_update_u64_le(crc, sb.commit_seq);
@@ -125,7 +246,7 @@ pub fn superblock_checksum(sb: Superblock) -> u32 {
     return crc ^ 0xFFFF_FFFFu32;
 }
 
-pub fn superblock_commit_trailer(sb: Superblock) -> u32 {
+pub fn superblock_commit_trailer(sb: Superblock) -> u32 without(unsafe, alloc, rec, lock, io, block, park) {
     let mut crc: u32 = 0xFFFF_FFFFu32;
     crc = crc32c_update_u32_le(crc, sb.magic);
     crc = crc32c_update_u64_le(crc, sb.commit_seq);
@@ -135,12 +256,11 @@ pub fn superblock_commit_trailer(sb: Superblock) -> u32 {
     return crc ^ 0xFFFF_FFFFu32;
 }
 
-fn seq_is_newer(a: u64, b: u64) -> bool {
-    let diff: u64 = a -% b;
-    return diff != 0u64 && diff < HALF_RANGE_U64;
+fn seq_is_newer(a: u64, b: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    return a > b;
 }
 
-pub fn build_superblock(commit_seq: u64, root_inode: u64) -> Option<Superblock> {
+pub fn build_superblock(commit_seq: u64, root_inode: u64) -> Option<Superblock> without(unsafe, alloc, rec, lock, io, block, park) {
     if commit_seq == MAX_U64 {
         return Option.None;
     }
@@ -156,7 +276,7 @@ pub fn build_superblock(commit_seq: u64, root_inode: u64) -> Option<Superblock> 
     return Option.Some(sb);
 }
 
-pub fn sb_is_valid(sb: Superblock) -> bool {
+pub fn sb_is_valid(sb: Superblock) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     if sb.magic != BRFS_MAGIC {
         return false;
     }
@@ -170,7 +290,7 @@ pub fn sb_is_valid(sb: Superblock) -> bool {
     return sb.commit_trailer == superblock_commit_trailer(sb);
 }
 
-pub fn recover_superblock_checked(sb_a: Superblock, sb_b: Superblock) -> RecoveryResult {
+pub fn recover_superblock_checked(sb_a: Superblock, sb_b: Superblock) -> RecoveryResult without(unsafe, alloc, rec, lock, io, block, park) {
     let a_valid: bool = sb_is_valid(sb_a);
     let b_valid: bool = sb_is_valid(sb_b);
     if a_valid && b_valid {
@@ -197,7 +317,7 @@ pub fn recover_superblock_checked(sb_a: Superblock, sb_b: Superblock) -> Recover
     return RecoveryResult.NoValidSuperblock;
 }
 
-pub fn recover_superblock(sb_a: Superblock, sb_b: Superblock) -> Option<Superblock> {
+pub fn recover_superblock(sb_a: Superblock, sb_b: Superblock) -> Option<Superblock> without(unsafe, alloc, rec, lock, io, block, park) {
     let mut out: Option<Superblock> = Option.None;
     match recover_superblock_checked(sb_a, sb_b) {
         RecoveryResult.Recovered(sb) => {
@@ -213,7 +333,7 @@ pub fn recover_superblock(sb_a: Superblock, sb_b: Superblock) -> Option<Superblo
     return out;
 }
 
-fn snapshot_superblock(slot: &mut Superblock) -> Superblock {
+fn snapshot_superblock(slot: &mut Superblock) -> Superblock without(unsafe, alloc, rec, lock, io, block, park) {
     return Superblock.{
         magic: slot.magic,
         commit_seq: slot.commit_seq,
@@ -310,7 +430,7 @@ pub fn commit_superblock_pingpong(slot_a: &mut Superblock, slot_b: &mut Superblo
     return Option.Some(snapshot_superblock(slot_b));
 }
 
-pub fn gc_can_reclaim_segment(seg: SegmentMeta, min_pinned_epoch: u64) -> bool {
+pub fn gc_can_reclaim_segment(seg: SegmentMeta, min_pinned_epoch: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     if (seg.seg_id as usize) >= MAX_SEGMENTS {
         return false;
     }
@@ -320,7 +440,7 @@ pub fn gc_can_reclaim_segment(seg: SegmentMeta, min_pinned_epoch: u64) -> bool {
     return seq_is_newer(min_pinned_epoch, seg.epoch);
 }
 
-pub fn gc_select_victim(segs: &[SegmentMeta], min_pinned_epoch: u64) -> Option<SegmentMeta> {
+pub fn gc_select_victim(segs: &[SegmentMeta], min_pinned_epoch: u64) -> Option<SegmentMeta> without(unsafe, alloc, rec, lock, io, block, park) {
     let mut found: bool = false;
     let mut best: SegmentMeta = SegmentMeta.{
         seg_id: 0u32,
@@ -346,7 +466,7 @@ pub fn gc_select_victim(segs: &[SegmentMeta], min_pinned_epoch: u64) -> Option<S
     return Option.None;
 }
 
-pub fn name_hash_fnv1a(name: &[u8]) -> u64 {
+pub fn name_hash_fnv1a(name: &[u8]) -> u64 without(unsafe, alloc, rec, lock, io, block, park) {
     let mut hash: u64 = FNV1A_OFFSET_BASIS;
     let len: usize = name.len();
     let mut i: usize = 0usize;
@@ -358,7 +478,7 @@ pub fn name_hash_fnv1a(name: &[u8]) -> u64 {
     return hash;
 }
 
-fn entry_compute_hash(entry: DirEntry) -> u64 {
+fn entry_compute_hash(entry: DirEntry) -> u64 without(unsafe, alloc, rec, lock, io, block, park) {
     let mut hash: u64 = FNV1A_OFFSET_BASIS;
     let nlen: usize = entry.name_len as usize;
     let mut i: usize = 0usize;
@@ -370,9 +490,15 @@ fn entry_compute_hash(entry: DirEntry) -> u64 {
     return hash;
 }
 
-fn validate_entry_name(name: &[u8]) -> bool {
+fn validate_entry_name(name: &[u8]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     let len: usize = name.len();
     if len == 0usize || len > MAX_NAME_LEN {
+        return false;
+    }
+    if len == 1usize && name[0] == 46u8 {
+        return false;
+    }
+    if len == 2usize && name[0] == 46u8 && name[1] == 46u8 {
         return false;
     }
     let mut i: usize = 0usize;
@@ -386,7 +512,7 @@ fn validate_entry_name(name: &[u8]) -> bool {
     return true;
 }
 
-fn make_dir_entry(name: &[u8], inode_id: u64) -> DirEntry {
+fn make_dir_entry(name: &[u8], inode_id: u64) -> DirEntry without(unsafe, alloc, rec, lock, io, block, park) {
     let mut bytes: [u8; 64] = [0u8; 64];
     let len: usize = name.len();
     let mut i: usize = 0usize;
@@ -403,7 +529,7 @@ fn make_dir_entry(name: &[u8], inode_id: u64) -> DirEntry {
     };
 }
 
-fn entry_name_eq(entry: DirEntry, name: &[u8], hint_hash: u64) -> bool {
+fn entry_name_eq(entry: DirEntry, name: &[u8], hint_hash: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     if !entry.valid {
         return false;
     }
@@ -424,7 +550,7 @@ fn entry_name_eq(entry: DirEntry, name: &[u8], hint_hash: u64) -> bool {
     return true;
 }
 
-fn entries_same_name(a: DirEntry, b: DirEntry) -> bool {
+fn entries_same_name(a: DirEntry, b: DirEntry) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     if !a.valid || !b.valid {
         return false;
     }
@@ -445,7 +571,7 @@ fn entries_same_name(a: DirEntry, b: DirEntry) -> bool {
     return true;
 }
 
-fn names_equal(a: &[u8], b: &[u8]) -> bool {
+fn names_equal(a: &[u8], b: &[u8]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     if a.len() != b.len() {
         return false;
     }
@@ -460,7 +586,7 @@ fn names_equal(a: &[u8], b: &[u8]) -> bool {
     return true;
 }
 
-pub fn empty_dir_entry() -> DirEntry {
+pub fn empty_dir_entry() -> DirEntry without(unsafe, alloc, rec, lock, io, block, park) {
     return DirEntry.{
         valid: false,
         name_hash: 0u64,
@@ -470,19 +596,28 @@ pub fn empty_dir_entry() -> DirEntry {
     };
 }
 
-pub fn dir_table_new() -> DirTable {
+pub fn dir_table_new() -> DirTable without(unsafe, alloc, rec, lock, io, block, park) {
     return DirTable.{
         entries: [empty_dir_entry(); 32],
     };
 }
 
-pub fn dir_table_validate_unique(tbl: &DirTable) -> bool {
+pub fn dir_table_validate_unique(tbl: &DirTable) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     let mut i: usize = 0usize;
     while i < MAX_DIR_ENTRIES {
         let ei: DirEntry = tbl.entries[i];
         if ei.valid {
             let nlen: usize = ei.name_len as usize;
             if nlen == 0usize || nlen > MAX_NAME_LEN {
+                return false;
+            }
+            if nlen == 1usize && ei.name_bytes[0] == 46u8 {
+                return false;
+            }
+            if nlen == 2usize && ei.name_bytes[0] == 46u8 && ei.name_bytes[1] == 46u8 {
+                return false;
+            }
+            if ei.inode_id == 0u64 || ei.inode_id > (BRFS_MAX_INODES as u64) {
                 return false;
             }
             let mut k: usize = 0usize;
@@ -499,7 +634,7 @@ pub fn dir_table_validate_unique(tbl: &DirTable) -> bool {
             let mut j: usize = i +% 1usize;
             while j < MAX_DIR_ENTRIES {
                 let ej: DirEntry = tbl.entries[j];
-                if ej.valid && entries_same_name(ei, ej) {
+                if ej.valid && (entries_same_name(ei, ej) || ei.inode_id == ej.inode_id) {
                     return false;
                 }
                 j = j +% 1usize;
@@ -510,7 +645,7 @@ pub fn dir_table_validate_unique(tbl: &DirTable) -> bool {
     return true;
 }
 
-pub fn dir_lookup(tbl: &DirTable, name: &[u8]) -> Option<u64> {
+pub fn dir_lookup(tbl: &DirTable, name: &[u8]) -> Option<u64> without(unsafe, alloc, rec, lock, io, block, park) {
     if !validate_entry_name(name) {
         return Option.None;
     }
@@ -526,7 +661,7 @@ pub fn dir_lookup(tbl: &DirTable, name: &[u8]) -> Option<u64> {
     return Option.None;
 }
 
-pub fn dir_remove(tbl: &mut DirTable, name: &[u8]) -> bool {
+pub fn dir_remove(tbl: &mut DirTable, name: &[u8]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     if !validate_entry_name(name) {
         return false;
     }
@@ -544,7 +679,7 @@ pub fn dir_remove(tbl: &mut DirTable, name: &[u8]) -> bool {
     return removed;
 }
 
-pub fn dir_insert(tbl: &mut DirTable, name: &[u8], inode_id: u64) -> bool {
+fn dir_insert_plain(tbl: &mut DirTable, name: &[u8], inode_id: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     if !validate_entry_name(name) {
         return false;
     }
@@ -570,17 +705,22 @@ pub fn dir_insert(tbl: &mut DirTable, name: &[u8], inode_id: u64) -> bool {
     }
     if target_idx < MAX_DIR_ENTRIES {
         tbl.entries[target_idx] = new_entry;
-        barriers.compiler_fence();
-        barriers.dsb_sy();
         return true;
     }
     if first_free < MAX_DIR_ENTRIES {
         tbl.entries[first_free] = new_entry;
-        barriers.compiler_fence();
-        barriers.dsb_sy();
         return true;
     }
     return false;
+}
+
+pub fn dir_insert(tbl: &mut DirTable, name: &[u8], inode_id: u64) -> bool {
+    if !dir_insert_plain(tbl, name, inode_id) {
+        return false;
+    }
+    barriers.compiler_fence();
+    barriers.dsb_sy();
+    return true;
 }
 
 pub fn rename_entry_cow(src_tbl: &DirTable, src_name: &[u8], dst_name: &[u8], out_tbl: &mut DirTable) -> bool {
@@ -640,7 +780,7 @@ pub fn rename_entry_cow(src_tbl: &DirTable, src_name: &[u8], dst_name: &[u8], ou
     return true;
 }
 
-pub fn validate_extent_bounds(ext: Extent, total_blocks: u64) -> bool {
+pub fn validate_extent_bounds(ext: Extent, total_blocks: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
     if ext.block_count == 0u64 {
         return false;
     }
@@ -652,4 +792,1872 @@ pub fn validate_extent_bounds(ext: Extent, total_blocks: u64) -> bool {
         return false;
     }
     return ext.block_count <= total_blocks - ext.start_block;
+}
+
+fn read_le16(buf: &[u8], off: usize) -> u16 without(unsafe, alloc, rec, lock, io, block, park) {
+    let b0: u16 = buf[off] as u16;
+    let b1: u16 = (buf[off +% 1usize] as u16) <<% 8u16;
+    return b0 | b1;
+}
+
+fn read_le32(buf: &[u8], off: usize) -> u32 without(unsafe, alloc, rec, lock, io, block, park) {
+    let b0: u32 = buf[off] as u32;
+    let b1: u32 = (buf[off +% 1usize] as u32) <<% 8u32;
+    let b2: u32 = (buf[off +% 2usize] as u32) <<% 16u32;
+    let b3: u32 = (buf[off +% 3usize] as u32) <<% 24u32;
+    return b0 | b1 | b2 | b3;
+}
+
+fn read_le64(buf: &[u8], off: usize) -> u64 without(unsafe, alloc, rec, lock, io, block, park) {
+    let lo: u64 = read_le32(buf, off) as u64;
+    let hi: u64 = (read_le32(buf, off +% 4usize) as u64) <<% 32u64;
+    return lo | hi;
+}
+
+fn write_le16(buf: &mut [u8], off: usize, val: u16) without(unsafe, alloc, rec, lock, io, block, park) {
+    buf[off] = (val & 0xFFu16) as% u8;
+    buf[off +% 1usize] = ((val >>% 8u16) & 0xFFu16) as% u8;
+}
+
+fn write_le32(buf: &mut [u8], off: usize, val: u32) without(unsafe, alloc, rec, lock, io, block, park) {
+    buf[off] = (val & 0xFFu32) as% u8;
+    buf[off +% 1usize] = ((val >>% 8u32) & 0xFFu32) as% u8;
+    buf[off +% 2usize] = ((val >>% 16u32) & 0xFFu32) as% u8;
+    buf[off +% 3usize] = ((val >>% 24u32) & 0xFFu32) as% u8;
+}
+
+fn write_le64(buf: &mut [u8], off: usize, val: u64) without(unsafe, alloc, rec, lock, io, block, park) {
+    write_le32(buf, off, (val & 0xFFFF_FFFFu64) as% u32);
+    write_le32(buf, off +% 4usize, ((val >>% 32u64) & 0xFFFF_FFFFu64) as% u32);
+}
+
+fn zero_slice(buf: &mut [u8], start: usize, end: usize) without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut i: usize = start;
+    while i < end {
+        buf[i] = 0u8;
+        i = i +% 1usize;
+    }
+}
+
+pub fn empty_extent() -> Extent without(unsafe, alloc, rec, lock, io, block, park) {
+    return Extent.{
+        start_block: 0u64,
+        block_count: 0u64,
+    };
+}
+
+pub fn empty_brfs_inode() -> BrfsInode without(unsafe, alloc, rec, lock, io, block, park) {
+    return BrfsInode.{
+        valid: false,
+        kind: INODE_KIND_FREE,
+        flags: 0u16,
+        extent_count: 0u8,
+        inode_id: 0u64,
+        size_bytes: 0u64,
+        dir_gen: 0u64,
+        parent_inode: 0u64,
+        mode: 0u32,
+        extents: [empty_extent(); 4],
+    };
+}
+
+pub fn empty_disk_superblock() -> BrfsDiskSuperblock without(unsafe, alloc, rec, lock, io, block, park) {
+    return BrfsDiskSuperblock.{
+        sb: Superblock.{
+            magic: 0u32,
+            commit_seq: 0u64,
+            root_inode: 0u64,
+            checksum: 0u32,
+            barrier_flushed: false,
+            commit_trailer: 0u32,
+        },
+        version: 0u32,
+        total_blocks: 0u64,
+        inode_table_start: 0u64,
+        inode_table_blocks: 0u64,
+        data_start_block: 0u64,
+        next_free_block: 0u64,
+        inode_table_crc: 0u32,
+        volume_flags: 0u32,
+    };
+}
+
+pub fn brfs_volume_empty() -> BrfsVolume without(unsafe, alloc, rec, lock, io, block, park) {
+    return BrfsVolume.{
+        mounted: false,
+        active_slot: 0u8,
+        disk_sb: empty_disk_superblock(),
+        inodes: [empty_brfs_inode(); 64],
+    };
+}
+
+pub fn build_disk_superblock_slot(
+    commit_seq: u64,
+    root_inode: u64,
+    total_blocks: u64,
+    inode_table_start: u64,
+    next_free_block: u64,
+    inode_table_crc: u32,
+    volume_flags: u32,
+) -> Option<BrfsDiskSuperblock> without(unsafe, alloc, rec, lock, io, block, park) {
+    let max_blocks: u64 = MAX_U64 / BRFS_BLOCK_BYTES;
+    if total_blocks < BRFS_DATA_START_BLOCK || total_blocks > max_blocks {
+        return Option.None;
+    }
+    if inode_table_start != BRFS_INODE_A_BLK0 && inode_table_start != BRFS_INODE_B_BLK0 {
+        return Option.None;
+    }
+    if next_free_block < BRFS_DATA_START_BLOCK || next_free_block > total_blocks {
+        return Option.None;
+    }
+    if root_inode == 0u64 || root_inode > (BRFS_MAX_INODES as u64) {
+        return Option.None;
+    }
+    let Option.Some(mut sb) = build_superblock(commit_seq, root_inode) else {
+        return Option.None;
+    };
+    sb.barrier_flushed = true;
+    sb.commit_trailer = superblock_commit_trailer(sb);
+    return Option.Some(BrfsDiskSuperblock.{
+        sb: sb,
+        version: BRFS_VERSION,
+        total_blocks: total_blocks,
+        inode_table_start: inode_table_start,
+        inode_table_blocks: 2u64,
+        data_start_block: BRFS_DATA_START_BLOCK,
+        next_free_block: next_free_block,
+        inode_table_crc: inode_table_crc,
+        volume_flags: volume_flags,
+    });
+}
+
+pub fn build_disk_superblock(
+    commit_seq: u64,
+    root_inode: u64,
+    total_blocks: u64,
+    next_free_block: u64,
+    inode_table_crc: u32,
+    volume_flags: u32,
+) -> Option<BrfsDiskSuperblock> without(unsafe, alloc, rec, lock, io, block, park) {
+    return build_disk_superblock_slot(
+        commit_seq,
+        root_inode,
+        total_blocks,
+        BRFS_INODE_A_BLK0,
+        next_free_block,
+        inode_table_crc,
+        volume_flags,
+    );
+}
+
+fn disk_sb_bounds_ok(dsb: BrfsDiskSuperblock) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    if dsb.version != BRFS_VERSION {
+        return false;
+    }
+    let max_blocks: u64 = MAX_U64 / BRFS_BLOCK_BYTES;
+    if dsb.total_blocks < BRFS_DATA_START_BLOCK || dsb.total_blocks > max_blocks {
+        return false;
+    }
+    let ino_start_ok: bool = dsb.inode_table_start == BRFS_INODE_A_BLK0 || dsb.inode_table_start == BRFS_INODE_B_BLK0;
+    if !ino_start_ok || dsb.inode_table_blocks != 2u64 {
+        return false;
+    }
+    if dsb.data_start_block != BRFS_DATA_START_BLOCK {
+        return false;
+    }
+    if dsb.next_free_block < dsb.data_start_block || dsb.next_free_block > dsb.total_blocks {
+        return false;
+    }
+    if dsb.sb.root_inode == 0u64 || dsb.sb.root_inode > (BRFS_MAX_INODES as u64) {
+        return false;
+    }
+    return true;
+}
+
+pub fn serialize_superblock_block(dsb: &BrfsDiskSuperblock, out_block: &mut [u8]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    if out_block.len() != BRFS_BLOCK_USIZE {
+        return false;
+    }
+    if !sb_is_valid(dsb.sb) || !disk_sb_bounds_ok(*dsb) {
+        return false;
+    }
+    zero_slice(out_block, 0usize, BRFS_BLOCK_USIZE);
+    write_le32(out_block, 0usize, dsb.sb.magic);
+    write_le32(out_block, 4usize, dsb.version);
+    write_le64(out_block, 8usize, dsb.sb.commit_seq);
+    write_le64(out_block, 16usize, dsb.sb.root_inode);
+    write_le32(out_block, 24usize, dsb.sb.checksum);
+    write_le32(out_block, 28usize, if dsb.sb.barrier_flushed then 1u32 else 0u32);
+    write_le64(out_block, 32usize, dsb.total_blocks);
+    write_le64(out_block, 40usize, dsb.inode_table_start);
+    write_le64(out_block, 48usize, dsb.inode_table_blocks);
+    write_le64(out_block, 56usize, dsb.data_start_block);
+    write_le64(out_block, 64usize, dsb.next_free_block);
+    write_le32(out_block, 72usize, dsb.inode_table_crc);
+    write_le32(out_block, 76usize, dsb.volume_flags);
+    let ext_crc: u32 = crc32c_checksum(&out_block[0usize..SB_EXT_CRC_OFF]);
+    write_le32(out_block, SB_EXT_CRC_OFF, ext_crc);
+    write_le32(out_block, SB_TRAILER_OFF, dsb.sb.commit_trailer);
+    let blk_crc: u32 = crc32c_checksum(&out_block[0usize..SB_BLOCK_CRC_OFF]);
+    write_le32(out_block, SB_BLOCK_CRC_OFF, blk_crc);
+    return true;
+}
+
+pub fn deserialize_superblock_block(block: &[u8]) -> Result<BrfsDiskSuperblock, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if block.len() != BRFS_BLOCK_USIZE {
+        return Result.Err(BrfsError.BadBlockSize);
+    }
+    let magic: u32 = read_le32(block, 0usize);
+    if magic != BRFS_MAGIC {
+        return Result.Err(BrfsError.BadMagic);
+    }
+    let version: u32 = read_le32(block, 4usize);
+    if version != BRFS_VERSION {
+        return Result.Err(BrfsError.UnsupportedVersion);
+    }
+    let barrier_word: u32 = read_le32(block, 28usize);
+    if barrier_word != 1u32 {
+        return Result.Err(BrfsError.UncommittedBarrier);
+    }
+    let sb: Superblock = Superblock.{
+        magic: magic,
+        commit_seq: read_le64(block, 8usize),
+        root_inode: read_le64(block, 16usize),
+        checksum: read_le32(block, 24usize),
+        barrier_flushed: true,
+        commit_trailer: read_le32(block, SB_TRAILER_OFF),
+    };
+    if sb.checksum != superblock_checksum(sb) {
+        return Result.Err(BrfsError.BadChecksum);
+    }
+    if sb.commit_trailer != superblock_commit_trailer(sb) {
+        return Result.Err(BrfsError.BadCommitTrailer);
+    }
+    let stored_ext_crc: u32 = read_le32(block, SB_EXT_CRC_OFF);
+    if stored_ext_crc != crc32c_checksum(&block[0usize..SB_EXT_CRC_OFF]) {
+        return Result.Err(BrfsError.BadChecksum);
+    }
+    let stored_blk_crc: u32 = read_le32(block, SB_BLOCK_CRC_OFF);
+    if stored_blk_crc != crc32c_checksum(&block[0usize..SB_BLOCK_CRC_OFF]) {
+        return Result.Err(BrfsError.BadChecksum);
+    }
+    let dsb: BrfsDiskSuperblock = BrfsDiskSuperblock.{
+        sb: sb,
+        version: version,
+        total_blocks: read_le64(block, 32usize),
+        inode_table_start: read_le64(block, 40usize),
+        inode_table_blocks: read_le64(block, 48usize),
+        data_start_block: read_le64(block, 56usize),
+        next_free_block: read_le64(block, 64usize),
+        inode_table_crc: read_le32(block, 72usize),
+        volume_flags: read_le32(block, 76usize),
+    };
+    if !disk_sb_bounds_ok(dsb) {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    return Result.Ok(dsb);
+}
+
+pub fn select_superblock_blocks(block_a: &[u8], block_b: &[u8]) -> Result<BrfsSuperblockPick, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let res_a: Result<BrfsDiskSuperblock, BrfsError> = deserialize_superblock_block(block_a);
+    let res_b: Result<BrfsDiskSuperblock, BrfsError> = deserialize_superblock_block(block_b);
+    let mut has_a: bool = false;
+    let mut dsb_a: BrfsDiskSuperblock = empty_disk_superblock();
+    let mut err_a: BrfsError = BrfsError.NoValidSuperblock;
+    match res_a {
+        Result.Ok(v) => {
+            if v.inode_table_start == BRFS_INODE_A_BLK0 {
+                has_a = true;
+                dsb_a = v;
+            } else {
+                err_a = BrfsError.OutOfBounds;
+            }
+        }
+        Result.Err(e) => {
+            err_a = e;
+        }
+    }
+    let mut has_b: bool = false;
+    let mut dsb_b: BrfsDiskSuperblock = empty_disk_superblock();
+    let mut err_b: BrfsError = BrfsError.NoValidSuperblock;
+    match res_b {
+        Result.Ok(v) => {
+            if v.inode_table_start == BRFS_INODE_B_BLK0 {
+                has_b = true;
+                dsb_b = v;
+            } else {
+                err_b = BrfsError.OutOfBounds;
+            }
+        }
+        Result.Err(e) => {
+            err_b = e;
+        }
+    }
+    if has_a && has_b {
+        if dsb_a.sb.commit_seq == dsb_b.sb.commit_seq {
+            return Result.Err(BrfsError.SplitBrain);
+        }
+        match recover_superblock_checked(dsb_a.sb, dsb_b.sb) {
+            RecoveryResult.Recovered(chosen) => {
+                if chosen.commit_seq == dsb_a.sb.commit_seq && chosen.root_inode == dsb_a.sb.root_inode {
+                    return Result.Ok(BrfsSuperblockPick.{ slot: 0u8, disk_sb: dsb_a });
+                }
+                return Result.Ok(BrfsSuperblockPick.{ slot: 1u8, disk_sb: dsb_b });
+            }
+            RecoveryResult.SplitBrainConflict => {
+                return Result.Err(BrfsError.SplitBrain);
+            }
+            RecoveryResult.NoValidSuperblock => {
+                return Result.Err(BrfsError.NoValidSuperblock);
+            }
+        }
+    }
+    if has_a {
+        return Result.Ok(BrfsSuperblockPick.{ slot: 0u8, disk_sb: dsb_a });
+    }
+    if has_b {
+        return Result.Ok(BrfsSuperblockPick.{ slot: 1u8, disk_sb: dsb_b });
+    }
+    if res_a.is_ok() {
+        return Result.Err(err_b);
+    }
+    return Result.Err(err_a);
+}
+
+fn serialize_single_inode(ino: &BrfsInode, out: &mut [u8], base: usize) without(unsafe, alloc, rec, lock, io, block, park) {
+    zero_slice(out, base, base +% BRFS_INODE_BYTES);
+    write_le64(out, base +% 24usize, ino.dir_gen);
+    if !ino.valid {
+        return;
+    }
+    out[base] = 1u8;
+    out[base +% 1usize] = ino.kind;
+    write_le16(out, base +% 2usize, ino.flags);
+    write_le16(out, base +% 4usize, ino.extent_count as u16);
+    write_le16(out, base +% 6usize, 0u16);
+    write_le64(out, base +% 8usize, ino.inode_id);
+    write_le64(out, base +% 16usize, ino.size_bytes);
+    write_le64(out, base +% 32usize, ino.parent_inode);
+    write_le32(out, base +% 40usize, ino.mode);
+    let mut e: usize = 0usize;
+    let ecnt: usize = ino.extent_count as usize;
+    while e < ecnt && e < BRFS_MAX_EXTENTS {
+        let eoff: usize = base +% 64usize +% (e *% 16usize);
+        write_le64(out, eoff, ino.extents[e].start_block);
+        write_le64(out, eoff +% 8usize, ino.extents[e].block_count);
+        e = e +% 1usize;
+    }
+}
+
+fn inode_extent_capacity_ok(ino: &BrfsInode, total_blocks: u64, data_start_block: u64, next_free_block: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    let ecnt: usize = ino.extent_count as usize;
+    if ecnt > BRFS_MAX_EXTENTS {
+        return false;
+    }
+    if ino.kind == INODE_KIND_DIR && (ecnt != 1usize || ino.extents[0].block_count != 1u64) {
+        return false;
+    }
+    let mut cap_blocks: u64 = 0u64;
+    let mut e: usize = 0usize;
+    while e < ecnt {
+        let ext: Extent = ino.extents[e];
+        if !validate_extent_bounds(ext, total_blocks) {
+            return false;
+        }
+        if ext.start_block < data_start_block {
+            return false;
+        }
+        if ext.start_block >= next_free_block || ext.block_count > next_free_block - ext.start_block {
+            return false;
+        }
+        if ext.block_count > total_blocks - cap_blocks {
+            return false;
+        }
+        cap_blocks = cap_blocks + ext.block_count;
+        e = e +% 1usize;
+    }
+    if ino.kind == INODE_KIND_FILE {
+        let max_bytes: u64 = cap_blocks * BRFS_BLOCK_BYTES;
+        if ino.size_bytes > max_bytes {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn deserialize_single_inode(
+    buf: &[u8],
+    base: usize,
+    expected_ino_id: u64,
+    total_blocks: u64,
+    data_start_block: u64,
+    next_free_block: u64,
+) -> Result<BrfsInode, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let valid_byte: u8 = buf[base];
+    let saved_gen: u64 = read_le64(buf, base +% 24usize);
+    if valid_byte == 0u8 {
+        let mut free_ino: BrfsInode = empty_brfs_inode();
+        free_ino.dir_gen = saved_gen;
+        return Result.Ok(free_ino);
+    }
+    if valid_byte != 1u8 {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    let kind: u8 = buf[base +% 1usize];
+    if kind != INODE_KIND_FILE && kind != INODE_KIND_DIR {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    let flags: u16 = read_le16(buf, base +% 2usize);
+    let ecnt_u16: u16 = read_le16(buf, base +% 4usize);
+    if ecnt_u16 > (BRFS_MAX_EXTENTS as% u16) {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    let inode_id: u64 = read_le64(buf, base +% 8usize);
+    if inode_id != expected_ino_id {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    let mut exts: [Extent; 4] = [empty_extent(); 4];
+    let ecnt: usize = ecnt_u16 as usize;
+    let mut e: usize = 0usize;
+    while e < ecnt {
+        let eoff: usize = base +% 64usize +% (e *% 16usize);
+        exts[e] = Extent.{
+            start_block: read_le64(buf, eoff),
+            block_count: read_le64(buf, eoff +% 8usize),
+        };
+        e = e +% 1usize;
+    }
+    let ino: BrfsInode = BrfsInode.{
+        valid: true,
+        kind: kind,
+        flags: flags,
+        extent_count: ecnt_u16 as% u8,
+        inode_id: inode_id,
+        size_bytes: read_le64(buf, base +% 16usize),
+        dir_gen: saved_gen,
+        parent_inode: read_le64(buf, base +% 32usize),
+        mode: read_le32(buf, base +% 40usize),
+        extents: exts,
+    };
+    if !inode_extent_capacity_ok(&ino, total_blocks, data_start_block, next_free_block) {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    return Result.Ok(ino);
+}
+
+fn extents_disjoint(a: Extent, b: Extent) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    let a_end: u64 = a.start_block + a.block_count;
+    let b_end: u64 = b.start_block + b.block_count;
+    return a_end <= b.start_block || b_end <= a.start_block;
+}
+
+fn check_no_overlapping_extents(inodes: &[BrfsInode; 64]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut i: usize = 0usize;
+    while i < BRFS_MAX_INODES {
+        if inodes[i].valid {
+            let ec_i: usize = inodes[i].extent_count as usize;
+            let mut ei: usize = 0usize;
+            while ei < ec_i {
+                let ext_a: Extent = inodes[i].extents[ei];
+                let mut ej: usize = ei +% 1usize;
+                while ej < ec_i {
+                    if !extents_disjoint(ext_a, inodes[i].extents[ej]) {
+                        return false;
+                    }
+                    ej = ej +% 1usize;
+                }
+                let mut j: usize = i +% 1usize;
+                while j < BRFS_MAX_INODES {
+                    if inodes[j].valid {
+                        let ec_j: usize = inodes[j].extent_count as usize;
+                        let mut ek: usize = 0usize;
+                        while ek < ec_j {
+                            if !extents_disjoint(ext_a, inodes[j].extents[ek]) {
+                                return false;
+                            }
+                            ek = ek +% 1usize;
+                        }
+                    }
+                    j = j +% 1usize;
+                }
+                ei = ei +% 1usize;
+            }
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+pub fn serialize_inode_table_blocks(
+    inodes: &[BrfsInode; 64],
+    out_blk0: &mut [u8],
+    out_blk1: &mut [u8],
+) -> Result<u32, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if out_blk0.len() != BRFS_BLOCK_USIZE || out_blk1.len() != BRFS_BLOCK_USIZE {
+        return Result.Err(BrfsError.BadBlockSize);
+    }
+    let mut i: usize = 0usize;
+    while i < 32usize {
+        serialize_single_inode(&inodes[i], out_blk0, i *% BRFS_INODE_BYTES);
+        serialize_single_inode(&inodes[i +% 32usize], out_blk1, i *% BRFS_INODE_BYTES);
+        i = i +% 1usize;
+    }
+    let mut crc: u32 = crc32c_update_slice(0xFFFF_FFFFu32, out_blk0);
+    crc = crc32c_update_slice(crc, out_blk1);
+    return Result.Ok(crc ^ 0xFFFF_FFFFu32);
+}
+
+pub fn deserialize_inode_table_blocks(
+    blk0: &[u8],
+    blk1: &[u8],
+    expected_crc: u32,
+    total_blocks: u64,
+    data_start_block: u64,
+    next_free_block: u64,
+    out_inodes: &mut [BrfsInode; 64],
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if blk0.len() != BRFS_BLOCK_USIZE || blk1.len() != BRFS_BLOCK_USIZE {
+        return Result.Err(BrfsError.BadBlockSize);
+    }
+    let mut crc: u32 = crc32c_update_slice(0xFFFF_FFFFu32, blk0);
+    crc = crc32c_update_slice(crc, blk1);
+    if (crc ^ 0xFFFF_FFFFu32) != expected_crc {
+        return Result.Err(BrfsError.BadChecksum);
+    }
+    let mut i: usize = 0usize;
+    while i < 32usize {
+        let ino0_id: u64 = (i +% 1usize) as u64;
+        match deserialize_single_inode(blk0, i *% BRFS_INODE_BYTES, ino0_id, total_blocks, data_start_block, next_free_block) {
+            Result.Ok(v) => {
+                out_inodes[i] = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let ino1_id: u64 = (i +% 33usize) as u64;
+        match deserialize_single_inode(blk1, i *% BRFS_INODE_BYTES, ino1_id, total_blocks, data_start_block, next_free_block) {
+            Result.Ok(v) => {
+                out_inodes[i +% 32usize] = v;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        i = i +% 1usize;
+    }
+    if !check_no_overlapping_extents(out_inodes) {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    return Result.Ok(());
+}
+
+pub fn serialize_dir_block(dir_inode: u64, tbl: &DirTable, out_block: &mut [u8]) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    if out_block.len() != BRFS_BLOCK_USIZE || dir_inode == 0u64 {
+        return false;
+    }
+    if !dir_table_validate_unique(tbl) {
+        return false;
+    }
+    zero_slice(out_block, 0usize, BRFS_BLOCK_USIZE);
+    let mut count: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_DIR_ENTRIES {
+        let ent: DirEntry = tbl.entries[i];
+        if ent.valid {
+            let base: usize = BRFS_DIR_HDR_BYTES +% (i *% BRFS_DIR_ENTRY_BYTES);
+            out_block[base] = 1u8;
+            out_block[base +% 1usize] = ent.name_len;
+            write_le64(out_block, base +% 8usize, ent.name_hash);
+            write_le64(out_block, base +% 16usize, ent.inode_id);
+            let nlen: usize = ent.name_len as usize;
+            let mut k: usize = 0usize;
+            while k < nlen && k < MAX_NAME_LEN {
+                out_block[base +% 24usize +% k] = ent.name_bytes[k];
+                k = k +% 1usize;
+            }
+            count = count +% 1u32;
+        }
+        i = i +% 1usize;
+    }
+    let entries_end: usize = BRFS_DIR_HDR_BYTES +% (MAX_DIR_ENTRIES *% BRFS_DIR_ENTRY_BYTES);
+    let entries_crc: u32 = crc32c_checksum(&out_block[BRFS_DIR_HDR_BYTES..entries_end]);
+    write_le32(out_block, 0usize, BRFS_DIR_MAGIC);
+    write_le32(out_block, 4usize, count);
+    write_le64(out_block, 8usize, dir_inode);
+    write_le32(out_block, 16usize, entries_crc);
+    let blk_crc: u32 = crc32c_checksum(&out_block[0usize..SB_BLOCK_CRC_OFF]);
+    write_le32(out_block, SB_BLOCK_CRC_OFF, blk_crc);
+    return true;
+}
+
+pub fn deserialize_dir_block(dir_inode: u64, block: &[u8], out_tbl: &mut DirTable) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if block.len() != BRFS_BLOCK_USIZE {
+        return Result.Err(BrfsError.BadBlockSize);
+    }
+    if read_le32(block, 0usize) != BRFS_DIR_MAGIC {
+        return Result.Err(BrfsError.CorruptDirBlock);
+    }
+    let stored_blk_crc: u32 = read_le32(block, SB_BLOCK_CRC_OFF);
+    if stored_blk_crc != crc32c_checksum(&block[0usize..SB_BLOCK_CRC_OFF]) {
+        return Result.Err(BrfsError.BadChecksum);
+    }
+    let stored_count: u32 = read_le32(block, 4usize);
+    let stored_inode: u64 = read_le64(block, 8usize);
+    if stored_inode != dir_inode {
+        return Result.Err(BrfsError.CorruptDirBlock);
+    }
+    let entries_end: usize = BRFS_DIR_HDR_BYTES +% (MAX_DIR_ENTRIES *% BRFS_DIR_ENTRY_BYTES);
+    let stored_entries_crc: u32 = read_le32(block, 16usize);
+    if stored_entries_crc != crc32c_checksum(&block[BRFS_DIR_HDR_BYTES..entries_end]) {
+        return Result.Err(BrfsError.BadChecksum);
+    }
+    let mut actual_count: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < MAX_DIR_ENTRIES {
+        let base: usize = BRFS_DIR_HDR_BYTES +% (i *% BRFS_DIR_ENTRY_BYTES);
+        let valid_b: u8 = block[base];
+        if valid_b == 0u8 {
+            out_tbl.entries[i] = empty_dir_entry();
+        } else if valid_b == 1u8 {
+            let nlen_u8: u8 = block[base +% 1usize];
+            let nlen: usize = nlen_u8 as usize;
+            if nlen == 0usize || nlen > MAX_NAME_LEN {
+                return Result.Err(BrfsError.CorruptDirBlock);
+            }
+            let mut nbytes: [u8; 64] = [0u8; 64];
+            let mut k: usize = 0usize;
+            while k < nlen {
+                nbytes[k] = block[base +% 24usize +% k];
+                k = k +% 1usize;
+            }
+            let ino_id: u64 = read_le64(block, base +% 16usize);
+            if ino_id == 0u64 || ino_id > (BRFS_MAX_INODES as u64) {
+                return Result.Err(BrfsError.CorruptDirBlock);
+            }
+            out_tbl.entries[i] = DirEntry.{
+                valid: true,
+                name_hash: read_le64(block, base +% 8usize),
+                name_len: nlen_u8,
+                name_bytes: nbytes,
+                inode_id: ino_id,
+            };
+            actual_count = actual_count +% 1u32;
+        } else {
+            return Result.Err(BrfsError.CorruptDirBlock);
+        }
+        i = i +% 1usize;
+    }
+    if actual_count != stored_count || !dir_table_validate_unique(out_tbl) {
+        return Result.Err(BrfsError.CorruptDirBlock);
+    }
+    return Result.Ok(());
+}
+
+pub fn block_to_sector(block_idx: u64, total_blocks: u64) -> Option<u64> without(unsafe, alloc, rec, lock, io, block, park) {
+    let max_blocks: u64 = MAX_U64 / BRFS_BLOCK_BYTES;
+    if total_blocks > max_blocks || block_idx >= total_blocks {
+        return Option.None;
+    }
+    return Option.Some(block_idx * BRFS_SECTORS_PER_BLOCK);
+}
+
+pub fn extent_to_sector_range(ext: Extent, total_blocks: u64) -> Option<SectorRange> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !validate_extent_bounds(ext, total_blocks) {
+        return Option.None;
+    }
+    return Option.Some(SectorRange.{
+        start_sector: ext.start_block * BRFS_SECTORS_PER_BLOCK,
+        sector_count: ext.block_count * BRFS_SECTORS_PER_BLOCK,
+    });
+}
+
+pub fn file_offset_to_block_and_sector(
+    inode: &BrfsInode,
+    file_offset: u64,
+    total_blocks: u64,
+) -> Option<BlockOffsetMapping> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !inode.valid || inode.kind != INODE_KIND_FILE || file_offset >= inode.size_bytes {
+        return Option.None;
+    }
+    let logical_blk: u64 = file_offset / BRFS_BLOCK_BYTES;
+    let in_blk_off: u64 = file_offset % BRFS_BLOCK_BYTES;
+    let mut skipped: u64 = 0u64;
+    let ecnt: usize = inode.extent_count as usize;
+    let mut e: usize = 0usize;
+    while e < ecnt && e < BRFS_MAX_EXTENTS {
+        let ext: Extent = inode.extents[e];
+        if !validate_extent_bounds(ext, total_blocks) {
+            return Option.None;
+        }
+        if logical_blk < skipped + ext.block_count {
+            let rel: u64 = logical_blk - skipped;
+            let phys_block: u64 = ext.start_block + rel;
+            let Option.Some(phys_sector) = block_to_sector(phys_block, total_blocks) else {
+                return Option.None;
+            };
+            return Option.Some(BlockOffsetMapping.{
+                phys_block: phys_block,
+                phys_sector: phys_sector,
+                in_block_offset: in_blk_off,
+                contiguous_blocks: ext.block_count - rel,
+            });
+        }
+        skipped = skipped + ext.block_count;
+        e = e +% 1usize;
+    }
+    return Option.None;
+}
+
+fn inode_tree_acyclic(inodes: &[BrfsInode; 64], root_inode: u64) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut i: usize = 0usize;
+    while i < BRFS_MAX_INODES {
+        let ino: BrfsInode = inodes[i];
+        if ino.valid && ino.inode_id != root_inode {
+            let mut cur: u64 = ino.parent_inode;
+            let mut steps: usize = 0usize;
+            let mut reached_root: bool = false;
+            while steps < BRFS_MAX_INODES {
+                if cur == 0u64 || cur > (BRFS_MAX_INODES as u64) {
+                    return false;
+                }
+                let p_idx: usize = (cur - 1u64) as% usize;
+                let p_ino: BrfsInode = inodes[p_idx];
+                if !p_ino.valid || p_ino.kind != INODE_KIND_DIR {
+                    return false;
+                }
+                if cur == root_inode {
+                    reached_root = true;
+                    break;
+                }
+                if p_ino.parent_inode == cur {
+                    return false;
+                }
+                cur = p_ino.parent_inode;
+                steps = steps +% 1usize;
+            }
+            if !reached_root {
+                return false;
+            }
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+fn mount_from_pick_and_inode_blocks(
+    pick: BrfsSuperblockPick,
+    ino0: &[u8],
+    ino1: &[u8],
+    vol: &mut BrfsVolume,
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let dsb: BrfsDiskSuperblock = pick.disk_sb;
+    match deserialize_inode_table_blocks(
+        ino0,
+        ino1,
+        dsb.inode_table_crc,
+        dsb.total_blocks,
+        dsb.data_start_block,
+        dsb.next_free_block,
+        &mut vol.inodes,
+    ) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let root_idx: usize = (dsb.sb.root_inode - 1u64) as% usize;
+    let root_ino: BrfsInode = vol.inodes[root_idx];
+    if !root_ino.valid || root_ino.kind != INODE_KIND_DIR {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    if !inode_tree_acyclic(&vol.inodes, dsb.sb.root_inode) {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    vol.disk_sb = dsb;
+    vol.active_slot = pick.slot;
+    vol.mounted = true;
+    return Result.Ok(());
+}
+
+pub fn brfs_mount_blocks(
+    blk0: &[u8],
+    blk1: &[u8],
+    blk2: &[u8],
+    blk3: &[u8],
+    vol: &mut BrfsVolume,
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    vol.mounted = false;
+    let mut pick: BrfsSuperblockPick = BrfsSuperblockPick.{
+        slot: 0u8,
+        disk_sb: empty_disk_superblock(),
+    };
+    match select_superblock_blocks(blk0, blk1) {
+        Result.Ok(p) => {
+            pick = p;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    return mount_from_pick_and_inode_blocks(pick, blk2, blk3, vol);
+}
+
+pub fn brfs_mount_6blocks(
+    blk0: &[u8],
+    blk1: &[u8],
+    blk2: &[u8],
+    blk3: &[u8],
+    blk4: &[u8],
+    blk5: &[u8],
+    vol: &mut BrfsVolume,
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    vol.mounted = false;
+    let mut pick: BrfsSuperblockPick = BrfsSuperblockPick.{
+        slot: 0u8,
+        disk_sb: empty_disk_superblock(),
+    };
+    match select_superblock_blocks(blk0, blk1) {
+        Result.Ok(p) => {
+            pick = p;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if pick.slot == 0u8 {
+        return mount_from_pick_and_inode_blocks(pick, blk2, blk3, vol);
+    }
+    return mount_from_pick_and_inode_blocks(pick, blk4, blk5, vol);
+}
+
+fn check_image_len(vol_total_blocks: u64, image_len: usize) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    let max_blocks: u64 = MAX_U64 / BRFS_BLOCK_BYTES;
+    if vol_total_blocks > max_blocks {
+        return false;
+    }
+    let needed: u64 = vol_total_blocks * BRFS_BLOCK_BYTES;
+    return (image_len as u64) >= needed;
+}
+
+pub fn brfs_mount_image(image: &[u8], vol: &mut BrfsVolume) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    vol.mounted = false;
+    if image.len() < 6usize *% BRFS_BLOCK_USIZE {
+        return Result.Err(BrfsError.BadBlockSize);
+    }
+    let mut pick: BrfsSuperblockPick = BrfsSuperblockPick.{
+        slot: 0u8,
+        disk_sb: empty_disk_superblock(),
+    };
+    match select_superblock_blocks(&image[0usize..4096usize], &image[4096usize..8192usize]) {
+        Result.Ok(p) => {
+            pick = p;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !check_image_len(pick.disk_sb.total_blocks, image.len()) {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    let ino0_off: usize = (pick.disk_sb.inode_table_start * BRFS_BLOCK_BYTES) as% usize;
+    let ino1_off: usize = ino0_off +% BRFS_BLOCK_USIZE;
+    return mount_from_pick_and_inode_blocks(
+        pick,
+        &image[ino0_off..ino0_off +% BRFS_BLOCK_USIZE],
+        &image[ino1_off..ino1_off +% BRFS_BLOCK_USIZE],
+        vol,
+    );
+}
+
+pub fn brfs_get_inode(vol: &BrfsVolume, inode_id: u64) -> Result<BrfsInode, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(BrfsError.NotMounted);
+    }
+    if inode_id == 0u64 || inode_id > (BRFS_MAX_INODES as u64) {
+        return Result.Err(BrfsError.InvalidInode);
+    }
+    let idx: usize = (inode_id - 1u64) as% usize;
+    let ino: BrfsInode = vol.inodes[idx];
+    if !ino.valid || ino.inode_id != inode_id {
+        return Result.Err(BrfsError.NotFound);
+    }
+    return Result.Ok(ino);
+}
+
+fn dir_block_byte_range(vol: &BrfsVolume, dir_inode_id: u64) -> Result<usize, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut ino: BrfsInode = empty_brfs_inode();
+    match brfs_get_inode(vol, dir_inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if ino.kind != INODE_KIND_DIR {
+        return Result.Err(BrfsError.NotDirectory);
+    }
+    if ino.extent_count != 1u8 || !validate_extent_bounds(ino.extents[0], vol.disk_sb.total_blocks) {
+        return Result.Err(BrfsError.CorruptInodeTable);
+    }
+    let blk: u64 = ino.extents[0].start_block;
+    return Result.Ok((blk * BRFS_BLOCK_BYTES) as% usize);
+}
+
+pub fn brfs_image_read_dir(
+    vol: &BrfsVolume,
+    image: &[u8],
+    dir_inode_id: u64,
+    out_tbl: &mut DirTable,
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(BrfsError.NotMounted);
+    }
+    if !check_image_len(vol.disk_sb.total_blocks, image.len()) {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    let mut off: usize = 0usize;
+    match dir_block_byte_range(vol, dir_inode_id) {
+        Result.Ok(v) => {
+            off = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    return deserialize_dir_block(dir_inode_id, &image[off..off +% BRFS_BLOCK_USIZE], out_tbl);
+}
+
+pub fn brfs_image_lookup(
+    vol: &BrfsVolume,
+    image: &[u8],
+    dir_inode_id: u64,
+    name: &[u8],
+) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !validate_entry_name(name) {
+        return Result.Err(BrfsError.InvalidName);
+    }
+    let mut tbl: DirTable = dir_table_new();
+    match brfs_image_read_dir(vol, image, dir_inode_id, &mut tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let Option.Some(child_id) = dir_lookup(&tbl, name) else {
+        return Result.Err(BrfsError.NotFound);
+    };
+    return Result.Ok(child_id);
+}
+
+pub fn brfs_image_pread(
+    vol: &BrfsVolume,
+    image: &[u8],
+    inode_id: u64,
+    offset: u64,
+    out_buf: &mut [u8],
+) -> Result<usize, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(BrfsError.NotMounted);
+    }
+    if !check_image_len(vol.disk_sb.total_blocks, image.len()) {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    let mut ino: BrfsInode = empty_brfs_inode();
+    match brfs_get_inode(vol, inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if ino.kind != INODE_KIND_FILE {
+        return Result.Err(BrfsError.IsDirectory);
+    }
+    if offset >= ino.size_bytes || out_buf.len() == 0usize {
+        return Result.Ok(0usize);
+    }
+    let avail: u64 = ino.size_bytes - offset;
+    let req: u64 = out_buf.len() as u64;
+    let to_read: usize = (if req < avail then req else avail) as% usize;
+    let mut done: usize = 0usize;
+    while done < to_read {
+        let cur_off: u64 = offset + (done as u64);
+        let Option.Some(mapping) = file_offset_to_block_and_sector(&ino, cur_off, vol.disk_sb.total_blocks) else {
+            return Result.Err(BrfsError.CorruptInodeTable);
+        };
+        let blk_byte_base: usize = (mapping.phys_block * BRFS_BLOCK_BYTES) as% usize;
+        let in_blk: usize = mapping.in_block_offset as% usize;
+        let room_in_blk: usize = BRFS_BLOCK_USIZE - in_blk;
+        let rem: usize = to_read - done;
+        let chunk: usize = if rem < room_in_blk then rem else room_in_blk;
+        let mut k: usize = 0usize;
+        while k < chunk {
+            out_buf[done +% k] = image[blk_byte_base +% in_blk +% k];
+            k = k +% 1usize;
+        }
+        done = done +% chunk;
+    }
+    return Result.Ok(done);
+}
+
+fn brfs_alloc_blocks(vol: &mut BrfsVolume, count: u64) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(BrfsError.NotMounted);
+    }
+    if count == 0u64 {
+        return Result.Err(BrfsError.Overflow);
+    }
+    let avail: u64 = vol.disk_sb.total_blocks - vol.disk_sb.next_free_block;
+    if count > avail {
+        return Result.Err(BrfsError.NoSpace);
+    }
+    let start: u64 = vol.disk_sb.next_free_block;
+    vol.disk_sb.next_free_block = start + count;
+    return Result.Ok(start);
+}
+
+fn next_dir_gen(cur: u64) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if cur == MAX_U64 {
+        return Result.Err(BrfsError.Overflow);
+    }
+    return Result.Ok(cur + 1u64);
+}
+
+fn brfs_alloc_inode_slot(vol: &BrfsVolume) -> Result<usize, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut i: usize = 0usize;
+    while i < BRFS_MAX_INODES {
+        if !vol.inodes[i].valid && vol.inodes[i].dir_gen < MAX_U64 - 1u64 {
+            return Result.Ok(i);
+        }
+        i = i +% 1usize;
+    }
+    return Result.Err(BrfsError.NoSpace);
+}
+
+pub fn brfs_flush_metadata_blocks(
+    vol: &mut BrfsVolume,
+    out_sb_block: &mut [u8],
+    out_ino0: &mut [u8],
+    out_ino1: &mut [u8],
+) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(BrfsError.NotMounted);
+    }
+    if (vol.disk_sb.volume_flags & BRFS_VOL_FLAG_READONLY) != 0u32 {
+        return Result.Err(BrfsError.ReadOnlyInode);
+    }
+    if vol.disk_sb.sb.commit_seq == MAX_U64 {
+        return Result.Err(BrfsError.Overflow);
+    }
+    let mut ino_crc: u32 = 0u32;
+    match serialize_inode_table_blocks(&vol.inodes, out_ino0, out_ino1) {
+        Result.Ok(c) => {
+            ino_crc = c;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let next_slot: u8 = if vol.active_slot == 0u8 then 1u8 else 0u8;
+    let next_ino_start: u64 = if next_slot == 0u8 then BRFS_INODE_A_BLK0 else BRFS_INODE_B_BLK0;
+    let next_seq: u64 = vol.disk_sb.sb.commit_seq + 1u64;
+    let Option.Some(next_dsb) = build_disk_superblock_slot(
+        next_seq,
+        vol.disk_sb.sb.root_inode,
+        vol.disk_sb.total_blocks,
+        next_ino_start,
+        vol.disk_sb.next_free_block,
+        ino_crc,
+        vol.disk_sb.volume_flags,
+    ) else {
+        return Result.Err(BrfsError.Overflow);
+    };
+    if !serialize_superblock_block(&next_dsb, out_sb_block) {
+        return Result.Err(BrfsError.BadBlockSize);
+    }
+    vol.disk_sb = next_dsb;
+    vol.active_slot = next_slot;
+    return Result.Ok(if next_slot == 0u8 then BRFS_SB_A_BLOCK else BRFS_SB_B_BLOCK);
+}
+
+fn copy_block_into_image(image: &mut [u8], blk_idx: u64, src: &[u8]) without(unsafe, alloc, rec, lock, io, block, park) {
+    let base: usize = (blk_idx * BRFS_BLOCK_BYTES) as% usize;
+    let mut i: usize = 0usize;
+    while i < BRFS_BLOCK_USIZE {
+        image[base +% i] = src[i];
+        i = i +% 1usize;
+    }
+}
+
+fn brfs_commit_image(vol: &mut BrfsVolume, image: &mut [u8]) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !check_image_len(vol.disk_sb.total_blocks, image.len()) {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    let mut sb_buf: [u8; 4096] = [0u8; 4096];
+    let mut ino0: [u8; 4096] = [0u8; 4096];
+    let mut ino1: [u8; 4096] = [0u8; 4096];
+    let mut sb_blk: u64 = 0u64;
+    match brfs_flush_metadata_blocks(vol, &mut sb_buf, &mut ino0, &mut ino1) {
+        Result.Ok(b) => {
+            sb_blk = b;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let ino_blk0: u64 = vol.disk_sb.inode_table_start;
+    let ino_blk1: u64 = ino_blk0 + 1u64;
+    copy_block_into_image(image, ino_blk0, &ino0);
+    copy_block_into_image(image, ino_blk1, &ino1);
+    copy_block_into_image(image, sb_blk, &sb_buf);
+    return Result.Ok(());
+}
+
+fn cow_write_dir_block(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    dir_inode_id: u64,
+    tbl: &DirTable,
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut new_blk: u64 = 0u64;
+    match brfs_alloc_blocks(vol, 1u64) {
+        Result.Ok(b) => {
+            new_blk = b;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut dir_buf: [u8; 4096] = [0u8; 4096];
+    if !serialize_dir_block(dir_inode_id, tbl, &mut dir_buf) {
+        return Result.Err(BrfsError.CorruptDirBlock);
+    }
+    copy_block_into_image(image, new_blk, &dir_buf);
+    let idx: usize = (dir_inode_id - 1u64) as% usize;
+    vol.inodes[idx].extents[0] = Extent.{ start_block: new_blk, block_count: 1u64 };
+    vol.inodes[idx].extent_count = 1u8;
+    return Result.Ok(());
+}
+
+fn check_inode_writable(vol: &BrfsVolume, inode_id: u64, want_dir: bool) -> Result<BrfsInode, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !vol.mounted {
+        return Result.Err(BrfsError.NotMounted);
+    }
+    if (vol.disk_sb.volume_flags & BRFS_VOL_FLAG_READONLY) != 0u32 {
+        return Result.Err(BrfsError.ReadOnlyInode);
+    }
+    let mut ino: BrfsInode = empty_brfs_inode();
+    match brfs_get_inode(vol, inode_id) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (ino.flags & INODE_FLAG_READONLY) != 0u16 {
+        return Result.Err(BrfsError.ReadOnlyInode);
+    }
+    if want_dir && ino.kind != INODE_KIND_DIR {
+        return Result.Err(BrfsError.NotDirectory);
+    }
+    if !want_dir && ino.kind != INODE_KIND_FILE {
+        return Result.Err(BrfsError.IsDirectory);
+    }
+    return Result.Ok(ino);
+}
+
+fn create_entry_in_dir(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    parent_inode_id: u64,
+    name: &[u8],
+    kind: u8,
+    mode: u32,
+    flags: u16,
+) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !validate_entry_name(name) {
+        return Result.Err(BrfsError.InvalidName);
+    }
+    match check_inode_writable(vol, parent_inode_id, true) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut tbl: DirTable = dir_table_new();
+    match brfs_image_read_dir(vol, image, parent_inode_id, &mut tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    match dir_lookup(&tbl, name) {
+        Option.Some(_) => {
+            return Result.Err(BrfsError.AlreadyExists);
+        }
+        Option.None => {}
+    }
+    let mut slot_idx: usize = 0usize;
+    match brfs_alloc_inode_slot(vol) {
+        Result.Ok(idx) => {
+            slot_idx = idx;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut next_gen: u64 = 0u64;
+    match next_dir_gen(vol.inodes[slot_idx].dir_gen) {
+        Result.Ok(g) => {
+            next_gen = g;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let new_ino_id: u64 = (slot_idx +% 1usize) as u64;
+    if !dir_insert_plain(&mut tbl, name, new_ino_id) {
+        return Result.Err(BrfsError.DirFull);
+    }
+    let parent_idx: usize = (parent_inode_id - 1u64) as% usize;
+    let saved_next_free: u64 = vol.disk_sb.next_free_block;
+    let saved_parent: BrfsInode = vol.inodes[parent_idx];
+    let saved_slot: BrfsInode = vol.inodes[slot_idx];
+    let mut exts: [Extent; 4] = [empty_extent(); 4];
+    let mut ecnt: u8 = 0u8;
+    if kind == INODE_KIND_DIR {
+        let mut child_blk: u64 = 0u64;
+        match brfs_alloc_blocks(vol, 1u64) {
+            Result.Ok(b) => {
+                child_blk = b;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let empty_tbl: DirTable = dir_table_new();
+        let mut child_buf: [u8; 4096] = [0u8; 4096];
+        if !serialize_dir_block(new_ino_id, &empty_tbl, &mut child_buf) {
+            vol.disk_sb.next_free_block = saved_next_free;
+            return Result.Err(BrfsError.CorruptDirBlock);
+        }
+        copy_block_into_image(image, child_blk, &child_buf);
+        exts[0] = Extent.{ start_block: child_blk, block_count: 1u64 };
+        ecnt = 1u8;
+    }
+    vol.inodes[slot_idx] = BrfsInode.{
+        valid: true,
+        kind: kind,
+        flags: flags,
+        extent_count: ecnt,
+        inode_id: new_ino_id,
+        size_bytes: 0u64,
+        dir_gen: next_gen,
+        parent_inode: parent_inode_id,
+        mode: mode,
+        extents: exts,
+    };
+    match cow_write_dir_block(vol, image, parent_inode_id, &tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            vol.disk_sb.next_free_block = saved_next_free;
+            vol.inodes[parent_idx] = saved_parent;
+            vol.inodes[slot_idx] = saved_slot;
+            return Result.Err(e);
+        }
+    }
+    match brfs_commit_image(vol, image) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            vol.disk_sb.next_free_block = saved_next_free;
+            vol.inodes[parent_idx] = saved_parent;
+            vol.inodes[slot_idx] = saved_slot;
+            return Result.Err(e);
+        }
+    }
+    return Result.Ok(new_ino_id);
+}
+
+pub fn brfs_image_create_file(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    parent_inode_id: u64,
+    name: &[u8],
+    mode: u32,
+    flags: u16,
+) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    return create_entry_in_dir(vol, image, parent_inode_id, name, INODE_KIND_FILE, mode, flags);
+}
+
+pub fn brfs_image_mkdir(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    parent_inode_id: u64,
+    name: &[u8],
+    mode: u32,
+    flags: u16,
+) -> Result<u64, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    return create_entry_in_dir(vol, image, parent_inode_id, name, INODE_KIND_DIR, mode, flags);
+}
+
+fn dir_is_empty(tbl: &DirTable) -> bool without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut i: usize = 0usize;
+    while i < MAX_DIR_ENTRIES {
+        if tbl.entries[i].valid {
+            return false;
+        }
+        i = i +% 1usize;
+    }
+    return true;
+}
+
+pub fn brfs_image_unlink(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    parent_inode_id: u64,
+    name: &[u8],
+    remove_dir: bool,
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !validate_entry_name(name) {
+        return Result.Err(BrfsError.InvalidName);
+    }
+    match check_inode_writable(vol, parent_inode_id, true) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut tbl: DirTable = dir_table_new();
+    match brfs_image_read_dir(vol, image, parent_inode_id, &mut tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let Option.Some(child_id) = dir_lookup(&tbl, name) else {
+        return Result.Err(BrfsError.NotFound);
+    };
+    let mut child_ino: BrfsInode = empty_brfs_inode();
+    match brfs_get_inode(vol, child_id) {
+        Result.Ok(v) => {
+            child_ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (child_ino.flags & INODE_FLAG_READONLY) != 0u16 {
+        return Result.Err(BrfsError.ReadOnlyInode);
+    }
+    if remove_dir {
+        if child_ino.kind != INODE_KIND_DIR {
+            return Result.Err(BrfsError.NotDirectory);
+        }
+        let mut child_tbl: DirTable = dir_table_new();
+        match brfs_image_read_dir(vol, image, child_id, &mut child_tbl) {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        if !dir_is_empty(&child_tbl) {
+            return Result.Err(BrfsError.DirNotEmpty);
+        }
+    } else if child_ino.kind == INODE_KIND_DIR {
+        return Result.Err(BrfsError.IsDirectory);
+    }
+    let child_idx: usize = (child_id - 1u64) as% usize;
+    let mut next_gen: u64 = 0u64;
+    match next_dir_gen(vol.inodes[child_idx].dir_gen) {
+        Result.Ok(g) => {
+            next_gen = g;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !dir_remove(&mut tbl, name) {
+        return Result.Err(BrfsError.NotFound);
+    }
+    let parent_idx: usize = (parent_inode_id - 1u64) as% usize;
+    let saved_next_free: u64 = vol.disk_sb.next_free_block;
+    let saved_parent: BrfsInode = vol.inodes[parent_idx];
+    let saved_child: BrfsInode = vol.inodes[child_idx];
+    vol.inodes[child_idx] = empty_brfs_inode();
+    vol.inodes[child_idx].dir_gen = next_gen;
+    match cow_write_dir_block(vol, image, parent_inode_id, &tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            vol.disk_sb.next_free_block = saved_next_free;
+            vol.inodes[parent_idx] = saved_parent;
+            vol.inodes[child_idx] = saved_child;
+            return Result.Err(e);
+        }
+    }
+    match brfs_commit_image(vol, image) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            vol.disk_sb.next_free_block = saved_next_free;
+            vol.inodes[parent_idx] = saved_parent;
+            vol.inodes[child_idx] = saved_child;
+            return Result.Err(e);
+        }
+    }
+    return Result.Ok(());
+}
+
+fn check_reclaimable_dst(
+    vol: &BrfsVolume,
+    dst_tbl: &DirTable,
+    dst_name: &[u8],
+) -> Result<Option<u64>, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    match dir_lookup(dst_tbl, dst_name) {
+        Option.Some(old_dst_id) => {
+            let mut old_dst: BrfsInode = empty_brfs_inode();
+            match brfs_get_inode(vol, old_dst_id) {
+                Result.Ok(v) => {
+                    old_dst = v;
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            if (old_dst.flags & INODE_FLAG_READONLY) != 0u16 {
+                return Result.Err(BrfsError.ReadOnlyInode);
+            }
+            if old_dst.kind == INODE_KIND_DIR {
+                return Result.Err(BrfsError.IsDirectory);
+            }
+            let old_idx: usize = (old_dst_id - 1u64) as% usize;
+            match next_dir_gen(vol.inodes[old_idx].dir_gen) {
+                Result.Ok(_) => {}
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            return Result.Ok(Option.Some(old_dst_id));
+        }
+        Option.None => {}
+    }
+    return Result.Ok(Option.None);
+}
+
+fn apply_reclaim_dst(vol: &mut BrfsVolume, old_opt: Option<u64>) without(unsafe, alloc, rec, lock, io, block, park) {
+    match old_opt {
+        Option.Some(old_dst_id) => {
+            let old_idx: usize = (old_dst_id - 1u64) as% usize;
+            let ng: u64 = vol.inodes[old_idx].dir_gen + 1u64;
+            vol.inodes[old_idx] = empty_brfs_inode();
+            vol.inodes[old_idx].dir_gen = ng;
+        }
+        Option.None => {}
+    }
+}
+
+pub fn brfs_image_rename(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    src_parent: u64,
+    src_name: &[u8],
+    dst_parent: u64,
+    dst_name: &[u8],
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if !validate_entry_name(src_name) || !validate_entry_name(dst_name) {
+        return Result.Err(BrfsError.InvalidName);
+    }
+    match check_inode_writable(vol, src_parent, true) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    match check_inode_writable(vol, dst_parent, true) {
+        Result.Ok(_) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut src_tbl: DirTable = dir_table_new();
+    match brfs_image_read_dir(vol, image, src_parent, &mut src_tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let Option.Some(src_child_id) = dir_lookup(&src_tbl, src_name) else {
+        return Result.Err(BrfsError.NotFound);
+    };
+    let mut src_child: BrfsInode = empty_brfs_inode();
+    match brfs_get_inode(vol, src_child_id) {
+        Result.Ok(v) => {
+            src_child = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if (src_child.flags & INODE_FLAG_READONLY) != 0u16 {
+        return Result.Err(BrfsError.ReadOnlyInode);
+    }
+    if src_child.kind == INODE_KIND_DIR {
+        let mut cur_p: u64 = dst_parent;
+        let mut steps: usize = 0usize;
+        while cur_p != 0u64 && steps < BRFS_MAX_INODES {
+            if cur_p == src_child_id {
+                return Result.Err(BrfsError.InvalidName);
+            }
+            if cur_p == vol.disk_sb.sb.root_inode {
+                break;
+            }
+            match brfs_get_inode(vol, cur_p) {
+                Result.Ok(p_ino) => {
+                    cur_p = p_ino.parent_inode;
+                }
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+            steps = steps +% 1usize;
+        }
+    }
+    if src_parent == dst_parent && names_equal(src_name, dst_name) {
+        return Result.Ok(());
+    }
+    let saved_next_free: u64 = vol.disk_sb.next_free_block;
+    let src_parent_idx: usize = (src_parent - 1u64) as% usize;
+    let dst_parent_idx: usize = (dst_parent - 1u64) as% usize;
+    let src_child_idx: usize = (src_child_id - 1u64) as% usize;
+    let saved_src_parent: BrfsInode = vol.inodes[src_parent_idx];
+    let saved_dst_parent: BrfsInode = vol.inodes[dst_parent_idx];
+    let saved_src_child: BrfsInode = vol.inodes[src_child_idx];
+
+    if src_parent == dst_parent {
+        let mut old_opt: Option<u64> = Option.None;
+        match check_reclaimable_dst(vol, &src_tbl, dst_name) {
+            Result.Ok(o) => {
+                old_opt = o;
+            }
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let mut old_idx: usize = 0usize;
+        let mut saved_old: BrfsInode = empty_brfs_inode();
+        match old_opt {
+            Option.Some(oid) => {
+                old_idx = (oid - 1u64) as% usize;
+                saved_old = vol.inodes[old_idx];
+            }
+            Option.None => {}
+        }
+        let _ = dir_remove(&mut src_tbl, src_name);
+        if !dir_insert_plain(&mut src_tbl, dst_name, src_child_id) {
+            return Result.Err(BrfsError.DirFull);
+        }
+        apply_reclaim_dst(vol, old_opt);
+        let mut commit_err: Option<BrfsError> = Option.None;
+        match cow_write_dir_block(vol, image, src_parent, &src_tbl) {
+            Result.Ok(()) => {
+                match brfs_commit_image(vol, image) {
+                    Result.Ok(()) => {}
+                    Result.Err(e) => {
+                        commit_err = Option.Some(e);
+                    }
+                }
+            }
+            Result.Err(e) => {
+                commit_err = Option.Some(e);
+            }
+        }
+        match commit_err {
+            Option.Some(e) => {
+                vol.disk_sb.next_free_block = saved_next_free;
+                vol.inodes[src_parent_idx] = saved_src_parent;
+                match old_opt {
+                    Option.Some(_) => {
+                        vol.inodes[old_idx] = saved_old;
+                    }
+                    Option.None => {}
+                }
+                return Result.Err(e);
+            }
+            Option.None => {}
+        }
+        return Result.Ok(());
+    }
+    let mut dst_tbl: DirTable = dir_table_new();
+    match brfs_image_read_dir(vol, image, dst_parent, &mut dst_tbl) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut old_opt2: Option<u64> = Option.None;
+    match check_reclaimable_dst(vol, &dst_tbl, dst_name) {
+        Result.Ok(o) => {
+            old_opt2 = o;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    let mut old_idx2: usize = 0usize;
+    let mut saved_old2: BrfsInode = empty_brfs_inode();
+    match old_opt2 {
+        Option.Some(oid) => {
+            old_idx2 = (oid - 1u64) as% usize;
+            saved_old2 = vol.inodes[old_idx2];
+        }
+        Option.None => {}
+    }
+    if !dir_insert_plain(&mut dst_tbl, dst_name, src_child_id) {
+        return Result.Err(BrfsError.DirFull);
+    }
+    let _ = dir_remove(&mut src_tbl, src_name);
+    apply_reclaim_dst(vol, old_opt2);
+    vol.inodes[src_child_idx].parent_inode = dst_parent;
+    let mut cross_err: Option<BrfsError> = Option.None;
+    match cow_write_dir_block(vol, image, src_parent, &src_tbl) {
+        Result.Ok(()) => {
+            match cow_write_dir_block(vol, image, dst_parent, &dst_tbl) {
+                Result.Ok(()) => {
+                    match brfs_commit_image(vol, image) {
+                        Result.Ok(()) => {}
+                        Result.Err(e) => {
+                            cross_err = Option.Some(e);
+                        }
+                    }
+                }
+                Result.Err(e) => {
+                    cross_err = Option.Some(e);
+                }
+            }
+        }
+        Result.Err(e) => {
+            cross_err = Option.Some(e);
+        }
+    }
+    match cross_err {
+        Option.Some(e) => {
+            vol.disk_sb.next_free_block = saved_next_free;
+            vol.inodes[src_parent_idx] = saved_src_parent;
+            vol.inodes[dst_parent_idx] = saved_dst_parent;
+            vol.inodes[src_child_idx] = saved_src_child;
+            match old_opt2 {
+                Option.Some(_) => {
+                    vol.inodes[old_idx2] = saved_old2;
+                }
+                Option.None => {}
+            }
+            return Result.Err(e);
+        }
+        Option.None => {}
+    }
+    return Result.Ok(());
+}
+
+fn map_file_block_idx(ino: &BrfsInode, logical_blk: u64, total_blocks: u64) -> Option<u64> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut skipped: u64 = 0u64;
+    let ecnt: usize = ino.extent_count as usize;
+    let mut i: usize = 0usize;
+    while i < ecnt && i < BRFS_MAX_EXTENTS {
+        let ext: Extent = ino.extents[i];
+        if !validate_extent_bounds(ext, total_blocks) {
+            return Option.None;
+        }
+        if logical_blk < skipped + ext.block_count {
+            return Option.Some(ext.start_block + (logical_blk - skipped));
+        }
+        skipped = skipped + ext.block_count;
+        i = i +% 1usize;
+    }
+    return Option.None;
+}
+
+fn cow_copy_and_trim_blocks(
+    image: &mut [u8],
+    old_ino: &BrfsInode,
+    total_blocks: u64,
+    new_start: u64,
+    req_blocks: u64,
+    trim_to_size: bool,
+    new_size: u64,
+) without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut lb: u64 = 0u64;
+    while lb < req_blocks {
+        let dst_base: usize = ((new_start + lb) * BRFS_BLOCK_BYTES) as% usize;
+        match map_file_block_idx(old_ino, lb, total_blocks) {
+            Option.Some(old_blk) => {
+                let src_base: usize = (old_blk * BRFS_BLOCK_BYTES) as% usize;
+                let mut bi: usize = 0usize;
+                while bi < BRFS_BLOCK_USIZE {
+                    image[dst_base +% bi] = image[src_base +% bi];
+                    bi = bi +% 1usize;
+                }
+            }
+            Option.None => {
+                zero_slice(image, dst_base, dst_base +% BRFS_BLOCK_USIZE);
+            }
+        }
+        lb = lb +% 1u64;
+    }
+    if trim_to_size && req_blocks > 0u64 {
+        let tail_rem: usize = (new_size % BRFS_BLOCK_BYTES) as% usize;
+        if tail_rem != 0usize {
+            let last_base: usize = ((new_start + (req_blocks - 1u64)) * BRFS_BLOCK_BYTES) as% usize;
+            zero_slice(image, last_base +% tail_rem, last_base +% BRFS_BLOCK_USIZE);
+        }
+    }
+}
+
+fn set_single_extent_and_commit(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    idx: usize,
+    saved_next_free: u64,
+    saved_ino: BrfsInode,
+    new_start: u64,
+    req_blocks: u64,
+    new_size: u64,
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    if req_blocks == 0u64 {
+        vol.inodes[idx].extents[0] = empty_extent();
+        vol.inodes[idx].extent_count = 0u8;
+    } else {
+        vol.inodes[idx].extents[0] = Extent.{ start_block: new_start, block_count: req_blocks };
+        vol.inodes[idx].extent_count = 1u8;
+    }
+    vol.inodes[idx].extents[1] = empty_extent();
+    vol.inodes[idx].extents[2] = empty_extent();
+    vol.inodes[idx].extents[3] = empty_extent();
+    vol.inodes[idx].size_bytes = new_size;
+    match brfs_commit_image(vol, image) {
+        Result.Ok(()) => {
+            return Result.Ok(());
+        }
+        Result.Err(e) => {
+            vol.disk_sb.next_free_block = saved_next_free;
+            vol.inodes[idx] = saved_ino;
+            return Result.Err(e);
+        }
+    }
+}
+
+pub fn brfs_image_truncate(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    inode_id: u64,
+    new_size: u64,
+) -> Result<(), BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut ino: BrfsInode = empty_brfs_inode();
+    match check_inode_writable(vol, inode_id, false) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !check_image_len(vol.disk_sb.total_blocks, image.len()) {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    if new_size > ino.size_bytes {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    if new_size == ino.size_bytes {
+        return Result.Ok(());
+    }
+    let idx: usize = (inode_id - 1u64) as% usize;
+    let saved_next_free: u64 = vol.disk_sb.next_free_block;
+    let saved_ino: BrfsInode = vol.inodes[idx];
+    if new_size == 0u64 {
+        return set_single_extent_and_commit(vol, image, idx, saved_next_free, saved_ino, 0u64, 0u64, 0u64);
+    }
+    let req_blocks: u64 = (new_size + (BRFS_BLOCK_BYTES - 1u64)) / BRFS_BLOCK_BYTES;
+    let mut new_start: u64 = 0u64;
+    match brfs_alloc_blocks(vol, req_blocks) {
+        Result.Ok(b) => {
+            new_start = b;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    cow_copy_and_trim_blocks(image, &saved_ino, vol.disk_sb.total_blocks, new_start, req_blocks, true, new_size);
+    return set_single_extent_and_commit(vol, image, idx, saved_next_free, saved_ino, new_start, req_blocks, new_size);
+}
+
+pub fn brfs_image_pwrite(
+    vol: &mut BrfsVolume,
+    image: &mut [u8],
+    inode_id: u64,
+    offset: u64,
+    data: &[u8],
+) -> Result<usize, BrfsError> without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut ino: BrfsInode = empty_brfs_inode();
+    match check_inode_writable(vol, inode_id, false) {
+        Result.Ok(v) => {
+            ino = v;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    if !check_image_len(vol.disk_sb.total_blocks, image.len()) {
+        return Result.Err(BrfsError.OutOfBounds);
+    }
+    let data_len: u64 = data.len() as u64;
+    if data_len == 0u64 {
+        return Result.Ok(0usize);
+    }
+    let max_file: u64 = vol.disk_sb.total_blocks * BRFS_BLOCK_BYTES;
+    if offset > max_file || data_len > max_file - offset {
+        return Result.Err(BrfsError.Overflow);
+    }
+    let end_off: u64 = offset + data_len;
+    let new_size: u64 = if end_off > ino.size_bytes then end_off else ino.size_bytes;
+    let req_blocks: u64 = (new_size + (BRFS_BLOCK_BYTES - 1u64)) / BRFS_BLOCK_BYTES;
+    let idx: usize = (inode_id - 1u64) as% usize;
+    let saved_next_free: u64 = vol.disk_sb.next_free_block;
+    let saved_ino: BrfsInode = vol.inodes[idx];
+    let mut new_start: u64 = 0u64;
+    match brfs_alloc_blocks(vol, req_blocks) {
+        Result.Ok(b) => {
+            new_start = b;
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
+    cow_copy_and_trim_blocks(image, &saved_ino, vol.disk_sb.total_blocks, new_start, req_blocks, false, new_size);
+    let mut done: usize = 0usize;
+    let total_write: usize = data.len();
+    while done < total_write {
+        let cur_off: u64 = offset + (done as u64);
+        let logical_blk: u64 = cur_off / BRFS_BLOCK_BYTES;
+        let in_blk: usize = (cur_off % BRFS_BLOCK_BYTES) as% usize;
+        let phys_blk: u64 = new_start + logical_blk;
+        let blk_base: usize = (phys_blk * BRFS_BLOCK_BYTES) as% usize;
+        let room: usize = BRFS_BLOCK_USIZE - in_blk;
+        let rem: usize = total_write - done;
+        let chunk: usize = if rem < room then rem else room;
+        let mut k: usize = 0usize;
+        while k < chunk {
+            image[blk_base +% in_blk +% k] = data[done +% k];
+            k = k +% 1usize;
+        }
+        done = done +% chunk;
+    }
+    match set_single_extent_and_commit(vol, image, idx, saved_next_free, saved_ino, new_start, req_blocks, new_size) {
+        Result.Ok(()) => {
+            return Result.Ok(total_write);
+        }
+        Result.Err(e) => {
+            return Result.Err(e);
+        }
+    }
 }

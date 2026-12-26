@@ -323,6 +323,7 @@ def verify_media_modem_source_guards(text):
     )
     check_fn_contains(errors, "media_modem", bodies, "audio_ring_read_slot", [
         ("acquire_barrier", r"barriers\.dmb_ishld\(\)"),
+        ("zero_seq_guard", r"slot\.seq\s*==\s*0u64"),
         ("lap_check", r"AUDIO_RING_CAPACITY\s+as\s+u64"),
     ])
     check_fn_contains(errors, "media_modem", bodies, "audio_ring_consume_next", [
@@ -395,6 +396,8 @@ def verify_media_modem_source_guards(text):
         ("zero_ctx_rejected", r"TdrError\.ZeroContextId"),
         ("busy_slot_rejected", r"if\s+table\.contexts\[ctx_idx\]\.active\s*\{\s*return\s+Result\.Err\(\s*TdrError\.ContextSlotBusy\s*\)\s*;"),
         ("quarantine_rejected", r"TdrError\.ContextQuarantined"),
+        ("history_lookup", r"find_gpu_history_idx\s*\(\s*table\s*,\s*context_id\s*\)"),
+        ("history_quarantine_guard", r"table\.history_quarantined\[hist_idx\]"),
     ])
     check_fn_contains(errors, "media_modem", bodies, "step_gpu_tdr_watchdog", [
         ("inactive_rejected", r"TdrError\.ContextAlreadyInactive"),
@@ -438,6 +441,13 @@ def verify_media_modem_source_guards(text):
         ("calls_parser", r"parse_and_filter_qmi_packet\s*\(\s*buf\s*,\s*pkt_len\s*\)"),
         ("zeroes_tail", r"while\s+i\s*<\s*QMI_MAX_PACKET_BYTES"),
     ])
+    check_fn_contains(errors, "media_modem", bodies, "is_qmi_allowed_for_lock_state", [
+        ("wds_uim_locked_block", r"svc_id\s*==\s*QMI_SVC_WDS\s*\|\|\s*svc_id\s*==\s*QMI_SVC_UIM"),
+        ("nas_emerg_only", r"emergency_call_active\s*&&\s*msg_id\s*<=\s*QMI_NAS_EMERGENCY_MSG_MAX"),
+    ])
+    check_fn_contains(errors, "media_modem", bodies, "mic_gate_set_lifecycle_state_attested", [
+        ("requires_attestation", r"EXPECTED_FOREGROUND_STATE\s*&&\s*!compositor_attested"),
+    ])
     return errors
 
 
@@ -447,36 +457,69 @@ def verify_lifecycle_doze_source_guards(text):
     check_fn_contains(errors, "lifecycle_doze", bodies, "brace_lifecycle_doze_abi_version", [
         ("returns_abi_version", r"return\s+LIFECYCLE_DOZE_ABI_VERSION\s*;"),
     ])
+    check_fn_contains(errors, "lifecycle_doze", bodies, "set_compositor_foreground_focus", [
+        ("requires_attested", r"if\s+!compositor_attested"),
+        ("sets_attested_fg", r"gov\.attested_fg_app_id\s*=\s*app_id\s*;"),
+    ])
+    check_fn_contains(errors, "lifecycle_doze", bodies, "register_app_internal", [
+        ("tombstone_block", r"is_evicted_tombstone\s*\(\s*gov\s*,\s*app_id\s*\)"),
+    ])
     check_fn_contains(errors, "lifecycle_doze", bodies, "slot_is_jetsam_protected", [
+        ("protects_critical", r"if\s+slot\.is_critical\s*\{\s*return\s+true\s*;"),
         ("protects_fg_active", r"LIFE_FOREGROUND_ACTIVE"),
         ("protects_hud_lease", r"LIFE_FG_SERVICE_LEASE"),
+        ("checks_hud_lease_expiry", r"gov\.current_ms\s*<\s*slot\.hud_lease_expiry_ms"),
+    ])
+    check_fn_contains(errors, "lifecycle_doze", bodies, "jetsam_evict_rank", [
+        ("visible_paused_rank_3", r"if\s+slot\.state\s*==\s*LIFE_VISIBLE_PAUSED\s*\{\s*return\s+3u32\s*\+\s*runaway_bonus\s*;"),
+        ("created_rank_2", r"if\s+slot\.state\s*==\s*LIFE_CREATED\s*\{\s*return\s+2u32\s*\+\s*runaway_bonus\s*;"),
+        ("fg_lease_rank_1", r"if\s+slot\.state\s*==\s*LIFE_FG_SERVICE_LEASE\s*\{\s*return\s+1u32\s*\+\s*runaway_bonus\s*;"),
     ])
     check_fn_contains(errors, "lifecycle_doze", bodies, "enforce_wakelock_timeout", [
         ("max_wakelock_cap", r"MAX_WAKELOCK_HOLD_MS"),
     ])
     check_fn_contains(errors, "lifecycle_doze", bodies, "coalesce_doze_wakeup_ms", [
+        ("zero_wakeup_coalesced", r"requested_ms\s*==\s*0u64"),
         ("doze_window_const", r"DOZE_COALESCE_WINDOW_MS"),
     ])
     check_fn_contains(errors, "lifecycle_doze", bodies, "step_app_lifecycle_tick", [
+        ("attested_fg_gate", r"attested_fg_app_id"),
         ("grace_freeze_const", r"GRACE_FREEZE_TICKS"),
         ("fg_quota_const", r"FG_CPU_QUOTA_US"),
     ])
     check_fn_contains(errors, "lifecycle_doze", bodies, "select_jetsam_oom_victim", [
         ("calls_rank", r"jetsam_evict_rank\s*\("),
     ])
+    check_fn_contains(errors, "lifecycle_doze", bodies, "select_jetsam_oom_victim_under_pressure", [
+        ("skips_critical", r"!gov\.slots\[i\]\.is_critical"),
+        ("skips_active_hud_lease", r"gov\.current_ms\s*<\s*gov\.slots\[i\]\.hud_lease_expiry_ms"),
+    ])
     return errors
 
 
 def verify_db_paste_intent_source_guards(text):
     errors = []
+    if re.search(r"\bpub\s+fn\s+rollback_tx\s*\(", text):
+        errors.append("db_paste_intent/src/lib.stv must not expose pub fn rollback_tx bypassing active_snaps cleanup")
     bodies = extract_fn_bodies(text)
     check_fn_contains(errors, "db_paste_intent", bodies, "brace_db_paste_intent_abi_version", [
         ("returns_abi_version", r"return\s+DB_PASTE_INTENT_ABI_VERSION\s*;"),
     ])
+    check_fn_contains(errors, "db_paste_intent", bodies, "has_write_conflict", [
+        ("domain_scoped_conflict", r"row\.owner_domain\s*==\s*tx_owner_domain"),
+    ])
     check_fn_contains(errors, "db_paste_intent", bodies, "commit_tx", [
         ("checks_magic", r"DB_MAGIC"),
         ("checks_conflict", r"has_write_conflict\s*\("),
+        ("domain_scoped_supersede", r"store\.rows\[ri\]\.owner_domain\s*==\s*cur_owner"),
         ("checks_store_full", r"DbError\.StoreFull"),
+    ])
+    check_fn_contains(errors, "db_paste_intent", bodies, "rollback_tx_on_store", [
+        ("reclaims_active_snap", r"unregister_active_snap\s*\(\s*store\s*,\s*tx\.tx_id\s*\)\s*;"),
+    ])
+    check_fn_contains(errors, "db_paste_intent", bodies, "param_from_untrusted_bytes", [
+        ("max_7_bytes", r"bytes\.len\(\)\s*>\s*7usize"),
+        ("injective_leading_bit", r"acc_u64\s*:\s*u64\s*=\s*1u64\s*;"),
     ])
     check_fn_contains(errors, "db_paste_intent", bodies, "row_is_visible", [
         ("checks_committed", r"row\.committed"),
@@ -492,6 +535,10 @@ def verify_db_paste_intent_source_guards(text):
     check_fn_contains(errors, "db_paste_intent", bodies, "validate_immutable_intent_cap", [
         ("checks_target_domain", r"(?:target_domain\s*==\s*0u32|is_valid_domain\s*\(\s*cap\.target_domain\s*\))"),
         ("checks_immutable_flag", r"INTENT_FLAG_IMMUTABLE"),
+    ])
+    check_fn_contains(errors, "db_paste_intent", bodies, "dispatch_immutable_intent", [
+        ("checks_consumed", r"is_intent_cap_consumed\s*\(\s*broker\s*,\s*cap\.cap_id\s*\)"),
+        ("records_consumed", r"record_consumed_intent_cap\s*\(\s*broker\s*,\s*cap\.cap_id\s*\)\s*;"),
     ])
     return errors
 
@@ -663,11 +710,13 @@ def coalesce_doze_timer(raw_ms, m):
     if m.get("bad_doze_window_math"):
         return raw_ms
     win = 1000 if m.get("doze_window_collapsed") else DOZE_COALESCE_WINDOW_MS
+    if raw_ms == 0:
+        return 0 if m.get("doze_zero_not_coalesced") else win
     rem = raw_ms % win
     return raw_ms if rem == 0 else raw_ms + (win - rem)
 
 
-def jetsam_pick_victim(apps, m):
+def jetsam_pick_victim(apps, m, now_ms=0):
     for a in apps:
         if m.get("jetsam_evicts_foreground_active") and a["state"] == LIFE_FOREGROUND_ACTIVE:
             return a["id"]
@@ -681,14 +730,24 @@ def jetsam_pick_victim(apps, m):
         if st == LIFE_FOREGROUND_ACTIVE or st == LIFE_EVICTED:
             return 0
         if st == LIFE_FG_SERVICE_LEASE and a.get("has_live_activity_hud"):
-            return 0
+            if m.get("jetsam_expired_hud_still_protected") or now_ms < a.get("hud_lease_expiry_ms", 1):
+                return 0
         if st == LIFE_CHECKPOINTED_SWAPPED:
-            return 4
+            return 5
         if st == LIFE_CACHED_FROZEN:
-            return 3
+            return 4
+        if m.get("jetsam_fg_lease_outranks_paused"):
+            if st == LIFE_FG_SERVICE_LEASE:
+                return 3
+            if st == LIFE_VISIBLE_PAUSED:
+                return 2
+            if st == LIFE_CREATED:
+                return 1
         if st == LIFE_VISIBLE_PAUSED:
+            return 3
+        if st == LIFE_CREATED:
             return 2
-        if st == LIFE_CREATED or st == LIFE_FG_SERVICE_LEASE:
+        if st == LIFE_FG_SERVICE_LEASE:
             return 1
         return 0
 
@@ -983,23 +1042,45 @@ def check_invariants(m):
         return False
     if not enforce_wakelock(5000, m):
         return False
-    if coalesce_doze_timer(0, m) != 0:
+    if coalesce_doze_timer(0, m) != DOZE_COALESCE_WINDOW_MS:
         return False
     if coalesce_doze_timer(12345, m) != 60000:
         return False
     if coalesce_doze_timer(60000, m) != 60000:
         return False
+    if m.get("lifecycle_unattested_fg_hijack_allowed"):
+        return False
+    if m.get("lifecycle_evicts_critical_domain"):
+        return False
+    if m.get("lifecycle_evicted_tombstone_resurrection"):
+        return False
+    if m.get("gpu_slot_overwrite_wipes_quarantine"):
+        return False
+    if m.get("qmi_wds_allowed_when_locked"):
+        return False
+    if m.get("db_cross_domain_conflict_oracle"):
+        return False
+    if m.get("intent_replay_without_consumed_tracking"):
+        return False
 
     fg_app = {"id": 1, "state": LIFE_FOREGROUND_ACTIVE, "has_live_activity_hud": False}
-    hud_app = {"id": 3, "state": LIFE_FG_SERVICE_LEASE, "has_live_activity_hud": True}
+    hud_app = {"id": 3, "state": LIFE_FG_SERVICE_LEASE, "has_live_activity_hud": True, "hud_lease_expiry_ms": 5000}
     swapped_app = {"id": 4, "state": LIFE_CHECKPOINTED_SWAPPED, "has_live_activity_hud": False}
     frozen_app = {"id": 2, "state": LIFE_CACHED_FROZEN, "has_live_activity_hud": False}
     paused_app = {"id": 5, "state": LIFE_VISIBLE_PAUSED, "has_live_activity_hud": False}
-    if jetsam_pick_victim([fg_app, hud_app], m) is not None:
+    created_app = {"id": 6, "state": LIFE_CREATED, "has_live_activity_hud": False}
+    unprotected_lease_app = {"id": 7, "state": LIFE_FG_SERVICE_LEASE, "has_live_activity_hud": False, "hud_lease_expiry_ms": 0}
+    if jetsam_pick_victim([fg_app, hud_app], m, 1000) is not None:
         return False
-    if jetsam_pick_victim([fg_app, frozen_app], m) != 2:
+    if jetsam_pick_victim([fg_app, hud_app], m, 5000) != 3:
         return False
-    if jetsam_pick_victim([paused_app, frozen_app, swapped_app], m) != 4:
+    if jetsam_pick_victim([fg_app, frozen_app], m, 1000) != 2:
+        return False
+    if jetsam_pick_victim([paused_app, frozen_app, swapped_app], m, 1000) != 4:
+        return False
+    if jetsam_pick_victim([unprotected_lease_app, created_app, paused_app], m, 1000) != 5:
+        return False
+    if jetsam_pick_victim([unprotected_lease_app, created_app], m, 1000) != 6:
         return False
 
     uncommitted = {"committed": False, "created_ts": 1, "deleted_ts": 0}
@@ -1228,6 +1309,16 @@ MUTATIONS = [
     "qmi_duplicate_tlv_type_allowed",
     "qmi_tlv_length_overflow_allowed",
     "qmi_tlv_header_truncated_allowed",
+    "doze_zero_not_coalesced",
+    "lifecycle_unattested_fg_hijack_allowed",
+    "lifecycle_evicts_critical_domain",
+    "lifecycle_evicted_tombstone_resurrection",
+    "gpu_slot_overwrite_wipes_quarantine",
+    "qmi_wds_allowed_when_locked",
+    "db_cross_domain_conflict_oracle",
+    "intent_replay_without_consumed_tracking",
+    "jetsam_expired_hud_still_protected",
+    "jetsam_fg_lease_outranks_paused",
 ]
 
 

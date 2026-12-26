@@ -1,6 +1,8 @@
 import Lean
 import BraceApp
 
+set_option autoImplicit false
+
 open Lean
 
 private def allowedAxioms : List Name :=

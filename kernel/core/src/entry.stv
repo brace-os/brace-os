@@ -1,12 +1,13 @@
 import hal.barriers;
 import hal.gicv3;
+import hal.hw_state;
 import hal.mmio;
 import hal.smmuv3;
 import hal.sysreg;
-import kernel_core.broker;
-import kernel_core.cap;
+import hal.trap_frame;
 import kernel_core.sched;
 import kernel_core.slab;
+import kernel_core.trap_dispatch;
 import kernel_core.vmsa;
 
 allocator kernel_core.slab;
@@ -19,12 +20,207 @@ pub const BOOT_EVENTQ_VA: usize = 0xffff_8000_4041_0000usize;
 pub const BOOT_CMDQ_LOG2: u32 = 8u32;
 pub const BOOT_EVENTQ_LOG2: u32 = 8u32;
 
+pub const BOOT_PHYS_POOL_BASE: usize = 0x4100_0000usize;
+pub const BOOT_PHYS_POOL_PAGES: usize = 256usize;
+pub const INITIAL_EL0_DOMAIN_ID: u32 = 1u32;
+pub const INITIAL_EL0_CODE_VA: u64 = 0x0000_0000_0040_0000u64;
+pub const INITIAL_EL0_STACK_TOP_VA: u64 = 0x0000_0000_0040_2000u64;
+pub const BOOT_TIMER_RELOAD_TICKS: u64 = 625_000u64;
+pub const BOOT_TICK_NS: u64 = 10_000_000u64;
+
+pub struct El0BootConfig {
+    pub domain_id: u32,
+    pub asid: u16,
+    pub ttbr0_pa: u64,
+    pub entry_va: u64,
+    pub sp_el0: u64,
+    pub spsr_el1: u64,
+    pub tpidr_el0: u64,
+    pub tpidrro_el0: u64,
+}
+
+impl Copy for El0BootConfig {}
+
+pub fn build_el0_sched_ctx(
+    pool: &mut slab.PhysPagePool,
+    asid_alloc: &mut vmsa.AsidAllocator,
+    code_pa: u64,
+    stack_pa: u64,
+    entry_va: u64,
+    stack_top_va: u64,
+    domain_id: u32,
+) -> Option<(El0BootConfig, sched.SchedContext)> {
+    if domain_id == 0u32 {
+        return Option.None;
+    }
+    if code_pa == 0u64 || (code_pa & 0xfffu64) != 0u64 || stack_pa == 0u64 || (stack_pa & 0xfffu64) != 0u64 || code_pa == stack_pa {
+        return Option.None;
+    }
+    if !sysreg.is_valid_el0_elr(entry_va) || !sysreg.is_valid_el0_sp(stack_top_va) || (stack_top_va & 0xfffu64) != 0u64 || stack_top_va < 4096u64 {
+        return Option.None;
+    }
+    let (asid, asid_gen, _rolled) = vmsa.asid_alloc_next(asid_alloc);
+    if asid == 0u16 || asid_gen == 0u64 {
+        return Option.None;
+    }
+    let Option.Some(mut pt) = vmsa.init_el0_domain_pt_with_gen(pool, asid, asid_gen, domain_id) else {
+        return Option.None;
+    };
+    let code_va = entry_va & (~0xfffu64);
+    let stack_va = (stack_top_va - 4096u64) & (~0xfffu64);
+    if code_va == stack_va {
+        let _ = slab.phys_free_page(pool, pt.l0_pa as usize);
+        return Option.None;
+    }
+    match vmsa.map_el0_page(&mut pt, pool, code_va, code_pa, vmsa.MemAttr.NormalWB, vmsa.El0PagePerm.ReadExec) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            let _ = slab.phys_free_page(pool, pt.l0_pa as usize);
+            return Option.None;
+        }
+    }
+    match vmsa.map_el0_page(&mut pt, pool, stack_va, stack_pa, vmsa.MemAttr.NormalWB, vmsa.El0PagePerm.ReadWrite) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            let _ = slab.phys_free_page(pool, pt.l0_pa as usize);
+            return Option.None;
+        }
+    }
+    let mut ctx = sched.sched_blank_context();
+    ctx.id = domain_id;
+    ctx.domain_id = domain_id;
+    ctx.asid = asid;
+    ctx.asid_generation = asid_gen;
+    ctx.ttbr0_pa = pt.l0_pa;
+    ctx.elr_el1 = entry_va;
+    ctx.sp_el0 = stack_top_va;
+    ctx.spsr_el1 = 0u64;
+    ctx.tpidr_el0 = 0u64;
+    ctx.tpidrro_el0 = 0u64;
+    ctx.runnable = true;
+    ctx.killed = false;
+    ctx.priority = 10u32;
+    ctx.budget_ns = BOOT_TICK_NS * 2u64;
+    ctx.remaining_ns = BOOT_TICK_NS * 2u64;
+    ctx.period_ns = BOOT_TICK_NS * 2u64;
+    ctx.next_replenish_ns = BOOT_TICK_NS * 2u64;
+    ctx.quantum_ticks = sched.DEFAULT_QUANTUM_TICKS;
+    ctx.ticks_left = sched.DEFAULT_QUANTUM_TICKS;
+    if !sched.sched_is_valid_el0_ctx(&ctx) {
+        return Option.None;
+    }
+    let cfg = El0BootConfig.{
+        domain_id: domain_id,
+        asid: asid,
+        ttbr0_pa: pt.l0_pa,
+        entry_va: entry_va,
+        sp_el0: stack_top_va,
+        spsr_el1: 0u64,
+        tpidr_el0: 0u64,
+        tpidrro_el0: 0u64,
+    };
+    return Option.Some((cfg, ctx));
+}
+
+pub fn prepare_el0_entry(
+    pool: &mut slab.PhysPagePool,
+    asid_alloc: &mut vmsa.AsidAllocator,
+    sched_state: &mut sched.McsScheduler,
+    slot_idx: usize,
+    code_pa: u64,
+    stack_pa: u64,
+    entry_va: u64,
+    stack_top_va: u64,
+    domain_id: u32,
+) -> Option<El0BootConfig> {
+    if slot_idx >= sched.MAX_THREADS {
+        return Option.None;
+    }
+    let Option.Some((cfg, ctx)) = build_el0_sched_ctx(
+        pool,
+        asid_alloc,
+        code_pa,
+        stack_pa,
+        entry_va,
+        stack_top_va,
+        domain_id,
+    ) else {
+        return Option.None;
+    };
+    sched_state.tasks[slot_idx] = ctx;
+    return Option.Some(cfg);
+}
+
+pub fn prepare_el0_frame(cfg: &El0BootConfig, frame: &mut trap_frame.TrapFrameSnapshot) -> bool {
+    if cfg.domain_id == 0u32 || cfg.asid == 0u16 {
+        return false;
+    }
+    if cfg.ttbr0_pa == 0u64 || (cfg.ttbr0_pa & 0xfffu64) != 0u64 {
+        return false;
+    }
+    if (cfg.ttbr0_pa & (~0x0000_ffff_ffff_f000u64)) != 0u64 {
+        return false;
+    }
+    if !sysreg.is_valid_el0_elr(cfg.entry_va) || !sysreg.is_valid_el0_spsr(cfg.spsr_el1) || !sysreg.is_valid_el0_sp(cfg.sp_el0) {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < trap_frame.TRAP_GPR_COUNT {
+        frame.gprs[i] = 0u64;
+        i = i + 1usize;
+    }
+    frame.elr_el1 = cfg.entry_va;
+    frame.spsr_el1 = cfg.spsr_el1;
+    frame.sp_el0 = cfg.sp_el0;
+    frame.tpidr_el0 = cfg.tpidr_el0;
+    return true;
+}
+
+pub fn stage_el0_trap_return(cfg: &El0BootConfig, frame_sp: usize) -> bool {
+    let Option.Some(tf) = trap_frame.TrapFrame.open(frame_sp) else {
+        return false;
+    };
+    let mut frame = trap_frame.blank_snapshot();
+    if !prepare_el0_frame(cfg, &mut frame) {
+        return false;
+    }
+    if !tf.store_snapshot(&frame) {
+        return false;
+    }
+    if !hw_state.switch_el0_tls_and_ttbr0(cfg.tpidr_el0, cfg.tpidrro_el0, cfg.ttbr0_pa, cfg.asid) {
+        return false;
+    }
+    if !sysreg.write_elr_el1_el0(cfg.entry_va) {
+        return false;
+    }
+    if !sysreg.write_spsr_el1_el0(cfg.spsr_el1) {
+        return false;
+    }
+    if !sysreg.write_sp_el0(cfg.sp_el0) {
+        return false;
+    }
+    return sysreg.validate_el0_eret_regs();
+}
+
+fn abort_entry() -> isize {
+    let _ = hw_state.unbind_per_core_addr();
+    return -1isize;
+}
+
 extern "C" fn kernel_entry(dtb_pa: usize, boot_el: usize) -> isize {
     let _ = dtb_pa;
-    let _ = boot_el;
     vmsa.enforce_kernel_wxn_and_pan();
+    if !sysreg.write_mair_el1(vmsa.MAIR_EL1_VALUE) {
+        return -1isize;
+    }
+    if !sysreg.configure_el0_tcr_el1() {
+        return -1isize;
+    }
+    let _ = sysreg.write_cpacr_disable_fp_sve();
+    let mpidr = sysreg.read_mpidr_el1();
+    let core_id = ((mpidr & 0xffu64) | (((mpidr >> 8) & 0xffu64) << 8)) as% u32;
     let mut per_core = slab.PerCoreState.{
-        core_id: (sysreg.read_mpidr_el1() & 0xffu64) as% u32,
+        core_id: core_id,
         irq_depth: 0u32,
         current_asid: 0u16,
         need_resched: 0u16,
@@ -43,6 +239,13 @@ extern "C" fn kernel_entry(dtb_pa: usize, boot_el: usize) -> isize {
         },
     };
     slab.bind_per_core(&mut per_core as *mut slab.PerCoreState);
+    let mut phys_pool = slab.phys_pool_init();
+    if !slab.phys_page_seed(&mut phys_pool, BOOT_PHYS_POOL_BASE, BOOT_PHYS_POOL_PAGES) {
+        return abort_entry();
+    }
+    if !slab.phys_page_bind_va(&mut phys_pool, BOOT_PHYS_POOL_BASE + slab.KERNEL_VA_OFFSET) {
+        return abort_entry();
+    }
     let mut claims = mmio.BoardClaims.new();
     match claims.claim_mmio(0u32, BOOT_GICD_BASE, 0x10000usize) {
         Option.Some(gicd_reg) => {
@@ -51,22 +254,30 @@ extern "C" fn kernel_entry(dtb_pa: usize, boot_el: usize) -> isize {
                     match gicv3.Gicv3.from_regions(gicd_reg, gicr_reg) {
                         Option.Some(gic) => {
                             gic.init_cpu_iface();
-                            let _ = gic.enable_distributor();
+                            match gic.enable_distributor() {
+                                Result.Ok(_) => {}
+                                Result.Err(_) => {
+                                    return abort_entry();
+                                }
+                            }
                         }
                         Option.None => {
-                            return -1isize;
+                            return abort_entry();
                         }
                     }
                 }
                 Option.None => {
-                    return -1isize;
+                    return abort_entry();
                 }
             }
         }
         Option.None => {
-            return -1isize;
+            return abort_entry();
         }
     }
+    let Option.Some(smmu_strtab_pa) = slab.phys_alloc_page(&mut phys_pool) else {
+        return abort_entry();
+    };
     match claims.claim_mmio(2u32, BOOT_SMMU_BASE, 0x20000usize) {
         Option.Some(smmu_reg) => {
             match smmuv3.Smmuv3.from_region(
@@ -76,24 +287,88 @@ extern "C" fn kernel_entry(dtb_pa: usize, boot_el: usize) -> isize {
                 BOOT_EVENTQ_VA,
                 BOOT_EVENTQ_LOG2,
             ) {
-                Option.Some(smmu) => {
-                    let _ = smmu.enable_enforce_abort_bypass();
+                Option.Some(mut smmu) => {
+                    let cmdq_pa = (BOOT_CMDQ_VA - slab.KERNEL_VA_OFFSET) as u64;
+                    let eventq_pa = (BOOT_EVENTQ_VA - slab.KERNEL_VA_OFFSET) as u64;
+                    match smmu.configure_tables_phys(smmu_strtab_pa as u64, 4u32, cmdq_pa, eventq_pa) {
+                        Result.Ok(_) => {}
+                        Result.Err(_) => {
+                            return abort_entry();
+                        }
+                    }
+                    match smmu.enable_enforce_abort_bypass() {
+                        Result.Ok(_) => {}
+                        Result.Err(_) => {
+                            return abort_entry();
+                        }
+                    }
                 }
                 Option.None => {
-                    return -1isize;
+                    return abort_entry();
                 }
             }
         }
         Option.None => {
-            return -1isize;
+            return abort_entry();
         }
     }
-    let _cs = cap.cspace_new();
-    let _brk = broker.broker_new();
-    let _sched = sched.mcs_init();
+
+    let Option.Some(arena_pa) = slab.phys_alloc_contiguous(&mut phys_pool, trap_dispatch.TRAP_ARENA_PAGES) else {
+        return abort_entry();
+    };
+    let Option.Some(arena_va) = slab.phys_page_pa_to_va(&phys_pool, arena_pa) else {
+        return abort_entry();
+    };
+    let Option.Some(arena) = trap_dispatch.trap_arena_from_base(arena_va) else {
+        return abort_entry();
+    };
+    let Option.Some(code_pa) = slab.phys_alloc_page(&mut phys_pool) else {
+        return abort_entry();
+    };
+    let Option.Some(stack_pa) = slab.phys_alloc_page(&mut phys_pool) else {
+        return abort_entry();
+    };
+    let mut asid_alloc = vmsa.asid_alloc_init();
+    let Option.Some((boot_cfg, init_ctx)) = build_el0_sched_ctx(
+        &mut phys_pool,
+        &mut asid_alloc,
+        code_pa as u64,
+        stack_pa as u64,
+        INITIAL_EL0_CODE_VA,
+        INITIAL_EL0_STACK_TOP_VA,
+        INITIAL_EL0_DOMAIN_ID,
+    ) else {
+        return abort_entry();
+    };
+    let hdr = trap_dispatch.trap_hdr_init(
+        BOOT_GICD_BASE,
+        BOOT_GICR_BASE,
+        BOOT_TIMER_RELOAD_TICKS,
+        BOOT_TICK_NS,
+        true,
+    );
+    if !trap_frame.store_kernel_flat::<trap_dispatch.TrapRuntimeHdr>(arena.hdr_va, &hdr) {
+        return abort_entry();
+    }
+    if !trap_frame.store_kernel_flat_elem::<sched.SchedContext>(arena.tasks_va, 0usize, &init_ctx) {
+        return abort_entry();
+    }
+    per_core.current_asid = boot_cfg.asid;
+    if !trap_dispatch.bind_trap_arena_base(&mut per_core as *mut slab.PerCoreState, arena_va) {
+        return abort_entry();
+    }
     if boot_el == 0usize {
+        let _ = hw_state.unbind_per_core_addr();
         return 0isize;
     }
+    let _ = sysreg.write_cntp_tval_el0(BOOT_TIMER_RELOAD_TICKS);
+    let _ = sysreg.write_cntp_ctl_el0(1u64);
+    let _ = hw_state.switch_el0_tls_and_ttbr0(
+        boot_cfg.tpidr_el0,
+        boot_cfg.tpidrro_el0,
+        boot_cfg.ttbr0_pa,
+        boot_cfg.asid,
+    );
     loop {
         barriers.wfi();
     }

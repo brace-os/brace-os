@@ -855,7 +855,7 @@ theorem secCreateKey_preserves_security_inv (s : WholeOsState) (ctx : CallerCtx)
     · simp only [updateFn, hk, ↓reduceIte]
       constructor
       · intro hf; cases hf
-      · intro hw; exact absurd hw hc.1.1.1.1
+      · intro hw; exact absurd hw hc.1.1.1.1.1.2
     · simp only [updateFn, hk, ↓reduceIte]
       exact h8 k
   · exact h
@@ -873,8 +873,8 @@ theorem secUseKeyAead_preserves_security_inv (s : WholeOsState) (ctx : CallerCtx
     by_cases hk : k = keyIdx
     · simp only [updateFn, hk, ↓reduceIte]
       constructor
-      · intro hf; rw [hc.1.1.1.1.2] at hf; cases hf
-      · intro hw; exact absurd hw hc.1.1.1.1.1
+      · intro hf; rw [hc.1.1.1.1.1.2] at hf; cases hf
+      · intro hw; exact absurd hw hc.1.1.1.1.1.1
     · simp only [updateFn, hk, ↓reduceIte]
       exact h8 k
   · exact h
@@ -1090,14 +1090,15 @@ theorem pocketUsbcAttach_preserves_security_inv (s : WholeOsState) (ctx : Caller
     WholeOsSecurityInv (stepWholeOs s ctx (.pocketUsbcAttach requestData)).2 := by
   simp only [stepWholeOs, stepPocketCapUiOp]
   split
-  · exact h
-  · rename_i hnc
+  · rename_i hc
     rcases h with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩
     refine ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, ⟨?_, h11.2.1, h11.2.2⟩, h12⟩
     intro hu
+    dsimp only at hu
     subst hu
-    simp only [Bool.true_and, Bool.not_eq_true, bne_eq_false_iff_eq] at hnc
-    exact hnc
+    simp only [Bool.and_eq_true, Bool.not_true, Bool.false_or, beq_iff_eq] at hc
+    exact hc.2
+  · exact h
 
 theorem pocketThermalStep_preserves_security_inv (s : WholeOsState) (ctx : CallerCtx)
     (emergency : Bool) (h : WholeOsSecurityInv s) :
@@ -1110,7 +1111,8 @@ theorem pocketThermalStep_preserves_security_inv (s : WholeOsState) (ctx : Calle
 theorem pocketEmergencyCall_preserves_security_inv (s : WholeOsState) (ctx : CallerCtx)
     (active : Bool) (h : WholeOsSecurityInv s) :
     WholeOsSecurityInv (stepWholeOs s ctx (.pocketEmergencyCall active)).2 := by
-  exact h
+  simp only [stepWholeOs, stepPocketCapUiOp]
+  split <;> exact h
 
 theorem pocketSetPrivateSpaceLock_preserves_security_inv (s : WholeOsState) (ctx : CallerCtx)
     (locked : Bool) (h : WholeOsSecurityInv s) :

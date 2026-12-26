@@ -2,6 +2,7 @@ import hal.barriers;
 import hal.dma_ring;
 import hal.intrinsics;
 import hal.mmio;
+import hal.sysreg;
 
 pub const SMMU_IDR0_OFF: usize = 0x0000usize;
 pub const SMMU_CR0_OFF: usize = 0x0020usize;
@@ -33,6 +34,11 @@ pub const CMD_BYTES: usize = 16usize;
 pub const EVENT_BYTES: usize = 32usize;
 
 pub const SMMU_POLL_LIMIT: u32 = 1000000u32;
+pub const SMMU_TRACKED_SLOTS: usize = 16usize;
+pub const CMDQ_CONS_ERR_MASK: u32 = 0x7fu32 << 24;
+pub const CMDQ_CONS_RD_MASK: u32 = 0x000f_ffffu32;
+pub const EVENTQ_OVFLG_BIT: u32 = 1u32 << 31;
+pub const MAX_ATC_INV_LOG2: u8 = 52u8;
 
 pub enum SmmuError {
     MmioFail,
@@ -60,12 +66,31 @@ pub struct Smmuv3 {
     eventq_va: usize,
     eventq_log2size: u32,
     eventq_mask: u32,
+    strtab_pa: u64,
+    strtab_log2size: u32,
+    cmdq_pa: u64,
+    eventq_pa: u64,
     cfgi_epoch: u64,
     tlbi_epoch: u64,
     atc_inv_epoch: u64,
     sync_epoch: u64,
     next_epoch: u64,
     coherent: bool,
+    stream_sids: [u32; 16],
+    stream_cfgi: [u64; 16],
+    stream_atc: [u64; 16],
+    stream_valid: [bool; 16],
+    vmid_ids: [u16; 16],
+    vmid_tlbi: [u64; 16],
+    vmid_valid: [bool; 16],
+}
+
+fn default_pa_from_va(va: usize) -> u64 {
+    let kern_base: usize = 0xffff_8000_0000_0000usize;
+    if va >= kern_base {
+        return (va - kern_base) as u64;
+    }
+    return va as u64;
 }
 
 impl Smmuv3 {
@@ -87,12 +112,23 @@ impl Smmuv3 {
             eventq_va: eventq_va,
             eventq_log2size: eventq_log2size,
             eventq_mask: eventq_entries - 1u32,
+            strtab_pa: 0u64,
+            strtab_log2size: 0u32,
+            cmdq_pa: default_pa_from_va(cmdq_va),
+            eventq_pa: default_pa_from_va(eventq_va),
             cfgi_epoch: 0u64,
             tlbi_epoch: 0u64,
             atc_inv_epoch: 0u64,
             sync_epoch: 0u64,
             next_epoch: 1u64,
             coherent: true,
+            stream_sids: [0u32; 16],
+            stream_cfgi: [0u64; 16],
+            stream_atc: [0u64; 16],
+            stream_valid: [false; 16],
+            vmid_ids: [0u16; 16],
+            vmid_tlbi: [0u64; 16],
+            vmid_valid: [false; 16],
         };
     }
 
@@ -136,12 +172,23 @@ impl Smmuv3 {
             eventq_va: eventq_va,
             eventq_log2size: eventq_log2size,
             eventq_mask: eventq_entries - 1u32,
+            strtab_pa: 0u64,
+            strtab_log2size: 0u32,
+            cmdq_pa: default_pa_from_va(cmdq_va),
+            eventq_pa: default_pa_from_va(eventq_va),
             cfgi_epoch: 0u64,
             tlbi_epoch: 0u64,
             atc_inv_epoch: 0u64,
             sync_epoch: 0u64,
             next_epoch: 1u64,
             coherent: true,
+            stream_sids: [0u32; 16],
+            stream_cfgi: [0u64; 16],
+            stream_atc: [0u64; 16],
+            stream_valid: [false; 16],
+            vmid_ids: [0u16; 16],
+            vmid_tlbi: [0u64; 16],
+            vmid_valid: [false; 16],
         });
     }
 
@@ -213,18 +260,136 @@ impl Smmuv3 {
         return Result.Ok(());
     }
 
-    pub fn enable_enforce_abort_bypass(&self) -> Result<(), SmmuError> {
-        match self.regs.write_u32(SMMU_GBPA_OFF, GBPA_UPDATE | GBPA_ABORT) {
-            Result.Ok(_) => {}
+    fn write_mmio_u32_checked(&self, off: usize, val: u32) -> Result<(), SmmuError> {
+        match self.regs.write_u32(off, val) {
+            Result.Ok(_) => {
+                return Result.Ok(());
+            }
             Result.Err(_) => {
                 return Result.Err(SmmuError.MmioFail);
             }
         }
-        let target = CR0_SMMUEN | CR0_EVENTQEN | CR0_CMDQEN;
-        match self.regs.write_u32(SMMU_CR0_OFF, target) {
-            Result.Ok(_) => {}
+    }
+
+    fn write_mmio_u64_checked(&self, off: usize, val: u64) -> Result<(), SmmuError> {
+        match self.regs.write_u64(off, val) {
+            Result.Ok(_) => {
+                return Result.Ok(());
+            }
             Result.Err(_) => {
                 return Result.Err(SmmuError.MmioFail);
+            }
+        }
+    }
+
+    pub fn configure_tables_phys(
+        &mut self,
+        strtab_pa: u64,
+        strtab_log2size: u32,
+        cmdq_pa: u64,
+        eventq_pa: u64,
+    ) -> Result<(), SmmuError> {
+        if strtab_pa == 0u64 || (strtab_pa & 63u64) != 0u64 || strtab_log2size > 32u32 {
+            return Result.Err(SmmuError.AckTimeout);
+        }
+        if cmdq_pa == 0u64 || (cmdq_pa & 31u64) != 0u64 || eventq_pa == 0u64 || (eventq_pa & 31u64) != 0u64 {
+            return Result.Err(SmmuError.AckTimeout);
+        }
+        self.strtab_pa = strtab_pa;
+        self.strtab_log2size = strtab_log2size;
+        self.cmdq_pa = cmdq_pa;
+        self.eventq_pa = eventq_pa;
+        return Result.Ok(());
+    }
+
+    pub fn enable_enforce_abort_bypass(&self) -> Result<(), SmmuError> {
+        if self.strtab_pa == 0u64 || self.cmdq_pa == 0u64 || self.eventq_pa == 0u64 {
+            return Result.Err(SmmuError.AckTimeout);
+        }
+        match self.write_mmio_u32_checked(SMMU_GBPA_OFF, GBPA_UPDATE | GBPA_ABORT) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let mut gbpa_tries: u32 = 0u32;
+        let mut gbpa_done: bool = false;
+        while gbpa_tries < SMMU_POLL_LIMIT {
+            let mut gbpa: u32 = 0u32;
+            match self.regs.read_u32(SMMU_GBPA_OFF) {
+                Result.Ok(v) => {
+                    gbpa = v;
+                }
+                Result.Err(_) => {
+                    return Result.Err(SmmuError.MmioFail);
+                }
+            }
+            if (gbpa & GBPA_UPDATE) == 0u32 && (gbpa & GBPA_ABORT) == GBPA_ABORT {
+                gbpa_done = true;
+                break;
+            }
+            intrinsics.raw_yield_hint();
+            gbpa_tries = gbpa_tries +% 1u32;
+        }
+        if !gbpa_done {
+            return Result.Err(SmmuError.AckTimeout);
+        }
+        match self.write_mmio_u64_checked(SMMU_STRTAB_BASE_OFF, self.strtab_pa & 0x000f_ffff_ffff_ffc0u64) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        match self.write_mmio_u32_checked(SMMU_STRTAB_BASE_CFG_OFF, self.strtab_log2size & 0x3fu32) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let cmdq_base = (self.cmdq_pa & 0x000f_ffff_ffff_ffe0u64) | (self.cmdq_log2size as u64);
+        match self.write_mmio_u64_checked(SMMU_CMDQ_BASE_OFF, cmdq_base) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        match self.write_mmio_u32_checked(SMMU_CMDQ_PROD_OFF, 0u32) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        match self.write_mmio_u32_checked(SMMU_CMDQ_CONS_OFF, 0u32) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        let eventq_base = (self.eventq_pa & 0x000f_ffff_ffff_ffe0u64) | (self.eventq_log2size as u64);
+        match self.write_mmio_u64_checked(SMMU_EVENTQ_BASE_OFF, eventq_base) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        match self.write_mmio_u32_checked(SMMU_EVENTQ_PROD_OFF, 0u32) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        match self.write_mmio_u32_checked(SMMU_EVENTQ_CONS_OFF, 0u32) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
+            }
+        }
+        intrinsics.raw_dsb_sy();
+        let target = CR0_SMMUEN | CR0_EVENTQEN | CR0_CMDQEN;
+        match self.write_mmio_u32_checked(SMMU_CR0_OFF, target) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                return Result.Err(e);
             }
         }
         let mut tries: u32 = 0u32;
@@ -245,6 +410,11 @@ impl Smmuv3 {
             tries = tries +% 1u32;
         }
         return Result.Err(SmmuError.AckTimeout);
+    }
+
+    fn effective_dline(&self) -> usize {
+        let hw = sysreg.cache_dline_bytes();
+        return if hw == 0usize then barriers.DEFAULT_CACHE_LINE else hw;
     }
 
     fn push_cmd_raw(&mut self, cmd: SmmuCmd) -> Result<u32, SmmuError> {
@@ -285,11 +455,12 @@ impl Smmuv3 {
             intrinsics.raw_write_once_u64((addr + 8usize) as *mut u64, cmd.hi);
         }
         if !self.coherent {
+            let dline = self.effective_dline();
             unsafe("cleaning non-coherent SMMUv3 CMDQ slot before doorbell") {
-                barriers.dc_cvac_range(addr, CMD_BYTES, barriers.DEFAULT_CACHE_LINE);
+                barriers.dc_cvac_range(addr, CMD_BYTES, dline);
             }
         }
-        intrinsics.raw_dmb_oshst();
+        intrinsics.raw_dsb_oshst();
         let next_prod = (prod +% 1u32) & ((wrap_bit << 1) - 1u32);
         match self.regs.write_u32(SMMU_CMDQ_PROD_OFF, next_prod) {
             Result.Ok(_) => {}
@@ -300,7 +471,79 @@ impl Smmuv3 {
         return Result.Ok(next_prod);
     }
 
+    fn find_stream_slot(&self, sid: u32) -> Option<usize> {
+        let mut i: usize = 0usize;
+        while i < SMMU_TRACKED_SLOTS {
+            if self.stream_valid[i] && self.stream_sids[i] == sid {
+                return Option.Some(i);
+            }
+            i = i + 1usize;
+        }
+        return Option.None;
+    }
+
+    fn find_or_alloc_stream(&mut self, sid: u32) -> Option<usize> {
+        match self.find_stream_slot(sid) {
+            Option.Some(idx) => {
+                return Option.Some(idx);
+            }
+            Option.None => {}
+        }
+        let mut i: usize = 0usize;
+        while i < SMMU_TRACKED_SLOTS {
+            if !self.stream_valid[i] {
+                self.stream_valid[i] = true;
+                self.stream_sids[i] = sid;
+                self.stream_cfgi[i] = 0u64;
+                self.stream_atc[i] = 0u64;
+                return Option.Some(i);
+            }
+            i = i + 1usize;
+        }
+        return Option.None;
+    }
+
+    fn find_vmid_slot(&self, vmid: u16) -> Option<usize> {
+        let mut i: usize = 0usize;
+        while i < SMMU_TRACKED_SLOTS {
+            if self.vmid_valid[i] && self.vmid_ids[i] == vmid {
+                return Option.Some(i);
+            }
+            i = i + 1usize;
+        }
+        return Option.None;
+    }
+
+    fn find_or_alloc_vmid(&mut self, vmid: u16) -> Option<usize> {
+        match self.find_vmid_slot(vmid) {
+            Option.Some(idx) => {
+                return Option.Some(idx);
+            }
+            Option.None => {}
+        }
+        let mut i: usize = 0usize;
+        while i < SMMU_TRACKED_SLOTS {
+            if !self.vmid_valid[i] {
+                self.vmid_valid[i] = true;
+                self.vmid_ids[i] = vmid;
+                self.vmid_tlbi[i] = 0u64;
+                return Option.Some(i);
+            }
+            i = i + 1usize;
+        }
+        return Option.None;
+    }
+
     pub fn issue_cfgi_ste(&mut self, sid: u32) -> Result<u64, SmmuError> {
+        let mut slot_idx: usize = 0usize;
+        match self.find_or_alloc_stream(sid) {
+            Option.Some(i) => {
+                slot_idx = i;
+            }
+            Option.None => {
+                return Result.Err(SmmuError.QueueFull);
+            }
+        }
         let lo = (CMD_CFGI_STE as u64) | ((sid as u64) << 32);
         match self.push_cmd_raw(SmmuCmd.{ lo: lo, hi: 0u64 }) {
             Result.Ok(_) => {}
@@ -311,10 +554,20 @@ impl Smmuv3 {
         let epoch = self.next_epoch;
         self.next_epoch = self.next_epoch +% 1u64;
         self.cfgi_epoch = epoch;
+        self.stream_cfgi[slot_idx] = epoch;
         return Result.Ok(epoch);
     }
 
     pub fn issue_tlbi_nh_all(&mut self, vmid: u16) -> Result<u64, SmmuError> {
+        let mut slot_idx: usize = 0usize;
+        match self.find_or_alloc_vmid(vmid) {
+            Option.Some(i) => {
+                slot_idx = i;
+            }
+            Option.None => {
+                return Result.Err(SmmuError.QueueFull);
+            }
+        }
         let lo = (CMD_TLBI_NH_ALL as u64) | ((vmid as u64) << 16);
         match self.push_cmd_raw(SmmuCmd.{ lo: lo, hi: 0u64 }) {
             Result.Ok(_) => {}
@@ -325,10 +578,27 @@ impl Smmuv3 {
         let epoch = self.next_epoch;
         self.next_epoch = self.next_epoch +% 1u64;
         self.tlbi_epoch = epoch;
+        self.vmid_tlbi[slot_idx] = epoch;
         return Result.Ok(epoch);
     }
 
     pub fn issue_atc_inv(&mut self, sid: u32, addr: u64, size_log2: u8) -> Result<u64, SmmuError> {
+        if size_log2 > MAX_ATC_INV_LOG2 {
+            return Result.Err(SmmuError.AtcOrderViolation);
+        }
+        let mut slot_idx: usize = 0usize;
+        match self.find_stream_slot(sid) {
+            Option.Some(i) => {
+                slot_idx = i;
+            }
+            Option.None => {
+                return Result.Err(SmmuError.AtcOrderViolation);
+            }
+        }
+        let s_cfgi = self.stream_cfgi[slot_idx];
+        if s_cfgi == 0u64 || self.sync_epoch <= s_cfgi {
+            return Result.Err(SmmuError.AtcOrderViolation);
+        }
         let lo = (CMD_ATC_INV as u64) | ((sid as u64) << 32);
         let hi = (addr & ~0xfffu64) | (size_log2 as u64);
         match self.push_cmd_raw(SmmuCmd.{ lo: lo, hi: hi }) {
@@ -340,11 +610,12 @@ impl Smmuv3 {
         let epoch = self.next_epoch;
         self.next_epoch = self.next_epoch +% 1u64;
         self.atc_inv_epoch = epoch;
+        self.stream_atc[slot_idx] = epoch;
         return Result.Ok(epoch);
     }
 
     pub fn issue_cmd_sync_and_wait(&mut self, require_ats: bool) -> Result<u64, SmmuError> {
-        if require_ats && self.atc_inv_epoch < self.cfgi_epoch {
+        if require_ats && self.atc_inv_epoch <= self.cfgi_epoch {
             return Result.Err(SmmuError.AtcOrderViolation);
         }
         let mut target_prod: u32 = 0u32;
@@ -373,7 +644,10 @@ impl Smmuv3 {
                     return Result.Err(SmmuError.MmioFail);
                 }
             }
-            if cons == target_prod {
+            if (cons & CMDQ_CONS_ERR_MASK) != 0u32 {
+                return Result.Err(SmmuError.GerrorActive);
+            }
+            if (cons & CMDQ_CONS_RD_MASK) == (target_prod & CMDQ_CONS_RD_MASK) {
                 let epoch = self.next_epoch;
                 self.next_epoch = self.next_epoch +% 1u64;
                 self.sync_epoch = epoch;
@@ -404,21 +678,29 @@ impl Smmuv3 {
                 return Result.Err(SmmuError.MmioFail);
             }
         }
-        if prod == cons {
+        let wrap_bit = 1u32 << self.eventq_log2size;
+        let q_mask = (wrap_bit << 1) - 1u32;
+        let ovflg = prod & EVENTQ_OVFLG_BIT;
+        if (prod & q_mask) == (cons & q_mask) {
+            if (cons & EVENTQ_OVFLG_BIT) != ovflg {
+                let ack = (cons & q_mask) | ovflg;
+                let _ = self.regs.write_u32(SMMU_EVENTQ_CONS_OFF, ack);
+            }
             return Result.Ok(Option.None);
         }
         let slot = (cons & self.eventq_mask) as usize;
         let addr = self.eventq_va + (slot << 5);
         if !self.coherent {
+            let dline = self.effective_dline();
             unsafe("invalidating non-coherent SMMUv3 EVENTQ slot before read") {
-                barriers.dc_civac_range(addr, EVENT_BYTES, barriers.DEFAULT_CACHE_LINE);
+                barriers.dc_civac_range(addr, EVENT_BYTES, dline);
             }
-            intrinsics.raw_dmb_osh();
+            intrinsics.raw_dsb_osh();
         }
         let lo = unsafe("reading SMMUv3 event word 0") intrinsics.raw_read_once_u64(addr as *const u64);
         let hi = unsafe("reading SMMUv3 event word 1") intrinsics.raw_read_once_u64((addr + 8usize) as *const u64);
-        let wrap_bit = 1u32 << self.eventq_log2size;
-        let next_cons = (cons +% 1u32) & ((wrap_bit << 1) - 1u32);
+        intrinsics.raw_dmb_oshld();
+        let next_cons = (((cons +% 1u32) & q_mask) | ovflg);
         match self.regs.write_u32(SMMU_EVENTQ_CONS_OFF, next_cons) {
             Result.Ok(_) => {}
             Result.Err(_) => {
@@ -429,6 +711,9 @@ impl Smmuv3 {
     }
 
     pub fn dma_reclaim_safe(&self, grant_epoch: u64, has_ats: bool) -> bool {
+        if grant_epoch == 0u64 {
+            return false;
+        }
         match self.check_gerror() {
             Result.Ok(_) => {}
             Result.Err(_) => {
@@ -438,11 +723,53 @@ impl Smmuv3 {
         if self.cfgi_epoch < grant_epoch || self.tlbi_epoch < grant_epoch {
             return false;
         }
-        if has_ats && self.atc_inv_epoch < grant_epoch {
+        if has_ats && (self.atc_inv_epoch <= self.cfgi_epoch || self.atc_inv_epoch < grant_epoch) {
             return false;
         }
         let req_max = if self.cfgi_epoch > self.tlbi_epoch then self.cfgi_epoch else self.tlbi_epoch;
         let final_max = if has_ats && self.atc_inv_epoch > req_max then self.atc_inv_epoch else req_max;
-        return self.sync_epoch >= final_max;
+        return self.sync_epoch > final_max;
+    }
+
+    pub fn dma_reclaim_safe_for_stream(&self, sid: u32, vmid: u16, grant_epoch: u64, has_ats: bool) -> bool {
+        if grant_epoch == 0u64 {
+            return false;
+        }
+        match self.check_gerror() {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                return false;
+            }
+        }
+        let mut s_idx: usize = 0usize;
+        match self.find_stream_slot(sid) {
+            Option.Some(i) => {
+                s_idx = i;
+            }
+            Option.None => {
+                return false;
+            }
+        }
+        let mut v_idx: usize = 0usize;
+        match self.find_vmid_slot(vmid) {
+            Option.Some(i) => {
+                v_idx = i;
+            }
+            Option.None => {
+                return false;
+            }
+        }
+        let s_cfgi = self.stream_cfgi[s_idx];
+        let v_tlbi = self.vmid_tlbi[v_idx];
+        let s_atc = self.stream_atc[s_idx];
+        if s_cfgi < grant_epoch || v_tlbi < grant_epoch {
+            return false;
+        }
+        if has_ats && (s_atc <= s_cfgi || s_atc < grant_epoch) {
+            return false;
+        }
+        let req_max = if s_cfgi > v_tlbi then s_cfgi else v_tlbi;
+        let final_max = if has_ats && s_atc > req_max then s_atc else req_max;
+        return self.sync_epoch > final_max;
     }
 }

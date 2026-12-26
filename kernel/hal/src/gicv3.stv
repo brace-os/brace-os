@@ -62,8 +62,10 @@ impl Gicv3 {
     }
 
     pub fn init_cpu_iface(&self) {
-        unsafe("enabling GICv3 system register interface in EL1") {
+        unsafe("enabling GICv3 system register interface in EL1 with EOImode split") {
             intrinsics.raw_msr_sys::<{ sysreg.ICC_SRE_EL1 }>(1u64);
+            intrinsics.raw_isb();
+            intrinsics.raw_msr_sys::<{ sysreg.ICC_CTLR_EL1 }>(2u64);
             intrinsics.raw_isb();
             intrinsics.raw_msr_sys::<{ sysreg.ICC_PMR_EL1 }>(0xffu64);
             intrinsics.raw_msr_sys::<{ sysreg.ICC_BPR1_EL1 }>(0u64);
@@ -140,6 +142,7 @@ impl Gicv3 {
 
     pub fn ack_irq(&self) -> Option<u32> {
         let raw = unsafe("EL1 read of ICC_IAR1_EL1 acknowledges active IRQ") intrinsics.raw_mrs_sys::<{ sysreg.ICC_IAR1_EL1 }>();
+        intrinsics.raw_isb();
         let intid = (raw & 0xffffffu64) as% u32;
         if is_spurious_intid(intid) || !is_valid_ack_intid(intid) {
             return Option.None;
@@ -158,14 +161,27 @@ impl Gicv3 {
         }
     }
 
-    pub fn eoi_irq(&self, intid: u32) {
+    pub fn eoi_irq_checked(&self, intid: u32) -> Result<(), GicError> {
         if is_spurious_intid(intid) || !is_valid_ack_intid(intid) {
-            return;
+            return Result.Err(GicError.InvalidIntid);
         }
-        unsafe("EL1 EOI only emitted for non-spurious valid INTID < 1020") {
+        if intid >= 32u32 {
+            match self.poll_rwp_clear(RWP_MAX_POLLS) {
+                Result.Ok(_) => {}
+                Result.Err(e) => {
+                    return Result.Err(e);
+                }
+            }
+        }
+        unsafe("EL1 EOI only emitted for non-spurious valid INTID < 1020 after RWP==0") {
             intrinsics.raw_msr_sys::<{ sysreg.ICC_EOIR1_EL1 }>(intid as u64);
             intrinsics.raw_isb();
         }
+        return Result.Ok(());
+    }
+
+    pub fn eoi_irq(&self, intid: u32) {
+        let _ = self.eoi_irq_checked(intid);
     }
 
     pub fn eoi_irq_token(&self, tok: AckedIrq) {

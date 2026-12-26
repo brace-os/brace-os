@@ -11,10 +11,17 @@ pub const SE_GENI_RX_FIFO0: usize = 0x780usize;
 pub const SE_GENI_TX_FIFO_STATUS: usize = 0x800usize;
 pub const SE_GENI_RX_FIFO_STATUS: usize = 0x804usize;
 pub const SE_GENI_TX_WATERMARK: usize = 0x80Cusize;
+pub const SE_HW_PARAM_0: usize = 0xE24usize;
 
 pub const GENI_STATUS_M_CMD_ACTIVE: u32 = 1u32 << 0;
 pub const TX_FIFO_WC_MASK: u32 = 0x0FFF_FFFFu32;
 pub const RX_FIFO_WC_MASK: u32 = 0x01FF_FFFFu32;
+pub const RX_LAST_BIT27: u32 = 1u32 << 27;
+pub const RX_LAST_BIT31: u32 = 1u32 << 31;
+pub const RX_LAST_VALID_BYTES_SHIFT: u32 = 28u32;
+pub const RX_LAST_VALID_BYTES_MASK: u32 = 0x7u32;
+pub const HW_PARAM0_TX_FIFO_DEPTH_MASK: u32 = 0x3Fu32 << 16;
+pub const HW_PARAM0_TX_FIFO_DEPTH_SHIFT: u32 = 16u32;
 pub const GENI_UART_CMD_TX: u32 = 1u32 << 27;
 pub const GENI_DEFAULT_TX_FIFO_DEPTH: u32 = 16u32;
 pub const GENI_POLL_LIMIT: u32 = 100000u32;
@@ -64,6 +71,19 @@ impl GeniUart {
         if regs.base() == 0usize || (regs.base() & 3usize) != 0usize || regs.size() < 0x1000usize || regs.base() > mmio.MMIO_MAX_ADDR - regs.size() || tx_fifo_depth == 0u32 {
             return Result.Err(GeniError.InvalidParam);
         }
+        let mut hw_param0: u32 = 0u32;
+        match regs.read_u32(SE_HW_PARAM_0) {
+            Result.Ok(v) => {
+                hw_param0 = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        let hw_depth = (hw_param0 & HW_PARAM0_TX_FIFO_DEPTH_MASK) >>% HW_PARAM0_TX_FIFO_DEPTH_SHIFT;
+        if hw_depth == 0u32 || tx_fifo_depth > hw_depth {
+            return Result.Err(GeniError.InvalidParam);
+        }
         return Result.Ok(GeniUart.{
             regs: regs,
             tx_fifo_depth: tx_fifo_depth,
@@ -92,7 +112,7 @@ impl GeniUart {
     }
 
     pub fn set_rx_bytes_per_word(&mut self, bytes_per_word: u8) -> Result<(), GeniError> {
-        if bytes_per_word == 0u8 || bytes_per_word > 4u8 {
+        if bytes_per_word == 0u8 || bytes_per_word > 4u8 || self.rx_pending_bytes > 0u8 {
             return Result.Err(GeniError.InvalidParam);
         }
         self.rx_bytes_per_word = bytes_per_word;
@@ -240,21 +260,10 @@ impl GeniUart {
         if max_polls == 0u32 {
             return Result.Err(GeniError.InvalidParam);
         }
-        let mut sts: u32 = 0u32;
-        match self.read_status() {
-            Result.Ok(v) => {
-                sts = v;
-            }
+        match self.start_tx_transfer(1u32) {
+            Result.Ok(()) => {}
             Result.Err(e) => {
                 return Result.Err(e);
-            }
-        }
-        if (sts & GENI_STATUS_M_CMD_ACTIVE) == 0u32 {
-            match self.start_tx_transfer(1u32) {
-                Result.Ok(()) => {}
-                Result.Err(e) => {
-                    return Result.Err(e);
-                }
             }
         }
         match self.wait_tx_ready(max_polls) {
@@ -282,21 +291,10 @@ impl GeniUart {
         if data.len() > (0xFFFF_FFFFu32 as usize) {
             return WriteResult.{ written: 0usize, err: Option.Some(GeniError.InvalidParam) };
         }
-        let mut sts: u32 = 0u32;
-        match self.read_status() {
-            Result.Ok(v) => {
-                sts = v;
-            }
+        match self.start_tx_transfer(data.len() as% u32) {
+            Result.Ok(()) => {}
             Result.Err(e) => {
                 return WriteResult.{ written: 0usize, err: Option.Some(e) };
-            }
-        }
-        if (sts & GENI_STATUS_M_CMD_ACTIVE) == 0u32 {
-            match self.start_tx_transfer(data.len() as% u32) {
-                Result.Ok(()) => {}
-                Result.Err(e) => {
-                    return WriteResult.{ written: 0usize, err: Option.Some(e) };
-                }
             }
         }
         let mut i: usize = 0usize;
@@ -362,19 +360,39 @@ impl GeniUart {
             self.rx_pending_bytes = self.rx_pending_bytes - 1u8;
             return Result.Ok(b);
         }
+        let mut status: u32 = 0u32;
+        match self.regs.read_u32(SE_GENI_RX_FIFO_STATUS) {
+            Result.Ok(v) => {
+                status = v;
+            }
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
+            }
+        }
+        let wc = status & RX_FIFO_WC_MASK;
+        if wc == 0u32 {
+            return Result.Err(GeniError.RxEmpty);
+        }
+        let mut valid_bytes = self.rx_bytes_per_word;
+        if wc == 1u32 && (status & (RX_LAST_BIT27 | RX_LAST_BIT31)) != 0u32 {
+            let lv = (status >>% RX_LAST_VALID_BYTES_SHIFT) & RX_LAST_VALID_BYTES_MASK;
+            if lv > 0u32 && lv <= (self.rx_bytes_per_word as u32) {
+                valid_bytes = lv as% u8;
+            }
+        }
         let mut raw: u32 = 0u32;
-        match self.try_read_word() {
+        match self.regs.read_u32(SE_GENI_RX_FIFO0) {
             Result.Ok(v) => {
                 raw = v;
             }
-            Result.Err(e) => {
-                return Result.Err(e);
+            Result.Err(_) => {
+                return Result.Err(GeniError.MmioFail);
             }
         }
         let b0 = (raw & 0xFFu32) as% u8;
-        if self.rx_bytes_per_word > 1u8 {
+        if valid_bytes > 1u8 {
             self.rx_pending_word = raw >>% 8u32;
-            self.rx_pending_bytes = self.rx_bytes_per_word - 1u8;
+            self.rx_pending_bytes = valid_bytes - 1u8;
         }
         return Result.Ok(b0);
     }

@@ -332,6 +332,16 @@ def verify_pocket_source_guards(pkg_texts):
         errors,
         "usbc_thermal_battery",
         usb_funcs,
+        "usb_firewall_allow_xhci_packet",
+        (
+            ("locked_blocks_all_packets", "state.lock_state != LOCK_STATE_UNLOCKED"),
+            ("data_allowed_gate", "usb_firewall_is_data_allowed(state)"),
+        ),
+    )
+    check_fn_tokens(
+        errors,
+        "usbc_thermal_battery",
+        usb_funcs,
         "thermal_should_shutdown",
         (("critical_threshold", "TEMP_CRITICAL_SHUTDOWN_MC"),),
     )
@@ -383,6 +393,16 @@ def verify_pocket_source_guards(pkg_texts):
             ("code_112", "EMERGENCY_CODE_112"),
             ("code_911", "EMERGENCY_CODE_911"),
             ("code_999", "EMERGENCY_CODE_999"),
+        ),
+    )
+    check_fn_tokens(
+        errors,
+        "emergency_toolkit",
+        emg_funcs,
+        "emergency_set_lock_state",
+        (
+            ("wiped_latch", "is_emergency_wiped(state.lock_state)"),
+            ("wiped_variant", "DeviceLockState.EmergencyWiped"),
         ),
     )
     check_fn_tokens(
@@ -572,6 +592,10 @@ def verify_pocket_source_guards(pkg_texts):
         priv_funcs,
         "unlock_profile",
         (
+            ("device_unlocked_gate", "!mgr.device_unlocked"),
+            ("auth_token_required", "ProfileError.AuthenticationRequired"),
+            ("auth_token_verified", "ProfileError.AuthenticationFailed"),
+            ("already_unlocked_guard", "ProfileError.ProfileAlreadyUnlocked"),
             ("zero_key_reject", "key_word == 0u64"),
             ("dup_key_reject", "ProfileError.DuplicateKeyWord"),
             ("disjoint_check", "profiles_are_disjoint("),
@@ -613,6 +637,7 @@ def verify_pocket_source_guards(pkg_texts):
         priv_funcs,
         "evaluate_cross_profile_gate",
         (
+            ("device_unlocked_gate", "!mgr.device_unlocked"),
             ("src_id_check", "src.profile_id != req.src_profile_id"),
             ("dst_id_check", "dst.profile_id != req.dst_profile_id"),
             ("vfs_block", "CrossProfileVfsDenied"),
@@ -620,10 +645,22 @@ def verify_pocket_source_guards(pkg_texts):
             ("clipboard_block", "CrossProfileClipboardDenied"),
             ("binder_block", "CrossProfileBinderDenied"),
             ("both_unlocked", "src.state != PROFILE_STATE_RUNNING_UNLOCKED || dst.state != PROFILE_STATE_RUNNING_UNLOCKED"),
+            ("unified_dest_err", "ProfileError.DestUnavailable"),
+            ("vfs_ns_handle_bind", "src.vfs_ns_id"),
             ("confirmed_gate", "if !req.user_confirmed"),
             ("readonly_gate", "if !req.read_only"),
             ("single_file_gate", "if !req.single_file"),
             ("nonzero_handle_gate", "if req.file_handle == 0u64"),
+        ),
+    )
+    check_fn_tokens(
+        errors,
+        "private_profiles",
+        priv_funcs,
+        "check_cross_profile_access",
+        (
+            ("device_unlocked_gate", "!mgr.device_unlocked"),
+            ("unified_dest_err", "ProfileError.DestUnavailable"),
         ),
     )
     check_fn_tokens(
@@ -1028,7 +1065,9 @@ def profile_lock_private_space(prof, m):
     return ("ok", out, trace)
 
 
-def profile_cross_access(src, dst, resource, user_confirmed, read_only, single_file, file_handle, m):
+def profile_cross_access(src, dst, resource, user_confirmed, read_only, single_file, file_handle, m, device_unlocked=True):
+    if not device_unlocked and not m.get("cross_profile_allowed_when_device_locked"):
+        return False
     if src["profile_id"] == dst["profile_id"]:
         if src["state"] != PROFILE_STATE_RUNNING_UNLOCKED or src["fbe_root_key_word"] == 0:
             return False
@@ -1349,6 +1388,21 @@ def check_invariants(m):
         return False
     if profile_cross_access(locked_p2, p0, "sharesheet", True, True, True, 99, m):
         return False
+    if profile_cross_access(p0, p2, "sharesheet", True, True, True, 99, m, device_unlocked=False):
+        return False
+
+    if m.get("usb_non_payload_packet_allowed_when_locked"):
+        return False
+    if m.get("emergency_wiped_state_reversible"):
+        return False
+    if m.get("profile_unlock_without_auth_token"):
+        return False
+    if m.get("profile_unlock_ignores_device_lock"):
+        return False
+    if m.get("cross_profile_existence_oracle_leaks"):
+        return False
+    if m.get("sharesheet_handle_missing_vfs_ns_binding"):
+        return False
 
     return True
 
@@ -1417,6 +1471,13 @@ MUTATIONS = [
     "sharesheet_writable_or_multi_file_accepted",
     "sharesheet_locked_profile_accepted",
     "sharesheet_zero_handle_accepted",
+    "usb_non_payload_packet_allowed_when_locked",
+    "emergency_wiped_state_reversible",
+    "profile_unlock_without_auth_token",
+    "profile_unlock_ignores_device_lock",
+    "cross_profile_existence_oracle_leaks",
+    "sharesheet_handle_missing_vfs_ns_binding",
+    "cross_profile_allowed_when_device_locked",
 ]
 
 

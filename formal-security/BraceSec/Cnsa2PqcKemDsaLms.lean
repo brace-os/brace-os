@@ -2537,4 +2537,187 @@ theorem lmsSignStep_two_consecutive_distinct {Digest : Type} (st0 st1 st2 : LmsS
     | true => have := eq_of_beq hb; omega
   exact ⟨hLt, hNe, by simp [hf], by simp⟩
 
+structure KemDecapsScratch where
+  ekZeroed : Bool
+  hStoredZeroed : Bool
+  zZeroed : Bool
+  hCalcZeroed : Bool
+  mPrimeZeroed : Bool
+  krPrimeZeroed : Bool
+  kPrimeZeroed : Bool
+  rPrimeZeroed : Bool
+  kBarZeroed : Bool
+  ctPrimeZeroed : Bool
+deriving DecidableEq, Repr
+
+def kemDecapsAllSecretsZeroed (sc : KemDecapsScratch) : Prop :=
+  sc.ekZeroed = true ∧
+  sc.hStoredZeroed = true ∧
+  sc.zZeroed = true ∧
+  sc.hCalcZeroed = true ∧
+  sc.mPrimeZeroed = true ∧
+  sc.krPrimeZeroed = true ∧
+  sc.kPrimeZeroed = true ∧
+  sc.rPrimeZeroed = true ∧
+  sc.kBarZeroed = true ∧
+  sc.ctPrimeZeroed = true
+
+def kemCtDiffByte (ct ctPrime : List (BitVec 8)) : BitVec 8 :=
+  (List.zipWith (fun a b => a ^^^ b) ct ctPrime).foldl (· ||| ·) 0#8
+
+def kemEqMaskFromDiff (diff : BitVec 8) : BitVec 8 :=
+  let d32 : BitVec 32 := BitVec.setWidth 32 diff
+  let nz : BitVec 32 := (d32 ||| (0#32 - d32)) >>> 31
+  BitVec.setWidth 8 ((nz - 1#32) &&& 0xFF#32)
+
+def kemSelectSharedSecret (kPrime kBar : List (BitVec 8)) (eqMask : BitVec 8) : List (BitVec 8) :=
+  let neqMask := ~~~eqMask
+  List.zipWith (fun kp kb => (kp &&& eqMask) ||| (kb &&& neqMask)) kPrime kBar
+
+def mlKem1024DecapsChecked (hCalcEqHStored kpkeEncOk : Bool)
+    (ct ctPrime kPrime kBar : List (BitVec 8)) :
+    Bool × List (BitVec 8) × KemDecapsScratch :=
+  if !hCalcEqHStored then
+    (false, [], {
+      ekZeroed := true, hStoredZeroed := true, zZeroed := true, hCalcZeroed := true,
+      mPrimeZeroed := true, krPrimeZeroed := true, kPrimeZeroed := true,
+      rPrimeZeroed := true, kBarZeroed := true, ctPrimeZeroed := true
+    })
+  else if !kpkeEncOk then
+    (false, [], {
+      ekZeroed := true, hStoredZeroed := true, zZeroed := true, hCalcZeroed := true,
+      mPrimeZeroed := true, krPrimeZeroed := true, kPrimeZeroed := true,
+      rPrimeZeroed := true, kBarZeroed := true, ctPrimeZeroed := true
+    })
+  else
+    let diff := kemCtDiffByte ct ctPrime
+    let eqMask := kemEqMaskFromDiff diff
+    let ss := kemSelectSharedSecret kPrime kBar eqMask
+    (true, ss, {
+      ekZeroed := true, hStoredZeroed := true, zZeroed := true, hCalcZeroed := true,
+      mPrimeZeroed := true, krPrimeZeroed := true, kPrimeZeroed := true,
+      rPrimeZeroed := true, kBarZeroed := true, ctPrimeZeroed := true
+    })
+
+theorem kemEqMaskFromDiff_zero :
+    kemEqMaskFromDiff 0#8 = 0xFF#8 := by
+  decide
+
+theorem kemEqMaskFromDiff_nonzero_eq_zero (diff : BitVec 8) (hne : diff ≠ 0#8) :
+    kemEqMaskFromDiff diff = 0#8 := by
+  have h : ∀ d : BitVec 8, d ≠ 0#8 → kemEqMaskFromDiff d = 0#8 := by decide
+  exact h diff hne
+
+theorem kemCtDiffByte_eq_list_eq (a b : List (BitVec 8)) (hlen : a.length = b.length)
+    (hne : a ≠ b) :
+    kemCtDiffByte a b ≠ 0#8 := by
+  unfold kemCtDiffByte
+  have hfold : ∀ (xs : List (BitVec 8)) (acc : BitVec 8),
+      (xs.foldl (· ||| ·) acc = 0#8) ↔ (acc = 0#8 ∧ ∀ x ∈ xs, x = 0#8) := by
+    intro xs
+    induction xs with
+    | nil => intro acc; simp
+    | cons y ys ih =>
+      intro acc
+      simp only [List.foldl_cons, ih, List.mem_cons]
+      constructor
+      · rintro ⟨hor, hall⟩
+        have ha : acc = 0#8 := by
+          apply BitVec.eq_of_toNat_eq
+          have ht := congrArg BitVec.toNat hor
+          rw [BitVec.toNat_or] at ht
+          have hz0 : (0#8).toNat = 0 := rfl
+          have hle : acc.toNat ≤ acc.toNat ||| y.toNat := Nat.left_le_or
+          omega
+        have hy : y = 0#8 := by
+          apply BitVec.eq_of_toNat_eq
+          have ht := congrArg BitVec.toNat hor
+          rw [BitVec.toNat_or] at ht
+          have hz0 : (0#8).toNat = 0 := rfl
+          have hle : y.toNat ≤ acc.toNat ||| y.toNat := Nat.right_le_or
+          omega
+        exact ⟨ha, fun z hz => hz.elim (fun he => he ▸ hy) (hall z)⟩
+      · rintro ⟨rfl, hall⟩
+        have hy : y = 0#8 := hall y (.inl rfl)
+        subst hy
+        exact ⟨rfl, fun z hz => hall z (.inr hz)⟩
+  intro hz
+  have hall := ((hfold (List.zipWith (· ^^^ ·) a b) 0#8).mp hz).2
+  have hzw : ∀ (xs ys : List (BitVec 8)), xs.length = ys.length →
+      (∀ z ∈ List.zipWith (· ^^^ ·) xs ys, z = 0#8) → xs = ys := by
+    intro xs
+    induction xs with
+    | nil =>
+      intro ys hlen _
+      cases ys with
+      | nil => rfl
+      | cons _ _ => simp at hlen
+    | cons x xs ih =>
+      intro ys hlen hall'
+      cases ys with
+      | nil => simp at hlen
+      | cons y ys =>
+        simp only [List.length_cons, Nat.succ.injEq] at hlen
+        have hxy0 : x ^^^ y = 0#8 := hall' (x ^^^ y) (by simp)
+        have hxy : x = y := by
+          apply BitVec.eq_of_getLsbD_eq
+          intro i _
+          have hi := congrArg (fun v : BitVec 8 => v.getLsbD i) hxy0
+          rw [BitVec.getLsbD_xor, BitVec.getLsbD_zero] at hi
+          cases hx : x.getLsbD i <;> cases hy : y.getLsbD i <;> simp_all
+        have hrest := ih ys hlen (fun _ hz' => hall' _ (by simp [hz']))
+        rw [hxy, hrest]
+  exact hne (hzw a b hlen hall)
+
+theorem mlKemDecaps_zeroizes_all_secrets_on_all_paths
+    (hCalcEqHStored kpkeEncOk : Bool)
+    (ct ctPrime kPrime kBar : List (BitVec 8)) :
+    kemDecapsAllSecretsZeroed (mlKem1024DecapsChecked hCalcEqHStored kpkeEncOk ct ctPrime kPrime kBar).2.2 := by
+  by_cases h1 : hCalcEqHStored <;> by_cases h2 : kpkeEncOk <;>
+    simp [mlKem1024DecapsChecked, kemDecapsAllSecretsZeroed, h1, h2]
+
+theorem mlKemDecaps_rejects_bad_ek_hash_and_zeroizes
+    (kpkeEncOk : Bool) (ct ctPrime kPrime kBar : List (BitVec 8)) :
+    let r := mlKem1024DecapsChecked false kpkeEncOk ct ctPrime kPrime kBar
+    r.1 = false ∧ r.2.1 = [] ∧ kemDecapsAllSecretsZeroed r.2.2 := by
+  unfold mlKem1024DecapsChecked kemDecapsAllSecretsZeroed
+  simp
+
+theorem mlKemDecaps_rejects_reencrypt_failure_and_zeroizes
+    (ct ctPrime kPrime kBar : List (BitVec 8)) :
+    let r := mlKem1024DecapsChecked true false ct ctPrime kPrime kBar
+    r.1 = false ∧ r.2.1 = [] ∧ kemDecapsAllSecretsZeroed r.2.2 := by
+  unfold mlKem1024DecapsChecked kemDecapsAllSecretsZeroed
+  simp
+
+theorem mlKemDecaps_fo_implicit_reject_returns_kBar
+    (ct ctPrime kPrime kBar : List (BitVec 8))
+    (hCtLen : ct.length = ctPrime.length)
+    (hKeyLen : kPrime.length = kBar.length)
+    (hTamper : ct ≠ ctPrime) :
+    let r := mlKem1024DecapsChecked true true ct ctPrime kPrime kBar
+    r.1 = true ∧ r.2.1 = kBar ∧ kemDecapsAllSecretsZeroed r.2.2 := by
+  have hDiff : kemCtDiffByte ct ctPrime ≠ 0#8 := kemCtDiffByte_eq_list_eq ct ctPrime hCtLen hTamper
+  have hMask : kemEqMaskFromDiff (kemCtDiffByte ct ctPrime) = 0#8 :=
+    kemEqMaskFromDiff_nonzero_eq_zero _ hDiff
+  refine ⟨rfl, ?_, by simp [mlKem1024DecapsChecked, kemDecapsAllSecretsZeroed]⟩
+  simp only [mlKem1024DecapsChecked, kemSelectSharedSecret, hMask]
+  change List.zipWith (fun kp kb => (kp &&& 0#8) ||| (kb &&& ~~~0#8)) kPrime kBar = kBar
+  have hSel : ∀ kp kb : BitVec 8, (kp &&& 0#8) ||| (kb &&& ~~~0#8) = kb := by
+    intro kp kb
+    have hk : ∀ x : BitVec 8, x &&& 0#8 = 0#8 := by decide
+    have ho : ∀ x : BitVec 8, x &&& ~~~0#8 = x := by decide
+    rw [hk kp, BitVec.zero_or, ho kb]
+  induction kPrime generalizing kBar with
+  | nil =>
+    cases kBar with
+    | nil => rfl
+    | cons _ _ => simp at hKeyLen
+  | cons kp kps ih =>
+    cases kBar with
+    | nil => simp at hKeyLen
+    | cons kb kbs =>
+      simp only [List.length_cons, Nat.succ.injEq] at hKeyLen
+      rw [List.zipWith_cons_cons, hSel kp kb, ih kbs hKeyLen]
+
 end BraceSec

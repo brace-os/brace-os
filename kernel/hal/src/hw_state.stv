@@ -37,8 +37,10 @@ impl PteTableRegion {
 
     pub fn read_pte(&self, idx: usize) -> Option<u64> {
         if idx >= self.entries {
+            barriers.csdb();
             return Option.None;
         }
+        barriers.csdb();
         let addr = self.base + (idx * 8usize);
         let val = unsafe("bounds and alignment checked PTE acquire load") intrinsics.raw_ldar_u64(addr);
         return Option.Some(val);
@@ -52,6 +54,7 @@ impl PteTableRegion {
         unsafe("bounds and alignment checked BBM clear PTE store-release") {
             intrinsics.raw_stlr_u64(addr, 0u64);
         }
+        barriers.dsb_ishst();
         return true;
     }
 
@@ -241,7 +244,7 @@ pub fn switch_el0_tls_and_ttbr0(
     ttbr0_pa: u64,
     asid: u16,
 ) -> bool {
-    if ttbr0_pa == 0u64 || (ttbr0_pa & 0xfffu64) != 0u64 {
+    if asid == 0u16 || ttbr0_pa == 0u64 || (ttbr0_pa & 0xfffu64) != 0u64 {
         return false;
     }
     if (ttbr0_pa & ~0x0000_ffff_ffff_f000u64) != 0u64 {
@@ -252,10 +255,14 @@ pub fn switch_el0_tls_and_ttbr0(
         sysreg.write_tpidr_el0(tpidr_el0);
         sysreg.write_tpidrro_el0(tpidrro_el0);
     }
-    unsafe("validated page-aligned TTBR0_EL1 warm-ASID switch") {
+    unsafe("validated page-aligned non-zero-ASID TTBR0_EL1 switch") {
         sysreg.write_ttbr0_el1(root);
     }
     return true;
+}
+
+pub fn clear_fp_sve_cross_domain() -> bool {
+    return sysreg.write_cpacr_disable_fp_sve();
 }
 
 pub fn enforce_sctlr_wxn_pan() {
@@ -274,6 +281,7 @@ pub fn bbm_clear_pte_addr(pte_addr: usize) -> bool {
     unsafe("alignment-checked BBM clear PTE store-release") {
         intrinsics.raw_stlr_u64(pte_addr, 0u64);
     }
+    barriers.dsb_ishst();
     return true;
 }
 
@@ -293,6 +301,7 @@ pub fn bbm_install_pte_addr(pte_addr: usize, desc: u64) -> bool {
 
 pub fn tlbi_vae1is_leaf(asid: u16, va: u64) {
     let operand = ((asid as u64) << 48) | ((va >> 12) & 0x0000_0fff_ffff_ffffu64);
+    barriers.dsb_ishst();
     unsafe("inner-shareable TLBI for broken leaf PTE followed by dsb ish and isb") {
         intrinsics.raw_tlbi_vae1is(operand);
     }
@@ -301,6 +310,7 @@ pub fn tlbi_vae1is_leaf(asid: u16, va: u64) {
 }
 
 pub fn tlbi_vmalle1is_all() {
+    barriers.dsb_ishst();
     unsafe("ASID rollover inner-shareable TLBI followed by dsb ish and isb") {
         intrinsics.raw_tlbi_vmalle1is();
     }
@@ -310,6 +320,7 @@ pub fn tlbi_vmalle1is_all() {
 
 pub fn tlbi_aside1is_single(asid: u16) {
     let operand = (asid as u64) << 48;
+    barriers.dsb_ishst();
     unsafe("single-ASID inner-shareable TLBI followed by dsb ish and isb") {
         intrinsics.raw_tlbi_aside1is(operand);
     }
@@ -331,14 +342,25 @@ pub fn sync_icache_pou_range(va: usize, len: usize) -> bool {
         unsafe("validated executable range clean D-cache to PoU") {
             barriers.dc_cvau_range(va, len, dline);
         }
-        barriers.dsb_ish();
     }
+    barriers.dsb_ish();
     if !dic {
         let iline = sysreg.cache_iline_bytes();
         unsafe("validated executable range invalidate I-cache to PoU") {
             barriers.ic_ivau_range(va, len, iline);
         }
         barriers.dsb_ish();
+    }
+    barriers.isb();
+    return true;
+}
+
+pub fn unbind_per_core_addr() -> bool {
+    if sysreg.read_tpidr_el1() == 0u64 {
+        return true;
+    }
+    unsafe("clearing TPIDR_EL1 prevents dangling pointer dereference") {
+        sysreg.write_tpidr_el1(0u64);
     }
     barriers.isb();
     return true;

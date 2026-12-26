@@ -1,3 +1,5 @@
 import BraceApp.LifecycleDozeJetsam
 import BraceApp.MvccDbPasteIntent
 import BraceApp.RealtimeMediaModem
+
+set_option autoImplicit false

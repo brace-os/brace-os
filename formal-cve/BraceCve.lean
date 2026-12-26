@@ -2,3 +2,5 @@ import BraceCve.LinuxMemoryPipeCves
 import BraceCve.XnuMachIoKitCves
 import BraceCve.WindowsNtKernelCves
 import BraceCve.AndroidMobileCves
+
+set_option autoImplicit false

@@ -2369,4 +2369,81 @@ theorem witness_minimal_diff_single_update :
     commitViewTree [n1, n2, n3] [n1, n2', n3] = some ([n1, n2', n3], [DiffOp.update n2']) := by
   decide
 
+structure EmergencyDialerState64 where
+  lockState : LockState
+  activeCall : Bool
+  activeIsEmergency : Bool
+  activeNumberCode : BitVec 32
+  queuedNormalCount : Nat
+  deriving DecidableEq
+
+def isEmergencyNumberCode32 (code : BitVec 32) : Bool :=
+  code == BitVec.ofNat 32 112 || code == BitVec.ofNat 32 911 || code == BitVec.ofNat 32 999
+
+def emergencySetLockStateVerified64
+    (st : EmergencyDialerState64) (nextLock : LockState) (unlockVerified : Bool) :
+    Option EmergencyDialerState64 :=
+  if st.lockState == .emergencyWiped then
+    none
+  else if nextLock == .unlocked && !unlockVerified then
+    none
+  else if nextLock != .unlocked then
+    let clearedNormal := if st.activeCall && !st.activeIsEmergency then false else st.activeCall
+    some { st with lockState := nextLock, activeCall := clearedNormal, queuedNormalCount := 0 }
+  else
+    some { st with lockState := .unlocked }
+
+def emergencyPlaceCall64
+    (st : EmergencyDialerState64) (isEmergencyReq : Bool) (numberCode : BitVec 32) :
+    Option EmergencyDialerState64 :=
+  let emerg := isEmergencyReq || isEmergencyNumberCode32 numberCode
+  if emerg then
+    if !isEmergencyNumberCode32 numberCode then
+      none
+    else if st.activeCall && st.activeIsEmergency then
+      some { st with queuedNormalCount := 0 }
+    else
+      some { st with activeCall := true, activeIsEmergency := true, activeNumberCode := numberCode, queuedNormalCount := 0 }
+  else
+    if st.lockState != .unlocked then
+      none
+    else if st.activeCall && st.activeIsEmergency then
+      none
+    else if st.activeCall then
+      some { st with queuedNormalCount := st.queuedNormalCount + 1 }
+    else
+      some { st with activeCall := true, activeIsEmergency := false, activeNumberCode := numberCode }
+
+def endEmergencyCallChecked64
+    (st : EmergencyDialerState64) (callerAuthorized : Bool) : Option EmergencyDialerState64 :=
+  if !callerAuthorized then
+    none
+  else if st.activeCall && st.activeIsEmergency then
+    some { st with activeCall := false, activeIsEmergency := false, activeNumberCode := BitVec.ofNat 32 0, queuedNormalCount := 0 }
+  else
+    some st
+
+theorem emergencySetLockStateVerified64_wiped_latch_irreversible
+    (st : EmergencyDialerState64) (nextLock : LockState) (auth : Bool)
+    (hWiped : st.lockState = .emergencyWiped) :
+    emergencySetLockStateVerified64 st nextLock auth = none := by
+  simp [emergencySetLockStateVerified64, hWiped]
+
+theorem endEmergencyCallChecked64_rejects_unauthorized
+    (st : EmergencyDialerState64) :
+    endEmergencyCallChecked64 st false = none := by
+  rfl
+
+theorem trackB_emergency_toolkit_exploit_rejections :
+    let wipedSt : EmergencyDialerState64 :=
+      { lockState := .emergencyWiped, activeCall := true, activeIsEmergency := true,
+        activeNumberCode := BitVec.ofNat 32 112, queuedNormalCount := 0 }
+    emergencySetLockStateVerified64 wipedSt .unlocked true = none ∧
+      emergencyPlaceCall64 wipedSt false (BitVec.ofNat 32 5551234) = none ∧
+      emergencyPlaceCall64 { wipedSt with lockState := .unlocked, queuedNormalCount := 2 } true (BitVec.ofNat 32 911) =
+        some { lockState := .unlocked, activeCall := true, activeIsEmergency := true,
+               activeNumberCode := BitVec.ofNat 32 112, queuedNormalCount := 0 } ∧
+      endEmergencyCallChecked64 wipedSt false = none := by
+  decide
+
 end BracePocket

@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 namespace BraceApp
 
 def lifeCreated : Nat := 0
@@ -1251,6 +1253,88 @@ theorem attack_checkpoint_roundtrip_clears_flag :
          resumed.checkpointScroll == 0 &&
          route == 42 &&
          scroll == 1337) = true := by
+  decide
+
+theorem coalesceDozeWakeup_zero_eq_window :
+    coalesceDozeWakeup 0 = 60000 := by
+  decide
+
+structure AppSlot64 where
+  appId : BitVec 32
+  state : Nat
+  isCritical : Bool
+  hasHudLease : Bool
+  hudLeaseExpiryMs : BitVec 64
+  hasCheckpoint : Bool
+  deriving DecidableEq
+
+structure LifecycleGov64 where
+  attestedFgAppId : BitVec 32
+  currentMs : BitVec 64
+  evictedTombstones : List (BitVec 32)
+  deriving DecidableEq
+
+def isJetsamEvictable64 (gov : LifecycleGov64) (s : AppSlot64) : Bool :=
+  if s.isCritical then false
+  else if s.state == lifeForegroundActive then false
+  else if s.state == lifeEvicted then false
+  else if s.hasHudLease && gov.currentMs < s.hudLeaseExpiryMs then false
+  else true
+
+def registerApp64 (gov : LifecycleGov64) (appId : BitVec 32) : Option AppSlot64 :=
+  if appId == BitVec.ofNat 32 0 || gov.evictedTombstones.any (fun tid => tid == appId) then
+    none
+  else
+    some
+      { appId := appId
+        state := lifeCreated
+        isCritical := false
+        hasHudLease := false
+        hudLeaseExpiryMs := BitVec.ofNat 64 0
+        hasCheckpoint := false }
+
+def evictApp64 (gov : LifecycleGov64) (s : AppSlot64) : Option (LifecycleGov64 × AppSlot64) :=
+  if !isJetsamEvictable64 gov s then
+    none
+  else
+    let nextFg := if gov.attestedFgAppId == s.appId then BitVec.ofNat 32 0 else gov.attestedFgAppId
+    let nextGov :=
+      { gov with
+        attestedFgAppId := nextFg
+        evictedTombstones := s.appId :: gov.evictedTombstones }
+    some (nextGov, { s with state := lifeEvicted, hasCheckpoint := false })
+
+def resumeCheckpointedApp64 (gov : LifecycleGov64) (s : AppSlot64) : Option AppSlot64 :=
+  if gov.attestedFgAppId != s.appId || s.appId == BitVec.ofNat 32 0 then
+    none
+  else if s.state != lifeCheckpointedSwapped || !s.hasCheckpoint then
+    none
+  else
+    some { s with state := lifeForegroundActive, hasCheckpoint := false }
+
+theorem isJetsamEvictable64_protects_critical (gov : LifecycleGov64) (s : AppSlot64)
+    (hCrit : s.isCritical = true) :
+    isJetsamEvictable64 gov s = false := by
+  simp [isJetsamEvictable64, hCrit]
+
+theorem trackB_lifecycle_doze_exploit_rejections :
+    let gov0 : LifecycleGov64 :=
+      { attestedFgAppId := BitVec.ofNat 32 101, currentMs := BitVec.ofNat 64 1000, evictedTombstones := [] }
+    let criticalSlot : AppSlot64 :=
+      { appId := BitVec.ofNat 32 100, state := lifeCachedFrozen, isCritical := true,
+        hasHudLease := false, hudLeaseExpiryMs := BitVec.ofNat 64 0, hasCheckpoint := false }
+    let bgCheckpointed : AppSlot64 :=
+      { appId := BitVec.ofNat 32 901, state := lifeCheckpointedSwapped, isCritical := false,
+        hasHudLease := false, hudLeaseExpiryMs := BitVec.ofNat 64 0, hasCheckpoint := true }
+    let bgNormal : AppSlot64 :=
+      { appId := BitVec.ofNat 32 202, state := lifeCachedFrozen, isCritical := false,
+        hasHudLease := false, hudLeaseExpiryMs := BitVec.ofNat 64 0, hasCheckpoint := false }
+    coalesceDozeWakeup 0 = 60000 ∧
+      evictApp64 gov0 criticalSlot = none ∧
+      resumeCheckpointedApp64 gov0 bgCheckpointed = none ∧
+      (match evictApp64 gov0 bgNormal with
+       | none => false
+       | some (gov1, _) => (registerApp64 gov1 (BitVec.ofNat 32 202)).isNone) = true := by
   decide
 
 end BraceApp

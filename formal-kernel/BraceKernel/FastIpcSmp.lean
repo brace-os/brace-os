@@ -1,6 +1,8 @@
 import BraceKernel.FramePtCap
 import BraceKernel.SmmuRingLinux
 
+set_option autoImplicit false
+
 namespace BraceKernel
 
 inductive BhbMethod where
@@ -4021,5 +4023,258 @@ theorem witness_sgi_missing_dsb_sy_and_isb_attacks :
       (sgiRemoteAck sSafe true).remoteObservedEpoch = 0 ∧
       (sgiRemoteAck (sgiReceiverIsb sSafe) true).remoteObservedEpoch = 1) := by
   refine ⟨rfl, rfl, rfl, rfl, _, rfl, rfl, rfl, rfl⟩
+
+def freeNodeMagic32 : BitVec 32 := 0x46524545#32
+
+structure SlabNodeHeader where
+  next : BitVec 64
+  sizeClass : BitVec 32
+  magicTag : BitVec 32
+  scrubbed : Bool
+deriving DecidableEq, Repr
+
+def slabFreeChecked (node : SlabNodeHeader) (sizeClass : BitVec 32) : Option SlabNodeHeader :=
+  if node.magicTag == freeNodeMagic32 then none
+  else some { node with magicTag := freeNodeMagic32, sizeClass := sizeClass, scrubbed := true }
+
+def physRamMinPa64 : BitVec 64 := 0x40000000#64
+def physRamMaxPa64 : BitVec 64 := 0x100000000#64
+def kernelVaOffset64 : BitVec 64 := 0xFFFFFF8000000000#64
+def pageBytes64 : BitVec 64 := 4096#64
+
+structure PhysPagePoolState where
+  basePa : BitVec 64
+  vaBase : BitVec 64
+  totalPages : Nat
+  freeCount : Nat
+  allocatedMask : BitVec 64
+  seeded : Bool
+  scrubbed : Bool
+deriving DecidableEq, Repr
+
+def physPageSeedChecked (basePa : BitVec 64) (count : Nat) : Option PhysPagePoolState :=
+  if basePa == 0#64 || (basePa &&& 0xFFF#64) != 0#64 then none
+  else if basePa < physRamMinPa64 || basePa ≥ physRamMaxPa64 then none
+  else if count == 0 || count > 64 then none
+  else
+    let span : BitVec 64 := BitVec.ofNat 64 (count * 4096)
+    if span > physRamMaxPa64 - basePa then none
+    else some {
+      basePa := basePa
+      vaBase := 0#64
+      totalPages := count
+      freeCount := count
+      allocatedMask := 0#64
+      seeded := true
+      scrubbed := false
+    }
+
+def physPageBindVaChecked (pool : PhysPagePoolState) (vaBase : BitVec 64) : Option PhysPagePoolState :=
+  if !pool.seeded || pool.vaBase != 0#64 || pool.freeCount != pool.totalPages then none
+  else if vaBase == 0#64 || (vaBase &&& 0xFFF#64) != 0#64 then none
+  else if vaBase != pool.basePa + kernelVaOffset64 then none
+  else some { pool with vaBase := vaBase, scrubbed := true }
+
+def physPagePaToVaChecked (pool : PhysPagePoolState) (pa : BitVec 64) : Option (BitVec 64) :=
+  if !pool.seeded || pool.vaBase == 0#64 || (pa &&& 0xFFF#64) != 0#64 then none
+  else if pa < pool.basePa then none
+  else
+    let off := pa - pool.basePa
+    if off.toNat ≥ pool.totalPages * 4096 then none
+    else some (pool.vaBase + off)
+
+def physFreePageChecked (pool : PhysPagePoolState) (pa : BitVec 64) : Option PhysPagePoolState :=
+  if !pool.seeded || pool.vaBase == 0#64 || (pa &&& 0xFFF#64) != 0#64 || pa < pool.basePa then none
+  else
+    let off := pa - pool.basePa
+    let idx := off.toNat / 4096
+    if idx ≥ pool.totalPages then none
+    else
+      let bit := 1#64 <<< idx
+      if (pool.allocatedMask &&& bit) == 0#64 then none
+      else some {
+        pool with
+        allocatedMask := pool.allocatedMask &&& ~~~bit
+        freeCount := pool.freeCount + 1
+        scrubbed := true
+      }
+
+structure SchedCtx64 where
+  id : BitVec 32
+  budgetNs : BitVec 64
+  remainingNs : BitVec 64
+  periodNs : BitVec 64
+  nextReplenishNs : BitVec 64
+  priority : BitVec 32
+  runnable : Bool
+  killed : Bool
+  fpDirty : Bool
+  domainId : BitVec 32
+  asid : BitVec 16
+  asidGeneration : BitVec 64
+  ttbr0Pa : BitVec 64
+deriving DecidableEq, Repr
+
+def u64Max64 : BitVec 64 := 0xFFFFFFFFFFFFFFFF#64
+
+def schedTaskReplenish64 (t : SchedCtx64) (nowNs : BitVec 64) : SchedCtx64 :=
+  if !t.killed && t.periodNs > 0#64 && nowNs ≥ t.nextReplenishNs then
+    let effBudget := if t.budgetNs ≤ t.periodNs then t.budgetNs else t.periodNs
+    let nextRep :=
+      if u64Max64 - nowNs < t.periodNs then u64Max64
+      else nowNs + t.periodNs
+    { t with remainingNs := effBudget, nextReplenishNs := nextRep }
+  else t
+
+def schedIsValidEl0Ctx64 (ctx : SchedCtx64) : Bool :=
+  !ctx.killed && ctx.runnable &&
+  ctx.domainId != 0#32 && ctx.asid != 0#16 && ctx.asidGeneration != 0#64 &&
+  ctx.ttbr0Pa != 0#64 && (ctx.ttbr0Pa &&& 0xFFF#64) == 0#64 &&
+  (ctx.ttbr0Pa &&& ~~~0x0000_FFFF_FFFF_F000#64) == 0#64
+
+structure RmodeSwitchState where
+  activeIdx : Nat
+  activeAsid : BitVec 16
+  activeTtbr0 : BitVec 64
+  activeDomain : BitVec 32
+  bhbCleared : Bool
+  fpCleared : Bool
+deriving DecidableEq, Repr
+
+def rmodeSwitchContextChecked (st : RmodeSwitchState) (toIdx : Nat)
+    (toCtx : SchedCtx64) (nextTtbr0 : BitVec 64) : Option RmodeSwitchState :=
+  if toCtx.killed || !toCtx.runnable || toCtx.remainingNs == 0#64 then none
+  else if !schedIsValidEl0Ctx64 toCtx then none
+  else if nextTtbr0 != toCtx.ttbr0Pa then none
+  else
+    let crossDom := st.activeDomain != toCtx.domainId
+    some {
+      activeIdx := toIdx
+      activeAsid := toCtx.asid
+      activeTtbr0 := nextTtbr0
+      activeDomain := toCtx.domainId
+      bhbCleared := if crossDom then true else st.bhbCleared
+      fpCleared := if crossDom then true else st.fpCleared
+    }
+
+theorem slabFreeChecked_rejects_double_free (node : SlabNodeHeader) (cls1 cls2 : BitVec 32)
+    (node1 : SlabNodeHeader)
+    (h1 : slabFreeChecked node cls1 = some node1) :
+    slabFreeChecked node1 cls2 = none := by
+  unfold slabFreeChecked at h1 ⊢
+  split at h1
+  · contradiction
+  · cases h1
+    simp
+
+theorem physPageBindVaChecked_rejects_wrong_va_offset (pool : PhysPagePoolState) (vaBase : BitVec 64)
+    (hWrong : vaBase ≠ pool.basePa + kernelVaOffset64) :
+    physPageBindVaChecked pool vaBase = none := by
+  unfold physPageBindVaChecked
+  split
+  · rfl
+  · split
+    · rfl
+    · simp [hWrong]
+
+theorem physFreePageChecked_rejects_unallocated_or_double_free (pool : PhysPagePoolState)
+    (pa : BitVec 64) (hUnalloc : (pool.allocatedMask &&& (1#64 <<< ((pa - pool.basePa).toNat / 4096))) = 0#64) :
+    physFreePageChecked pool pa = none := by
+  unfold physFreePageChecked
+  dsimp only
+  split
+  · rfl
+  · split
+    · rfl
+    · rw [hUnalloc]
+      simp
+
+theorem schedTaskReplenish64_saturates_never_wraps (t : SchedCtx64) (nowNs : BitVec 64)
+    (hActive : t.killed = false ∧ t.periodNs > 0#64 ∧ nowNs ≥ t.nextReplenishNs) :
+    let t' := schedTaskReplenish64 t nowNs
+    t'.remainingNs ≤ t.periodNs ∧
+    t'.nextReplenishNs ≥ nowNs := by
+  unfold schedTaskReplenish64
+  have hC : (!t.killed && t.periodNs > 0#64 && nowNs ≥ t.nextReplenishNs) = true := by
+    simp [hActive.1, hActive.2.1, hActive.2.2]
+  simp only [hC, ↓reduceIte]
+  constructor
+  · split
+    · assumption
+    · exact BitVec.le_refl _
+  · split
+    · change nowNs.toNat ≤ u64Max64.toNat
+      have hlt : nowNs.toNat < 2 ^ 64 := nowNs.isLt
+      have hu : u64Max64.toNat = 2 ^ 64 - 1 := by decide
+      omega
+    · rename_i hno
+      change ¬ ((u64Max64 - nowNs).toNat < t.periodNs.toNat) at hno
+      have h1 : nowNs.toNat + t.periodNs.toNat < 2 ^ 64 := by
+        have hs : (u64Max64 - nowNs).toNat = u64Max64.toNat - nowNs.toNat :=
+          BitVec.toNat_sub_of_le (by
+            have hu : u64Max64.toNat = 2 ^ 64 - 1 := by decide
+            have hn := nowNs.isLt
+            change nowNs.toNat ≤ u64Max64.toNat; omega)
+        have hu : u64Max64.toNat = 2 ^ 64 - 1 := by decide
+        omega
+      change nowNs.toNat ≤ (nowNs + t.periodNs).toNat
+      rw [BitVec.toNat_add]
+      have hmod : (nowNs.toNat + t.periodNs.toNat) % 2 ^ 64 = nowNs.toNat + t.periodNs.toNat :=
+        Nat.mod_eq_of_lt h1
+      omega
+
+theorem schedIsValidEl0Ctx64_rejects_kernel_ttbr0_or_zero_asid (ctx : SchedCtx64)
+    (hBad : ctx.asid = 0#16 ∨ ctx.asidGeneration = 0#64 ∨ ctx.domainId = 0#32 ∨
+      ctx.ttbr0Pa = 0#64 ∨ (ctx.ttbr0Pa &&& ~~~0x0000_FFFF_FFFF_F000#64) ≠ 0#64) :
+    schedIsValidEl0Ctx64 ctx = false := by
+  unfold schedIsValidEl0Ctx64
+  rcases hBad with h | h | h | h | h
+  · simp [h]
+  · simp [h]
+  · simp [h]
+  · simp [h]
+  · simp only [Bool.and_eq_false_iff, Bool.not_eq_false', bne_eq_false_iff_eq]
+    by_cases hk : (ctx.killed = true ∨ ctx.runnable = false ∨ ctx.domainId = 0#32 ∨
+        ctx.asid = 0#16 ∨ ctx.asidGeneration = 0#64 ∨ ctx.ttbr0Pa = 0#64 ∨
+        ctx.ttbr0Pa &&& 0xFFF#64 ≠ 0#64)
+    · rcases hk with h1 | h1 | h1 | h1 | h1 | h1 | h1 <;> simp [h1]
+    · right; exact beq_eq_false_iff_ne.mpr h
+
+theorem rmodeSwitchContextChecked_syncs_asid_ttbr0_and_scrubs_cross_domain
+    (st st' : RmodeSwitchState) (toIdx : Nat) (toCtx : SchedCtx64) (nextTtbr0 : BitVec 64)
+    (hCross : st.activeDomain ≠ toCtx.domainId)
+    (h : rmodeSwitchContextChecked st toIdx toCtx nextTtbr0 = some st') :
+    st'.activeIdx = toIdx ∧
+    st'.activeAsid = toCtx.asid ∧
+    st'.activeTtbr0 = toCtx.ttbr0Pa ∧
+    st'.activeDomain = toCtx.domainId ∧
+    st'.bhbCleared = true ∧
+    st'.fpCleared = true := by
+  unfold rmodeSwitchContextChecked at h
+  split at h
+  · contradiction
+  · split at h
+    · contradiction
+    · split at h
+      · contradiction
+      · rename_i hEq
+        have heq : nextTtbr0 = toCtx.ttbr0Pa := by
+          cases hb : (nextTtbr0 != toCtx.ttbr0Pa) with
+          | true => exact absurd hb hEq
+          | false => exact bne_eq_false_iff_eq.mp hb
+        have hc : (st.activeDomain != toCtx.domainId) = true := bne_iff_ne.mpr hCross
+        cases h
+        exact ⟨rfl, rfl, heq, rfl, by simp [hc], by simp [hc]⟩
+
+theorem rmodeSwitchContextChecked_rejects_ttbr0_mismatch
+    (st : RmodeSwitchState) (toIdx : Nat) (toCtx : SchedCtx64) (nextTtbr0 : BitVec 64)
+    (hmis : nextTtbr0 ≠ toCtx.ttbr0Pa) :
+    rmodeSwitchContextChecked st toIdx toCtx nextTtbr0 = none := by
+  unfold rmodeSwitchContextChecked
+  split
+  · rfl
+  · split
+    · rfl
+    · simp [hmis]
 
 end BraceKernel

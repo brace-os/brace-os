@@ -30,7 +30,7 @@ pub const REG_ADMA_ADDR_HI: usize = 0x5C;
 pub const REG_HOST_VERSION: usize = 0xFE;
 
 pub const HOST_VERSION_V4_MIN: u16 = 3u16;
-pub const CAP_64BIT_V4: u32 = 1u32 << 28;
+pub const CAP_64BIT_V4: u32 = 1u32 << 27;
 
 pub const SW_RESET_ALL: u8 = 0x01u8;
 pub const SW_RESET_CMD: u8 = 0x02u8;
@@ -325,6 +325,8 @@ pub struct SdhciHost<const DOM: u32> {
     active_epoch: u64,
     active_is_read: bool,
     active_buf_cpu_addr: usize,
+    active_buf_iova: u64,
+    active_total_bytes: u32,
     active_seg_count: usize,
     active_seg_offs: [u32; 256],
     active_seg_lens: [u32; 256],
@@ -524,6 +526,10 @@ fn validate_adma2_table_collect<const DOM: u32>(
     if (table_base_iova & 7u64) != 0u64 {
         return Result.Err(SdhciFault.UnalignedAddress);
     }
+    let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+    if (table_len as u64) > (max_u64 - table_base_iova) / (ADMA2_DESC_BYTES as u64) {
+        return Result.Err(SdhciFault.InvalidRange);
+    }
     let step_cap = if table_len < ADMA2_MAX_STEPS then table_len else ADMA2_MAX_STEPS;
     let mut visited: [bool; 256] = [false; 256];
     let mut seg_starts: [u64; 256] = [0u64; 256];
@@ -532,6 +538,9 @@ fn validate_adma2_table_collect<const DOM: u32>(
     let buf_iova = buf.iova();
     let buf_len = buf.len_bytes();
     let buf_len_u64 = buf_len as u64;
+    if buf_len_u64 > max_u64 - buf_iova {
+        return Result.Err(SdhciFault.InvalidRange);
+    }
 
     let mut idx: usize = 0usize;
     let mut steps: usize = 0usize;
@@ -568,11 +577,17 @@ fn validate_adma2_table_collect<const DOM: u32>(
             return Result.Err(SdhciFault.InvalidDescriptor);
         } else if act == ATTR_ACT_TRAN {
             let seg_len = decode_adma2_len(d.len);
+            if (seg_len & 3u32) != 0u32 {
+                return Result.Err(SdhciFault.InvalidDescriptor);
+            }
             let seg_iova = (d.addr_lo as u64) | ((d.addr_hi as u64) <<% 32u64);
             if (seg_iova & 3u64) != 0u64 {
                 return Result.Err(SdhciFault.UnalignedAddress);
             }
             if seg_iova < buf_iova {
+                return Result.Err(SdhciFault.InvalidRange);
+            }
+            if (seg_len as u64) > max_u64 - seg_iova {
                 return Result.Err(SdhciFault.InvalidRange);
             }
             let off_u64 = seg_iova - buf_iova;
@@ -727,6 +742,8 @@ impl<const DOM: u32> SdhciHost<DOM> {
             active_epoch: 0u64,
             active_is_read: false,
             active_buf_cpu_addr: 0usize,
+            active_buf_iova: 0u64,
+            active_total_bytes: 0u32,
             active_seg_count: 0usize,
             active_seg_offs: [0u32; 256],
             active_seg_lens: [0u32; 256],
@@ -822,7 +839,12 @@ impl<const DOM: u32> SdhciHost<DOM> {
     }
 
     fn fail_setup(&mut self, slot_id: u32, epoch: u64) -> SdhciFault {
-        let _ = self.reset_cmd_dat();
+        match self.reset_cmd_dat() {
+            Result.Ok(()) => {}
+            Result.Err(_) => {
+                self.needs_reset = true;
+            }
+        }
         let _ = self.record_quarantine(slot_id, epoch);
         self.dev_gen = self.dev_gen +% 1u32;
         return SdhciFault.CommandMmioFault;
@@ -849,6 +871,10 @@ impl<const DOM: u32> SdhciHost<DOM> {
         if self.quarantine_count >= MAX_QUARANTINE {
             let _ = buf.release();
             return Result.Err(SdhciFault.QuarantineFull);
+        }
+        if buf.epoch() == 0u64 || buf_cpu_addr == 0usize {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.InvalidRange);
         }
         let max_usize: usize = 0xFFFF_FFFF_FFFF_FFFFusize;
         if desc_table.len() == 0usize {
@@ -994,6 +1020,30 @@ impl<const DOM: u32> SdhciHost<DOM> {
                     }
                     c_idx = c_idx + 1usize;
                 }
+            } else {
+                let mut r_idx: usize = 0usize;
+                while r_idx < seg_count {
+                    let seg_off = seg_offs[r_idx] as usize;
+                    let seg_len = seg_lens[r_idx] as usize;
+                    let seg_va = buf_cpu_addr + seg_off;
+                    let seg_iova = buf.iova() + (seg_off as u64);
+                    match dma_ring.claim_dma_region(slot_id, seg_va, seg_len, epoch, seg_iova, DOM) {
+                        Option.Some(seg_reg) => {
+                            match seg_reg.inval_cache_range(0usize, seg_len, barriers.DEFAULT_CACHE_LINE) {
+                                Result.Ok(()) => {}
+                                Result.Err(_) => {
+                                    let _ = buf.release();
+                                    return Result.Err(SdhciFault.InvalidRange);
+                                }
+                            }
+                        }
+                        Option.None => {
+                            let _ = buf.release();
+                            return Result.Err(SdhciFault.InvalidRange);
+                        }
+                    }
+                    r_idx = r_idx + 1usize;
+                }
             }
             barriers.dsb_oshst();
         }
@@ -1008,6 +1058,8 @@ impl<const DOM: u32> SdhciHost<DOM> {
                 self.active_epoch = epoch;
                 self.active_is_read = !is_write;
                 self.active_buf_cpu_addr = buf_cpu_addr;
+                self.active_buf_iova = buf.iova();
+                self.active_total_bytes = total_bytes;
                 self.active_seg_count = seg_count;
                 let mut s_idx: usize = 0usize;
                 while s_idx < seg_count {
@@ -1062,6 +1114,12 @@ impl<const DOM: u32> SdhciHost<DOM> {
         buf_cpu_addr: usize,
         total_bytes: u32,
     ) -> Result<Option<SdhciCompletion>, SdhciFault> {
+        if !self.in_flight {
+            return Result.Ok(Option.None);
+        }
+        if is_read != self.active_is_read || buf_cpu_addr != self.active_buf_cpu_addr || total_bytes != self.active_total_bytes {
+            return Result.Err(SdhciFault.AddressMismatch);
+        }
         let nis = self.bar.read_u16(REG_NORMAL_INT_STATUS)?;
         if (nis & INT_ERROR) != 0u16 {
             let eis = self.bar.read_u16(REG_ERROR_INT_STATUS)?;
@@ -1091,26 +1149,32 @@ impl<const DOM: u32> SdhciHost<DOM> {
 
         self.bar.write_u16(REG_NORMAL_INT_STATUS, INT_CMD_COMPLETE | INT_XFER_COMPLETE)?;
         if is_read && !self.coherent {
-            if self.in_flight && self.active_seg_count > 0usize && buf_cpu_addr == self.active_buf_cpu_addr {
-                let mut i_idx: usize = 0usize;
-                while i_idx < self.active_seg_count {
-                    let seg_va = self.active_buf_cpu_addr + (self.active_seg_offs[i_idx] as usize);
-                    if !hw_state.dma_clean_inval_range_checked(seg_va, self.active_seg_lens[i_idx] as usize, barriers.DEFAULT_CACHE_LINE) {
+            let mut i_idx: usize = 0usize;
+            while i_idx < self.active_seg_count {
+                let seg_off = self.active_seg_offs[i_idx] as usize;
+                let seg_len = self.active_seg_lens[i_idx] as usize;
+                let seg_va = self.active_buf_cpu_addr + seg_off;
+                let seg_iova = self.active_buf_iova + (seg_off as u64);
+                match dma_ring.claim_dma_region(self.active_slot_id, seg_va, seg_len, self.active_epoch, seg_iova, DOM) {
+                    Option.Some(seg_reg) => {
+                        match seg_reg.inval_cache_range(0usize, seg_len, barriers.DEFAULT_CACHE_LINE) {
+                            Result.Ok(()) => {}
+                            Result.Err(_) => {
+                                self.in_flight = false;
+                                self.active_seg_count = 0usize;
+                                return Result.Err(SdhciFault.InvalidRange);
+                            }
+                        }
+                    }
+                    Option.None => {
                         self.in_flight = false;
                         self.active_seg_count = 0usize;
                         return Result.Err(SdhciFault.InvalidRange);
                     }
-                    i_idx = i_idx + 1usize;
                 }
-                barriers.dsb_osh();
-            } else if total_bytes > 0u32 {
-                if !hw_state.dma_clean_inval_range_checked(buf_cpu_addr, total_bytes as usize, barriers.DEFAULT_CACHE_LINE) {
-                    self.in_flight = false;
-                    self.active_seg_count = 0usize;
-                    return Result.Err(SdhciFault.InvalidRange);
-                }
-                barriers.dsb_osh();
+                i_idx = i_idx + 1usize;
             }
+            barriers.dsb_osh();
         }
         self.in_flight = false;
         self.active_seg_count = 0usize;
@@ -1123,6 +1187,10 @@ impl<const DOM: u32> SdhciHost<DOM> {
     }
 
     pub fn abort_and_quarantine(&mut self, buf: DmaBuf<u8, DOM>) -> Result<u32, SdhciFault> {
+        if !self.in_flight || buf.slot_id() != self.active_slot_id || buf.epoch() != self.active_epoch {
+            let _ = buf.release();
+            return Result.Err(SdhciFault.AddressMismatch);
+        }
         let rst_res = self.reset_cmd_dat();
         let q_ok = self.record_quarantine(buf.slot_id(), buf.epoch());
         self.in_flight = false;

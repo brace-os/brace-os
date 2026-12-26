@@ -1,6 +1,16 @@
 {"version": "1.3.0",
  "packagesDir": ".lake/packages",
- "packages": [],
+ "packages":
+ [{"url": "https://github.com/stave-lang/stave",
+   "type": "git",
+   "subDir": "formal",
+   "scope": "",
+   "rev": "48ffc11200febf196b5e763ec667adcaf996aedf",
+   "name": "stavecore",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "48ffc11200febf196b5e763ec667adcaf996aedf",
+   "inherited": false,
+   "configFile": "lakefile.toml"}],
  "name": "bracedex",
  "lakeDir": ".lake",
  "fixedToolchain": false}

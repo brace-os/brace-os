@@ -1989,4 +1989,264 @@ theorem surfaceOcclusionAttackWitness :
     registerAndroidSurface zSystemHud = none := by
   decide
 
+structure ManagedArraySlot where
+  occupied : Bool
+  quarantined : Bool
+  genEpoch : Nat
+  mteTag : Nat
+  isOldGen : Bool
+  isBackingArray : Bool
+  marked : Bool
+  length : Nat
+  scalarVal : Int
+  refChildren : List (BitVec 64)
+  deriving DecidableEq, Repr
+
+def derefArraySlot (heap : List ManagedArraySlot) (h : BitVec 64) : Option (Nat × ManagedArraySlot) :=
+  match decodeHandle h with
+  | none => none
+  | some d =>
+    match heap[d.slotIdx]? with
+    | none => none
+    | some slot =>
+      if slot.occupied && !slot.quarantined && slot.genEpoch == d.genEpoch && slot.mteTag == d.mteTag then
+        some (d.slotIdx, slot)
+      else
+        none
+
+def findFreeArraySlotAux : Nat → List ManagedArraySlot → Option Nat
+  | _, [] => none
+  | i, s :: rest =>
+    if !s.occupied && !s.quarantined && s.genEpoch < maxGenEpoch then
+      some i
+    else
+      findFreeArraySlotAux (i + 1) rest
+
+def allocManagedI32Array (heap : List ManagedArraySlot) (cards : List Bool)
+    (backingWords : List Int) (backingUsed length : Nat) :
+    Option (List ManagedArraySlot × List Bool × List Int × Nat × BitVec 64) :=
+  if backingUsed ≤ backingWords.length && length ≤ backingWords.length - backingUsed then
+    match findFreeArraySlotAux 0 heap with
+    | none => none
+    | some idx =>
+      match heap[idx]? with
+      | none => none
+      | some oldSlot =>
+        let tag := if mteTagMin ≤ oldSlot.mteTag && oldSlot.mteTag ≤ mteTagMax then oldSlot.mteTag else mteTagMin
+        match encodeHandle idx oldSlot.genEpoch tag with
+        | none => none
+        | some h =>
+          let newSlot : ManagedArraySlot := {
+            occupied := true
+            quarantined := false
+            genEpoch := oldSlot.genEpoch
+            mteTag := tag
+            isOldGen := false
+            isBackingArray := true
+            marked := false
+            length := length
+            scalarVal := Int.ofNat backingUsed
+            refChildren := []
+          }
+          let rec zeroRange : Nat → Nat → List Int → List Int
+            | _, 0, ws => ws
+            | off, n + 1, ws => zeroRange (off + 1) n (ws.set off 0)
+          let backingWords' := zeroRange backingUsed length backingWords
+          some (heap.set idx newSlot, cards.set idx false, backingWords', backingUsed + length, h)
+  else
+    none
+
+def writeScalarFieldArray (heap : List ManagedArraySlot) (h : BitVec 64) (val : Int) :
+    Option (List ManagedArraySlot) :=
+  match derefArraySlot heap h with
+  | none => none
+  | some (idx, slot) =>
+    if slot.isBackingArray || slot.length > 0 then
+      none
+    else
+      some (heap.set idx { slot with scalarVal := val })
+
+def readManagedI32Elem (heap : List ManagedArraySlot) (h : BitVec 64) (elemIdx : Nat)
+    (backingWords : List Int) : Option Int :=
+  match derefArraySlot heap h with
+  | none => none
+  | some (_, slot) =>
+    if elemIdx ≥ slot.length then
+      none
+    else if !slot.isBackingArray || slot.scalarVal < 0 then
+      none
+    else
+      let baseOff := slot.scalarVal.toNat
+      if baseOff ≤ backingWords.length && elemIdx < backingWords.length - baseOff then
+        backingWords[baseOff + elemIdx]?
+      else
+        none
+
+def writeManagedI32Elem (heap : List ManagedArraySlot) (h : BitVec 64) (elemIdx : Nat)
+    (val : Int) (backingWords : List Int) : Option (List Int) :=
+  match derefArraySlot heap h with
+  | none => none
+  | some (_, slot) =>
+    if elemIdx ≥ slot.length then
+      none
+    else if !slot.isBackingArray || slot.scalarVal < 0 then
+      none
+    else
+      let baseOff := slot.scalarVal.toNat
+      if baseOff ≤ backingWords.length && elemIdx < backingWords.length - baseOff then
+        some (backingWords.set (baseOff + elemIdx) val)
+      else
+        none
+
+def releaseMallocSlot (heap : List ManagedArraySlot) (h : BitVec 64) : Option (List ManagedArraySlot) :=
+  match derefArraySlot heap h with
+  | none => none
+  | some (idx, slot) =>
+    if slot.isBackingArray then
+      none
+    else
+      let nextEpoch := if slot.genEpoch < maxGenEpoch then slot.genEpoch + 1 else maxGenEpoch
+      let nextSlot : ManagedArraySlot := {
+        occupied := false
+        quarantined := decide (nextEpoch ≥ maxGenEpoch)
+        genEpoch := nextEpoch
+        mteTag := rotateMteTag slot.mteTag
+        isOldGen := false
+        isBackingArray := false
+        marked := false
+        length := 0
+        scalarVal := 0
+        refChildren := []
+      }
+      some (heap.set idx nextSlot)
+
+theorem allocManagedI32Array_bounds_sound (heap heap' : List ManagedArraySlot)
+    (cards cards' : List Bool) (bw bw' : List Int) (used used' len : Nat) (h : BitVec 64)
+    (ha : allocManagedI32Array heap cards bw used len = some (heap', cards', bw', used', h)) :
+    used + len ≤ bw.length ∧ used' = used + len := by
+  unfold allocManagedI32Array at ha
+  split at ha
+  · rename_i hb
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
+    cases hf : findFreeArraySlotAux 0 heap with
+    | none => simp [hf] at ha
+    | some idx =>
+      rw [hf] at ha; dsimp only at ha
+      cases hg : heap[idx]? with
+      | none => simp [hg] at ha
+      | some oldSlot =>
+        rw [hg] at ha; dsimp only at ha
+        split at ha
+        · simp at ha
+        · simp only [Option.some.injEq, Prod.mk.injEq] at ha
+          exact ⟨by omega, ha.2.2.2.1.symm⟩
+  · simp at ha
+
+theorem allocManagedI32Array_rejects_backing_overflow
+    (heap : List ManagedArraySlot) (cards : List Bool) (bw : List Int) (used len : Nat)
+    (hov : used > bw.length ∨ len > bw.length - used) :
+    allocManagedI32Array heap cards bw used len = none := by
+  unfold allocManagedI32Array
+  have hnot : ¬ (used ≤ bw.length ∧ len ≤ bw.length - used) := by omega
+  simp [hnot]
+
+theorem allocManagedI32Array_attack_u32_len_overflow :
+    let freeSlot : ManagedArraySlot := {
+      occupied := false, quarantined := false, genEpoch := 0, mteTag := 1,
+      isOldGen := false, isBackingArray := false, marked := false,
+      length := 0, scalarVal := 0, refChildren := []
+    }
+    allocManagedI32Array [freeSlot] [false] [0, 0, 0, 0] 2 3 = none := by
+  decide
+
+theorem writeScalarField_rejects_backing_array_exploit :
+    let arrSlot : ManagedArraySlot := {
+      occupied := true, quarantined := false, genEpoch := 1, mteTag := 2,
+      isOldGen := false, isBackingArray := true, marked := false,
+      length := 4, scalarVal := 0, refChildren := []
+    }
+    let h := BitVec.ofNat 64 (packHandleNat 0 1 2)
+    writeScalarFieldArray [arrSlot] h 999 = none := by
+  decide
+
+theorem releaseMallocSlot_rejects_backing_array_exploit :
+    let arrSlot : ManagedArraySlot := {
+      occupied := true, quarantined := false, genEpoch := 1, mteTag := 2,
+      isOldGen := false, isBackingArray := true, marked := false,
+      length := 4, scalarVal := 0, refChildren := []
+    }
+    let h := BitVec.ofNat 64 (packHandleNat 0 1 2)
+    releaseMallocSlot [arrSlot] h = none := by
+  decide
+
+theorem readManagedI32Elem_rejects_oob_and_negative_base :
+    let arrSlot : ManagedArraySlot := {
+      occupied := true, quarantined := false, genEpoch := 1, mteTag := 2,
+      isOldGen := false, isBackingArray := true, marked := false,
+      length := 4, scalarVal := 0, refChildren := []
+    }
+    let badBaseSlot : ManagedArraySlot := { arrSlot with scalarVal := -1 }
+    let h := BitVec.ofNat 64 (packHandleNat 0 1 2)
+    readManagedI32Elem [arrSlot] h 4 [10, 20, 30, 40] = none ∧
+    readManagedI32Elem [badBaseSlot] h 0 [10, 20, 30, 40] = none := by
+  decide
+
+theorem sweepHeap_reachable_epoch_range (fuel : Nat) (heap : List HeapSlot) (roots : List Nat)
+    (target epoch : Nat) (htgt : HeapSlot)
+    (hunmarked : ∀ i s, getSlot heap i = some s → s.marked = false)
+    (hfuel : markFuelBound heap roots ≤ fuel)
+    (hreach : Reachable heap roots target)
+    (hget : getSlot heap target = some htgt)
+    (hepoch_le : epoch ≤ maxGenEpoch)
+    (hepoch_eq : htgt.genEpoch = epoch) :
+    ∃ s', getSlot (sweepHeap (markWorklist fuel heap roots)) target = some s' ∧
+      s'.occupied = true ∧ s'.quarantined = false ∧ s'.genEpoch = epoch ∧
+      s'.mteTag = htgt.mteTag ∧ s'.marked = false := by
+  have _ := hepoch_le
+  have hmk := markWorklist_marks_all_reachable fuel heap roots hunmarked hfuel target hreach
+  rcases hmk with ⟨sm, hsm, hsmo, hsmq, hsmm⟩
+  obtain ⟨sm', hsm', _, _, hsme, hsmt, _, _, _⟩ :=
+    markWorklist_monotone fuel heap roots target htgt hget
+  rw [hsm] at hsm'
+  cases hsm'
+  refine ⟨{ sm with marked := false }, sweepHeap_preserves_marked _ target sm hsm hsmo hsmq hsmm,
+    hsmo, hsmq, hepoch_eq ▸ hsme, hsmt, rfl⟩
+
+theorem sweepHeap_unreachable_epoch_range (heap : List HeapSlot) (idx epoch : Nat)
+    (slot : HeapSlot) (h : BitVec 64)
+    (hget : getSlot heap idx = some slot)
+    (hocc : slot.occupied = true) (hq : slot.quarantined = false) (hmark : slot.marked = false)
+    (_hepoch_le : epoch ≤ maxGenEpoch) (hepoch_eq : slot.genEpoch = epoch)
+    (hidx_lt : idx < maxHeapSlots)
+    (htag_lo : mteTagMin ≤ slot.mteTag) (htag_hi : slot.mteTag ≤ mteTagMax)
+    (henc : encodeHandle idx epoch slot.mteTag = some h) :
+    derefSlot (sweepHeap heap) h = none ∧
+    ((epoch < maxGenEpoch →
+      ∃ s', getSlot (sweepHeap heap) idx = some s' ∧
+        s'.occupied = false ∧ s'.genEpoch = epoch + 1 ∧ s'.mteTag ≠ slot.mteTag) ∧
+     (epoch = maxGenEpoch →
+      ∃ s', getSlot (sweepHeap heap) idx = some s' ∧
+        s'.occupied = false ∧ s'.quarantined = true ∧ reallocReclaimedSlot (sweepHeap heap) idx false = none)) := by
+  have _ := hidx_lt
+  have _ := htag_lo
+  have _ := htag_hi
+  have hd := encodeHandle_decodeHandle_roundtrip idx epoch slot.mteTag h henc
+  have hsw : getSlot (sweepHeap heap) idx = some (reclaimSlotData slot) := by
+    unfold getSlot sweepHeap at *; rw [List.getElem?_map, hget]
+    simp [sweepSlot, hocc, hq, hmark]
+  refine ⟨?_, ?_, ?_⟩
+  · unfold derefSlot; rw [hd]; dsimp only; rw [hsw]
+    simp [reclaimSlotData]; split <;> simp
+  · intro hlt
+    have hlt' : slot.genEpoch < maxGenEpoch := by omega
+    refine ⟨reclaimSlotData slot, hsw, ?_, ?_, ?_⟩
+    · simp [reclaimSlotData, hlt']
+    · simp [reclaimSlotData, hepoch_eq, hlt]
+    · simp [reclaimSlotData, hlt', rotateMteTag_ne_self]
+  · intro heq
+    have hexh : slot.genEpoch ≥ maxGenEpoch := by omega
+    obtain ⟨s', hs', ho', hq', _, _, hre⟩ :=
+      sweepHeap_maxEpoch_quarantines heap idx slot hget hocc hq hmark hexh
+    exact ⟨s', hs', ho', hq', hre⟩
+
 end BraceDex

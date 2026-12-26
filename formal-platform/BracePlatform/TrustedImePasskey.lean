@@ -10,7 +10,7 @@ def imeAllowedNetCaps : Nat := 0
 def autofillMinDwellMs : Nat := 250
 def passkeyCoseAlgMlDsa87 : Int := -50
 
-def maxImeDictEntries : Nat := 256
+def maxImeDictEntries : Nat := 64
 
 inductive PasskeyCoseDecision where
   | ok
@@ -857,6 +857,102 @@ theorem witness_passkey_hardened_checks :
     decideAutofill sampleCred { sampleValidReq with reqAppSignerHash := 0xBAD00002#384 } = .denySignerMismatch ∧
     decideAutofill sampleCred { sampleValidReq with overlayObscured := true } = .denyOverlayObscured ∧
     decideAutofill sampleCred { sampleValidReq with windowFocused := false } = .denyWindowUnfocused := by
+  decide
+
+def maxUsedChallenges256 : Nat := 256
+
+structure PasskeyStore64 where
+  registeredSignCount : BitVec 32
+  usedChallenges : List (BitVec 64)
+  challengeFull : Bool
+  deriving DecidableEq
+
+structure ImeBufferState where
+  focused : Bool
+  fieldKind : Nat
+  bufferWords : List (BitVec 32)
+  lastCommitLen : Nat
+  deriving DecidableEq
+
+def imeZeroizeBuffer (st : ImeBufferState) : ImeBufferState :=
+  { st with bufferWords := [] }
+
+def imeAttachFocusChecked (st : ImeBufferState) (fieldKind : Nat) (sandboxOk : Bool) :
+    Bool × ImeBufferState :=
+  let wiped := imeZeroizeBuffer st
+  if !sandboxOk || fieldKind > imeFieldPrivateIncognito then
+    (false, { wiped with focused := false, fieldKind := imeFieldNormal })
+  else
+    (true, { wiped with focused := true, fieldKind := fieldKind })
+
+def imeCommitAndClearChecked (st : ImeBufferState) (sandboxOk targetFocused : Bool) :
+    Option (List (BitVec 32)) × ImeBufferState :=
+  let cleared := { st with bufferWords := [], lastCommitLen := 0 }
+  if !sandboxOk || !targetFocused || !st.focused then
+    (none, cleared)
+  else
+    (some st.bufferWords, { cleared with lastCommitLen := st.bufferWords.length })
+
+def dwellSatisfied64 (nowMs lastFocusMs : BitVec 64) : Bool :=
+  if nowMs < lastFocusMs then
+    false
+  else
+    (nowMs - lastFocusMs).toNat ≥ autofillMinDwellMs
+
+def passkeyRegister64 (st : PasskeyStore64) (userVerified : Bool) (challenge : BitVec 64) :
+    Bool × PasskeyStore64 :=
+  if !userVerified then
+    (false, st)
+  else if st.usedChallenges.any (fun c => c == challenge) then
+    (false, st)
+  else
+    let nextUsed := (challenge :: st.usedChallenges).take maxUsedChallenges256
+    (true, { st with usedChallenges := nextUsed })
+
+def passkeyRemove64 (st : PasskeyStore64) (userVerified : Bool) : Bool × PasskeyStore64 :=
+  if !userVerified then
+    (false, st)
+  else
+    (true, { st with registeredSignCount := BitVec.ofNat 32 0 })
+
+def passkeyAssert64
+    (st : PasskeyStore64) (userVerified : Bool) (nowMs lastFocusMs : BitVec 64)
+    (newSignCount : BitVec 32) (challenge : BitVec 64) : Bool × PasskeyStore64 :=
+  if !userVerified || !dwellSatisfied64 nowMs lastFocusMs then
+    (false, st)
+  else if newSignCount ≤ st.registeredSignCount then
+    (false, st)
+  else if st.usedChallenges.any (fun c => c == challenge) then
+    (false, st)
+  else
+    let nextUsed := (challenge :: st.usedChallenges).take maxUsedChallenges256
+    (true, { st with registeredSignCount := newSignCount, usedChallenges := nextUsed })
+
+theorem imeCommitAndClearChecked_always_zeroizes
+    (st : ImeBufferState) (sandboxOk targetFocused : Bool) :
+    (imeCommitAndClearChecked st sandboxOk targetFocused).2.bufferWords = [] := by
+  unfold imeCommitAndClearChecked
+  split <;> rfl
+
+theorem imeAttachFocusChecked_always_wipes_first
+    (st : ImeBufferState) (fieldKind : Nat) (sandboxOk : Bool) :
+    (imeAttachFocusChecked st fieldKind sandboxOk).2.bufferWords = [] := by
+  unfold imeAttachFocusChecked imeZeroizeBuffer
+  split <;> rfl
+
+theorem trackB_trusted_ime_passkey_exploit_rejections :
+    let dirtyIme : ImeBufferState :=
+      { focused := true, fieldKind := imeFieldPasswordPin, bufferWords := [BitVec.ofNat 32 0x31323334], lastCommitLen := 0 }
+    let pk0 : PasskeyStore64 :=
+      { registeredSignCount := BitVec.ofNat 32 10, usedChallenges := [BitVec.ofNat 64 0x99], challengeFull := false }
+    (imeAttachFocusChecked dirtyIme imeFieldNormal true).2.bufferWords = [] ∧
+      (imeCommitAndClearChecked dirtyIme false true).1 = none ∧
+      (imeCommitAndClearChecked dirtyIme false true).2.bufferWords = [] ∧
+      dwellSatisfied64 (BitVec.ofNat 64 100) (BitVec.ofNat 64 200) = false ∧
+      (passkeyRegister64 pk0 false (BitVec.ofNat 64 0xAA)).1 = false ∧
+      (passkeyRemove64 pk0 false).1 = false ∧
+      (passkeyAssert64 pk0 true (BitVec.ofNat 64 500) (BitVec.ofNat 64 100) (BitVec.ofNat 32 10) (BitVec.ofNat 64 0xBB)).1 = false ∧
+      (passkeyAssert64 pk0 true (BitVec.ofNat 64 500) (BitVec.ofNat 64 100) (BitVec.ofNat 32 11) (BitVec.ofNat 64 0x99)).1 = false := by
   decide
 
 end BracePlatform

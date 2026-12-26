@@ -56,6 +56,8 @@ def u64(x):
 
 
 def usize(x):
+    if type(x) is StvPtr:
+        return x.addr
     return int(x) & MASK64
 
 
@@ -107,6 +109,126 @@ def cast_val(x, ty):
     if ty == "i64":
         return i64(x)
     return int(x)
+
+
+class StvPtr:
+    __slots__ = ("target", "idx", "ty", "addr")
+
+    def __init__(self, target, idx, ty, addr):
+        self.target = target
+        self.idx = idx
+        self.ty = ty
+        self.addr = addr
+
+    def __int__(self):
+        return self.addr
+
+    def __and__(self, other):
+        return self.addr & other
+
+
+_STV_PTR_NEXT = 0x10000000
+_STV_PTR_REG = {}
+
+
+def stv_mk_ptr(target, idx, ty):
+    global _STV_PTR_NEXT
+    _STV_PTR_NEXT += 0x1000
+    addr = _STV_PTR_NEXT
+    if len(_STV_PTR_REG) > 8192:
+        _STV_PTR_REG.clear()
+    _STV_PTR_REG[addr] = StvPtr(target, idx, ty, addr)
+    return StvPtr(target, idx, ty, addr)
+
+
+def _zero_stv_val(val):
+    if type(val) is list:
+        for i in range(len(val)):
+            if type(val[i]) is int:
+                val[i] = 0
+            elif type(val[i]) is bool:
+                val[i] = False
+            else:
+                _zero_stv_val(val[i])
+    elif type(val) is StvStruct:
+        for k, v in list(val.items()):
+            if type(v) is int:
+                val[k] = 0
+            elif type(v) is bool:
+                val[k] = False
+            else:
+                _zero_stv_val(v)
+
+
+def stv_hw_scrub_raw_range_checked(base, off, byte_len):
+    ptr = _STV_PTR_REG.get(int(base))
+    if ptr is None:
+        return StvVariant("Result", "Ok", None)
+    tgt = ptr.target
+    if type(tgt) is StvRef:
+        cur = tgt.get()
+        if type(cur) is list or type(cur) is StvStruct:
+            _zero_stv_val(cur)
+        elif type(cur) is int:
+            tgt.set(0)
+        elif type(cur) is bool:
+            tgt.set(False)
+    elif type(tgt) is StvMutSlice:
+        for i in range(len(tgt)):
+            tgt[i] = 0
+    elif type(tgt) is list:
+        if ptr.idx is not None:
+            step = 4 if ("i32" in ptr.ty or "u32" in ptr.ty) else (8 if ("u64" in ptr.ty or "i64" in ptr.ty) else 1)
+            start = int(ptr.idx) + divmod(int(off), step)[0]
+            cnt = max(1, divmod(int(byte_len), step)[0])
+            end = min(len(tgt), start + cnt)
+            for i in range(start, end):
+                if type(tgt[i]) is int:
+                    tgt[i] = 0
+                else:
+                    _zero_stv_val(tgt[i])
+        else:
+            _zero_stv_val(tgt)
+    elif type(tgt) is StvStruct:
+        _zero_stv_val(tgt)
+    return StvVariant("Result", "Ok", None)
+
+
+class StvMutSlice:
+    __slots__ = ("base", "start", "end")
+
+    def __init__(self, base, start, end):
+        self.base = base.get() if type(base) is StvRef else base
+        self.start = int(start)
+        self.end = int(end)
+
+    def __len__(self):
+        return max(0, self.end - self.start)
+
+    def __getitem__(self, idx):
+        if isinstance(idx, slice):
+            s = 0 if idx.start is None else idx.start
+            e = len(self) if idx.stop is None else idx.stop
+            return [self.base[self.start + i] for i in range(s, e)]
+        return self.base[self.start + idx]
+
+    def __setitem__(self, idx, val):
+        self.base[self.start + idx] = val
+
+    def __iter__(self):
+        for i in range(self.start, self.end):
+            yield self.base[i]
+
+    def __eq__(self, other):
+        return list(self) == list(other)
+
+
+class StvModuleProxy:
+    def __init__(self, ns):
+        self._ns = ns
+
+    def __getattr__(self, name):
+        return self._ns[name]
 
 
 class StvRef:
@@ -177,6 +299,8 @@ def clone_val(v):
         return [clone_val(x) for x in v]
     if t is StvStruct:
         return StvStruct({k: clone_val(x) for k, x in v.items()})
+    if t is StvMutSlice:
+        return [clone_val(x) for x in v]
     return v
 
 
@@ -185,7 +309,7 @@ TOKEN_SPEC = [
     ("STR", r'"(?:\\.|[^"\\])*"'),
     ("HEX", r"0x[0-9a-fA-F_]+(?:u8|u16|u32|u64|usize|i8|i16|i32|i64|isize)?"),
     ("INT", r"[0-9][0-9_]*(?:u8|u16|u32|u64|usize|i8|i16|i32|i64|isize)?"),
-    ("OP3", r"as%|<<|>>|==|!=|<=|>=|&&|\|\||=>|->|\.\.|\+%|-%|\*%|\.\{"),
+    ("OP3", r"as%|<<|>>|==|!=|<=|>=|&&|\|\||=>|->|\.\.|::|\+%|-%|\*%|\.\{"),
     ("IDENT", r"[A-Za-z_][A-Za-z0-9_]*"),
     ("OP1", r"[{}()\[\],;:.=+\-*&/%|^~!<>]"),
 ]
@@ -244,6 +368,14 @@ class Parser:
 
     def parse_type(self):
         parts = []
+        if self.match("*"):
+            parts.append("*")
+            if self.match("const"):
+                parts.append("const ")
+            elif self.match("mut"):
+                parts.append("mut ")
+            parts.append(self.parse_type())
+            return "".join(parts)
         if self.match("&"):
             parts.append("&")
             if self.match("mut"):
@@ -569,7 +701,14 @@ class Parser:
     def parse_postfix(self):
         e = self.parse_primary()
         while True:
-            if self.match("("):
+            if e == ("var", "size_of") and self.match("::"):
+                self.expect("<")
+                ty = self.parse_type()
+                self.expect(">")
+                self.expect("(")
+                self.expect(")")
+                e = ("size_of", ty)
+            elif self.match("("):
                 args = []
                 while not self.match(")"):
                     args.append(self.parse_expr())
@@ -642,9 +781,10 @@ class Parser:
 
 
 class CompiledStvModule:
-    def __init__(self, src):
+    def __init__(self, src, imports=None):
         toks = tokenize(src)
         self.const_defs, self.fns, self.structs = Parser(toks).parse_module()
+        self.imported_mods = set((imports or {}).keys())
         self.enums = {
             "Option": StvEnum("Option"),
             "Result": StvEnum("Result"),
@@ -658,10 +798,14 @@ class CompiledStvModule:
             "stv_div": stv_div, "stv_mod": stv_mod,
             "cast_val": cast_val, "clone_val": clone_val,
             "StvRef": StvRef, "StvStruct": StvStruct, "StvVariant": StvVariant,
+            "StvMutSlice": StvMutSlice, "stv_mk_ptr": stv_mk_ptr,
             "barriers": type("B", (), {
                 "compiler_fence": staticmethod(stv_barriers_compiler_fence),
                 "dsb_ish": staticmethod(stv_barriers_dsb_ish),
                 "dc_civac_ref": staticmethod(stv_barriers_dc_civac_ref),
+            })(),
+            "hw_state": type("HW", (), {
+                "scrub_raw_range_checked": staticmethod(stv_hw_scrub_raw_range_checked),
             })(),
             "__set_ref": self._set_ref,
             "__set_idx": self._set_idx,
@@ -672,6 +816,8 @@ class CompiledStvModule:
             "__mkref_fld": self._mkref_fld,
             "__match_var": self._match_var,
         }
+        for mod_name, mod_obj in (imports or {}).items():
+            self.ns[mod_name] = StvModuleProxy(mod_obj.ns)
         self.ns.update(self.enums)
         self.consts = {}
         self.fn_ret_tys = {n: r for n, (_p, r, _b, _pub) in self.fns.items()}
@@ -699,7 +845,10 @@ class CompiledStvModule:
 
     @staticmethod
     def _set_ref(x, v):
-        x.set(clone_val(v))
+        if type(x) is list and type(v) is list:
+            x[:] = clone_val(v)
+        else:
+            x.set(clone_val(v))
 
     @staticmethod
     def _set_idx(obj, idx, v):
@@ -763,8 +912,10 @@ class CompiledStvModule:
             return f"(({code}) & 65535)"
         if ty == "u32":
             return f"(({code}) & 4294967295)"
-        if ty == "u64" or ty == "usize":
+        if ty == "u64":
             return f"(({code}) & 18446744073709551615)"
+        if ty == "usize":
+            return f"usize({code})"
         if ty in ("i32", "i64"):
             return f"{ty}({code})"
         return code
@@ -896,7 +1047,7 @@ class CompiledStvModule:
         if k == "field":
             return f"__mkref_fld(lambda: {self._emit_expr(expr[1], env)}, {expr[2]!r})"
         if k == "slice":
-            return f"__res({self._emit_expr(expr[1], env)})[{self._emit_expr(expr[2], env)}:{self._emit_expr(expr[3], env)}]"
+            return f"StvMutSlice({self._emit_expr(expr[1], env)}, {self._emit_expr(expr[2], env)}, {self._emit_expr(expr[3], env)})"
         return self._emit_expr(expr, env)
 
     def _emit_expr(self, expr, env):
@@ -938,9 +1089,29 @@ class CompiledStvModule:
                 return f"{obj_e[1]}.{fld}"
             if obj_e[0] == "var" and obj_e[1] == "barriers":
                 return f"barriers.{fld}"
+            if obj_e[0] == "var" and obj_e[1] in self.imported_mods:
+                return f"{obj_e[1]}.{fld}"
             return f"__res({self._emit_expr(obj_e, env)})[{fld!r}]"
+        if k == "size_of":
+            ty = expr[1]
+            if ty in ("u8", "i8", "bool"):
+                return "1"
+            if ty in ("u16", "i16"):
+                return "2"
+            if ty in ("u32", "i32"):
+                return "4"
+            if ty in ("u64", "i64", "usize", "isize"):
+                return "8"
+            return "64"
         if k == "cast":
             _, _op, inner, ty = expr
+            if ty.startswith("*"):
+                if inner[0] == "ref":
+                    sub = inner[2]
+                    if sub[0] == "index":
+                        return f"stv_mk_ptr(__res({self._emit_expr(sub[1], env)}), {self._emit_expr(sub[2], env)}, {ty!r})"
+                    return f"stv_mk_ptr(__res({self._emit_expr(sub, env)}), None, {ty!r})"
+                return f"stv_mk_ptr({self._emit_expr(inner, env)}, None, {ty!r})"
             return self._wrap_ty(self._emit_expr(inner, env), ty)
         if k == "un":
             _, op, inner = expr
@@ -979,6 +1150,12 @@ class CompiledStvModule:
                 return f"len(__res({self._emit_expr(callee[1], env)}))"
             if callee[0] == "field" and callee[1][0] == "var" and callee[1][1] == "barriers":
                 return "None"
+            if callee[0] == "field" and callee[1][0] == "var" and callee[1][1] == "hw_state":
+                args = ", ".join(self._emit_expr(ae, env) for ae in arg_exprs)
+                return f"hw_state.{callee[2]}({args})"
+            if callee[0] == "field" and callee[1][0] == "var" and callee[1][1] in self.imported_mods:
+                args = ", ".join(self._emit_expr(ae, env) for ae in arg_exprs)
+                return f"{callee[1][1]}.{callee[2]}({args})"
             if callee[0] == "field" and callee[1][0] == "var" and callee[1][1] in self.enums:
                 args = ", ".join(self._emit_expr(ae, env) for ae in arg_exprs)
                 return f"{callee[1][1]}.{callee[2]}({args})"
@@ -993,8 +1170,8 @@ def read_text(path):
         return fh.read()
 
 
-def make_interpreter(src):
-    return CompiledStvModule(src)
+def make_interpreter(src, imports=None):
+    return CompiledStvModule(src, imports=imports)
 
 
 def check_no_comments_and_lint():
@@ -1032,7 +1209,7 @@ def extract_lean_nat_consts(text):
 
 def check_lean_parity(ks, tls, loc):
     lean_files = sorted(f for f in os.listdir(LEAN_DIR) if f.endswith(".lean"))
-    assert len(lean_files) == 7, f"Expected 7 Lean modules in {LEAN_DIR}, got {len(lean_files)}: {lean_files}"
+    assert len(lean_files) == 8, f"Expected 8 Lean modules in {LEAN_DIR}, got {len(lean_files)}: {lean_files}"
     lean_consts = {}
     for lf in lean_files:
         txt = read_text(os.path.join(LEAN_DIR, lf))
@@ -1077,18 +1254,30 @@ def check_constant_time_discipline():
     assert ghash_m, "ghash_mul missing"
     ghash_body = ghash_m.group(0)
     assert "if " not in ghash_body, "ghash_mul must be branchless"
+    assert "hw_state.scrub_raw_range_checked" in ghash_body, "ghash_mul must scrub v"
+    for zfn in ("zeroize_slice", "zeroize_arr16", "zeroize_arr32", "zeroize_rk"):
+        zm = re.search(rf"fn {zfn}\b.*?\n\}}", ks_src, re.S)
+        assert zm and "hw_state.scrub_raw_range_checked" in zm.group(0), f"{zfn} must use hw_state.scrub_raw_range_checked"
+    for wfn in ("revoke_key_slot", "emergency_wipe_vault"):
+        wm = re.search(rf"pub fn {wfn}\b.*?\n\}}", ks_src, re.S)
+        assert wm, f"{wfn} missing"
+        assert "hw_state.scrub_raw_range_checked" in wm.group(0), f"{wfn} must scrub via hw_state"
+        assert "barriers.dc_civac_ref" in wm.group(0) and "barriers.dsb_ish()" in wm.group(0), f"{wfn} must issue dc_civac_ref + dsb_ish"
     open_m = re.search(r"pub fn aes256_gcm_open_detached\b.*?\n\}", ks_src, re.S)
     assert open_m, "aes256_gcm_open_detached missing"
     open_body = open_m.group(0)
     pos_eq = open_body.find("ct_tag_eq_16")
     pos_dec = open_body.find("gcm_gctr")
     assert pos_eq != -1 and pos_dec != -1 and pos_eq < pos_dec, "tag verify must precede decrypt"
+    assert "if pt_out.len() != ct.len() {\n        zeroize_slice(pt_out);" in open_body, "pt_out must be zeroized on length mismatch"
     assert "zeroize_slice(pt_out)" in open_body and "barriers.compiler_fence()" in open_body
     assert "zeroize_arr16(&mut expected_tag)" in open_body, "expected_tag must be zeroized"
     dec_m = re.search(r"pub fn ml_kem_1024_decaps\b.*?\n\}", tls_src, re.S)
     assert dec_m, "ml_kem_1024_decaps missing"
     assert "eq_mask" in dec_m.group(0) and "neq_mask" in dec_m.group(0), "FO implicit rejection must be masked"
     assert "barriers.compiler_fence()" in dec_m.group(0), "FO implicit rejection must include compiler_fence"
+    for zvar in ("&mut ek", "&mut z", "&mut m_prime", "&mut kr_prime", "&mut k_prime", "&mut r_prime", "&mut k_bar", "&mut ct_prime"):
+        assert zvar in dec_m.group(0), f"ml_kem_1024_decaps must zeroize {zvar}"
     kem_mod_m = re.search(r"fn kem_mod_q\b.*?\n\}", tls_src, re.S)
     assert kem_mod_m and " % " not in kem_mod_m.group(0) and "if " not in kem_mod_m.group(0), "kem_mod_q must be branchless Barrett"
     kem_ct_m = re.search(r"fn kem_ct_eq_32\b.*?\n\}", tls_src, re.S)
@@ -1759,9 +1948,11 @@ def build_apk_with_scheme(scheme_id, prefix=b"PK\x03\x04test", pair_payload=b"CN
     return build_apk_with_pairs([(scheme_id, pair_payload)], prefix=prefix, cd=cd)
 
 
-def py_apk_sections_sha384(apk_bytes, block_off, cd_off, signer_cert):
+def py_apk_sections_sha384(apk_bytes, block_off, cd_off, signer_cert, app_id=7, version_code=1):
     h = hashlib.sha384()
     h.update(b"BRAPK001")
+    h.update(app_id.to_bytes(4, "little"))
+    h.update(version_code.to_bytes(8, "little"))
     h.update(len(signer_cert).to_bytes(8, "little"))
     h.update(signer_cert)
     h.update(block_off.to_bytes(8, "little"))
@@ -1771,11 +1962,11 @@ def py_apk_sections_sha384(apk_bytes, block_off, cd_off, signer_cert):
     return h.digest()
 
 
-def build_signed_apk(prefix=b"PK\x03\x04valid", cd=b"CD.."):
+def build_signed_apk(prefix=b"PK\x03\x04valid", cd=b"CD..", app_id=7, version_code=1):
     placeholder_payload = b"\x00" * (2592 + 4627)
     apk_ph, off, sz, cd_off = build_apk_with_scheme(0x42525051, prefix=prefix, pair_payload=placeholder_payload, cd=cd)
     pk0, _sig0 = py_ml_dsa_87_keygen_sign(bytes(range(10, 42)), b"init")
-    apk_digest = py_apk_sections_sha384(bytes(apk_ph), off, cd_off, pk0)
+    apk_digest = py_apk_sections_sha384(bytes(apk_ph), off, cd_off, pk0, app_id=app_id, version_code=version_code)
     apk_pk, apk_sig = py_ml_dsa_87_keygen_sign(bytes(range(10, 42)), apk_digest)
     assert apk_pk == pk0
     apk_raw = bytearray(apk_ph)
@@ -1832,11 +2023,38 @@ def run_all_vectors(ks, tls, loc, vec):
     tag_ref = StvRef(lambda: tag_box[0], lambda val: tag_box.__setitem__(0, val))
     assert ks.call("vault_seal_aead", [v, cap, [1, 2, 3], list(range(19)), ct_v, nonce_ref, tag_ref]).tag == "Ok"
     assert ks.call("vault_seal_aead", [v, cap, [1, 2, 3], list(range(19)), [0] * 18, nonce_ref, tag_ref]) == StvVariant("Result", "Err", StvVariant("KeyError", "BufferLengthMismatch", None))
-    assert ks.call("create_key_slot_with_alg", [v, ks.consts["KEY_ALG_CNSA2_ML_DSA_87"], 1, 1, False, 16, 1, 2, 3, 4]) == StvVariant("Result", "Err", StvVariant("KeyError", "WeakKey", None))
+    assert ks.call("create_key_slot_with_alg", [v, ks.consts["KEY_ALG_CNSA2_ML_DSA_87"], 1, ks.consts["KEY_PURPOSE_SIGN"], False, 16, 1, 2, 3, 4]) == StvVariant("Result", "Err", StvVariant("KeyError", "WeakKey", None))
+    assert ks.call("create_key_slot_with_alg", [v, ks.consts["KEY_ALG_CNSA2_ML_DSA_87"], 1, ks.consts["KEY_PURPOSE_FBE_WRAP"], False, 32, 1, 2, 3, 4]) == StvVariant("Result", "Err", StvVariant("KeyError", "PurposeMismatch", None))
+    assert ks.call("create_key_slot_with_alg", [v, ks.consts["KEY_ALG_CNSA2_ML_DSA_87"], 1, ks.consts["KEY_PURPOSE_SEAL_AEAD"], False, 32, 1, 2, 3, 4]) == StvVariant("Result", "Err", StvVariant("KeyError", "PurposeMismatch", None))
+    assert ks.call("create_key_slot_with_alg", [v, ks.consts["KEY_ALG_CNSA2_AES_256_GCM"], 1, ks.consts["KEY_PURPOSE_SIGN"], False, 32, 1, 2, 3, 4]) == StvVariant("Result", "Err", StvVariant("KeyError", "PurposeMismatch", None))
     pt_v = [0] * 19
     assert ks.call("vault_open_aead", [v, cap, nonce_box[0], [1, 2, 3], ct_v, tag_box[0], pt_v]) == StvVariant("Result", "Ok", True)
     assert pt_v == list(range(19))
     assert ks.call("vault_open_aead", [v, cap, nonce_box[0], [1, 2, 3], ct_v, tag_box[0], [0] * 18]) == StvVariant("Result", "Err", StvVariant("KeyError", "BufferLengthMismatch", None))
+    assert ks.call("vault_open_aead", [v, cap, nonce_box[0], [1, 2, 3], ct_v, tag_box[0], [0x55] * 18]) == StvVariant("Result", "Err", StvVariant("KeyError", "BufferLengthMismatch", None))
+    mismatch_pt = [0xAA] * 5
+    assert not ks.call("aes256_gcm_open_detached", [vec["gcm_tc16_key"], vec["gcm_tc16_iv"], vec["gcm_tc16_aad"], vec["gcm_tc16_ct"], vec["gcm_tc16_tag"], mismatch_pt])
+    assert all(b == 0 for b in mismatch_pt)
+
+    fbe_cap = ks.call("create_key_slot", [v, 2, ks.consts["KEY_PURPOSE_FBE_WRAP"], True, 0x1122334455667788, 0x99AABBCCDDEEFF00, 0x0102030405060708, 0x1020304050607080]).value
+    dek_pt = list(range(32, 64))
+    dek_ct = [0] * 32
+    fbe_nonce_box = [ks.call("empty_aead_nonce_96", [])]
+    fbe_tag_box = [[0] * 16]
+    fbe_nr = StvRef(lambda: fbe_nonce_box[0], lambda val: fbe_nonce_box.__setitem__(0, val))
+    fbe_tr = StvRef(lambda: fbe_tag_box[0], lambda val: fbe_tag_box.__setitem__(0, val))
+    assert ks.call("seal_fbe_dek", [v, fbe_cap, True, [9, 8, 7], dek_pt, dek_ct, fbe_nr, fbe_tr]) == StvVariant("Result", "Ok", None)
+    assert dek_ct != dek_pt
+    assert ks.call("seal_fbe_dek", [v, fbe_cap, False, [9, 8, 7], dek_pt, dek_ct, fbe_nr, fbe_tr]) == StvVariant("Result", "Err", StvVariant("KeyError", "FbeClassMismatch", None))
+    dek_out = [0] * 32
+    assert ks.call("open_fbe_dek", [v, fbe_cap, True, fbe_nonce_box[0], [9, 8, 7], dek_ct, fbe_tag_box[0], dek_out]) == StvVariant("Result", "Ok", True)
+    assert dek_out == dek_pt
+    assert ks.call("revoke_key_slot", [v, fbe_cap.slot_idx]).tag == "Ok"
+    assert v.slots[fbe_cap.slot_idx].key_w0 == 0 and v.slots[fbe_cap.slot_idx].key_w3 == 0
+    assert ks.call("open_fbe_dek", [v, fbe_cap, True, fbe_nonce_box[0], [9, 8, 7], dek_ct, fbe_tag_box[0], dek_out]) == StvVariant("Result", "Err", StvVariant("KeyError", "SlotEmpty", None))
+    ks.call("emergency_wipe_vault", [v])
+    assert v.lock_state == ks.consts["LOCK_STATE_EMERGENCY_WIPED"]
+    assert all(s.key_w0 == 0 and s.key_w1 == 0 and s.key_w2 == 0 and s.key_w3 == 0 for s in v.slots)
 
     for msg in (b"", b"abc", b"a" * 111, b"a" * 112, b"b" * 200):
         assert tls.call("sha384_digest", [list(msg)]) == list(hashlib.sha384(msg).digest())
@@ -1930,16 +2148,51 @@ def run_all_vectors(ks, tls, loc, vec):
     z_bad[66] = (z_bad[66] & 0xF0) | ((v0 >> 16) & 0x0F)
     assert not loc.call("ml_dsa_87_verify_strict", [vec["dsa_pk"], vec["dsa_msg"], z_bad])
 
+    bnd_msg = list(b"Brace OS CNSA 2.0 Local Bundle")
+    bnd_digest = hashlib.sha384(
+        b"BREDBND1"
+        + (7).to_bytes(4, "little")
+        + (1).to_bytes(8, "little")
+        + len(bnd_msg).to_bytes(8, "little")
+        + bytes(bnd_msg)
+    ).digest()
+    bnd_pk, bnd_sig = py_ml_dsa_87_keygen_sign(bytes(range(2, 34)), bnd_digest)
     bundle = (
         list(loc.consts["LOCAL_DEV_BUNDLE_MAGIC"].to_bytes(8, "little"))
         + list(loc.consts["CNSA2_ML_DSA_87_SCHEME_ID"].to_bytes(4, "little"))
-        + vec["dsa_pk"]
-        + vec["dsa_sig"]
-        + vec["dsa_msg"]
+        + list(bnd_pk)
+        + list(bnd_sig)
+        + bnd_msg
     )
     bres = loc.call("verify_local_mldsa87_bundle", [7, 1, bundle])
     assert bres.tag == "Ok"
-    assert loc.call("verified_pkg_signer_digest", [bres.value]) == list(hashlib.sha384(bytes(vec["dsa_pk"])).digest())
+    assert loc.call("verified_pkg_signer_digest", [bres.value]) == list(hashlib.sha384(bnd_pk).digest())
+    assert loc.call("verify_local_mldsa87_bundle", [8, 1, bundle]) == StvVariant("Result", "Err", StvVariant("LocalSecError", "SignatureNotVerified", None))
+    assert loc.call("verify_local_mldsa87_bundle", [7, 2, bundle]) == StvVariant("Result", "Err", StvVariant("LocalSecError", "SignatureNotVerified", None))
+    empty_bundle = (
+        list(loc.consts["LOCAL_DEV_BUNDLE_MAGIC"].to_bytes(8, "little"))
+        + list(loc.consts["CNSA2_ML_DSA_87_SCHEME_ID"].to_bytes(4, "little"))
+        + list(bnd_pk)
+        + list(bnd_sig)
+    )
+    assert loc.call("verify_local_mldsa87_bundle", [7, 1, empty_bundle]) == StvVariant("Result", "Err", StvVariant("LocalSecError", "BundleTooSmall", None))
+    janus_bnd_payload = list(b"\x64\x65\x78\x0a035\x00")
+    janus_bnd_digest = hashlib.sha384(
+        b"BREDBND1"
+        + (7).to_bytes(4, "little")
+        + (1).to_bytes(8, "little")
+        + len(janus_bnd_payload).to_bytes(8, "little")
+        + bytes(janus_bnd_payload)
+    ).digest()
+    jb_pk, jb_sig = py_ml_dsa_87_keygen_sign(bytes(range(4, 36)), janus_bnd_digest)
+    janus_bundle = (
+        list(loc.consts["LOCAL_DEV_BUNDLE_MAGIC"].to_bytes(8, "little"))
+        + list(loc.consts["CNSA2_ML_DSA_87_SCHEME_ID"].to_bytes(4, "little"))
+        + list(jb_pk)
+        + list(jb_sig)
+        + janus_bnd_payload
+    )
+    assert loc.call("verify_local_mldsa87_bundle", [7, 1, janus_bundle]) == StvVariant("Result", "Err", StvVariant("LocalSecError", "JanusPolyglotDetected", None))
 
     for classical_id in (0x7109871A, 0xF05368C0, 0x42524544):
         cb = list(loc.consts["LOCAL_DEV_BUNDLE_MAGIC"].to_bytes(8, "little")) + list(classical_id.to_bytes(4, "little"))
@@ -1984,6 +2237,8 @@ def run_all_vectors(ks, tls, loc, vec):
     apk_ok, ok_off, ok_sz, ok_cd, apk_pk, apk_sig = build_signed_apk()
     ares = loc.call("verify_local_apk_package", [7, 1, apk_ok, ok_off, ok_sz, ok_cd, apk_pk, apk_sig])
     assert ares.tag == "Ok"
+    assert loc.call("verify_local_apk_package", [8, 1, apk_ok, ok_off, ok_sz, ok_cd, apk_pk, apk_sig]) == StvVariant("Result", "Err", StvVariant("LocalSecError", "SignatureNotVerified", None))
+    assert loc.call("verify_local_apk_package", [7, 2, apk_ok, ok_off, ok_sz, ok_cd, apk_pk, apk_sig]) == StvVariant("Result", "Err", StvVariant("LocalSecError", "SignatureNotVerified", None))
     tamper_cd = list(apk_ok)
     tamper_cd[-1] ^= 0xFF
     assert loc.call("verify_local_apk_package", [7, 1, tamper_cd, ok_off, ok_sz, ok_cd, apk_pk, apk_sig]) == StvVariant("Result", "Err", StvVariant("LocalSecError", "SignatureNotVerified", None))
@@ -1991,18 +2246,135 @@ def run_all_vectors(ks, tls, loc, vec):
     tamper_blk[ok_off + 20] ^= 0x01
     assert loc.call("verify_local_apk_package", [7, 1, tamper_blk, ok_off, ok_sz, ok_cd, apk_pk, apk_sig]) == StvVariant("Result", "Err", StvVariant("LocalSecError", "SignatureNotVerified", None))
 
+    assert tls.consts["TLS_MAX_RECORD_SEQ"] == (1 << 24)
+    hs_over = [22, 0x03, 0x03, 0x40, 0x01] + [0] * 16385
+    assert tls.call("parse_tls_record_header", [hs_over]) == StvVariant("Result", "Err", StvVariant("TlsError", "InvalidRecordLength", None))
+    hs_ok = [22, 0x03, 0x03, 0x40, 0x00] + [0] * 16384
+    assert tls.call("parse_tls_record_header", [hs_ok]).tag == "Ok"
+    app_ok_hdr = [23, 0x03, 0x03, 0x41, 0x00] + [0] * 16640
+    assert tls.call("parse_tls_record_header", [app_ok_hdr]).tag == "Ok"
+
+    def py_hkdf_expand_label_384(sec, lbl, ctx_b, out_len):
+        info = out_len.to_bytes(2, "big") + bytes([6 + len(lbl)]) + b"tls13 " + lbl + bytes([len(ctx_b)]) + ctx_b
+        out_b = b""
+        prev = b""
+        ctr = 1
+        while len(out_b) < out_len:
+            prev = hmac.new(sec, prev + info + bytes([ctr]), hashlib.sha384).digest()
+            out_b += prev
+            ctr += 1
+        return out_b[:out_len]
+
+    tc = tls.call("tls13_new_client", [])
+    ch_bytes = list(b"\x01\x00\x00\x08clienthl")
+    assert tls.call("tls13_transcript_absorb", [tc, ch_bytes]).tag == "Ok"
+    assert tls.call("tls13_send_client_hello", [tc]).tag == "Ok"
+    srv_rand = list(range(32))
+    assert tls.call("tls13_on_server_hello_cnsa2", [tc, 0x0304, 0x1302, 0x0202, srv_rand]).tag == "Ok"
+    sh_bytes = list(b"\x02\x00\x00\x08serverhl")
+    assert tls.call("tls13_transcript_absorb", [tc, sh_bytes]).tag == "Ok"
+    th_sh = bytes(tls.call("tls13_transcript_hash", [tc]))
+    assert tls.call("tls13_derive_handshake_keys_kem_decaps", [tc, dk_out, ct_out]).tag == "Ok"
+    assert tls.call("tls13_on_encrypted_extensions", [tc, True]).tag == "Ok"
+    assert tls.call("tls13_on_certificate", [tc, True, True]).tag == "Ok"
+    th_cv = bytes(tls.call("tls13_transcript_hash", [tc]))
+    cv_msg = (b"\x20" * 64) + b"TLS 1.3, server CertificateVerify\x00" + th_cv
+    cv_pk, cv_sig = py_ml_dsa_87_keygen_sign(bytes(range(3, 35)), cv_msg)
+    assert tls.call("tls13_verify_cert_verify_mldsa87", [tc, 0x0906, list(cv_pk), list(cv_sig)]).tag == "Ok"
+    th_sf = bytes(tls.call("tls13_transcript_hash", [tc]))
+    early_s = hmac.new(b"\x00" * 48, b"\x00" * 48, hashlib.sha384).digest()
+    der_e = py_hkdf_expand_label_384(early_s, b"derived", hashlib.sha384(b"").digest(), 48)
+    hs_s = hmac.new(der_e, bytes(vec["kem_ss"]), hashlib.sha384).digest()
+    s_hs = py_hkdf_expand_label_384(hs_s, b"s hs traffic", th_sh, 48)
+    s_fin_k = py_hkdf_expand_label_384(s_hs, b"finished", b"", 48)
+    sf_mac = hmac.new(s_fin_k, th_sf, hashlib.sha384).digest()
+    assert tls.call("tls13_verify_server_finished_hmac", [tc, list(sf_mac)]).tag == "Ok"
+    assert tc.state == tls.consts["TLS_STATE_WAIT_CLIENT_FINISHED"]
+    assert not tc.client_finished_sent
+    tc_probe1 = clone_val(tc)
+    assert tls.call("tls13_accept_app_read", [tc_probe1, 32]) == StvVariant("Result", "Err", StvVariant("TlsError", "InvalidState", None))
+    tc_probe2 = clone_val(tc)
+    assert tls.call("tls13_on_rx_key_update", [tc_probe2]) == StvVariant("Result", "Err", StvVariant("TlsError", "InvalidState", None))
+    tc_probe3 = clone_val(tc)
+    assert tls.call("tls13_on_close_notify", [tc_probe3]) == StvVariant("Result", "Err", StvVariant("TlsError", "InvalidState", None))
+
+    cf_mac = [0] * 48
+    assert tls.call("tls13_compute_client_finished_hmac", [tc, cf_mac]).tag == "Ok"
+    assert tc.state == tls.consts["TLS_STATE_CONNECTED"] and tc.client_finished_sent
+    assert all(b == 0 for b in tc.handshake_secret)
+
+    rec_buf = [0] * 128
+    enc_res = tls.call("tls13_encrypt_app_record", [tc, list(b"brace-tls13-ok"), 23, rec_buf])
+    assert enc_res.tag == "Ok"
+    rec_len = enc_res.value
+    peer_rx = clone_val(tc)
+    peer_rx.rx_key = list(tc.tx_key)
+    peer_rx.rx_iv = list(tc.tx_iv)
+    peer_rx.rx_seq = 0
+    dec_pt = [0] * 64
+    ity = [0]
+    ity_ref = StvRef(lambda: ity[0], lambda val: ity.__setitem__(0, val))
+    dec_res = tls.call("tls13_decrypt_app_record", [peer_rx, rec_buf[:rec_len], dec_pt, ity_ref])
+    assert dec_res == StvVariant("Result", "Ok", 14)
+    assert dec_pt[:14] == list(b"brace-tls13-ok") and ity[0] == 23
+
+    old_tx_k = list(tc.tx_key)
+    assert tls.call("tls13_on_tx_key_update", [tc]) == StvVariant("Result", "Ok", 1)
+    assert tc.tx_key != old_tx_k
+    old_rx_k = list(tc.rx_key)
+    assert tls.call("tls13_on_rx_key_update", [tc]) == StvVariant("Result", "Ok", 1)
+    assert tc.rx_key != old_rx_k
+
+    assert tls.call("tls13_on_close_notify", [tc]).tag == "Ok"
+    assert tc.state == tls.consts["TLS_STATE_CLOSED"]
+    assert all(b == 0 for b in tc.tx_key) and all(b == 0 for b in tc.rx_key)
+    assert tls.call("tls13_check_cnsa2_suite", [tc, 0x1301, 0x0202, 0x0906]) == StvVariant("Result", "Err", StvVariant("TlsError", "Closed", None))
+    assert tc.state == tls.consts["TLS_STATE_CLOSED"]
+
+    reg = loc.call("empty_app_registry", [])
+    loc.call("registry_init", [reg])
+    perms = loc.call("empty_perm_table", [])
+    loc.call("perm_table_init", [perms])
+    pickers = loc.call("empty_picker_table", [])
+    loc.call("picker_table_init", [pickers])
+    assert loc.call("local_install_or_reinstall", [reg, perms, pickers, bres.value, True]).tag == "Ok"
+    gen1 = loc.call("lookup_installed_app", [reg, 7]).value.data_dir_gen
+    assert loc.call("local_uninstall_app", [reg, perms, pickers, 7]).tag == "Ok"
+    bnd_digest2 = hashlib.sha384(
+        b"BREDBND1"
+        + (7).to_bytes(4, "little")
+        + (2).to_bytes(8, "little")
+        + len(bnd_msg).to_bytes(8, "little")
+        + bytes(bnd_msg)
+    ).digest()
+    bnd_pk2, bnd_sig2 = py_ml_dsa_87_keygen_sign(bytes(range(2, 34)), bnd_digest2)
+    bundle2 = (
+        list(loc.consts["LOCAL_DEV_BUNDLE_MAGIC"].to_bytes(8, "little"))
+        + list(loc.consts["CNSA2_ML_DSA_87_SCHEME_ID"].to_bytes(4, "little"))
+        + list(bnd_pk2)
+        + list(bnd_sig2)
+        + bnd_msg
+    )
+    bres2 = loc.call("verify_local_mldsa87_bundle", [7, 2, bundle2])
+    assert bres2.tag == "Ok"
+    assert loc.call("local_install_or_reinstall", [reg, perms, pickers, bres2.value, True]).tag == "Ok"
+    assert loc.call("lookup_installed_app", [reg, 7]).value.data_dir_gen > gen1
+
 
 def run_mutants(vec):
     ks_src = read_text(KEYSTORE_STV)
     tls_src = read_text(TLS13_STV)
     loc_src = read_text(LOCAL_STV)
+    base_ks = make_interpreter(ks_src)
+    base_loc = make_interpreter(loc_src)
 
     def mutate(src, old, new):
         assert old in src, f"Mutant target not found: {old!r}"
         return src.replace(old, new, 1)
 
     def check_mut(src, old, new, test_fn):
-        m = make_interpreter(mutate(src, old, new))
+        imp = {"keystore_crypto": base_ks, "local_pkg_perm": base_loc} if src is tls_src else None
+        m = make_interpreter(mutate(src, old, new), imports=imp)
         try:
             test_fn(m)
             return False
@@ -2215,13 +2587,75 @@ def run_mutants(vec):
     def t_ks_len_err(m):
         v = m.call("vault_new", [1])
         m.call("transition_lock_state", [v, m.consts["LOCK_STATE_UNLOCKED"], True])
-        assert m.call("create_key_slot_with_alg", [v, m.consts["KEY_ALG_CNSA2_ML_DSA_87"], 1, 1, False, 16, 1, 2, 3, 4]) == StvVariant("Result", "Err", StvVariant("KeyError", "WeakKey", None))
+        assert m.call("create_key_slot_with_alg", [v, m.consts["KEY_ALG_CNSA2_ML_DSA_87"], 1, m.consts["KEY_PURPOSE_SIGN"], False, 16, 1, 2, 3, 4]) == StvVariant("Result", "Err", StvVariant("KeyError", "WeakKey", None))
+        assert m.call("create_key_slot_with_alg", [v, m.consts["KEY_ALG_CNSA2_ML_DSA_87"], 1, m.consts["KEY_PURPOSE_FBE_WRAP"], False, 32, 1, 2, 3, 4]) == StvVariant("Result", "Err", StvVariant("KeyError", "PurposeMismatch", None))
         cap = m.call("create_key_slot", [v, 1, 2, False, 11, 22, 33, 44]).value
         nb = [m.call("empty_aead_nonce_96", [])]
         tb = [[0] * 16]
         nr = StvRef(lambda: nb[0], lambda val: nb.__setitem__(0, val))
         tr = StvRef(lambda: tb[0], lambda val: tb.__setitem__(0, val))
         assert m.call("vault_seal_aead", [v, cap, [1], [1, 2], [0], nr, tr]) == StvVariant("Result", "Err", StvVariant("KeyError", "BufferLengthMismatch", None))
+
+    def t_ks_r4(m):
+        v = m.call("vault_new", [1])
+        m.call("transition_lock_state", [v, m.consts["LOCK_STATE_UNLOCKED"], True])
+        fbe_cap = m.call("create_key_slot", [v, 2, m.consts["KEY_PURPOSE_FBE_WRAP"], True, 11, 22, 33, 44]).value
+        dek_pt = list(range(32, 64))
+        dek_ct = [0] * 32
+        nb = [m.call("empty_aead_nonce_96", [])]
+        tb = [[0] * 16]
+        nr = StvRef(lambda: nb[0], lambda val: nb.__setitem__(0, val))
+        tr = StvRef(lambda: tb[0], lambda val: tb.__setitem__(0, val))
+        assert m.call("seal_fbe_dek", [v, fbe_cap, True, [5], dek_pt, dek_ct, nr, tr]) == StvVariant("Result", "Ok", None)
+        assert dek_ct != dek_pt
+        assert m.call("seal_fbe_dek", [v, fbe_cap, False, [5], dek_pt, dek_ct, nr, tr]) == StvVariant("Result", "Err", StvVariant("KeyError", "FbeClassMismatch", None))
+        assert m.call("mint_aead_nonce_96", [v, fbe_cap]) == StvVariant("Result", "Err", StvVariant("KeyError", "PurposeMismatch", None))
+        assert m.call("revoke_key_slot", [v, fbe_cap.slot_idx]).tag == "Ok"
+        assert v.slots[fbe_cap.slot_idx].key_w0 == 0
+        m.call("emergency_wipe_vault", [v])
+        assert v.lock_state == m.consts["LOCK_STATE_EMERGENCY_WIPED"]
+
+    def t_tls_r4(m):
+        assert m.consts["TLS_MAX_RECORD_SEQ"] <= (1 << 24)
+        assert m.call("parse_tls_record_header", [[22, 0x03, 0x03, 0x40, 0x01] + [0] * 16385]) == StvVariant("Result", "Err", StvVariant("TlsError", "InvalidRecordLength", None))
+        c = m.call("tls13_new_client", [])
+        m.call("tls13_send_client_hello", [c])
+        m.call("tls13_on_server_hello_cnsa2", [c, 0x0304, 0x1302, 0x0202, [1] * 32])
+        m.call("tls13_on_encrypted_extensions", [c, True])
+        m.call("tls13_on_certificate", [c, True, True])
+        m.call("tls13_on_cert_verify_cnsa2", [c, 0x0906, True])
+        assert m.call("tls13_on_server_finished", [c, True]).tag == "Ok"
+        assert c.state == m.consts["TLS_STATE_WAIT_CLIENT_FINISHED"]
+        c_bad = clone_val(c)
+        c_bad.state = m.consts["TLS_STATE_CONNECTED"]
+        assert m.call("tls13_on_rx_key_update", [c_bad]) == StvVariant("Result", "Err", StvVariant("TlsError", "InvalidState", None))
+        assert m.call("tls13_send_client_finished", [c]).tag == "Ok"
+        assert c.state == m.consts["TLS_STATE_CONNECTED"]
+        assert m.call("tls13_on_close_notify", [c]).tag == "Ok"
+        assert m.call("tls13_check_cnsa2_suite", [c, 0x1301, 0x0202, 0x0906]) == StvVariant("Result", "Err", StvVariant("TlsError", "Closed", None))
+        assert c.state == m.consts["TLS_STATE_CLOSED"]
+
+    def t_loc_hwm(m):
+        reg = m.call("empty_app_registry", [])
+        m.call("registry_init", [reg])
+        perms = m.call("empty_perm_table", [])
+        m.call("perm_table_init", [perms])
+        pickers = m.call("empty_picker_table", [])
+        m.call("picker_table_init", [pickers])
+        bm = list(b"hwm-test")
+        d1 = hashlib.sha384(b"BREDBND1" + (7).to_bytes(4, "little") + (1).to_bytes(8, "little") + len(bm).to_bytes(8, "little") + bytes(bm)).digest()
+        pk1, sig1 = py_ml_dsa_87_keygen_sign(bytes(range(2, 34)), d1)
+        b1 = list(m.consts["LOCAL_DEV_BUNDLE_MAGIC"].to_bytes(8, "little")) + list(m.consts["CNSA2_ML_DSA_87_SCHEME_ID"].to_bytes(4, "little")) + list(pk1) + list(sig1) + bm
+        v1 = m.call("verify_local_mldsa87_bundle", [7, 1, b1]).value
+        m.call("local_install_or_reinstall", [reg, perms, pickers, v1, True])
+        g1 = m.call("lookup_installed_app", [reg, 7]).value.data_dir_gen
+        m.call("local_uninstall_app", [reg, perms, pickers, 7])
+        d2 = hashlib.sha384(b"BREDBND1" + (7).to_bytes(4, "little") + (2).to_bytes(8, "little") + len(bm).to_bytes(8, "little") + bytes(bm)).digest()
+        pk2, sig2 = py_ml_dsa_87_keygen_sign(bytes(range(2, 34)), d2)
+        b2 = list(m.consts["LOCAL_DEV_BUNDLE_MAGIC"].to_bytes(8, "little")) + list(m.consts["CNSA2_ML_DSA_87_SCHEME_ID"].to_bytes(4, "little")) + list(pk2) + list(sig2) + bm
+        v2 = m.call("verify_local_mldsa87_bundle", [7, 2, b2]).value
+        m.call("local_install_or_reinstall", [reg, perms, pickers, v2, True])
+        assert m.call("lookup_installed_app", [reg, 7]).value.data_dir_gen > g1
 
     def t_kem_d_bounds(m):
         assert m.call("ml_kem_compress", [100, 0]) == 0
@@ -2260,7 +2694,7 @@ def run_mutants(vec):
         ("tls_fw_sig", tls_src, "return sig_alg == TLS_SIG_ML_DSA_87;", "return true;", t_tls_fw),
         ("tls_fw_no_abort", tls_src, "tls13_abort(conn);\n        return Result.Err(TlsError.ClassicalCryptoForbidden);", "return Result.Err(TlsError.ClassicalCryptoForbidden);", t_tls_fw),
         ("tls_sha384_iv0", tls_src, "0xcbbb9d5dc1059ed8u64", "0xcbbb9d5dc1059ed9u64", t_tls_sha384),
-        ("tls_sha384_rounds79", tls_src, "while t < 80usize {", "while t < 79usize {", t_tls_sha384),
+        ("tls_sha384_rounds79", loc_src, "while t < 80usize {", "while t < 79usize {", t_loc_sha),
         ("tls_sha384_pad", tls_src, "if ctx.block_len > 112usize {", "if ctx.block_len >= 112usize {", t_tls_sha384),
         ("tls_hmac_ipad", tls_src, "0x36u8;", "0x37u8;", t_tls_hmac),
         ("tls_hmac_opad", tls_src, "0x5cu8;", "0x5du8;", t_tls_hmac),
@@ -2305,7 +2739,7 @@ def run_mutants(vec):
         ("loc_dsa_use_hint_r0_le0", loc_src, "return (r1 + 15i64) & 15i64;", "return (r1 + 1i64) & 15i64;", t_loc_use_hint),
         ("loc_dsa_use_hint_qm1", loc_src, "if r - r0 == ML_DSA_87_Q - 1i64 {\n        return 0i64;", "if false {\n        return 0i64;", t_loc_use_hint),
         ("ks_mldsa87_key_len_skip", ks_src, "if alg_id == KEY_ALG_CNSA2_ML_DSA_87 && key_len != AES256_KEY_LEN {", "if false {", t_ks_len_err),
-        ("ks_vault_len_mismatch_err", ks_src, "return Result.Err(KeyError.BufferLengthMismatch);", "return Result.Err(KeyError.NonceExhausted);", t_ks_len_err),
+        ("ks_vault_len_mismatch_err", ks_src, "if ct_out.len() != pt.len()\n        || (pt.len() as u64) > AES256_GCM_MAX_PT_LEN\n        || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN {\n        return Result.Err(KeyError.BufferLengthMismatch);", "if ct_out.len() != pt.len()\n        || (pt.len() as u64) > AES256_GCM_MAX_PT_LEN\n        || (aad.len() as u64) > AES256_GCM_MAX_AAD_LEN {\n        return Result.Err(KeyError.NonceExhausted);", t_ks_len_err),
         ("tls_kem_d_bounds_skip", tls_src, "if d == 0u32 || d > 12u32 {\n        return 0i32;\n    }\n    let xn: i32 = kem_mod_q(x);", "let xn: i32 = kem_mod_q(x);", t_kem_d_bounds),
         ("tls_kem_barrett_const", tls_src, "let mut q_est: i64 = (num * 20159i64) >> 26i64;", "let mut q_est: i64 = (num * 20158i64) >> 26i64;", t_kem_compress_edge),
         ("loc_dsa_ct_eq_skip", loc_src, "return ct_digest_eq_64(&c_tilde, &c_tilde_prime);", "return true;", t_loc_dsa_bad_sig),
@@ -2316,6 +2750,14 @@ def run_mutants(vec):
         ("loc_dsa_inv256", loc_src, "8347681i64;", "8347680i64;", t_loc_dsa_ok),
         ("loc_dsa_t1_shift", loc_src, "t1_poly[tp] = t1_poly[tp] << 13i64;", "t1_poly[tp] = t1_poly[tp] << 12i64;", t_loc_dsa_ok),
         ("loc_dsa_use_hint_dir", loc_src, "return (r1 + 1i64) & 15i64;", "return (r1 + 15i64) & 15i64;", t_loc_dsa_ok),
+        ("ks_alg_purpose_sep", ks_src, "if !is_valid_alg_purpose(alg_id, allowed_purpose) {", "if false {", t_ks_len_err),
+        ("ks_fbe_class_check", ks_src, "if is_ce != slot_is_ce {", "if false {", t_ks_r4),
+        ("ks_wipe_state_skip", ks_src, "vault.lock_state = LOCK_STATE_EMERGENCY_WIPED;", "vault.lock_state = LOCK_STATE_LOCKED;", t_ks_r4),
+        ("tls_max_pt_skip", tls_src, "let max_len: usize = if content_type == TLS_CONTENT_APPLICATION_DATA then TLS_MAX_CIPHERTEXT else TLS_MAX_PLAINTEXT;", "let max_len: usize = TLS_MAX_CIPHERTEXT;", t_tls_r4),
+        ("tls_wait_cf_skip", tls_src, "conn.state = TLS_STATE_WAIT_CLIENT_FINISHED;", "conn.state = TLS_STATE_CONNECTED;", t_tls_r4),
+        ("tls_rx_ku_cf_skip", tls_src, "pub fn tls13_on_rx_key_update(conn: &mut Tls13Conn) -> Result<u32, TlsError> {\n    if conn.state == TLS_STATE_ABORTED {\n        return Result.Err(TlsError.Aborted);\n    }\n    if conn.state == TLS_STATE_CLOSED {\n        return Result.Err(TlsError.Closed);\n    }\n    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) || !conn.client_finished_sent {", "pub fn tls13_on_rx_key_update(conn: &mut Tls13Conn) -> Result<u32, TlsError> {\n    if conn.state == TLS_STATE_ABORTED {\n        return Result.Err(TlsError.Aborted);\n    }\n    if conn.state == TLS_STATE_CLOSED {\n        return Result.Err(TlsError.Closed);\n    }\n    if conn.state != TLS_STATE_CONNECTED || !all_handshake_flags_ok(&*conn) {", t_tls_r4),
+        ("tls_closed_abort_skip", tls_src, "if conn.state == TLS_STATE_CLOSED {\n        return Result.Err(TlsError.Closed);\n    }\n    if !is_allowed_cnsa2_cipher_suite(cipher_suite)", "if !is_allowed_cnsa2_cipher_suite(cipher_suite)", t_tls_r4),
+        ("loc_hwm_uninstall_reset", loc_src, "match find_hwm_slot(reg, pkg.app_id) {", "match Option.None {", t_loc_hwm),
     ]
 
     killed = 0
@@ -2334,8 +2776,8 @@ def main():
     check_no_comments_and_lint()
     check_no_forbidden_classical_tokens()
     ks = make_interpreter(read_text(KEYSTORE_STV))
-    tls = make_interpreter(read_text(TLS13_STV))
     loc = make_interpreter(read_text(LOCAL_STV))
+    tls = make_interpreter(read_text(TLS13_STV), imports={"keystore_crypto": ks, "local_pkg_perm": loc})
     if not skip_lean:
         check_lean_parity(ks, tls, loc)
     check_constant_time_discipline()

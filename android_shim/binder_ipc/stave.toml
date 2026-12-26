@@ -3,3 +3,4 @@ kind = "lib"
 
 [dependencies]
 hal = { path = "../../kernel/hal" }
+local_pkg_perm = { path = "../../security/local_pkg_perm" }

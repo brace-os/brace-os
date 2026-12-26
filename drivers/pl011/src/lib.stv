@@ -45,6 +45,7 @@ pub enum UartError {
     UnalignedAccess,
     TxTimeout,
     BadClock,
+    RxError,
 }
 
 impl Copy for UartError {}
@@ -140,6 +141,9 @@ pub fn compute_baud_div(uart_clk_hz: u32, baud: u32) -> Result<(u32, u32), UartE
         }
         return Result.Ok((next_ibrd as% u32, 0u32));
     }
+    if ibrd == 0xFFFFu64 && fbrd > 0u64 {
+        return Result.Err(UartError.BadClock);
+    }
     return Result.Ok((ibrd as% u32, fbrd as% u32));
 }
 
@@ -154,6 +158,8 @@ impl<const DOM: u32> Pl011<DOM> {
     pub fn init(&self, uart_clk_hz: u32, baud: u32) -> Result<(), UartError> {
         let (ibrd, fbrd) = compute_baud_div(uart_clk_hz, baud)?;
         self.bar.write_u32(UART_CR, 0u32)?;
+        barriers.dsb_oshst();
+        self.flush()?;
         self.bar.write_u32(UART_RSR_ECR, 0u32)?;
         self.bar.write_u32(UART_ICR, ICR_ALL_MASK)?;
         self.bar.write_u32(UART_IBRD, ibrd)?;
@@ -168,17 +174,23 @@ impl<const DOM: u32> Pl011<DOM> {
 
     pub fn init_default(&self) -> Result<(), UartError> {
         self.bar.write_u32(UART_CR, 0u32)?;
+        barriers.dsb_oshst();
+        self.flush()?;
+        self.bar.write_u32(UART_RSR_ECR, 0u32)?;
         self.bar.write_u32(UART_ICR, ICR_ALL_MASK)?;
         self.bar.write_u32(UART_IBRD, DEFAULT_IBRD_115200_24MHZ)?;
         self.bar.write_u32(UART_FBRD, DEFAULT_FBRD_115200_24MHZ)?;
         self.bar.write_u32(UART_LCR_H, LCR_H_WLEN_8 | LCR_H_FEN)?;
         self.bar.write_u32(UART_IMSC, 0u32)?;
+        self.bar.write_u32(UART_DMACR, 0u32)?;
         self.bar.write_u32(UART_CR, CR_UARTEN | CR_TXE | CR_RXE)?;
+        barriers.dsb_oshst();
         return Result.Ok(());
     }
 
     pub fn enable_rx_irq(&self) -> Result<(), UartError> {
-        return self.bar.write_u32(UART_IMSC, IMSC_RXIM | IMSC_RTIM);
+        let cur = self.bar.read_u32(UART_IMSC)?;
+        return self.bar.write_u32(UART_IMSC, cur | IMSC_RXIM | IMSC_RTIM);
     }
 
     pub fn clear_irq(&self, mask: u32) -> Result<(), UartError> {
@@ -210,6 +222,13 @@ impl<const DOM: u32> Pl011<DOM> {
         return Result.Ok(());
     }
 
+    pub fn put_bytes_raw(&self, data: &[u8]) -> Result<(), UartError> {
+        for i in 0usize..data.len() {
+            self.put_byte(data[i])?;
+        }
+        return Result.Ok(());
+    }
+
     pub fn put_str(&self, s: &str) -> Result<(), UartError> {
         let raw = mem.str_bytes(s);
         return self.put_bytes(raw);
@@ -223,6 +242,7 @@ impl<const DOM: u32> Pl011<DOM> {
         let dr = self.bar.read_u32(UART_DR)?;
         if (dr & 0x0F00u32) != 0u32 {
             self.bar.write_u32(UART_RSR_ECR, 0u32)?;
+            return Result.Err(UartError.RxError);
         }
         return Result.Ok(Option.Some((dr & 0xFFu32) as% u8));
     }

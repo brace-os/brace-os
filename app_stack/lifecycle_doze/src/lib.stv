@@ -23,6 +23,10 @@ pub const SENSOR_MASK_ALL: u32 = 7u32;
 
 const VISIBLE_PAUSED_CPU_QUOTA_US: u32 = 1000u32;
 const SERVICE_LEASE_CPU_QUOTA_US: u32 = 2500u32;
+const DEFAULT_HUD_LEASE_MS: u64 = 60000u64;
+const MIN_BG_WAKELOCK_TICK_MS: u32 = 1000u32;
+const RUNAWAY_RSS_THRESHOLD_KB: u64 = 65536u64;
+const MAX_EVICTED_TOMBSTONES: usize = 64usize;
 const MAX_U32: u32 = 0xFFFF_FFFFu32;
 const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
 
@@ -37,6 +41,9 @@ pub enum LifeError {
     TableFull,
     InvalidState,
     InvalidTransition,
+    ForegroundNotAttested,
+    AppEvicted,
+    HudLeaseExpired,
     MissingLiveActivityHud,
     HudNotAttested,
     HudLeaseCapReached,
@@ -64,10 +71,12 @@ impl Copy for ResumeCheckpoint {}
 pub struct AppLifecycleSlot {
     occupied: bool,
     app_id: u32,
+    is_critical: bool,
     state: u32,
     bg_ticks: u32,
     cpu_quota_us: u32,
     has_live_activity_hud: bool,
+    hud_lease_expiry_ms: u64,
     sensors_mask: u32,
     wakelock_active: bool,
     wakelock_held_ms: u32,
@@ -84,7 +93,11 @@ pub struct LifecycleGovernor {
     slots: [AppLifecycleSlot; 32],
     app_count: usize,
     foreground_app_id: u32,
+    attested_fg_app_id: u32,
     current_tick: u64,
+    current_ms: u64,
+    evicted_tombstones: [u32; 64],
+    evicted_tombstone_head: usize,
 }
 
 pub fn checkpoint_valid(cp: &ResumeCheckpoint) -> bool without(unsafe, alloc, rec, block) {
@@ -250,10 +263,12 @@ pub fn empty_slot() -> AppLifecycleSlot without(unsafe, alloc, rec, block) {
     return AppLifecycleSlot.{
         occupied: false,
         app_id: 0u32,
+        is_critical: false,
         state: LIFE_EVICTED,
         bg_ticks: 0u32,
         cpu_quota_us: FROZEN_CPU_QUOTA_US,
         has_live_activity_hud: false,
+        hud_lease_expiry_ms: 0u64,
         sensors_mask: 0u32,
         wakelock_active: false,
         wakelock_held_ms: 0u32,
@@ -271,9 +286,17 @@ pub fn governor_init(gov: &mut LifecycleGovernor) without(unsafe, alloc, rec, bl
         gov.slots[i] = empty_slot();
         i = i + 1usize;
     }
+    let mut t: usize = 0usize;
+    while t < MAX_EVICTED_TOMBSTONES {
+        gov.evicted_tombstones[t] = 0u32;
+        t = t + 1usize;
+    }
+    gov.evicted_tombstone_head = 0usize;
     gov.app_count = 0usize;
     gov.foreground_app_id = 0u32;
+    gov.attested_fg_app_id = 0u32;
     gov.current_tick = 0u64;
+    gov.current_ms = 0u64;
 }
 
 pub fn find_app_index(gov: &LifecycleGovernor, app_id: u32) -> Option<usize> without(unsafe, alloc, rec, block) {
@@ -307,6 +330,9 @@ fn count_non_fg_hud_leases(gov: &LifecycleGovernor) -> usize without(unsafe, all
 
 pub fn coalesce_doze_wakeup_ms(requested_ms: u64) -> u64 without(unsafe, alloc, rec, block) {
     let window: u64 = DOZE_COALESCE_WINDOW_MS as u64;
+    if requested_ms == 0u64 {
+        return window;
+    }
     let rem = requested_ms % window;
     if rem == 0u64 {
         return requested_ms;
@@ -320,6 +346,9 @@ pub fn coalesce_doze_wakeup_ms(requested_ms: u64) -> u64 without(unsafe, alloc, 
 
 pub fn coalesce_doze_wakeup_checked_ms(requested_ms: u64) -> Option<u64> without(unsafe, alloc, rec, block) {
     let window: u64 = DOZE_COALESCE_WINDOW_MS as u64;
+    if requested_ms == 0u64 {
+        return Option.Some(window);
+    }
     let rem = requested_ms % window;
     if rem == 0u64 {
         return Option.Some(requested_ms);
@@ -331,14 +360,19 @@ pub fn coalesce_doze_wakeup_checked_ms(requested_ms: u64) -> Option<u64> without
     return Option.Some(requested_ms + pad);
 }
 
-pub fn slot_is_jetsam_protected(slot: &AppLifecycleSlot) -> bool without(unsafe, alloc, rec, block) {
+pub fn slot_is_jetsam_protected(gov: &LifecycleGovernor, slot: &AppLifecycleSlot) -> bool without(unsafe, alloc, rec, block) {
     if !slot.occupied {
+        return true;
+    }
+    if slot.is_critical {
         return true;
     }
     if slot.state == LIFE_FOREGROUND_ACTIVE {
         return true;
     }
-    if slot.state == LIFE_FG_SERVICE_LEASE && slot.has_live_activity_hud {
+    if slot.state == LIFE_FG_SERVICE_LEASE
+        && slot.has_live_activity_hud
+        && gov.current_ms < slot.hud_lease_expiry_ms {
         return true;
     }
     if slot.state == LIFE_EVICTED {
@@ -347,24 +381,25 @@ pub fn slot_is_jetsam_protected(slot: &AppLifecycleSlot) -> bool without(unsafe,
     return false;
 }
 
-fn jetsam_evict_rank(slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
-    if slot_is_jetsam_protected(slot) {
+fn jetsam_evict_rank(gov: &LifecycleGovernor, slot: &AppLifecycleSlot) -> u32 without(unsafe, alloc, rec, block) {
+    if slot_is_jetsam_protected(gov, slot) {
         return 0u32;
     }
+    let runaway_bonus: u32 = if slot.rss_kb >= RUNAWAY_RSS_THRESHOLD_KB then 10u32 else 0u32;
     if slot.state == LIFE_CHECKPOINTED_SWAPPED {
-        return 5u32;
+        return 5u32 + runaway_bonus;
     }
     if slot.state == LIFE_CACHED_FROZEN {
-        return 4u32;
-    }
-    if slot.state == LIFE_FG_SERVICE_LEASE {
-        return 3u32;
+        return 4u32 + runaway_bonus;
     }
     if slot.state == LIFE_VISIBLE_PAUSED {
-        return 2u32;
+        return 3u32 + runaway_bonus;
     }
     if slot.state == LIFE_CREATED {
-        return 1u32;
+        return 2u32 + runaway_bonus;
+    }
+    if slot.state == LIFE_FG_SERVICE_LEASE {
+        return 1u32 + runaway_bonus;
     }
     return 0u32;
 }
@@ -412,14 +447,39 @@ fn advance_tick(gov: &mut LifecycleGovernor) without(unsafe, alloc, rec, block) 
     }
 }
 
+fn is_evicted_tombstone(gov: &LifecycleGovernor, app_id: u32) -> bool without(unsafe, alloc, rec, block) {
+    let mut i: usize = 0usize;
+    while i < MAX_EVICTED_TOMBSTONES {
+        if gov.evicted_tombstones[i] == app_id {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn record_evicted_tombstone(gov: &mut LifecycleGovernor, app_id: u32) without(unsafe, alloc, rec, block) {
+    if app_id == 0u32 || is_evicted_tombstone(gov, app_id) {
+        return;
+    }
+    let pos: usize = gov.evicted_tombstone_head;
+    gov.evicted_tombstones[pos] = app_id;
+    let next: usize = pos + 1usize;
+    gov.evicted_tombstone_head = if next >= MAX_EVICTED_TOMBSTONES then 0usize else next;
+}
+
 fn clear_slot_evicted(gov: &mut LifecycleGovernor, idx: usize) without(unsafe, alloc, rec, block) {
     let evicted_id = gov.slots[idx].app_id;
+    record_evicted_tombstone(gov, evicted_id);
     gov.slots[idx] = empty_slot();
     if gov.app_count > 0usize {
         gov.app_count = gov.app_count - 1usize;
     }
     if gov.foreground_app_id == evicted_id {
         gov.foreground_app_id = 0u32;
+    }
+    if gov.attested_fg_app_id == evicted_id {
+        gov.attested_fg_app_id = 0u32;
     }
 }
 
@@ -430,20 +490,45 @@ fn freeze_slot_in_place(slot: &mut AppLifecycleSlot, wakeup_ms: u64) without(uns
     }
     slot.cpu_quota_us = FROZEN_CPU_QUOTA_US;
     slot.has_live_activity_hud = false;
+    slot.hud_lease_expiry_ms = 0u64;
     slot.sensors_mask = 0u32;
     slot.wakelock_active = false;
     slot.wakelock_held_ms = 0u32;
     slot.bg_wakelock_exhausted = true;
-    slot.next_wakeup_ms = if wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(wakeup_ms);
+    slot.next_wakeup_ms = coalesce_doze_wakeup_ms(wakeup_ms);
 }
 
-pub fn register_app(
+pub fn set_compositor_foreground_focus(
     gov: &mut LifecycleGovernor,
     app_id: u32,
-    rss_kb: u64
+    compositor_attested: bool
+) -> Result<(), LifeError> without(unsafe, alloc, rec, block) {
+    if !compositor_attested {
+        return Result.Err(LifeError.ForegroundNotAttested);
+    }
+    if app_id != 0u32 {
+        if is_evicted_tombstone(gov, app_id) {
+            return Result.Err(LifeError.AppEvicted);
+        }
+        let Option.Some(_) = find_app_index(gov, app_id) else {
+            return Result.Err(LifeError.AppNotFound);
+        };
+    }
+    gov.attested_fg_app_id = app_id;
+    return Result.Ok(());
+}
+
+fn register_app_internal(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    rss_kb: u64,
+    is_critical: bool
 ) -> Result<usize, LifeError> without(unsafe, alloc, rec, block) {
     if app_id == 0u32 {
         return Result.Err(LifeError.InvalidAppId);
+    }
+    if is_evicted_tombstone(gov, app_id) {
+        return Result.Err(LifeError.AppEvicted);
     }
     let existing = find_app_index(gov, app_id);
     match existing {
@@ -467,10 +552,12 @@ pub fn register_app(
     gov.slots[free_idx] = AppLifecycleSlot.{
         occupied: true,
         app_id: app_id,
+        is_critical: is_critical,
         state: LIFE_CREATED,
         bg_ticks: 0u32,
         cpu_quota_us: FROZEN_CPU_QUOTA_US,
         has_live_activity_hud: false,
+        hud_lease_expiry_ms: 0u64,
         sensors_mask: 0u32,
         wakelock_active: false,
         wakelock_held_ms: 0u32,
@@ -484,6 +571,22 @@ pub fn register_app(
         gov.app_count = gov.app_count + 1usize;
     }
     return Result.Ok(free_idx);
+}
+
+pub fn register_app(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    rss_kb: u64
+) -> Result<usize, LifeError> without(unsafe, alloc, rec, block) {
+    return register_app_internal(gov, app_id, rss_kb, false);
+}
+
+pub fn register_critical_app(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    rss_kb: u64
+) -> Result<usize, LifeError> without(unsafe, alloc, rec, block) {
+    return register_app_internal(gov, app_id, rss_kb, true);
 }
 
 pub fn set_app_wakelock(gov: &mut LifecycleGovernor, app_id: u32, active: bool) -> Result<(), LifeError> without(unsafe, alloc, rec, block) {
@@ -514,11 +617,13 @@ pub fn set_app_wakelock(gov: &mut LifecycleGovernor, app_id: u32, active: bool) 
     return Result.Ok(());
 }
 
-pub fn set_live_activity_hud(
+pub fn set_live_activity_hud_with_expiry(
     gov: &mut LifecycleGovernor,
     app_id: u32,
     visible: bool,
-    compositor_attested: bool
+    compositor_attested: bool,
+    now_ms: u64,
+    expiry_ms: u64
 ) -> Result<(), LifeError> without(unsafe, alloc, rec, block) {
     if !compositor_attested {
         return Result.Err(LifeError.HudNotAttested);
@@ -532,14 +637,21 @@ pub fn set_live_activity_hud(
         return Result.Err(LifeError.InvalidTransition);
     }
     if visible {
-        if st == LIFE_CREATED || st == LIFE_CACHED_FROZEN || st == LIFE_CHECKPOINTED_SWAPPED {
+        if st != LIFE_FOREGROUND_ACTIVE && st != LIFE_FG_SERVICE_LEASE {
             return Result.Err(LifeError.InvalidTransition);
+        }
+        if now_ms >= expiry_ms {
+            return Result.Err(LifeError.HudLeaseExpired);
         }
         if st != LIFE_FOREGROUND_ACTIVE && !gov.slots[idx].has_live_activity_hud {
             if count_non_fg_hud_leases(gov) >= MAX_PROTECTED_HUD_LEASES {
                 return Result.Err(LifeError.HudLeaseCapReached);
             }
         }
+        gov.current_ms = now_ms;
+        gov.slots[idx].hud_lease_expiry_ms = expiry_ms;
+    } else {
+        gov.slots[idx].hud_lease_expiry_ms = 0u64;
     }
     gov.slots[idx].has_live_activity_hud = visible;
     if !visible && st == LIFE_FG_SERVICE_LEASE {
@@ -548,6 +660,17 @@ pub fn set_live_activity_hud(
         gov.slots[idx].sensors_mask = 0u32;
     }
     return Result.Ok(());
+}
+
+pub fn set_live_activity_hud(
+    gov: &mut LifecycleGovernor,
+    app_id: u32,
+    visible: bool,
+    compositor_attested: bool
+) -> Result<(), LifeError> without(unsafe, alloc, rec, block) {
+    let cur_ms: u64 = gov.current_ms;
+    let exp: u64 = if DEFAULT_HUD_LEASE_MS > MAX_U64 - cur_ms then MAX_U64 else cur_ms + DEFAULT_HUD_LEASE_MS;
+    return set_live_activity_hud_with_expiry(gov, app_id, visible, compositor_attested, cur_ms, exp);
 }
 
 pub fn enforce_wakelock_timeout(
@@ -603,6 +726,11 @@ pub fn step_app_lifecycle_tick(
     if !is_allowed_transition(cur_state, target_state) {
         return Result.Err(LifeError.InvalidTransition);
     }
+    if target_state == LIFE_FOREGROUND_ACTIVE {
+        if gov.attested_fg_app_id != app_id || app_id == 0u32 {
+            return Result.Err(LifeError.ForegroundNotAttested);
+        }
+    }
     if target_state == LIFE_FG_SERVICE_LEASE && !stored_hud {
         return Result.Err(LifeError.MissingLiveActivityHud);
     }
@@ -614,11 +742,17 @@ pub fn step_app_lifecycle_tick(
             return Result.Err(LifeError.CheckpointEmpty);
         }
     }
-    if target_state == LIFE_EVICTED && slot_is_jetsam_protected(&gov.slots[idx]) {
+    let slot_snap = gov.slots[idx];
+    if target_state == LIFE_EVICTED && slot_is_jetsam_protected(gov, &slot_snap) {
         return Result.Err(LifeError.InvalidTransition);
     }
 
     advance_tick(gov);
+    let effective_delta_ms: u32 = if target_state != LIFE_FOREGROUND_ACTIVE && wakelock_delta_ms == 0u32 && gov.slots[idx].wakelock_active
+        then MIN_BG_WAKELOCK_TICK_MS
+        else wakelock_delta_ms;
+    let delta_u64: u64 = effective_delta_ms as u64;
+    gov.current_ms = if delta_u64 > MAX_U64 - gov.current_ms then MAX_U64 else gov.current_ms + delta_u64;
 
     if target_state == LIFE_EVICTED {
         let mut evicted_snap = gov.slots[idx];
@@ -655,13 +789,17 @@ pub fn step_app_lifecycle_tick(
     }
 
     if target_state == LIFE_FG_SERVICE_LEASE {
+        if gov.current_ms >= gov.slots[idx].hud_lease_expiry_ms && !gov.slots[idx].is_critical {
+            freeze_slot_in_place(&mut gov.slots[idx], requested_wakeup_ms);
+            return Result.Ok(gov.slots[idx]);
+        }
         gov.slots[idx].state = LIFE_FG_SERVICE_LEASE;
         gov.slots[idx].cpu_quota_us = SERVICE_LEASE_CPU_QUOTA_US;
         gov.slots[idx].sensors_mask = gov.slots[idx].sensors_mask & requested_sensors & SENSOR_MASK_ALL;
         gov.slots[idx].checkpoint = empty_checkpoint();
-        gov.slots[idx].next_wakeup_ms = if requested_wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(requested_wakeup_ms);
+        gov.slots[idx].next_wakeup_ms = coalesce_doze_wakeup_ms(requested_wakeup_ms);
         if gov.slots[idx].wakelock_active {
-            let next_held = sat_add_u32(gov.slots[idx].wakelock_held_ms, wakelock_delta_ms);
+            let next_held = sat_add_u32(gov.slots[idx].wakelock_held_ms, effective_delta_ms);
             if next_held >= MAX_WAKELOCK_HOLD_MS {
                 gov.slots[idx].wakelock_active = false;
                 gov.slots[idx].wakelock_held_ms = 0u32;
@@ -677,11 +815,12 @@ pub fn step_app_lifecycle_tick(
         let next_bg = sat_add_u32(gov.slots[idx].bg_ticks, 1u32);
         gov.slots[idx].bg_ticks = next_bg;
         gov.slots[idx].checkpoint = empty_checkpoint();
-        if next_bg >= GRACE_FREEZE_TICKS && !stored_hud {
+        let hud_still_valid: bool = stored_hud && (gov.current_ms < gov.slots[idx].hud_lease_expiry_ms || gov.slots[idx].is_critical);
+        if next_bg >= GRACE_FREEZE_TICKS && !hud_still_valid && !gov.slots[idx].is_critical {
             freeze_slot_in_place(&mut gov.slots[idx], requested_wakeup_ms);
             return Result.Ok(gov.slots[idx]);
         }
-        if next_bg >= GRACE_FREEZE_TICKS && stored_hud {
+        if next_bg >= GRACE_FREEZE_TICKS && hud_still_valid {
             gov.slots[idx].state = LIFE_FG_SERVICE_LEASE;
             gov.slots[idx].cpu_quota_us = SERVICE_LEASE_CPU_QUOTA_US;
             gov.slots[idx].sensors_mask = gov.slots[idx].sensors_mask & requested_sensors & SENSOR_MASK_ALL;
@@ -690,9 +829,9 @@ pub fn step_app_lifecycle_tick(
             gov.slots[idx].cpu_quota_us = VISIBLE_PAUSED_CPU_QUOTA_US;
             gov.slots[idx].sensors_mask = 0u32;
         }
-        gov.slots[idx].next_wakeup_ms = if requested_wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(requested_wakeup_ms);
+        gov.slots[idx].next_wakeup_ms = coalesce_doze_wakeup_ms(requested_wakeup_ms);
         if gov.slots[idx].wakelock_active {
-            let next_held = sat_add_u32(gov.slots[idx].wakelock_held_ms, wakelock_delta_ms);
+            let next_held = sat_add_u32(gov.slots[idx].wakelock_held_ms, effective_delta_ms);
             if next_held >= MAX_WAKELOCK_HOLD_MS {
                 gov.slots[idx].wakelock_active = false;
                 gov.slots[idx].wakelock_held_ms = 0u32;
@@ -716,11 +855,12 @@ pub fn step_app_lifecycle_tick(
         gov.slots[idx].state = LIFE_CHECKPOINTED_SWAPPED;
         gov.slots[idx].cpu_quota_us = FROZEN_CPU_QUOTA_US;
         gov.slots[idx].has_live_activity_hud = false;
+        gov.slots[idx].hud_lease_expiry_ms = 0u64;
         gov.slots[idx].sensors_mask = 0u32;
         gov.slots[idx].wakelock_active = false;
         gov.slots[idx].wakelock_held_ms = 0u32;
         gov.slots[idx].bg_wakelock_exhausted = true;
-        gov.slots[idx].next_wakeup_ms = if requested_wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(requested_wakeup_ms);
+        gov.slots[idx].next_wakeup_ms = coalesce_doze_wakeup_ms(requested_wakeup_ms);
         return Result.Ok(gov.slots[idx]);
     }
 
@@ -728,12 +868,13 @@ pub fn step_app_lifecycle_tick(
     gov.slots[idx].bg_ticks = 0u32;
     gov.slots[idx].cpu_quota_us = FROZEN_CPU_QUOTA_US;
     gov.slots[idx].has_live_activity_hud = false;
+    gov.slots[idx].hud_lease_expiry_ms = 0u64;
     gov.slots[idx].sensors_mask = 0u32;
     gov.slots[idx].wakelock_active = false;
     gov.slots[idx].wakelock_held_ms = 0u32;
     gov.slots[idx].bg_wakelock_exhausted = false;
     gov.slots[idx].checkpoint = empty_checkpoint();
-    gov.slots[idx].next_wakeup_ms = if requested_wakeup_ms == 0u64 then 0u64 else coalesce_doze_wakeup_ms(requested_wakeup_ms);
+    gov.slots[idx].next_wakeup_ms = coalesce_doze_wakeup_ms(requested_wakeup_ms);
     return Result.Ok(gov.slots[idx]);
 }
 
@@ -791,6 +932,9 @@ pub fn resume_checkpointed_app(
     if gov.slots[idx].checkpoint.app_id != app_id {
         return Result.Err(LifeError.CheckpointAppMismatch);
     }
+    if gov.attested_fg_app_id != app_id || app_id == 0u32 {
+        return Result.Err(LifeError.ForegroundNotAttested);
+    }
     let cp = gov.slots[idx].checkpoint;
     advance_tick(gov);
     demote_other_foreground(gov, app_id);
@@ -818,7 +962,8 @@ pub fn select_jetsam_oom_victim(gov: &LifecycleGovernor) -> Option<u32> without(
 
     let mut i: usize = 0usize;
     while i < MAX_APPS {
-        let rank = jetsam_evict_rank(&gov.slots[i]);
+        let slot_snap = gov.slots[i];
+        let rank = jetsam_evict_rank(gov, &slot_snap);
         if rank > 0u32 {
             let rss = gov.slots[i].rss_kb;
             let tick = gov.slots[i].last_active_tick;
@@ -873,6 +1018,8 @@ pub fn select_jetsam_oom_victim_under_pressure(
     let mut i: usize = 0usize;
     while i < MAX_APPS {
         if gov.slots[i].occupied
+            && !gov.slots[i].is_critical
+            && !(gov.slots[i].has_live_activity_hud && gov.current_ms < gov.slots[i].hud_lease_expiry_ms)
             && gov.slots[i].state == LIFE_FG_SERVICE_LEASE {
             let rss = gov.slots[i].rss_kb;
             let tick = gov.slots[i].last_active_tick;

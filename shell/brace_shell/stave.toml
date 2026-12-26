@@ -3,3 +3,7 @@ kind = "lib"
 
 [dependencies]
 hal = { path = "../../kernel/hal" }
+brace_ui = { path = "../../ui/brace_ui" }
+gfx2d = { path = "../../ui/gfx2d" }
+ramfb = { path = "../../mobile/ramfb" }
+virtio_input = { path = "../../mobile/virtio_input" }

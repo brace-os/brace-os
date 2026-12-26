@@ -1,0 +1,635 @@
+import hal.barriers;
+import hal.hw_state;
+
+pub const MAX_CODE_WORDS: usize = 16384usize;
+pub const MAX_RELOCS: usize = 256usize;
+pub const MAX_SAFEPOINTS: usize = 256usize;
+pub const MAX_BTI_LANDINGS: usize = 256usize;
+
+pub const A64_BTI_C: u32 = 0xD503_245Fu32;
+pub const A64_PACIASP: u32 = 0xD503_233Fu32;
+pub const A64_AUTIASP: u32 = 0xD503_23BFu32;
+pub const A64_RET: u32 = 0xD65F_03C0u32;
+pub const A64_NOP: u32 = 0xD503_201Fu32;
+pub const A64_BRK_0: u32 = 0xD420_0000u32;
+pub const A64_BRK_BOUNDS: u32 = 0xD420_0020u32;
+pub const A64_BRK_UNREACHABLE: u32 = 0xD420_0040u32;
+
+pub const REG_X0: u8 = 0u8;
+pub const REG_X16: u8 = 16u8;
+pub const REG_X17: u8 = 17u8;
+pub const REG_X28: u8 = 28u8;
+pub const REG_X29: u8 = 29u8;
+pub const REG_X30: u8 = 30u8;
+pub const REG_XZR: u8 = 31u8;
+pub const REG_SP: u8 = 31u8;
+
+pub const COND_EQ: u8 = 0u8;
+pub const COND_NE: u8 = 1u8;
+pub const COND_CS: u8 = 2u8;
+pub const COND_CC: u8 = 3u8;
+pub const COND_HI: u8 = 8u8;
+pub const COND_LS: u8 = 9u8;
+pub const COND_GE: u8 = 10u8;
+pub const COND_LT: u8 = 11u8;
+pub const COND_GT: u8 = 12u8;
+pub const COND_LE: u8 = 13u8;
+pub const COND_AL: u8 = 14u8;
+
+pub enum EncError {
+    InvalidReg,
+    ImmOutOfRange,
+}
+
+impl Copy for EncError {}
+
+pub enum RelocKind {
+    UncondBr26,
+    CondBr19,
+    Cbz19,
+    Cbnz19,
+    CallRel26,
+    SafepointCall26,
+}
+
+impl Copy for RelocKind {}
+
+pub struct CodeReloc {
+    pub word_idx: u32,
+    pub fn_idx: u32,
+    pub target_id: u32,
+    pub kind: RelocKind,
+}
+
+impl Copy for CodeReloc {}
+
+pub struct CodeBuf {
+    pub code: [u32; 16384],
+    pub word_len: usize,
+    pub relocs: [CodeReloc; 256],
+    pub reloc_len: usize,
+    pub safepoint_offsets: [u32; 256],
+    pub safepoint_len: usize,
+    pub bti_landing_offsets: [u32; 256],
+    pub bti_len: usize,
+    pub overflow: bool,
+}
+
+pub fn init_code_buf(buf: &mut CodeBuf) {
+    buf.word_len = 0usize;
+    buf.reloc_len = 0usize;
+    buf.safepoint_len = 0usize;
+    buf.bti_len = 0usize;
+    buf.overflow = false;
+}
+
+pub fn new_code_buf() -> CodeBuf {
+    let empty_reloc = CodeReloc.{
+        word_idx: 0u32,
+        fn_idx: 0u32,
+        target_id: 0u32,
+        kind: RelocKind.UncondBr26,
+    };
+    return CodeBuf.{
+        code: [0u32; 16384],
+        word_len: 0usize,
+        relocs: [empty_reloc; 256],
+        reloc_len: 0usize,
+        safepoint_offsets: [0u32; 256],
+        safepoint_len: 0usize,
+        bti_landing_offsets: [0u32; 256],
+        bti_len: 0usize,
+        overflow: false,
+    };
+}
+
+pub fn code_push_word(buf: &mut CodeBuf, word: u32) -> bool {
+    if buf.overflow || buf.word_len >= MAX_CODE_WORDS {
+        buf.overflow = true;
+        return false;
+    }
+    buf.code[buf.word_len] = word;
+    buf.word_len = buf.word_len + 1usize;
+    return true;
+}
+
+pub fn code_push_res(buf: &mut CodeBuf, res: Result<u32, EncError>) -> bool {
+    match res {
+        Result.Ok(w) => {
+            return code_push_word(buf, w);
+        }
+        Result.Err(_) => {
+            buf.overflow = true;
+            return false;
+        }
+    }
+}
+
+pub fn code_record_bti_landing(buf: &mut CodeBuf) -> bool {
+    if buf.overflow || buf.bti_len >= MAX_BTI_LANDINGS {
+        buf.overflow = true;
+        return false;
+    }
+    let off = (buf.word_len * 4usize) as% u32;
+    if !code_push_word(buf, A64_BTI_C) {
+        return false;
+    }
+    buf.bti_landing_offsets[buf.bti_len] = off;
+    buf.bti_len = buf.bti_len + 1usize;
+    return true;
+}
+
+pub fn code_record_safepoint(buf: &mut CodeBuf) -> bool {
+    if buf.overflow || buf.safepoint_len >= MAX_SAFEPOINTS {
+        buf.overflow = true;
+        return false;
+    }
+    let off = (buf.word_len * 4usize) as% u32;
+    buf.safepoint_offsets[buf.safepoint_len] = off;
+    buf.safepoint_len = buf.safepoint_len + 1usize;
+    return true;
+}
+
+pub fn code_record_reloc(
+    buf: &mut CodeBuf,
+    word_idx: usize,
+    fn_idx: u32,
+    target_id: u32,
+    kind: RelocKind,
+) -> bool {
+    if buf.overflow || buf.reloc_len >= MAX_RELOCS || word_idx >= MAX_CODE_WORDS {
+        buf.overflow = true;
+        return false;
+    }
+    buf.relocs[buf.reloc_len] = CodeReloc.{
+        word_idx: word_idx as% u32,
+        fn_idx: fn_idx,
+        target_id: target_id,
+        kind: kind,
+    };
+    buf.reloc_len = buf.reloc_len + 1usize;
+    return true;
+}
+
+fn reg5_checked(r: u8) -> Result<u32, EncError> {
+    if r >= 32u8 {
+        return Result.Err(EncError.InvalidReg);
+    }
+    return Result.Ok(r as u32);
+}
+
+fn sf_bit(is64: bool) -> u32 {
+    return if is64 then 0x8000_0000u32 else 0u32;
+}
+
+pub fn enc_bti_c() -> u32 {
+    return A64_BTI_C;
+}
+
+pub fn enc_paciasp() -> u32 {
+    return A64_PACIASP;
+}
+
+pub fn enc_autiasp() -> u32 {
+    return A64_AUTIASP;
+}
+
+pub fn enc_ret() -> u32 {
+    return A64_RET;
+}
+
+pub fn enc_nop() -> u32 {
+    return A64_NOP;
+}
+
+pub fn enc_brk(imm16: u16) -> u32 {
+    return A64_BRK_0 | ((imm16 as u32) << 5u32);
+}
+
+pub fn enc_mov_reg(is64: bool, rd: u8, rm: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let m = reg5_checked(rm)?;
+    return Result.Ok(sf_bit(is64) | 0x2A00_03E0u32 | (m << 16u32) | d);
+}
+
+pub fn enc_mov_sp(rd: u8, rn: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    return Result.Ok(0x9100_0000u32 | (n << 5u32) | d);
+}
+
+pub fn enc_movz(is64: bool, rd: u8, imm16: u16, hw: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let max_hw: u8 = if is64 then 3u8 else 1u8;
+    if hw > max_hw {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(
+        sf_bit(is64)
+            | 0x5280_0000u32
+            | ((hw as u32) << 21u32)
+            | ((imm16 as u32) << 5u32)
+            | d,
+    );
+}
+
+pub fn enc_movk(is64: bool, rd: u8, imm16: u16, hw: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let max_hw: u8 = if is64 then 3u8 else 1u8;
+    if hw > max_hw {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(
+        sf_bit(is64)
+            | 0x7280_0000u32
+            | ((hw as u32) << 21u32)
+            | ((imm16 as u32) << 5u32)
+            | d,
+    );
+}
+
+pub fn enc_movn(is64: bool, rd: u8, imm16: u16, hw: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let max_hw: u8 = if is64 then 3u8 else 1u8;
+    if hw > max_hw {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(
+        sf_bit(is64)
+            | 0x1280_0000u32
+            | ((hw as u32) << 21u32)
+            | ((imm16 as u32) << 5u32)
+            | d,
+    );
+}
+
+pub fn enc_add_imm(is64: bool, rd: u8, rn: u8, imm12: u16) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    if imm12 > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(sf_bit(is64) | 0x1100_0000u32 | ((imm12 as u32) << 10u32) | (n << 5u32) | d);
+}
+
+pub fn enc_sub_imm(is64: bool, rd: u8, rn: u8, imm12: u16) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    if imm12 > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(sf_bit(is64) | 0x5100_0000u32 | ((imm12 as u32) << 10u32) | (n << 5u32) | d);
+}
+
+pub fn enc_subs_imm(is64: bool, rd: u8, rn: u8, imm12: u16) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    if imm12 > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(sf_bit(is64) | 0x7100_0000u32 | ((imm12 as u32) << 10u32) | (n << 5u32) | d);
+}
+
+pub fn enc_add_reg_shift(is64: bool, rd: u8, rn: u8, rm: u8, imm6: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    let m = reg5_checked(rm)?;
+    let max_sh: u8 = if is64 then 63u8 else 31u8;
+    if imm6 > max_sh {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(sf_bit(is64) | 0x0B00_0000u32 | (m << 16u32) | ((imm6 as u32) << 10u32) | (n << 5u32) | d);
+}
+
+fn enc_data3_simple(base: u32, is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    let m = reg5_checked(rm)?;
+    return Result.Ok(sf_bit(is64) | base | (m << 16u32) | (n << 5u32) | d);
+}
+
+pub fn enc_sub_reg(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x4B00_0000u32, is64, rd, rn, rm);
+}
+
+pub fn enc_subs_reg(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x6B00_0000u32, is64, rd, rn, rm);
+}
+
+pub fn enc_and_reg(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x0A00_0000u32, is64, rd, rn, rm);
+}
+
+pub fn enc_orr_reg(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x2A00_0000u32, is64, rd, rn, rm);
+}
+
+pub fn enc_eor_reg(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x4A00_0000u32, is64, rd, rn, rm);
+}
+
+pub fn enc_madd(is64: bool, rd: u8, rn: u8, rm: u8, ra: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    let m = reg5_checked(rm)?;
+    let a = reg5_checked(ra)?;
+    return Result.Ok(sf_bit(is64) | 0x1B00_0000u32 | (m << 16u32) | (a << 10u32) | (n << 5u32) | d);
+}
+
+pub fn enc_msub(is64: bool, rd: u8, rn: u8, rm: u8, ra: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    let m = reg5_checked(rm)?;
+    let a = reg5_checked(ra)?;
+    return Result.Ok(sf_bit(is64) | 0x1B00_8000u32 | (m << 16u32) | (a << 10u32) | (n << 5u32) | d);
+}
+
+pub fn enc_udiv(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x1AC0_0800u32, is64, rd, rn, rm);
+}
+
+pub fn enc_sdiv(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x1AC0_0C00u32, is64, rd, rn, rm);
+}
+
+pub fn enc_lslv(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x1AC0_2000u32, is64, rd, rn, rm);
+}
+
+pub fn enc_lsrv(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x1AC0_2400u32, is64, rd, rn, rm);
+}
+
+pub fn enc_asrv(is64: bool, rd: u8, rn: u8, rm: u8) -> Result<u32, EncError> {
+    return enc_data3_simple(0x1AC0_2800u32, is64, rd, rn, rm);
+}
+
+pub fn enc_csinc(is64: bool, rd: u8, rn: u8, rm: u8, cond: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    let m = reg5_checked(rm)?;
+    if cond > 15u8 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(sf_bit(is64) | 0x1A80_0400u32 | (m << 16u32) | ((cond as u32) << 12u32) | (n << 5u32) | d);
+}
+
+pub fn enc_cset(is64: bool, rd: u8, cond: u8) -> Result<u32, EncError> {
+    if cond > 15u8 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return enc_csinc(is64, rd, REG_XZR, REG_XZR, cond ^ 1u8);
+}
+
+pub fn enc_sxtw(rd: u8, rn: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    return Result.Ok(0x9340_7C00u32 | (n << 5u32) | d);
+}
+
+pub fn enc_uxtb(rd: u8, rn: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    return Result.Ok(0x5300_1C00u32 | (n << 5u32) | d);
+}
+
+pub fn enc_uxth(rd: u8, rn: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    return Result.Ok(0x5300_3C00u32 | (n << 5u32) | d);
+}
+
+pub fn enc_sxtb(is64: bool, rd: u8, rn: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    let base: u32 = if is64 then 0x9340_1C00u32 else 0x1300_1C00u32;
+    return Result.Ok(base | (n << 5u32) | d);
+}
+
+pub fn enc_sxth(is64: bool, rd: u8, rn: u8) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    let n = reg5_checked(rn)?;
+    let base: u32 = if is64 then 0x9340_3C00u32 else 0x1300_3C00u32;
+    return Result.Ok(base | (n << 5u32) | d);
+}
+
+pub fn enc_ldr_uimm(is64: bool, rt: u8, rn: u8, imm12_scaled: u16) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    let n = reg5_checked(rn)?;
+    if imm12_scaled > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    let base: u32 = if is64 then 0xF940_0000u32 else 0xB940_0000u32;
+    return Result.Ok(base | ((imm12_scaled as u32) << 10u32) | (n << 5u32) | t);
+}
+
+pub fn enc_str_uimm(is64: bool, rt: u8, rn: u8, imm12_scaled: u16) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    let n = reg5_checked(rn)?;
+    if imm12_scaled > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    let base: u32 = if is64 then 0xF900_0000u32 else 0xB900_0000u32;
+    return Result.Ok(base | ((imm12_scaled as u32) << 10u32) | (n << 5u32) | t);
+}
+
+pub fn enc_ldrb_uimm(signed: bool, rt: u8, rn: u8, imm12: u16) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    let n = reg5_checked(rn)?;
+    if imm12 > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    let base: u32 = if signed then 0x39C0_0000u32 else 0x3940_0000u32;
+    return Result.Ok(base | ((imm12 as u32) << 10u32) | (n << 5u32) | t);
+}
+
+pub fn enc_strb_uimm(rt: u8, rn: u8, imm12: u16) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    let n = reg5_checked(rn)?;
+    if imm12 > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(0x3900_0000u32 | ((imm12 as u32) << 10u32) | (n << 5u32) | t);
+}
+
+pub fn enc_ldrh_uimm(signed: bool, rt: u8, rn: u8, imm12_scaled: u16) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    let n = reg5_checked(rn)?;
+    if imm12_scaled > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    let base: u32 = if signed then 0x79C0_0000u32 else 0x7940_0000u32;
+    return Result.Ok(base | ((imm12_scaled as u32) << 10u32) | (n << 5u32) | t);
+}
+
+pub fn enc_strh_uimm(rt: u8, rn: u8, imm12_scaled: u16) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    let n = reg5_checked(rn)?;
+    if imm12_scaled > 0xFFFu16 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(0x7900_0000u32 | ((imm12_scaled as u32) << 10u32) | (n << 5u32) | t);
+}
+
+fn enc_pair_64(base: u32, rt: u8, rt2: u8, rn: u8, imm7_scaled: i8) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    let t2 = reg5_checked(rt2)?;
+    let n = reg5_checked(rn)?;
+    if imm7_scaled < -64i8 || imm7_scaled > 63i8 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    let u_imm7 = (imm7_scaled as% u8) & 0x7Fu8;
+    return Result.Ok(base | ((u_imm7 as u32) << 15u32) | (t2 << 10u32) | (n << 5u32) | t);
+}
+
+pub fn enc_stp_pre_64(rt: u8, rt2: u8, rn: u8, imm7_scaled: i8) -> Result<u32, EncError> {
+    return enc_pair_64(0xA980_0000u32, rt, rt2, rn, imm7_scaled);
+}
+
+pub fn enc_stp_off_64(rt: u8, rt2: u8, rn: u8, imm7_scaled: i8) -> Result<u32, EncError> {
+    return enc_pair_64(0xA900_0000u32, rt, rt2, rn, imm7_scaled);
+}
+
+pub fn enc_ldp_off_64(rt: u8, rt2: u8, rn: u8, imm7_scaled: i8) -> Result<u32, EncError> {
+    return enc_pair_64(0xA940_0000u32, rt, rt2, rn, imm7_scaled);
+}
+
+pub fn enc_ldp_post_64(rt: u8, rt2: u8, rn: u8, imm7_scaled: i8) -> Result<u32, EncError> {
+    return enc_pair_64(0xA8C0_0000u32, rt, rt2, rn, imm7_scaled);
+}
+
+pub fn enc_b(imm26: i32) -> Result<u32, EncError> {
+    if imm26 < -33554432i32 || imm26 > 33554431i32 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(0x1400_0000u32 | ((imm26 as% u32) & 0x03FF_FFFFu32));
+}
+
+pub fn enc_bl(imm26: i32) -> Result<u32, EncError> {
+    if imm26 < -33554432i32 || imm26 > 33554431i32 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(0x9400_0000u32 | ((imm26 as% u32) & 0x03FF_FFFFu32));
+}
+
+pub fn enc_blr(rn: u8) -> Result<u32, EncError> {
+    let n = reg5_checked(rn)?;
+    return Result.Ok(0xD63F_0000u32 | (n << 5u32));
+}
+
+pub fn enc_b_cond(cond: u8, imm19: i32) -> Result<u32, EncError> {
+    if cond > 15u8 || imm19 < -262144i32 || imm19 > 262143i32 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(0x5400_0000u32 | (((imm19 as% u32) & 0x7_FFFFu32) << 5u32) | (cond as u32));
+}
+
+pub fn enc_cbz(is64: bool, rt: u8, imm19: i32) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    if imm19 < -262144i32 || imm19 > 262143i32 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(sf_bit(is64) | 0x3400_0000u32 | (((imm19 as% u32) & 0x7_FFFFu32) << 5u32) | t);
+}
+
+pub fn enc_cbnz(is64: bool, rt: u8, imm19: i32) -> Result<u32, EncError> {
+    let t = reg5_checked(rt)?;
+    if imm19 < -262144i32 || imm19 > 262143i32 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    return Result.Ok(sf_bit(is64) | 0x3500_0000u32 | (((imm19 as% u32) & 0x7_FFFFu32) << 5u32) | t);
+}
+
+pub fn enc_adr(rd: u8, imm21: i32) -> Result<u32, EncError> {
+    let d = reg5_checked(rd)?;
+    if imm21 < -1048576i32 || imm21 > 1048575i32 {
+        return Result.Err(EncError.ImmOutOfRange);
+    }
+    let u = imm21 as% u32;
+    let immlo = u & 3u32;
+    let immhi = (u >> 2u32) & 0x7_FFFFu32;
+    return Result.Ok((immlo << 29u32) | 0x1000_0000u32 | (immhi << 5u32) | d);
+}
+
+pub fn emit_mov_imm64(buf: &mut CodeBuf, rd: u8, val: u64) -> bool {
+    if val <= 0xFFFFu64 {
+        return code_push_res(buf, enc_movz(true, rd, val as% u16, 0u8));
+    }
+    let inv = ~val;
+    if inv <= 0xFFFFu64 {
+        return code_push_res(buf, enc_movn(true, rd, inv as% u16, 0u8));
+    }
+    let w0 = (val & 0xFFFFu64) as% u16;
+    let w1 = ((val >> 16u64) & 0xFFFFu64) as% u16;
+    let w2 = ((val >> 32u64) & 0xFFFFu64) as% u16;
+    let w3 = ((val >> 48u64) & 0xFFFFu64) as% u16;
+    let mut ok = code_push_res(buf, enc_movz(true, rd, w0, 0u8));
+    if w1 != 0u16 {
+        ok = ok && code_push_res(buf, enc_movk(true, rd, w1, 1u8));
+    }
+    if w2 != 0u16 {
+        ok = ok && code_push_res(buf, enc_movk(true, rd, w2, 2u8));
+    }
+    if w3 != 0u16 {
+        ok = ok && code_push_res(buf, enc_movk(true, rd, w3, 3u8));
+    }
+    return ok;
+}
+
+pub fn emit_mov_imm32(buf: &mut CodeBuf, rd: u8, val: u32) -> bool {
+    if val <= 0xFFFFu32 {
+        return code_push_res(buf, enc_movz(false, rd, val as% u16, 0u8));
+    }
+    let inv = ~val;
+    if inv <= 0xFFFFu32 {
+        return code_push_res(buf, enc_movn(false, rd, inv as% u16, 0u8));
+    }
+    let lo = (val & 0xFFFFu32) as% u16;
+    let hi = ((val >> 16u32) & 0xFFFFu32) as% u16;
+    let mut ok = code_push_res(buf, enc_movz(false, rd, lo, 0u8));
+    if hi != 0u16 {
+        ok = ok && code_push_res(buf, enc_movk(false, rd, hi, 1u8));
+    }
+    return ok;
+}
+
+pub fn emit_safepoint_poll_seq(buf: &mut CodeBuf, fn_idx: u32, slow_fn_idx: u32) -> bool {
+    let mut ok = code_push_res(buf, enc_cbz(true, REG_X28, 5i32));
+    ok = ok && code_record_safepoint(buf);
+    ok = ok && code_push_res(buf, enc_ldr_uimm(true, REG_X16, REG_X28, 0u16));
+    ok = ok && code_push_res(buf, enc_cbnz(true, REG_X16, 2i32));
+    ok = ok && code_push_res(buf, enc_b(2i32));
+    let bl_idx = buf.word_len;
+    ok = ok && code_push_res(buf, enc_bl(0i32));
+    ok = ok && code_record_reloc(buf, bl_idx, fn_idx, slow_fn_idx, RelocKind.SafepointCall26);
+    return ok;
+}
+
+pub fn patch_word_reloc(buf: &mut CodeBuf, word_idx: usize, delta_words: i32) -> bool {
+    if word_idx >= buf.word_len {
+        return false;
+    }
+    let cur = buf.code[word_idx];
+    let top8 = (cur >> 24u32) & 0xFFu32;
+    if top8 == 0x14u32 || top8 == 0x15u32 || top8 == 0x16u32 || top8 == 0x17u32
+        || top8 == 0x94u32 || top8 == 0x95u32 || top8 == 0x96u32 || top8 == 0x97u32 {
+        if delta_words < -33554432i32 || delta_words > 33554431i32 {
+            return false;
+        }
+        buf.code[word_idx] = (cur & 0xFC00_0000u32) | ((delta_words as% u32) & 0x03FF_FFFFu32);
+        return true;
+    }
+    if delta_words < -262144i32 || delta_words > 262143i32 {
+        return false;
+    }
+    buf.code[word_idx] = (cur & 0xFF00_001Fu32) | (((delta_words as% u32) & 0x7_FFFFu32) << 5u32);
+    return true;
+}
+
+pub fn sync_code_icache_pou(va: usize, byte_len: usize) -> bool {
+    if !hw_state.sync_icache_pou_range(va, byte_len) {
+        return false;
+    }
+    barriers.isb();
+    return true;
+}

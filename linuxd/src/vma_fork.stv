@@ -325,17 +325,34 @@ impl VmaSpace {
             chosen = hint;
         } else {
             let start = if hint != 0u64 && (hint & (PAGE_SIZE - 1u64)) == 0u64 then hint else self.next_hint_va;
-            if start > EL0_USER_LIMIT || EL0_USER_LIMIT - start < len {
-                return -nr.ENOMEM;
-            }
-            if self.overlaps(start, len, MAX_VMAS) {
-                let fallback = self.next_hint_va;
-                if fallback > EL0_USER_LIMIT || EL0_USER_LIMIT - fallback < len || self.overlaps(fallback, len, MAX_VMAS) {
+            if start <= EL0_USER_LIMIT && EL0_USER_LIMIT - start >= len && !self.overlaps(start, len, MAX_VMAS) {
+                chosen = start;
+            } else {
+                let mut found = false;
+                if self.next_hint_va <= EL0_USER_LIMIT && EL0_USER_LIMIT - self.next_hint_va >= len && !self.overlaps(self.next_hint_va, len, MAX_VMAS) {
+                    chosen = self.next_hint_va;
+                    found = true;
+                } else {
+                    let mut cand = 0x0000_0000_4000_0000u64;
+                    if !self.overlaps(cand, len, MAX_VMAS) && EL0_USER_LIMIT - cand >= len {
+                        chosen = cand;
+                        found = true;
+                    } else {
+                        for k in 0usize..MAX_VMAS {
+                            if self.vmas[k].active && self.vmas[k].start <= EL0_USER_LIMIT && EL0_USER_LIMIT - self.vmas[k].start >= self.vmas[k].len {
+                                cand = self.vmas[k].start + self.vmas[k].len;
+                                if cand > 0u64 && cand <= EL0_USER_LIMIT && EL0_USER_LIMIT - cand >= len && !self.overlaps(cand, len, MAX_VMAS) {
+                                    chosen = cand;
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !found {
                     return -nr.ENOMEM;
                 }
-                chosen = fallback;
-            } else {
-                chosen = start;
             }
             if chosen + len > self.next_hint_va {
                 self.next_hint_va = chosen + len;
@@ -485,6 +502,13 @@ impl VmaSpace {
         if !matched {
             return -nr.ENOMEM;
         }
+        let mut cur_pg = addr;
+        while cur_pg < end {
+            if !self.overlaps(cur_pg, PAGE_SIZE, MAX_VMAS) {
+                return -nr.ENOMEM;
+            }
+            cur_pg = cur_pg + PAGE_SIZE;
+        }
         if splits_needed > 0usize {
             let mut free_slots: usize = 0usize;
             for i in 0usize..MAX_VMAS {
@@ -627,6 +651,12 @@ impl VmaSpace {
     }
 
     pub fn mremap(&mut self, old_addr: u64, raw_old_len: u64, raw_new_len: u64, flags: u32) -> isize {
+        if (flags & (~(MREMAP_MAYMOVE | MREMAP_FIXED))) != 0u32 {
+            return -nr.EINVAL;
+        }
+        if (flags & MREMAP_FIXED) != 0u32 && (flags & MREMAP_MAYMOVE) == 0u32 {
+            return -nr.EINVAL;
+        }
         if (old_addr & (PAGE_SIZE - 1u64)) != 0u64 {
             return -nr.EINVAL;
         }
@@ -648,6 +678,12 @@ impl VmaSpace {
         if new_len <= old_len {
             self.vmas[idx].len = new_len;
             return old_addr as% isize;
+        }
+        match self.vmas[idx].kind {
+            VmaKind.Anonymous => {}
+            _ => {
+                return -nr.ENOMEM;
+            }
         }
         if old_addr <= EL0_USER_LIMIT && EL0_USER_LIMIT - old_addr >= new_len && !self.overlaps(old_addr, new_len, idx) {
             self.vmas[idx].len = new_len;
@@ -766,16 +802,33 @@ impl VmaSpace {
         if (args.flags & CLONE_SIGHAND) != 0u64 && (args.flags & CLONE_VM) == 0u64 {
             return Result.Err(-nr.EINVAL);
         }
-        if (args.flags & CLONE_PARENT_SETTID) != 0u64 && (args.parent_tid & 3u64) != 0u64 {
-            return Result.Err(-nr.EINVAL);
+        if (args.flags & CLONE_PARENT_SETTID) != 0u64 {
+            if args.parent_tid == 0u64 || args.parent_tid >= EL0_USER_LIMIT || (args.parent_tid & 3u64) != 0u64 {
+                return Result.Err(-nr.EINVAL);
+            }
         }
-        if (args.flags & CLONE_CHILD_CLEARTID) != 0u64 && (args.child_tid & 3u64) != 0u64 {
-            return Result.Err(-nr.EINVAL);
+        if (args.flags & CLONE_CHILD_SETTID) != 0u64 {
+            if args.child_tid == 0u64 || args.child_tid >= EL0_USER_LIMIT || (args.child_tid & 3u64) != 0u64 {
+                return Result.Err(-nr.EINVAL);
+            }
+        }
+        if (args.flags & CLONE_CHILD_CLEARTID) != 0u64 {
+            if args.child_tid >= EL0_USER_LIMIT || (args.child_tid & 3u64) != 0u64 {
+                return Result.Err(-nr.EINVAL);
+            }
+        }
+        if (args.flags & CLONE_SETTLS) != 0u64 {
+            if args.tls == 0u64 || args.tls >= EL0_USER_LIMIT {
+                return Result.Err(-nr.EINVAL);
+            }
         }
         let is_vfork = (args.flags & CLONE_VFORK) != 0u64;
         let has_stack = args.stack_base != 0u64;
-        if has_stack && args.stack_size != 0u64 {
-            if args.stack_base > EL0_USER_LIMIT || EL0_USER_LIMIT - args.stack_base < args.stack_size {
+        if has_stack {
+            if args.stack_base >= EL0_USER_LIMIT {
+                return Result.Err(-nr.EINVAL);
+            }
+            if args.stack_size != 0u64 && EL0_USER_LIMIT - args.stack_base < args.stack_size {
                 return Result.Err(-nr.EINVAL);
             }
         }
@@ -806,7 +859,7 @@ impl VmaSpace {
         expected: u32,
         current: u32,
     ) -> Result<Option<BrokerMsg>, isize> {
-        if (va & 3u64) != 0u64 {
+        if va == 0u64 || va >= EL0_USER_LIMIT || (va & 3u64) != 0u64 {
             return Result.Err(-nr.EINVAL);
         }
         if current != expected {
@@ -872,12 +925,20 @@ impl VmaSpace {
         }
         let mut woken: u32 = 0u32;
         for i in 0usize..MAX_FUTEX_WAITERS {
-            if woken < max_wake && self.waiters[i].active && self.waiters[i].aspace_id == self.aspace_id && self.waiters[i].va == va {
+            if woken < max_wake && self.waiters[i].active && self.waiters[i].aspace_id == self.aspace_id && self.waiters[i].va == va && self.waiters[i].is_private == is_priv {
                 self.waiters[i].active = false;
                 woken = woken +% 1u32;
             }
         }
         return (woken, Option.None);
+    }
+
+    pub fn vma_futex_unwait_tid(&mut self, va: u64, tid: i32) {
+        for i in 0usize..MAX_FUTEX_WAITERS {
+            if self.waiters[i].active && self.waiters[i].aspace_id == self.aspace_id && self.waiters[i].va == va && self.waiters[i].tid == tid {
+                self.waiters[i].active = false;
+            }
+        }
     }
 
     pub fn broker_handoff(

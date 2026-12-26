@@ -86,13 +86,15 @@ pub fn compositor_try_init(
 }
 
 pub fn compositor_init(screen_w: u32, screen_h: u32, screen_stride: u32) -> BraceCompositor {
-    let max_w = 0xFFFF_FFFFu32 / 4u32;
-    let safe_w = if screen_w > max_w then max_w else screen_w;
-    let min_stride = safe_w * 4u32;
-    let aligned_stride = if screen_stride < min_stride then min_stride else screen_stride;
+    let clamped_w = if screen_w == 0u32 then 1u32 else (if screen_w > ring_proto.MAX_SURFACE_DIM then ring_proto.MAX_SURFACE_DIM else screen_w);
+    let clamped_h = if screen_h == 0u32 then 1u32 else (if screen_h > ring_proto.MAX_SURFACE_DIM then ring_proto.MAX_SURFACE_DIM else screen_h);
+    let min_stride = clamped_w * 4u32;
+    let raw_stride = if screen_stride < min_stride then min_stride else screen_stride;
+    let capped_stride = if raw_stride > ring_proto.MAX_STRIDE_BYTES then ring_proto.MAX_STRIDE_BYTES else raw_stride;
+    let aligned_stride = (capped_stride / 4u32) * 4u32;
     return BraceCompositor.{
-        screen_w: safe_w,
-        screen_h: screen_h,
+        screen_w: clamped_w,
+        screen_h: clamped_h,
         screen_stride: aligned_stride,
         surfaces: [empty_surface(); 32],
         direct_scanout_obj: 0u64,
@@ -115,11 +117,23 @@ pub fn register_surface(
     if surface_id == 0u32 {
         return Result.Err(ring_proto.UiProtoError.InvalidHandle);
     }
+    if domain_id != 0u32 && z_order >= 300u32 {
+        return Result.Err(ring_proto.UiProtoError.InvalidHandle);
+    }
+    if domain_id == 0u32 && z_order > 1100u32 {
+        return Result.Err(ring_proto.UiProtoError.InvalidHandle);
+    }
     if width == 0u32 || height == 0u32 {
         return Result.Err(ring_proto.UiProtoError.ZeroDimension);
     }
     if width > ring_proto.MAX_SURFACE_DIM || height > ring_proto.MAX_SURFACE_DIM {
         return Result.Err(ring_proto.UiProtoError.DimensionTooLarge);
+    }
+    if x >= comp.screen_w || y >= comp.screen_h {
+        return Result.Err(ring_proto.UiProtoError.DamageOutOfBounds);
+    }
+    if width > comp.screen_w - x || height > comp.screen_h - y {
+        return Result.Err(ring_proto.UiProtoError.DamageOutOfBounds);
     }
     let mut dup: usize = 0usize;
     while dup < MAX_SURFACES {
@@ -166,11 +180,24 @@ pub fn apply_native_commit(
             return Result.Err(err);
         }
     }
+    let mut k: usize = 0usize;
+    while k < MAX_SURFACES {
+        if comp.surfaces[k].active && comp.surfaces[k].backing_obj_id == commit.backing_obj_id && comp.surfaces[k].domain_id != caller_domain_id {
+            return Result.Err(ring_proto.UiProtoError.InvalidHandle);
+        }
+        k = k + 1usize;
+    }
     let mut i: usize = 0usize;
     while i < MAX_SURFACES {
         if comp.surfaces[i].active && comp.surfaces[i].surface_id == commit.surface_id {
             if comp.surfaces[i].domain_id != caller_domain_id {
                 return Result.Err(ring_proto.UiProtoError.InvalidHandle);
+            }
+            if comp.surfaces[i].x >= comp.screen_w || comp.surfaces[i].y >= comp.screen_h {
+                return Result.Err(ring_proto.UiProtoError.DamageOutOfBounds);
+            }
+            if commit.width > comp.screen_w - comp.surfaces[i].x || commit.height > comp.screen_h - comp.surfaces[i].y {
+                return Result.Err(ring_proto.UiProtoError.DamageOutOfBounds);
             }
             comp.surfaces[i].width = commit.width;
             comp.surfaces[i].height = commit.height;
@@ -228,12 +255,8 @@ pub fn select_present_mode(comp: &mut BraceCompositor) -> ScanoutMode {
             && top.width == comp.screen_w
             && top.height == comp.screen_h;
         let stride_matches = top.stride_bytes == comp.screen_stride;
-        let scanout_fmt_ok = top.format == ring_proto.DRM_FORMAT_XRGB8888
-            || (top.format == ring_proto.DRM_FORMAT_ARGB8888 && top.opaque);
-        if covers_screen && stride_matches && !has_overlay && top.opaque && scanout_fmt_ok {
-            if !top.dirty {
-                return ScanoutMode.IdleNoDamage;
-            }
+        let scanout_fmt_ok = top.format == ring_proto.DRM_FORMAT_XRGB8888;
+        if top.dirty && covers_screen && stride_matches && !has_overlay && top.opaque && scanout_fmt_ok {
             comp.direct_scanout_obj = top.backing_obj_id;
             comp.surfaces[top_idx].dirty = false;
             comp.frames_presented = comp.frames_presented +% 1u64;
@@ -339,6 +362,8 @@ pub fn blit_damage_rect_xrgb(
 pub fn route_touch_hit_test(comp: &BraceCompositor, ev: ring_proto.TouchEvent) -> Option<u32> {
     let mut best_id: u32 = 0u32;
     let mut best_z: u32 = 0u32;
+    let mut best_domain: u32 = 0u32;
+    let mut tie_cross_domain: bool = false;
     let mut found: bool = false;
     let mut i: usize = 0usize;
     while i < MAX_SURFACES {
@@ -347,16 +372,24 @@ pub fn route_touch_hit_test(comp: &BraceCompositor, ev: ring_proto.TouchEvent) -
             let in_x = ev.x_px >= s.x && (ev.x_px - s.x) < s.width;
             let in_y = ev.y_px >= s.y && (ev.y_px - s.y) < s.height;
             if in_x && in_y {
-                if !found || s.z_order >= best_z {
+                if !found || s.z_order > best_z {
                     found = true;
                     best_id = s.surface_id;
                     best_z = s.z_order;
+                    best_domain = s.domain_id;
+                    tie_cross_domain = false;
+                } else if s.z_order == best_z {
+                    if s.domain_id != best_domain {
+                        tie_cross_domain = true;
+                    } else if s.surface_id >= best_id {
+                        best_id = s.surface_id;
+                    }
                 }
             }
         }
         i = i + 1usize;
     }
-    if found {
+    if found && !tie_cross_domain {
         return Option.Some(best_id);
     }
     return Option.None;

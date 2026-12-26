@@ -1,2 +1,5 @@
 name = "bionic_jni"
 kind = "lib"
+
+[dependencies]
+art_rt = { path = "../../dex/art_rt" }

@@ -1,0 +1,1530 @@
+import hal.barriers;
+import hal.gicv3;
+import hal.hw_state;
+import hal.mmio;
+import hal.sysreg;
+import hal.trap_frame;
+import kernel_core.broker;
+import kernel_core.cap;
+import kernel_core.sched;
+import kernel_core.slab;
+
+pub const VEC_EL1_SPX_SYNC: usize = 4usize;
+pub const VEC_EL1_SPX_IRQ: usize = 5usize;
+pub const VEC_EL0_A64_SYNC: usize = 8usize;
+pub const VEC_EL0_A64_IRQ: usize = 9usize;
+
+pub const EC_BTI: u32 = 0x0Du32;
+pub const EC_SVC_A64: u32 = 0x15u32;
+pub const EC_FPAC: u32 = 0x1Cu32;
+pub const EC_IABT_LOWER: u32 = 0x20u32;
+pub const EC_PC_ALIGN: u32 = 0x22u32;
+pub const EC_DABT_LOWER: u32 = 0x24u32;
+pub const EC_SP_ALIGN: u32 = 0x26u32;
+
+pub const INTID_NS_PHYS_TIMER: u32 = 30u32;
+pub const INTID_VIRT_TIMER: u32 = 27u32;
+
+pub const SYS_CAP_IPC_SEND: u64 = 0x100u64;
+pub const SYS_CAP_IPC_RECV: u64 = 0x101u64;
+pub const SYS_FUTEX_WAIT: u64 = 0x102u64;
+pub const SYS_FUTEX_WAKE: u64 = 0x103u64;
+pub const SYS_SCHED_YIELD: u64 = 0x104u64;
+pub const SYS_LINUX_EXIT: u64 = 93u64;
+pub const SYS_LINUX_EXIT_GROUP: u64 = 94u64;
+pub const SYS_LINUX_SCHED_YIELD: u64 = 124u64;
+pub const SYS_LINUX_GETPID: u64 = 172u64;
+pub const SYS_LINUX_GETTID: u64 = 178u64;
+pub const SYS_LINUX_MAX_NR: u64 = 512u64;
+
+pub const ERR_PERM: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
+pub const ERR_AGAIN: u64 = 0xFFFF_FFFF_FFFF_FFF5u64;
+pub const ERR_ACCES: u64 = 0xFFFF_FFFF_FFFF_FFF3u64;
+pub const ERR_INVAL: u64 = 0xFFFF_FFFF_FFFF_FFEAu64;
+pub const ERR_NOSYS: u64 = 0xFFFF_FFFF_FFFF_FFDAu64;
+
+pub const PER_CORE_TRAP_STATE_OFF: usize = 32usize;
+pub const TRAP_ARENA_PAGES: usize = 5usize;
+pub const ARENA_EXITS_OFF: usize = 0x0200usize;
+pub const ARENA_PIPES_OFF: usize = 0x0400usize;
+pub const ARENA_WAITERS_OFF: usize = 0x0800usize;
+pub const ARENA_CSPACE_OFF: usize = 0x1000usize;
+pub const ARENA_TASKS_OFF: usize = 0x2000usize;
+
+pub enum TrapOutcome {
+    ReturnSameTask,
+    SwitchedContext,
+    KilledDomainSwitched,
+    NoRunnableTasks,
+    RejectedForgedContext,
+    El1SyncHandled,
+    El1FaultHalted,
+    InvalidFrameSp,
+}
+
+impl Copy for TrapOutcome {}
+
+pub struct TrapArena {
+    pub hdr_va: usize,
+    pub tasks_va: usize,
+    pub cspace_va: usize,
+    pub waiters_va: usize,
+    pub exits_va: usize,
+    pub pipes_va: usize,
+}
+
+impl Copy for TrapArena {}
+
+pub struct TrapRuntimeHdr {
+    pub active_idx: usize,
+    pub use_hw_clrbhb: bool,
+    pub cspace_next_gen: u32,
+    pub broker_next_pipe_id: u64,
+    pub gicd_base: usize,
+    pub gicr_base: usize,
+    pub timer_reload_ticks: u64,
+    pub tick_ns: u64,
+    pub now_ns: u64,
+    pub hw_mode: bool,
+    pub injected_intid: u32,
+    pub svc_count: u64,
+    pub irq_count: u64,
+    pub timer_rearm_count: u64,
+    pub context_switch_count: u64,
+    pub killed_domain_count: u64,
+    pub last_svc_nr: u64,
+    pub last_svc_args: [u64; 6],
+    pub last_fault_ec: u32,
+    pub last_fault_far: u64,
+    pub last_killed_domain: u32,
+    pub last_ttbr0_switched: u64,
+    pub last_asid_switched: u16,
+    pub last_eoi_intid: u32,
+    pub last_dir_intid: u32,
+    pub ipc_msg_count: u64,
+    pub last_ipc_slot: u32,
+    pub last_ipc_tag: u64,
+    pub ipc_tags: [u64; 64],
+    pub ipc_tag_valid: [bool; 64],
+}
+
+impl Copy for TrapRuntimeHdr {}
+
+pub struct TrapKernelState {
+    pub sched: sched.McsScheduler,
+    pub cspace: cap.CSpace,
+    pub broker: broker.BraceBroker,
+    pub gicd_base: usize,
+    pub gicr_base: usize,
+    pub timer_reload_ticks: u64,
+    pub tick_ns: u64,
+    pub now_ns: u64,
+    pub hw_mode: bool,
+    pub injected_intid: u32,
+    pub svc_count: u64,
+    pub irq_count: u64,
+    pub timer_rearm_count: u64,
+    pub context_switch_count: u64,
+    pub killed_domain_count: u64,
+    pub last_svc_nr: u64,
+    pub last_svc_args: [u64; 6],
+    pub last_fault_ec: u32,
+    pub last_fault_far: u64,
+    pub last_killed_domain: u32,
+    pub last_ttbr0_switched: u64,
+    pub last_asid_switched: u16,
+    pub last_eoi_intid: u32,
+    pub last_dir_intid: u32,
+    pub ipc_msg_count: u64,
+    pub last_ipc_slot: u32,
+    pub last_ipc_tag: u64,
+    pub ipc_tags: [u64; 64],
+    pub ipc_tag_valid: [bool; 64],
+}
+
+pub fn trap_hdr_init(
+    gicd_base: usize,
+    gicr_base: usize,
+    timer_reload_ticks: u64,
+    tick_ns: u64,
+    hw_mode: bool,
+) -> TrapRuntimeHdr {
+    return TrapRuntimeHdr.{
+        active_idx: 0usize,
+        use_hw_clrbhb: if hw_mode then sysreg.has_feat_clrbhb() else false,
+        cspace_next_gen: 1u32,
+        broker_next_pipe_id: 1u64,
+        gicd_base: gicd_base,
+        gicr_base: gicr_base,
+        timer_reload_ticks: timer_reload_ticks,
+        tick_ns: tick_ns,
+        now_ns: 0u64,
+        hw_mode: hw_mode,
+        injected_intid: gicv3.INTID_SPURIOUS_1023,
+        svc_count: 0u64,
+        irq_count: 0u64,
+        timer_rearm_count: 0u64,
+        context_switch_count: 0u64,
+        killed_domain_count: 0u64,
+        last_svc_nr: 0u64,
+        last_svc_args: [0u64; 6],
+        last_fault_ec: 0u32,
+        last_fault_far: 0u64,
+        last_killed_domain: 0u32,
+        last_ttbr0_switched: 0u64,
+        last_asid_switched: 0u16,
+        last_eoi_intid: 0u32,
+        last_dir_intid: 0u32,
+        ipc_msg_count: 0u64,
+        last_ipc_slot: 0u32,
+        last_ipc_tag: 0u64,
+        ipc_tags: [0u64; 64],
+        ipc_tag_valid: [false; 64],
+    };
+}
+
+pub fn trap_arena_from_base(arena_base_va: usize) -> Option<TrapArena> {
+    if arena_base_va == 0usize || (arena_base_va & 0xfffusize) != 0usize {
+        return Option.None;
+    }
+    if arena_base_va < trap_frame.TRAP_KERNEL_VA_MIN {
+        return Option.None;
+    }
+    let total_bytes = TRAP_ARENA_PAGES * slab.PAGE_BYTES;
+    if arena_base_va > trap_frame.TRAP_MAX_ADDR - total_bytes {
+        return Option.None;
+    }
+    return Option.Some(TrapArena.{
+        hdr_va: arena_base_va,
+        tasks_va: arena_base_va + ARENA_TASKS_OFF,
+        cspace_va: arena_base_va + ARENA_CSPACE_OFF,
+        waiters_va: arena_base_va + ARENA_WAITERS_OFF,
+        exits_va: arena_base_va + ARENA_EXITS_OFF,
+        pipes_va: arena_base_va + ARENA_PIPES_OFF,
+    });
+}
+
+pub fn bind_trap_arena_base(per_core: *mut slab.PerCoreState, arena_base_va: usize) -> bool {
+    let pc_addr = per_core as usize;
+    if pc_addr == 0usize || (pc_addr & 7usize) != 0usize {
+        return false;
+    }
+    let Option.Some(_) = trap_arena_from_base(arena_base_va) else {
+        return false;
+    };
+    return hw_state.slab_write_u64_checked(pc_addr + PER_CORE_TRAP_STATE_OFF, arena_base_va as u64);
+}
+
+pub fn trap_state_init(
+    gicd_base: usize,
+    gicr_base: usize,
+    timer_reload_ticks: u64,
+    tick_ns: u64,
+    hw_mode: bool,
+) -> TrapKernelState {
+    return TrapKernelState.{
+        sched: sched.mcs_init(),
+        cspace: cap.cspace_new(),
+        broker: broker.broker_new(),
+        gicd_base: gicd_base,
+        gicr_base: gicr_base,
+        timer_reload_ticks: timer_reload_ticks,
+        tick_ns: tick_ns,
+        now_ns: 0u64,
+        hw_mode: hw_mode,
+        injected_intid: gicv3.INTID_SPURIOUS_1023,
+        svc_count: 0u64,
+        irq_count: 0u64,
+        timer_rearm_count: 0u64,
+        context_switch_count: 0u64,
+        killed_domain_count: 0u64,
+        last_svc_nr: 0u64,
+        last_svc_args: [0u64; 6],
+        last_fault_ec: 0u32,
+        last_fault_far: 0u64,
+        last_killed_domain: 0u32,
+        last_ttbr0_switched: 0u64,
+        last_asid_switched: 0u16,
+        last_eoi_intid: 0u32,
+        last_dir_intid: 0u32,
+        ipc_msg_count: 0u64,
+        last_ipc_slot: 0u32,
+        last_ipc_tag: 0u64,
+        ipc_tags: [0u64; 64],
+        ipc_tag_valid: [false; 64],
+    };
+}
+
+fn scrub_frame_regs(frame: &mut trap_frame.TrapFrameSnapshot) {
+    let mut i: usize = 0usize;
+    while i < trap_frame.TRAP_GPR_COUNT {
+        frame.gprs[i] = 0u64;
+        i = i + 1usize;
+    }
+    frame.sp_el0 = 0u64;
+    frame.elr_el1 = 0u64;
+    frame.spsr_el1 = 0u64;
+    frame.tpidr_el0 = 0u64;
+}
+
+pub fn sanitize_el0_frame_and_ctx(frame: &trap_frame.TrapFrameSnapshot, ctx: &sched.SchedContext) -> bool {
+    if !sysreg.is_valid_el0_spsr(frame.spsr_el1) {
+        return false;
+    }
+    if !sysreg.is_valid_el0_elr(frame.elr_el1) {
+        return false;
+    }
+    if !sysreg.is_valid_el0_sp(frame.sp_el0) {
+        return false;
+    }
+    if ctx.killed || !ctx.runnable || ctx.domain_id == 0u32 || ctx.asid == 0u16 || ctx.asid_generation == 0u64 {
+        return false;
+    }
+    if ctx.ttbr0_pa == 0u64 || (ctx.ttbr0_pa & 0xfffu64) != 0u64 {
+        return false;
+    }
+    if (ctx.ttbr0_pa & (~0x0000_ffff_ffff_f000u64)) != 0u64 {
+        return false;
+    }
+    return true;
+}
+
+pub fn sanitize_el0_return_frame(frame: &trap_frame.TrapFrameSnapshot, state: &TrapKernelState) -> bool {
+    let idx = state.sched.active_idx;
+    if idx >= sched.MAX_THREADS {
+        return false;
+    }
+    let ctx = state.sched.tasks[idx];
+    return sanitize_el0_frame_and_ctx(frame, &ctx);
+}
+
+fn switch_ctx_into_frame(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    from_domain: u32,
+    next_ctx: &sched.SchedContext,
+    hw_mode: bool,
+    use_hw_clrbhb: bool,
+) -> bool {
+    if !sched.sched_load_trap_frame(next_ctx, frame) {
+        return false;
+    }
+    if from_domain != 0u32 && from_domain != next_ctx.domain_id && hw_mode {
+        sched.clear_bhb(use_hw_clrbhb);
+        let _ = hw_state.clear_fp_sve_cross_domain();
+    }
+    if hw_mode {
+        if !hw_state.switch_el0_tls_and_ttbr0(
+            next_ctx.tpidr_el0,
+            next_ctx.tpidrro_el0,
+            next_ctx.ttbr0_pa,
+            next_ctx.asid,
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn switch_to_task_in_place(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    state: &mut TrapKernelState,
+    from_idx: usize,
+    to_idx: usize,
+    save_outgoing: bool,
+) -> bool {
+    if to_idx >= sched.MAX_THREADS {
+        return false;
+    }
+    let mut from_domain: u32 = 0u32;
+    if from_idx < sched.MAX_THREADS {
+        from_domain = state.sched.tasks[from_idx].domain_id;
+        if save_outgoing && !state.sched.tasks[from_idx].killed {
+            sched.sched_save_trap_frame(&mut state.sched.tasks[from_idx], frame);
+        }
+    }
+    let next_ctx = state.sched.tasks[to_idx];
+    if !switch_ctx_into_frame(frame, from_domain, &next_ctx, state.hw_mode, state.sched.use_hw_clrbhb) {
+        return false;
+    }
+    state.sched.active_idx = to_idx;
+    state.last_ttbr0_switched = next_ctx.ttbr0_pa;
+    state.last_asid_switched = next_ctx.asid;
+    state.context_switch_count = state.context_switch_count +% 1u64;
+    return true;
+}
+
+fn empty_cap_entry() -> cap.CapEntry {
+    return cap.empty_entry();
+}
+
+fn empty_waiter() -> broker.FutexWaiter {
+    return broker.FutexWaiter.{
+        key: broker.FutexKey.{ backing_obj_id: 0u64, byte_offset: 0u64 },
+        obj_gen: 0u32,
+        tid: 0u32,
+        domain_id: 0u32,
+        active: false,
+    };
+}
+
+fn empty_exit_notice() -> broker.ExitNotice {
+    return broker.ExitNotice.{
+        pid: 0u32,
+        domain_id: 0u32,
+        status: 0i32,
+        valid: false,
+    };
+}
+
+fn arena_load_task(arena: &TrapArena, idx: usize) -> Option<sched.SchedContext> {
+    if idx >= sched.MAX_THREADS {
+        return Option.None;
+    }
+    return trap_frame.load_kernel_flat_elem::<sched.SchedContext>(arena.tasks_va, idx, sched.sched_blank_context());
+}
+
+fn arena_store_task(arena: &TrapArena, idx: usize, ctx: &sched.SchedContext) -> bool {
+    if idx >= sched.MAX_THREADS {
+        return false;
+    }
+    return trap_frame.store_kernel_flat_elem::<sched.SchedContext>(arena.tasks_va, idx, ctx);
+}
+
+fn arena_reap_domain_waiters_and_exits(arena: &TrapArena, domain_id: u32) {
+    let mut wi: usize = 0usize;
+    while wi < broker.MAX_WAITERS {
+        let Option.Some(mut w) = trap_frame.load_kernel_flat_elem::<broker.FutexWaiter>(arena.waiters_va, wi, empty_waiter()) else {
+            wi = wi + 1usize;
+            continue;
+        };
+        if w.active && w.domain_id == domain_id {
+            w.active = false;
+            let _ = trap_frame.store_kernel_flat_elem::<broker.FutexWaiter>(arena.waiters_va, wi, &w);
+        }
+        wi = wi + 1usize;
+    }
+    let mut ei: usize = 0usize;
+    while ei < broker.MAX_WAIT_STATUS {
+        let Option.Some(mut ex) = trap_frame.load_kernel_flat_elem::<broker.ExitNotice>(arena.exits_va, ei, empty_exit_notice()) else {
+            ei = ei + 1usize;
+            continue;
+        };
+        if ex.valid && ex.domain_id == domain_id {
+            ex.valid = false;
+            let _ = trap_frame.store_kernel_flat_elem::<broker.ExitNotice>(arena.exits_va, ei, &ex);
+        }
+        ei = ei + 1usize;
+    }
+}
+
+fn arena_kill_domain(arena: &TrapArena, domain_id: u32, hw_mode: bool) -> u32 {
+    if domain_id == 0u32 {
+        return 0u32;
+    }
+    let mut killed_count: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < sched.MAX_THREADS {
+        let Option.Some(mut t) = arena_load_task(arena, i) else {
+            i = i + 1usize;
+            continue;
+        };
+        if t.domain_id == domain_id {
+            let asid = t.asid;
+            if sched.sched_task_kill(&mut t) {
+                let _ = arena_store_task(arena, i, &t);
+                killed_count = killed_count +% 1u32;
+                if hw_mode && asid != 0u16 {
+                    hw_state.tlbi_aside1is_single(asid);
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    arena_reap_domain_waiters_and_exits(arena, domain_id);
+    return killed_count;
+}
+
+fn arena_has_live_el0_task(arena: &TrapArena) -> bool {
+    let mut i: usize = 0usize;
+    while i < sched.MAX_THREADS {
+        let Option.Some(t) = arena_load_task(arena, i) else {
+            i = i + 1usize;
+            continue;
+        };
+        if !t.killed && t.domain_id != 0u32 && t.asid != 0u16 {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn arena_pick_next(arena: &TrapArena, hdr: &mut TrapRuntimeHdr, rotate_from_cur: bool) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < sched.MAX_THREADS {
+        let Option.Some(mut t) = arena_load_task(arena, i) else {
+            i = i + 1usize;
+            continue;
+        };
+        sched.sched_task_replenish(&mut t, hdr.now_ns);
+        let _ = arena_store_task(arena, i, &t);
+        i = i + 1usize;
+    }
+    let cur = hdr.active_idx;
+    if !rotate_from_cur && cur < sched.MAX_THREADS {
+        let Option.Some(cur_t) = arena_load_task(arena, cur) else {
+            return Option.None;
+        };
+        if sched.sched_task_is_eligible(&cur_t) && cur_t.ticks_left > 0u32 {
+            let mut higher: bool = false;
+            let mut j: usize = 0usize;
+            while j < sched.MAX_THREADS {
+                if j != cur {
+                    let Option.Some(tj) = arena_load_task(arena, j) else {
+                        j = j + 1usize;
+                        continue;
+                    };
+                    if sched.sched_task_is_eligible(&tj) && tj.priority > cur_t.priority {
+                        higher = true;
+                        break;
+                    }
+                }
+                j = j + 1usize;
+            }
+            if !higher {
+                return Option.Some(cur);
+            }
+        }
+    }
+    let start = if rotate_from_cur && cur < sched.MAX_THREADS then (cur + 1usize) % sched.MAX_THREADS else if cur < sched.MAX_THREADS then (cur + 1usize) % sched.MAX_THREADS else 0usize;
+    let mut best: Option<usize> = Option.None;
+    let mut best_prio: u32 = 0u32;
+    let mut step: usize = 0usize;
+    while step < sched.MAX_THREADS {
+        let idx = (start + step) % sched.MAX_THREADS;
+        let Option.Some(t) = arena_load_task(arena, idx) else {
+            step = step + 1usize;
+            continue;
+        };
+        if sched.sched_task_is_eligible(&t) {
+            let take = match best {
+                Option.None => true,
+                Option.Some(_) => t.priority > best_prio,
+            };
+            if take {
+                best = Option.Some(idx);
+                best_prio = t.priority;
+            }
+        }
+        step = step + 1usize;
+    }
+    match best {
+        Option.Some(next_idx) => {
+            let Option.Some(mut nt) = arena_load_task(arena, next_idx) else {
+                return Option.None;
+            };
+            nt.ticks_left = if nt.quantum_ticks > 0u32 then nt.quantum_ticks else sched.DEFAULT_QUANTUM_TICKS;
+            let _ = arena_store_task(arena, next_idx, &nt);
+            return Option.Some(next_idx);
+        }
+        Option.None => {
+            return Option.None;
+        }
+    }
+}
+
+fn arena_switch_to_task(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    arena: &TrapArena,
+    hdr: &mut TrapRuntimeHdr,
+    from_idx: usize,
+    to_idx: usize,
+    save_outgoing: bool,
+) -> bool {
+    let Option.Some(next_ctx) = arena_load_task(arena, to_idx) else {
+        return false;
+    };
+    let mut from_domain: u32 = 0u32;
+    if from_idx < sched.MAX_THREADS {
+        let Option.Some(mut from_ctx) = arena_load_task(arena, from_idx) else {
+            return false;
+        };
+        from_domain = from_ctx.domain_id;
+        if save_outgoing && !from_ctx.killed {
+            sched.sched_save_trap_frame(&mut from_ctx, frame);
+            let _ = arena_store_task(arena, from_idx, &from_ctx);
+        }
+    }
+    if !switch_ctx_into_frame(frame, from_domain, &next_ctx, hdr.hw_mode, hdr.use_hw_clrbhb) {
+        return false;
+    }
+    hdr.active_idx = to_idx;
+    hdr.last_ttbr0_switched = next_ctx.ttbr0_pa;
+    hdr.last_asid_switched = next_ctx.asid;
+    hdr.context_switch_count = hdr.context_switch_count +% 1u64;
+    return true;
+}
+
+fn arena_lookup_cap(arena: &TrapArena, h: cap.CapHandle, required_rights: u32) -> Option<cap.CapEntry> {
+    if h.gen == 0u32 || (h.slot as usize) >= cap.MAX_CAPS {
+        return Option.None;
+    }
+    let Option.Some(e) = trap_frame.load_kernel_flat_elem::<cap.CapEntry>(arena.cspace_va, h.slot as usize, empty_cap_entry()) else {
+        return Option.None;
+    };
+    if e.gen != h.gen || e.revoked || (e.rights & required_rights) != required_rights {
+        return Option.None;
+    }
+    let is_empty = match e.kind {
+        cap.CapKind.Empty => true,
+        _ => false,
+    };
+    if is_empty {
+        return Option.None;
+    }
+    return Option.Some(e);
+}
+
+fn arena_futex_wait_add(arena: &TrapArena, key: broker.FutexKey, tid: u32, domain_id: u32) -> bool {
+    if (key.byte_offset & 3u64) != 0u64 || domain_id == 0u32 {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < broker.MAX_WAITERS {
+        let Option.Some(w) = trap_frame.load_kernel_flat_elem::<broker.FutexWaiter>(arena.waiters_va, i, empty_waiter()) else {
+            return false;
+        };
+        if !w.active {
+            let nw = broker.FutexWaiter.{
+                key: key,
+                obj_gen: 1u32,
+                tid: tid,
+                domain_id: domain_id,
+                active: true,
+            };
+            return trap_frame.store_kernel_flat_elem::<broker.FutexWaiter>(arena.waiters_va, i, &nw);
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn arena_futex_wake_tasks(arena: &TrapArena, key: broker.FutexKey, caller_domain: u32, max_wake: u32) -> u32 {
+    let mut woken: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < broker.MAX_WAITERS && woken < max_wake {
+        let Option.Some(mut w) = trap_frame.load_kernel_flat_elem::<broker.FutexWaiter>(arena.waiters_va, i, empty_waiter()) else {
+            i = i + 1usize;
+            continue;
+        };
+        if w.active && w.domain_id == caller_domain && broker.futex_key_eq(w.key, key) {
+            w.active = false;
+            let _ = trap_frame.store_kernel_flat_elem::<broker.FutexWaiter>(arena.waiters_va, i, &w);
+            let mut j: usize = 0usize;
+            while j < sched.MAX_THREADS {
+                let Option.Some(mut t) = arena_load_task(arena, j) else {
+                    j = j + 1usize;
+                    continue;
+                };
+                if t.id == w.tid && t.domain_id == w.domain_id && !t.killed {
+                    t.runnable = true;
+                    let _ = arena_store_task(arena, j, &t);
+                    break;
+                }
+                j = j + 1usize;
+            }
+            woken = woken +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    return woken;
+}
+
+fn arena_record_exit(arena: &TrapArena, pid: u32, domain_id: u32, status: i32) {
+    let mut i: usize = 0usize;
+    while i < broker.MAX_WAIT_STATUS {
+        let Option.Some(ex) = trap_frame.load_kernel_flat_elem::<broker.ExitNotice>(arena.exits_va, i, empty_exit_notice()) else {
+            return;
+        };
+        if !ex.valid {
+            let nx = broker.ExitNotice.{
+                pid: pid,
+                domain_id: domain_id,
+                status: status,
+                valid: true,
+            };
+            let _ = trap_frame.store_kernel_flat_elem::<broker.ExitNotice>(arena.exits_va, i, &nx);
+            return;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn record_svc_hdr(
+    nr: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+) -> (u64, [u64; 6]) {
+    return (nr, [a0, a1, a2, a3, a4, a5]);
+}
+
+fn eval_irq_hw_ack(
+    hw_mode: bool,
+    gicd_base: usize,
+    gicr_base: usize,
+    injected_intid: u32,
+    timer_reload_ticks: u64,
+) -> (Option<u32>, bool, bool) {
+    if hw_mode {
+        let Option.Some(gicd) = mmio.open_device_mmio(gicd_base, 0x10000usize) else {
+            return (Option.None, false, true);
+        };
+        let Option.Some(gicr) = mmio.open_device_mmio(gicr_base, 0x20000usize) else {
+            return (Option.None, false, true);
+        };
+        let Option.Some(gic) = gicv3.Gicv3.from_regions(gicd, gicr) else {
+            return (Option.None, false, true);
+        };
+        let Option.Some(intid) = gic.ack_irq() else {
+            return (Option.None, false, false);
+        };
+        let is_timer = intid == INTID_NS_PHYS_TIMER || intid == INTID_VIRT_TIMER;
+        if intid == INTID_NS_PHYS_TIMER {
+            let _ = sysreg.write_cntp_tval_el0(timer_reload_ticks);
+        } else if intid == INTID_VIRT_TIMER {
+            let _ = sysreg.write_cntv_tval_el0(timer_reload_ticks);
+        } else if intid >= 32u32 {
+            match gic.mask_spi_and_wait_rwp(intid) {
+                Result.Ok(_) => {}
+                Result.Err(_) => {
+                    return (Option.None, false, true);
+                }
+            }
+        }
+        gic.eoi_irq(intid);
+        gic.deactivate_irq(intid);
+        return (Option.Some(intid), is_timer, false);
+    }
+    if !gicv3.is_spurious_intid(injected_intid) && gicv3.is_valid_ack_intid(injected_intid) {
+        let is_timer = injected_intid == INTID_NS_PHYS_TIMER || injected_intid == INTID_VIRT_TIMER;
+        return (Option.Some(injected_intid), is_timer, false);
+    }
+    return (Option.None, false, false);
+}
+
+fn reject_forged_arena_ctx(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    arena: &TrapArena,
+    hdr: &mut TrapRuntimeHdr,
+    fault_ec: u32,
+) -> TrapOutcome {
+    let cur = hdr.active_idx;
+    match arena_load_task(arena, cur) {
+        Option.Some(cur_ctx) => {
+            if cur_ctx.domain_id != 0u32 {
+                let _ = arena_kill_domain(arena, cur_ctx.domain_id, hdr.hw_mode);
+                hdr.last_killed_domain = cur_ctx.domain_id;
+                hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
+            }
+        }
+        Option.None => {}
+    }
+    hdr.last_fault_ec = fault_ec;
+    hdr.last_fault_far = frame.far_el1;
+    scrub_frame_regs(frame);
+    return TrapOutcome.RejectedForgedContext;
+}
+
+fn wait_el1_for_runnable_arena(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    arena: &TrapArena,
+    hdr: &mut TrapRuntimeHdr,
+    cur: usize,
+) -> bool {
+    if !hdr.hw_mode {
+        return false;
+    }
+    let _ = sysreg.msr_sys_reg::<{ sysreg.TTBR0_EL1 }>(0u64);
+    while arena_has_live_el0_task(arena) {
+        match arena_pick_next(arena, hdr, true) {
+            Option.Some(next_idx) => {
+                if arena_switch_to_task(frame, arena, hdr, cur, next_idx, false) {
+                    return true;
+                }
+                return false;
+            }
+            Option.None => {}
+        }
+        barriers.wfi();
+        let (acked_opt, is_timer, irq_hw_err) = eval_irq_hw_ack(
+            hdr.hw_mode,
+            hdr.gicd_base,
+            hdr.gicr_base,
+            hdr.injected_intid,
+            hdr.timer_reload_ticks,
+        );
+        if irq_hw_err {
+            return false;
+        }
+        match acked_opt {
+            Option.Some(intid) => {
+                hdr.irq_count = hdr.irq_count +% 1u64;
+                hdr.last_eoi_intid = intid;
+                hdr.last_dir_intid = intid;
+                if is_timer {
+                    hdr.timer_rearm_count = hdr.timer_rearm_count +% 1u64;
+                    hdr.now_ns = hdr.now_ns +% hdr.tick_ns;
+                }
+            }
+            Option.None => {}
+        }
+    }
+    return false;
+}
+
+fn outcome_needs_el0_sanitize(res: TrapOutcome) -> bool {
+    return match res {
+        TrapOutcome.ReturnSameTask => true,
+        TrapOutcome.SwitchedContext => true,
+        TrapOutcome.KilledDomainSwitched => true,
+        _ => false,
+    };
+}
+
+fn enforce_sanitized_arena_outcome(
+    res: TrapOutcome,
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    arena: &TrapArena,
+    hdr: &mut TrapRuntimeHdr,
+    fault_ec: u32,
+) -> TrapOutcome {
+    if !outcome_needs_el0_sanitize(res) {
+        return res;
+    }
+    let Option.Some(ctx) = arena_load_task(arena, hdr.active_idx) else {
+        return reject_forged_arena_ctx(frame, arena, hdr, fault_ec);
+    };
+    if !sanitize_el0_frame_and_ctx(frame, &ctx) {
+        return reject_forged_arena_ctx(frame, arena, hdr, fault_ec);
+    }
+    return res;
+}
+
+fn is_endpoint_cap(entry: &cap.CapEntry) -> bool {
+    return match entry.kind {
+        cap.CapKind.Endpoint => true,
+        _ => false,
+    };
+}
+
+fn cap_handle_from_args(a0: u64, a1: u64) -> Option<cap.CapHandle> {
+    if a0 >= (cap.MAX_CAPS as u64) || a1 == 0u64 || a1 > 0xFFFF_FFFFu64 {
+        return Option.None;
+    }
+    return Option.Some(cap.CapHandle.{ slot: a0 as% u32, gen: a1 as% u32 });
+}
+
+fn handle_arena_svc(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    arena: &TrapArena,
+    hdr: &mut TrapRuntimeHdr,
+    iss: u32,
+) -> TrapOutcome {
+    let cur = hdr.active_idx;
+    let Option.Some(mut cur_ctx) = arena_load_task(arena, cur) else {
+        scrub_frame_regs(frame);
+        return TrapOutcome.RejectedForgedContext;
+    };
+    if !sanitize_el0_frame_and_ctx(frame, &cur_ctx) {
+        return reject_forged_arena_ctx(frame, arena, hdr, EC_SVC_A64);
+    }
+    let imm16 = iss & 0xFFFFu32;
+    if imm16 != 0u32 {
+        frame.gprs[0] = ERR_NOSYS;
+        return TrapOutcome.ReturnSameTask;
+    }
+    let nr = frame.gprs[8];
+    let a0 = frame.gprs[0];
+    let a1 = frame.gprs[1];
+    let a2 = frame.gprs[2];
+    let a3 = frame.gprs[3];
+    let a4 = frame.gprs[4];
+    let a5 = frame.gprs[5];
+    hdr.svc_count = hdr.svc_count +% 1u64;
+    let (sn, sargs) = record_svc_hdr(nr, a0, a1, a2, a3, a4, a5);
+    hdr.last_svc_nr = sn;
+    hdr.last_svc_args = sargs;
+
+    if nr == SYS_CAP_IPC_SEND {
+        let Option.Some(h) = cap_handle_from_args(a0, a1) else {
+            frame.gprs[0] = ERR_ACCES;
+            return TrapOutcome.ReturnSameTask;
+        };
+        match arena_lookup_cap(arena, h, cap.RIGHT_WRITE) {
+            Option.Some(entry) => {
+                if !is_endpoint_cap(&entry) || entry.domain_id != cur_ctx.domain_id {
+                    frame.gprs[0] = ERR_ACCES;
+                } else {
+                    hdr.ipc_msg_count = hdr.ipc_msg_count +% 1u64;
+                    hdr.last_ipc_slot = h.slot;
+                    hdr.last_ipc_tag = a2;
+                    hdr.ipc_tags[h.slot as usize] = a2;
+                    hdr.ipc_tag_valid[h.slot as usize] = true;
+                    frame.gprs[0] = 0u64;
+                }
+            }
+            Option.None => {
+                frame.gprs[0] = ERR_ACCES;
+            }
+        }
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_CAP_IPC_RECV {
+        let Option.Some(h) = cap_handle_from_args(a0, a1) else {
+            frame.gprs[0] = ERR_ACCES;
+            return TrapOutcome.ReturnSameTask;
+        };
+        match arena_lookup_cap(arena, h, cap.RIGHT_READ) {
+            Option.Some(entry) => {
+                if !is_endpoint_cap(&entry) || entry.domain_id != cur_ctx.domain_id {
+                    frame.gprs[0] = ERR_ACCES;
+                } else if !hdr.ipc_tag_valid[h.slot as usize] {
+                    frame.gprs[0] = ERR_AGAIN;
+                } else {
+                    frame.gprs[0] = hdr.ipc_tags[h.slot as usize];
+                    hdr.ipc_tags[h.slot as usize] = 0u64;
+                    hdr.ipc_tag_valid[h.slot as usize] = false;
+                }
+            }
+            Option.None => {
+                frame.gprs[0] = ERR_ACCES;
+            }
+        }
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_FUTEX_WAIT {
+        if a3 != a2 {
+            frame.gprs[0] = ERR_AGAIN;
+            return TrapOutcome.ReturnSameTask;
+        }
+        let key = broker.FutexKey.{ backing_obj_id: a0, byte_offset: a1 };
+        if !arena_futex_wait_add(arena, key, cur_ctx.id, cur_ctx.domain_id) {
+            frame.gprs[0] = ERR_INVAL;
+            return TrapOutcome.ReturnSameTask;
+        }
+        frame.gprs[0] = 0u64;
+        sched.sched_save_trap_frame(&mut cur_ctx, frame);
+        cur_ctx.runnable = false;
+        let _ = arena_store_task(arena, cur, &cur_ctx);
+        match arena_pick_next(arena, hdr, true) {
+            Option.Some(next_idx) => {
+                if arena_switch_to_task(frame, arena, hdr, cur, next_idx, false) {
+                    return TrapOutcome.SwitchedContext;
+                }
+            }
+            Option.None => {}
+        }
+        if wait_el1_for_runnable_arena(frame, arena, hdr, cur) {
+            return TrapOutcome.SwitchedContext;
+        }
+        scrub_frame_regs(frame);
+        return TrapOutcome.NoRunnableTasks;
+    }
+    if nr == SYS_FUTEX_WAKE {
+        let key = broker.FutexKey.{ backing_obj_id: a0, byte_offset: a1 };
+        frame.gprs[0] = arena_futex_wake_tasks(arena, key, cur_ctx.domain_id, a2 as% u32) as u64;
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_SCHED_YIELD || nr == SYS_LINUX_SCHED_YIELD {
+        frame.gprs[0] = 0u64;
+        cur_ctx.ticks_left = 0u32;
+        let _ = arena_store_task(arena, cur, &cur_ctx);
+        match arena_pick_next(arena, hdr, true) {
+            Option.Some(next_idx) => {
+                if next_idx != cur && arena_switch_to_task(frame, arena, hdr, cur, next_idx, true) {
+                    return TrapOutcome.SwitchedContext;
+                }
+            }
+            Option.None => {}
+        }
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_LINUX_EXIT || nr == SYS_LINUX_EXIT_GROUP {
+        arena_record_exit(arena, cur_ctx.id, cur_ctx.domain_id, a0 as% i32);
+        frame.gprs[0] = 0u64;
+        let _ = arena_kill_domain(arena, cur_ctx.domain_id, hdr.hw_mode);
+        hdr.last_fault_ec = EC_SVC_A64;
+        hdr.last_killed_domain = cur_ctx.domain_id;
+        hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
+        match arena_pick_next(arena, hdr, false) {
+            Option.Some(next_idx) => {
+                if arena_switch_to_task(frame, arena, hdr, cur, next_idx, false) {
+                    return TrapOutcome.KilledDomainSwitched;
+                }
+            }
+            Option.None => {}
+        }
+        scrub_frame_regs(frame);
+        return TrapOutcome.NoRunnableTasks;
+    }
+    if nr == SYS_LINUX_GETPID {
+        frame.gprs[0] = cur_ctx.domain_id as u64;
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_LINUX_GETTID {
+        frame.gprs[0] = cur_ctx.id as u64;
+        return TrapOutcome.ReturnSameTask;
+    }
+    frame.gprs[0] = ERR_NOSYS;
+    return TrapOutcome.ReturnSameTask;
+}
+
+pub fn trap_dispatch_arena(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    vec_slot: usize,
+    arena: &TrapArena,
+    hdr: &mut TrapRuntimeHdr,
+) -> TrapOutcome {
+    let ec = ((frame.esr_el1 >> 26) & 0x3Fu64) as% u32;
+    let iss = (frame.esr_el1 & 0x01FF_FFFFu64) as% u32;
+
+    if vec_slot == VEC_EL0_A64_SYNC {
+        if ec == EC_SVC_A64 {
+            let res = handle_arena_svc(frame, arena, hdr, iss);
+            return enforce_sanitized_arena_outcome(res, frame, arena, hdr, ec);
+        }
+        hdr.last_fault_ec = ec;
+        hdr.last_fault_far = frame.far_el1;
+        let cur = hdr.active_idx;
+        match arena_load_task(arena, cur) {
+            Option.Some(cur_ctx) => {
+                if cur_ctx.domain_id != 0u32 {
+                    let _ = arena_kill_domain(arena, cur_ctx.domain_id, hdr.hw_mode);
+                    hdr.last_killed_domain = cur_ctx.domain_id;
+                    hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
+                }
+            }
+            Option.None => {}
+        }
+        match arena_pick_next(arena, hdr, false) {
+            Option.Some(next_idx) => {
+                if arena_switch_to_task(frame, arena, hdr, cur, next_idx, false) {
+                    return enforce_sanitized_arena_outcome(TrapOutcome.KilledDomainSwitched, frame, arena, hdr, ec);
+                }
+            }
+            Option.None => {}
+        }
+        scrub_frame_regs(frame);
+        return TrapOutcome.NoRunnableTasks;
+    }
+
+    if vec_slot == VEC_EL1_SPX_IRQ || vec_slot == VEC_EL0_A64_IRQ {
+        let (acked_opt, is_timer, irq_hw_err) = eval_irq_hw_ack(
+            hdr.hw_mode,
+            hdr.gicd_base,
+            hdr.gicr_base,
+            hdr.injected_intid,
+            hdr.timer_reload_ticks,
+        );
+        if irq_hw_err {
+            scrub_frame_regs(frame);
+            return TrapOutcome.El1FaultHalted;
+        }
+        let Option.Some(intid) = acked_opt else {
+            let res = if vec_slot == VEC_EL0_A64_IRQ then TrapOutcome.ReturnSameTask else TrapOutcome.El1SyncHandled;
+            return enforce_sanitized_arena_outcome(res, frame, arena, hdr, 0u32);
+        };
+        hdr.irq_count = hdr.irq_count +% 1u64;
+        hdr.last_eoi_intid = intid;
+        hdr.last_dir_intid = intid;
+        if is_timer {
+            hdr.timer_rearm_count = hdr.timer_rearm_count +% 1u64;
+            hdr.now_ns = hdr.now_ns +% hdr.tick_ns;
+            let cur = hdr.active_idx;
+            let frame_is_el0 = sysreg.is_valid_el0_spsr(frame.spsr_el1);
+            if vec_slot == VEC_EL0_A64_IRQ || frame_is_el0 {
+                let Option.Some(mut cur_ctx) = arena_load_task(arena, cur) else {
+                    return reject_forged_arena_ctx(frame, arena, hdr, 0u32);
+                };
+                if !sanitize_el0_frame_and_ctx(frame, &cur_ctx) {
+                    return reject_forged_arena_ctx(frame, arena, hdr, 0u32);
+                }
+                sched.sched_task_charge(&mut cur_ctx, hdr.tick_ns);
+                if cur_ctx.ticks_left > 0u32 {
+                    cur_ctx.ticks_left = cur_ctx.ticks_left - 1u32;
+                }
+                let _ = arena_store_task(arena, cur, &cur_ctx);
+                match arena_pick_next(arena, hdr, false) {
+                    Option.Some(next_idx) => {
+                        if next_idx != cur {
+                            if arena_switch_to_task(frame, arena, hdr, cur, next_idx, true) {
+                                return enforce_sanitized_arena_outcome(TrapOutcome.SwitchedContext, frame, arena, hdr, 0u32);
+                            }
+                            return reject_forged_arena_ctx(frame, arena, hdr, 0u32);
+                        }
+                        return enforce_sanitized_arena_outcome(TrapOutcome.ReturnSameTask, frame, arena, hdr, 0u32);
+                    }
+                    Option.None => {
+                        if wait_el1_for_runnable_arena(frame, arena, hdr, cur) {
+                            return enforce_sanitized_arena_outcome(TrapOutcome.SwitchedContext, frame, arena, hdr, 0u32);
+                        }
+                        scrub_frame_regs(frame);
+                        return TrapOutcome.NoRunnableTasks;
+                    }
+                }
+            }
+            let _ = arena_pick_next(arena, hdr, false);
+            return TrapOutcome.El1SyncHandled;
+        }
+        let res = if vec_slot == VEC_EL0_A64_IRQ then TrapOutcome.ReturnSameTask else TrapOutcome.El1SyncHandled;
+        return enforce_sanitized_arena_outcome(res, frame, arena, hdr, 0u32);
+    }
+
+    if vec_slot >= 8usize && vec_slot < 16usize {
+        hdr.last_fault_ec = ec;
+        hdr.last_fault_far = frame.far_el1;
+        let cur = hdr.active_idx;
+        match arena_load_task(arena, cur) {
+            Option.Some(cur_ctx) => {
+                if cur_ctx.domain_id != 0u32 {
+                    let _ = arena_kill_domain(arena, cur_ctx.domain_id, hdr.hw_mode);
+                    hdr.last_killed_domain = cur_ctx.domain_id;
+                    hdr.killed_domain_count = hdr.killed_domain_count +% 1u64;
+                }
+            }
+            Option.None => {}
+        }
+        match arena_pick_next(arena, hdr, false) {
+            Option.Some(next_idx) => {
+                if arena_switch_to_task(frame, arena, hdr, cur, next_idx, false) {
+                    return enforce_sanitized_arena_outcome(TrapOutcome.KilledDomainSwitched, frame, arena, hdr, ec);
+                }
+            }
+            Option.None => {}
+        }
+        scrub_frame_regs(frame);
+        return TrapOutcome.NoRunnableTasks;
+    }
+
+    if vec_slot == VEC_EL1_SPX_SYNC && ec == EC_SVC_A64 && (iss & 0xFFFFu32) == 0x42u32 {
+        hdr.svc_count = hdr.svc_count +% 1u64;
+        return TrapOutcome.El1SyncHandled;
+    }
+
+    hdr.last_fault_ec = ec;
+    hdr.last_fault_far = frame.far_el1;
+    return TrapOutcome.El1FaultHalted;
+}
+
+fn kill_active_el0_domain_only(
+    frame: &trap_frame.TrapFrameSnapshot,
+    state: &mut TrapKernelState,
+    fault_ec: u32,
+) -> usize {
+    state.last_fault_ec = fault_ec;
+    state.last_fault_far = frame.far_el1;
+    let cur = state.sched.active_idx;
+    if cur < sched.MAX_THREADS {
+        let dom = state.sched.tasks[cur].domain_id;
+        let asid = state.sched.tasks[cur].asid;
+        if dom != 0u32 {
+            let _ = sched.sched_kill_domain(&mut state.sched, dom);
+            let _ = broker.broker_reap_domain(&mut state.broker, dom);
+            if state.hw_mode && asid != 0u16 {
+                hw_state.tlbi_aside1is_single(asid);
+            }
+            state.last_killed_domain = dom;
+            state.killed_domain_count = state.killed_domain_count +% 1u64;
+        }
+    }
+    return cur;
+}
+
+fn reject_forged_context(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    state: &mut TrapKernelState,
+    fault_ec: u32,
+) -> TrapOutcome {
+    let _ = kill_active_el0_domain_only(frame, state, fault_ec);
+    scrub_frame_regs(frame);
+    return TrapOutcome.RejectedForgedContext;
+}
+
+fn kill_active_el0_domain_and_switch(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    state: &mut TrapKernelState,
+    fault_ec: u32,
+) -> TrapOutcome {
+    let cur = kill_active_el0_domain_only(frame, state, fault_ec);
+    match sched.mcs_pick_next(&mut state.sched, state.now_ns) {
+        Option.Some(next_idx) => {
+            if switch_to_task_in_place(frame, state, cur, next_idx, false) {
+                return TrapOutcome.KilledDomainSwitched;
+            }
+            scrub_frame_regs(frame);
+            return TrapOutcome.NoRunnableTasks;
+        }
+        Option.None => {
+            scrub_frame_regs(frame);
+            return TrapOutcome.NoRunnableTasks;
+        }
+    }
+}
+
+fn wake_waiters_in_state(state: &mut TrapKernelState, key: broker.FutexKey, caller_domain: u32, max_wake: u32) -> u32 {
+    let mut woken: u32 = 0u32;
+    let mut i: usize = 0usize;
+    while i < broker.MAX_WAITERS && woken < max_wake {
+        let w = state.broker.waiters[i];
+        if w.active && w.domain_id == caller_domain && broker.futex_key_eq(w.key, key) {
+            state.broker.waiters[i].active = false;
+            let mut j: usize = 0usize;
+            while j < sched.MAX_THREADS {
+                if state.sched.tasks[j].id == w.tid && state.sched.tasks[j].domain_id == w.domain_id && !state.sched.tasks[j].killed {
+                    state.sched.tasks[j].runnable = true;
+                    break;
+                }
+                j = j + 1usize;
+            }
+            woken = woken +% 1u32;
+        }
+        i = i + 1usize;
+    }
+    return woken;
+}
+
+fn handle_el0_svc(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    state: &mut TrapKernelState,
+    iss: u32,
+) -> TrapOutcome {
+    if !sanitize_el0_return_frame(frame, state) {
+        return reject_forged_context(frame, state, EC_SVC_A64);
+    }
+    let imm16 = iss & 0xFFFFu32;
+    if imm16 != 0u32 {
+        frame.gprs[0] = ERR_NOSYS;
+        return TrapOutcome.ReturnSameTask;
+    }
+    let nr = frame.gprs[8];
+    let a0 = frame.gprs[0];
+    let a1 = frame.gprs[1];
+    let a2 = frame.gprs[2];
+    let a3 = frame.gprs[3];
+    let a4 = frame.gprs[4];
+    let a5 = frame.gprs[5];
+    state.svc_count = state.svc_count +% 1u64;
+    let (sn, sargs) = record_svc_hdr(nr, a0, a1, a2, a3, a4, a5);
+    state.last_svc_nr = sn;
+    state.last_svc_args = sargs;
+
+    let cur = state.sched.active_idx;
+    let cur_ctx = state.sched.tasks[cur];
+
+    if nr == SYS_CAP_IPC_SEND {
+        let Option.Some(h) = cap_handle_from_args(a0, a1) else {
+            frame.gprs[0] = ERR_ACCES;
+            return TrapOutcome.ReturnSameTask;
+        };
+        match cap.cspace_lookup(&state.cspace, h, cap.RIGHT_WRITE) {
+            Result.Ok(entry) => {
+                if !is_endpoint_cap(&entry) || entry.domain_id != cur_ctx.domain_id {
+                    frame.gprs[0] = ERR_ACCES;
+                } else {
+                    state.ipc_msg_count = state.ipc_msg_count +% 1u64;
+                    state.last_ipc_slot = h.slot;
+                    state.last_ipc_tag = a2;
+                    state.ipc_tags[h.slot as usize] = a2;
+                    state.ipc_tag_valid[h.slot as usize] = true;
+                    frame.gprs[0] = 0u64;
+                }
+            }
+            Result.Err(_) => {
+                frame.gprs[0] = ERR_ACCES;
+            }
+        }
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_CAP_IPC_RECV {
+        let Option.Some(h) = cap_handle_from_args(a0, a1) else {
+            frame.gprs[0] = ERR_ACCES;
+            return TrapOutcome.ReturnSameTask;
+        };
+        match cap.cspace_lookup(&state.cspace, h, cap.RIGHT_READ) {
+            Result.Ok(entry) => {
+                if !is_endpoint_cap(&entry) || entry.domain_id != cur_ctx.domain_id {
+                    frame.gprs[0] = ERR_ACCES;
+                } else if !state.ipc_tag_valid[h.slot as usize] {
+                    frame.gprs[0] = ERR_AGAIN;
+                } else {
+                    frame.gprs[0] = state.ipc_tags[h.slot as usize];
+                    state.ipc_tags[h.slot as usize] = 0u64;
+                    state.ipc_tag_valid[h.slot as usize] = false;
+                }
+            }
+            Result.Err(_) => {
+                frame.gprs[0] = ERR_ACCES;
+            }
+        }
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_FUTEX_WAIT {
+        if a3 != a2 {
+            frame.gprs[0] = ERR_AGAIN;
+            return TrapOutcome.ReturnSameTask;
+        }
+        let key = broker.FutexKey.{ backing_obj_id: a0, byte_offset: a1 };
+        match broker.broker_futex_wait(&mut state.broker, key, cur_ctx.id, cur_ctx.domain_id) {
+            Result.Ok(_) => {
+                frame.gprs[0] = 0u64;
+                sched.sched_save_trap_frame(&mut state.sched.tasks[cur], frame);
+                state.sched.tasks[cur].runnable = false;
+                match sched.sched_select_preempt_next(&mut state.sched, state.now_ns, 0u64) {
+                    Option.Some(next_idx) => {
+                        if switch_to_task_in_place(frame, state, cur, next_idx, false) {
+                            return TrapOutcome.SwitchedContext;
+                        }
+                    }
+                    Option.None => {}
+                }
+                scrub_frame_regs(frame);
+                return TrapOutcome.NoRunnableTasks;
+            }
+            Result.Err(_) => {
+                frame.gprs[0] = ERR_INVAL;
+                return TrapOutcome.ReturnSameTask;
+            }
+        }
+    }
+    if nr == SYS_FUTEX_WAKE {
+        let key = broker.FutexKey.{ backing_obj_id: a0, byte_offset: a1 };
+        let woken = wake_waiters_in_state(state, key, cur_ctx.domain_id, a2 as% u32);
+        frame.gprs[0] = woken as u64;
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_SCHED_YIELD || nr == SYS_LINUX_SCHED_YIELD {
+        frame.gprs[0] = 0u64;
+        state.sched.tasks[cur].ticks_left = 0u32;
+        match sched.sched_select_preempt_next(&mut state.sched, state.now_ns, 0u64) {
+            Option.Some(next_idx) => {
+                if next_idx != cur && switch_to_task_in_place(frame, state, cur, next_idx, true) {
+                    return TrapOutcome.SwitchedContext;
+                }
+            }
+            Option.None => {}
+        }
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_LINUX_EXIT || nr == SYS_LINUX_EXIT_GROUP {
+        let _ = broker.broker_record_exit(&mut state.broker, cur_ctx.id, cur_ctx.domain_id, a0 as% i32);
+        frame.gprs[0] = 0u64;
+        return kill_active_el0_domain_and_switch(frame, state, EC_SVC_A64);
+    }
+    if nr == SYS_LINUX_GETPID {
+        frame.gprs[0] = cur_ctx.domain_id as u64;
+        return TrapOutcome.ReturnSameTask;
+    }
+    if nr == SYS_LINUX_GETTID {
+        frame.gprs[0] = cur_ctx.id as u64;
+        return TrapOutcome.ReturnSameTask;
+    }
+    frame.gprs[0] = ERR_NOSYS;
+    return TrapOutcome.ReturnSameTask;
+}
+
+fn handle_irq(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    vec_slot: usize,
+    state: &mut TrapKernelState,
+) -> TrapOutcome {
+    let (acked_opt, is_timer, irq_hw_err) = eval_irq_hw_ack(
+        state.hw_mode,
+        state.gicd_base,
+        state.gicr_base,
+        state.injected_intid,
+        state.timer_reload_ticks,
+    );
+    if irq_hw_err {
+        scrub_frame_regs(frame);
+        return TrapOutcome.El1FaultHalted;
+    }
+    let Option.Some(intid) = acked_opt else {
+        return if vec_slot == VEC_EL0_A64_IRQ then TrapOutcome.ReturnSameTask else TrapOutcome.El1SyncHandled;
+    };
+    state.irq_count = state.irq_count +% 1u64;
+    state.last_eoi_intid = intid;
+    state.last_dir_intid = intid;
+    if is_timer {
+        state.timer_rearm_count = state.timer_rearm_count +% 1u64;
+        state.now_ns = state.now_ns +% state.tick_ns;
+        let cur = state.sched.active_idx;
+        let frame_is_el0 = sysreg.is_valid_el0_spsr(frame.spsr_el1);
+        if (vec_slot == VEC_EL0_A64_IRQ || frame_is_el0) && !sanitize_el0_return_frame(frame, state) {
+            return reject_forged_context(frame, state, 0u32);
+        }
+        match sched.sched_select_preempt_next(&mut state.sched, state.now_ns, state.tick_ns) {
+            Option.Some(next_idx) => {
+                if vec_slot == VEC_EL0_A64_IRQ || frame_is_el0 {
+                    if next_idx != cur {
+                        if switch_to_task_in_place(frame, state, cur, next_idx, true) {
+                            return TrapOutcome.SwitchedContext;
+                        }
+                        scrub_frame_regs(frame);
+                        return TrapOutcome.RejectedForgedContext;
+                    }
+                    return TrapOutcome.ReturnSameTask;
+                }
+                return TrapOutcome.El1SyncHandled;
+            }
+            Option.None => {
+                if vec_slot == VEC_EL0_A64_IRQ {
+                    scrub_frame_regs(frame);
+                    return TrapOutcome.NoRunnableTasks;
+                }
+                return TrapOutcome.El1SyncHandled;
+            }
+        }
+    }
+    return if vec_slot == VEC_EL0_A64_IRQ then TrapOutcome.ReturnSameTask else TrapOutcome.El1SyncHandled;
+}
+
+pub fn is_el0_sync_fault_ec(ec: u32) -> bool {
+    return ec == EC_IABT_LOWER
+        || ec == EC_DABT_LOWER
+        || ec == EC_BTI
+        || ec == EC_FPAC
+        || ec == EC_PC_ALIGN
+        || ec == EC_SP_ALIGN;
+}
+
+fn enforce_sanitized_outcome(
+    res: TrapOutcome,
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    state: &TrapKernelState,
+) -> TrapOutcome {
+    if outcome_needs_el0_sanitize(res) && !sanitize_el0_return_frame(frame, state) {
+        scrub_frame_regs(frame);
+        return TrapOutcome.RejectedForgedContext;
+    }
+    return res;
+}
+
+pub fn trap_dispatch_snapshot(
+    frame: &mut trap_frame.TrapFrameSnapshot,
+    vec_slot: usize,
+    state: &mut TrapKernelState,
+) -> TrapOutcome {
+    let ec = ((frame.esr_el1 >> 26) & 0x3Fu64) as% u32;
+    let iss = (frame.esr_el1 & 0x01FF_FFFFu64) as% u32;
+
+    if vec_slot == VEC_EL0_A64_SYNC {
+        if ec == EC_SVC_A64 {
+            let res = handle_el0_svc(frame, state, iss);
+            return enforce_sanitized_outcome(res, frame, state);
+        }
+        let res = kill_active_el0_domain_and_switch(frame, state, ec);
+        return enforce_sanitized_outcome(res, frame, state);
+    }
+
+    if vec_slot == VEC_EL1_SPX_IRQ || vec_slot == VEC_EL0_A64_IRQ {
+        let res = handle_irq(frame, vec_slot, state);
+        return enforce_sanitized_outcome(res, frame, state);
+    }
+
+    if vec_slot >= 8usize && vec_slot < 16usize {
+        let res = kill_active_el0_domain_and_switch(frame, state, ec);
+        return enforce_sanitized_outcome(res, frame, state);
+    }
+
+    if vec_slot == VEC_EL1_SPX_SYNC && ec == EC_SVC_A64 {
+        state.svc_count = state.svc_count +% 1u64;
+        return TrapOutcome.El1SyncHandled;
+    }
+
+    state.last_fault_ec = ec;
+    state.last_fault_far = frame.far_el1;
+    return TrapOutcome.El1FaultHalted;
+}
+
+pub fn validate_vectors_return_safe(outcome: TrapOutcome, frame: &trap_frame.TrapFrameSnapshot) -> bool {
+    let returning_to_el0 = match outcome {
+        TrapOutcome.ReturnSameTask => true,
+        TrapOutcome.SwitchedContext => true,
+        TrapOutcome.KilledDomainSwitched => true,
+        _ => false,
+    };
+    if returning_to_el0 {
+        return sysreg.is_valid_el0_elr(frame.elr_el1)
+            && sysreg.is_valid_el0_spsr(frame.spsr_el1)
+            && sysreg.is_valid_el0_sp(frame.sp_el0);
+    }
+    return false;
+}
+
+fn park_el1_unrecoverable() {
+    let _ = sysreg.irq_save_disable();
+    let _ = sysreg.msr_sys_reg::<{ sysreg.TTBR0_EL1 }>(0u64);
+    loop {
+        barriers.wfi();
+    }
+}
+
+pub extern "C" fn el1_trap_dispatch(frame_sp: usize, vec_slot: usize) -> usize {
+    let Option.Some(tf) = trap_frame.TrapFrame.open(frame_sp) else {
+        return 1usize;
+    };
+    let Option.Some(mut snap) = tf.load_snapshot() else {
+        return 1usize;
+    };
+    let per_core_addr = slab.current_per_core_addr();
+    if per_core_addr == 0usize || (per_core_addr & 7usize) != 0usize {
+        return 2usize;
+    }
+    let Option.Some(arena_raw) = hw_state.slab_read_u64_checked(per_core_addr + PER_CORE_TRAP_STATE_OFF) else {
+        return 2usize;
+    };
+    let Option.Some(arena) = trap_arena_from_base(arena_raw as usize) else {
+        return 2usize;
+    };
+    let init_hdr = trap_hdr_init(0usize, 0usize, 0u64, 0u64, false);
+    let Option.Some(mut hdr) = trap_frame.load_kernel_flat::<TrapRuntimeHdr>(arena.hdr_va, init_hdr) else {
+        return 2usize;
+    };
+    let outcome = trap_dispatch_arena(&mut snap, vec_slot, &arena, &mut hdr);
+    if !trap_frame.store_kernel_flat::<TrapRuntimeHdr>(arena.hdr_va, &hdr) {
+        if hdr.hw_mode {
+            park_el1_unrecoverable();
+        }
+        return 3usize;
+    }
+    if !tf.store_snapshot(&snap) {
+        if hdr.hw_mode {
+            park_el1_unrecoverable();
+        }
+        return 4usize;
+    }
+    let unrecoverable = match outcome {
+        TrapOutcome.NoRunnableTasks => true,
+        TrapOutcome.RejectedForgedContext => true,
+        TrapOutcome.El1FaultHalted => true,
+        TrapOutcome.InvalidFrameSp => true,
+        _ => false,
+    };
+    if unrecoverable && hdr.hw_mode {
+        park_el1_unrecoverable();
+    }
+    return match outcome {
+        TrapOutcome.ReturnSameTask => 0usize,
+        TrapOutcome.SwitchedContext => 0usize,
+        TrapOutcome.KilledDomainSwitched => 0usize,
+        TrapOutcome.El1SyncHandled => 0usize,
+        TrapOutcome.NoRunnableTasks => 5usize,
+        TrapOutcome.RejectedForgedContext => 6usize,
+        TrapOutcome.El1FaultHalted => 7usize,
+        TrapOutcome.InvalidFrameSp => 1usize,
+    };
+}

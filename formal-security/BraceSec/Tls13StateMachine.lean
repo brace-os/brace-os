@@ -46,11 +46,12 @@ def checkCnsa2CertVerifySig (sigScheme : Nat) : Bool :=
   isAllowedTlsSigScheme sigScheme
 def tlsMaxPlaintext : Nat := 16384
 def tlsAeadTagLen : Nat := 16
+def tlsProtectedRecordMinLen : Nat := tlsAeadTagLen + 1
 def tlsMaxCiphertext : Nat := 16640
 def tlsRecordHeaderLen : Nat := 5
 def tlsDowngradeSentinel12 : BitVec 64 := 0x444F574E47524401#64
 def tlsDowngradeSentinel11 : BitVec 64 := 0x444F574E47524400#64
-def tlsMaxRecordSeq : Nat := 0xFFFFFFFFFFFFFFFE
+def tlsMaxRecordSeq : Nat := 16777216
 def tlsMaxTrafficEpoch : Nat := 0xFFFFFFFF
 
 def tlsContentTypeChangeCipherSpec : Nat := 20
@@ -67,6 +68,7 @@ def tlsStateWaitFinished : Nat := 5
 def tlsStateConnected : Nat := 6
 def tlsStateClosed : Nat := 7
 def tlsStateAborted : Nat := 8
+def tlsStateWaitClientFinished : Nat := 9
 
 inductive TlsState where
   | start
@@ -75,6 +77,7 @@ inductive TlsState where
   | waitCert
   | waitCertVerify
   | waitFinished
+  | waitClientFinished
   | connected
   | closed
   | aborted
@@ -87,6 +90,7 @@ def TlsState.toCode : TlsState -> Nat
   | .waitCert => tlsStateWaitCert
   | .waitCertVerify => tlsStateWaitCertVerify
   | .waitFinished => tlsStateWaitFinished
+  | .waitClientFinished => tlsStateWaitClientFinished
   | .connected => tlsStateConnected
   | .closed => tlsStateClosed
   | .aborted => tlsStateAborted
@@ -237,6 +241,9 @@ def connInv (c : TlsConn) : Prop :=
       c.certVerifySigOk = true ∧
       c.serverFinishedMacOk = false ∧
       c.txSeq = 0 ∧ c.rxSeq = 0 ∧ c.txEpoch = 0 ∧ c.rxEpoch = 0
+  | .waitClientFinished =>
+      authComplete c ∧
+      c.txSeq = 0 ∧ c.rxSeq = 0 ∧ c.txEpoch = 0 ∧ c.rxEpoch = 0
   | .connected =>
       authComplete c ∧
       c.txSeq ≤ tlsMaxRecordSeq ∧
@@ -354,8 +361,17 @@ def onCertVerifyCnsa2 (c : TlsConn) (sigScheme : Nat) (sigValid : Bool) :
 def onServerFinished (c : TlsConn) (macValid : Bool) : TlsConn :=
   if c.state == .waitFinished && macValid then
     { c with
-      state := .connected
+      state := .waitClientFinished
       serverFinishedMacOk := true
+      txSeq := 0
+      rxSeq := 0 }
+  else
+    abortedConn c
+
+def sendClientFinished (c : TlsConn) : TlsConn :=
+  if c.state == .waitClientFinished && c.serverFinishedMacOk then
+    { c with
+      state := .connected
       txSeq := 0
       rxSeq := 0 }
   else
@@ -371,15 +387,24 @@ def onFatalAlert (c : TlsConn) : TlsConn :=
   abortedConn c
 
 def validateRecordBounds (bufLen payloadLen : Nat) : Bool :=
-  (tlsAeadTagLen <= payloadLen) &&
+  (tlsProtectedRecordMinLen <= payloadLen) &&
   (payloadLen <= tlsMaxCiphertext) &&
+  (tlsRecordHeaderLen <= bufLen) &&
+  (payloadLen <= bufLen - tlsRecordHeaderLen)
+
+def validatePlaintextRecordBounds (bufLen payloadLen : Nat) : Bool :=
+  (1 <= payloadLen) &&
+  (payloadLen <= tlsMaxPlaintext) &&
   (tlsRecordHeaderLen <= bufLen) &&
   (payloadLen <= bufLen - tlsRecordHeaderLen)
 
 def validateRecordHeader (contentType legacyVersion bufLen payloadLen : Nat) : Bool :=
   isValidRecordContentType contentType &&
   (legacyVersion == tls12LegacyVersion) &&
-  validateRecordBounds bufLen payloadLen
+  (if contentType == tlsContentTypeAppData then
+    validateRecordBounds bufLen payloadLen
+   else
+    validatePlaintextRecordBounds bufLen payloadLen)
 
 def prepareAppWrite (c : TlsConn) (plaintextLen : Nat) : Option TlsConn :=
   if c.state == .connected && plaintextLen <= tlsMaxPlaintext && c.txSeq < tlsMaxRecordSeq then
@@ -389,7 +414,7 @@ def prepareAppWrite (c : TlsConn) (plaintextLen : Nat) : Option TlsConn :=
 
 def acceptAppRead (c : TlsConn) (cipherLen : Nat) : Option TlsConn :=
   if c.state == .connected &&
-     tlsAeadTagLen <= cipherLen &&
+     tlsProtectedRecordMinLen <= cipherLen &&
      cipherLen <= tlsMaxCiphertext &&
      c.rxSeq < tlsMaxRecordSeq then
     some { c with rxSeq := c.rxSeq + 1 }
@@ -425,6 +450,7 @@ inductive TlsEvent where
   | certificate (chainValid hostnameMatch : Bool)
   | certVerify (sigScheme : Nat) (sigValid : Bool)
   | serverFinished (macValid : Bool)
+  | clientFinished
   | closeNotify
   | fatalAlert
   | appWrite (plaintextLen : Nat)
@@ -442,6 +468,7 @@ def applyEvent (c : TlsConn) (ev : TlsEvent) : TlsConn :=
   | .certificate chainOk hostOk => onCertificate c chainOk hostOk
   | .certVerify ss ok => onCertVerify c ss ok
   | .serverFinished ok => onServerFinished c ok
+  | .clientFinished => sendClientFinished c
   | .closeNotify => onCloseNotify c
   | .fatalAlert => onFatalAlert c
   | .appWrite n =>
@@ -478,6 +505,7 @@ inductive TlsStep : TlsConn -> TlsConn -> Prop where
       TlsStep c (onCertificate c chainOk hostOk)
   | certVerify (c : TlsConn) (ss : Nat) (ok : Bool) : TlsStep c (onCertVerify c ss ok)
   | serverFinished (c : TlsConn) (ok : Bool) : TlsStep c (onServerFinished c ok)
+  | clientFinished (c : TlsConn) : TlsStep c (sendClientFinished c)
   | closeNotify (c : TlsConn) : TlsStep c (onCloseNotify c)
   | fatalAlert (c : TlsConn) : TlsStep c (onFatalAlert c)
   | appWrite (c c' : TlsConn) (n : Nat) (h : prepareAppWrite c n = some c') :
@@ -504,7 +532,8 @@ def sampleValidHandshake : List TlsEvent :=
   , .encExt true
   , .certificate true true
   , .certVerify tlsSigMlDsa87 true
-  , .serverFinished true ]
+  , .serverFinished true
+  , .clientFinished ]
 
 def sampleConnectedConn : TlsConn :=
   runEvents initialConn sampleValidHandshake
@@ -519,7 +548,7 @@ theorem tls_state_toCode_injective (s1 s2 : TlsState)
     (h : s1.toCode = s2.toCode) : s1 = s2 := by
   cases s1 <;> cases s2 <;> simp [TlsState.toCode, tlsStateStart, tlsStateWaitServerHello,
     tlsStateWaitEncExt, tlsStateWaitCert, tlsStateWaitCertVerify, tlsStateWaitFinished,
-    tlsStateConnected, tlsStateClosed, tlsStateAborted] at h ⊢
+    tlsStateWaitClientFinished, tlsStateConnected, tlsStateClosed, tlsStateAborted] at h ⊢
 
 theorem tls_ciphertext_exceeds_plaintext_plus_tag :
     tlsMaxPlaintext + tlsAeadTagLen ≤ tlsMaxCiphertext := by
@@ -723,6 +752,11 @@ theorem onServerFinished_false_aborts (c : TlsConn) :
   unfold onServerFinished
   simp
 
+theorem sendClientFinished_wrong_state_aborts (c : TlsConn) (h : c.state ≠ .waitClientFinished) :
+    sendClientFinished c = abortedConn c := by
+  unfold sendClientFinished
+  simp [h]
+
 theorem onCloseNotify_from_connected (c : TlsConn) (h : c.state = .connected) :
     onCloseNotify c = { c with state := .closed } := by
   unfold onCloseNotify
@@ -914,6 +948,21 @@ theorem connInv_onServerFinished (c : TlsConn) (ok : Bool) (hinv : connInv c) :
   case isFalse _ =>
     exact connInv_abortedConn c
 
+theorem connInv_sendClientFinished (c : TlsConn) (hinv : connInv c) :
+    connInv (sendClientFinished c) := by
+  unfold sendClientFinished
+  split
+  case isTrue hs =>
+    have h1 : c.state = .waitClientFinished := by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hs
+      exact hs.1
+    rw [connInv, h1] at hinv
+    rcases hinv with ⟨hauth, htx, hrx, hte, hre⟩
+    simp only [connInv]
+    refine ⟨hauth, ?_, ?_, ?_, ?_⟩ <;> omega
+  case isFalse _ =>
+    exact connInv_abortedConn c
+
 theorem connInv_onCloseNotify (c : TlsConn) (hinv : connInv c) :
     connInv (onCloseNotify c) := by
   unfold onCloseNotify
@@ -1018,6 +1067,7 @@ theorem connInv_applyEvent (c : TlsConn) (ev : TlsEvent) (hinv : connInv c) :
   | certificate chainOk hostOk => exact connInv_onCertificate c chainOk hostOk hinv
   | certVerify ss ok => exact connInv_onCertVerify c ss ok hinv
   | serverFinished ok => exact connInv_onServerFinished c ok hinv
+  | clientFinished => exact connInv_sendClientFinished c hinv
   | closeNotify => exact connInv_onCloseNotify c hinv
   | fatalAlert => exact connInv_onFatalAlert c
   | appWrite n =>
@@ -1076,6 +1126,7 @@ theorem connInv_step {c c' : TlsConn} (hinv : connInv c) (hs : TlsStep c c') :
   | certificate chainOk hostOk => exact connInv_onCertificate c chainOk hostOk hinv
   | certVerify ss ok => exact connInv_onCertVerify c ss ok hinv
   | serverFinished ok => exact connInv_onServerFinished c ok hinv
+  | clientFinished => exact connInv_sendClientFinished c hinv
   | closeNotify => exact connInv_onCloseNotify c hinv
   | fatalAlert => exact connInv_onFatalAlert c
   | appWrite _ n h => exact connInv_prepareAppWrite c _ n hinv h
@@ -1148,16 +1199,18 @@ theorem reachable_aborted_has_no_auth_flags {c : TlsConn}
 theorem reachable_preauth_zero_seq_and_epoch {c : TlsConn}
     (hr : Reachable c)
     (hpre : c.state = .start ∨ c.state = .waitServerHello ∨ c.state = .waitEncExt ∨
-            c.state = .waitCert ∨ c.state = .waitCertVerify ∨ c.state = .waitFinished) :
+            c.state = .waitCert ∨ c.state = .waitCertVerify ∨ c.state = .waitFinished ∨
+            c.state = .waitClientFinished) :
     c.txSeq = 0 ∧ c.rxSeq = 0 ∧ c.txEpoch = 0 ∧ c.rxEpoch = 0 := by
   have hinv := connInv_reachable hr
-  rcases hpre with h | h | h | h | h | h
+  rcases hpre with h | h | h | h | h | h | h
   · rw [connInv, h] at hinv; exact hinv.2.2.2.2.2.2.2.2.2.2
   · rw [connInv, h] at hinv; exact hinv.2.2.2.2.2.2.2.2.2.2
   · rw [connInv, h] at hinv; exact hinv.2.2.2.2.2.2.2.2.2.2
   · rw [connInv, h] at hinv; exact hinv.2.2.2.2.2.2.2.2.2.2
   · rw [connInv, h] at hinv; exact hinv.2.2.2.2.2.2.2.2.2.2
   · rw [connInv, h] at hinv; exact hinv.2.2.2.2.2.2.2.2.2.2
+  · rw [connInv, h] at hinv; exact hinv.2
 
 theorem reachable_trace_connected_auth (evs : List TlsEvent)
     (hconn : (runEvents initialConn evs).state = .connected) :
@@ -1168,7 +1221,7 @@ theorem reachable_trace_connected_auth (evs : List TlsEvent)
 
 theorem validateRecordBounds_eq_true_iff (bufLen payloadLen : Nat) :
     validateRecordBounds bufLen payloadLen = true ↔
-      tlsAeadTagLen ≤ payloadLen ∧
+      tlsProtectedRecordMinLen ≤ payloadLen ∧
       payloadLen ≤ tlsMaxCiphertext ∧
       tlsRecordHeaderLen ≤ bufLen ∧
       payloadLen ≤ bufLen - tlsRecordHeaderLen := by
@@ -1177,7 +1230,7 @@ theorem validateRecordBounds_eq_true_iff (bufLen payloadLen : Nat) :
 
 theorem validateRecordBounds_implies_safe (bufLen payloadLen : Nat)
     (h : validateRecordBounds bufLen payloadLen = true) :
-    5 + payloadLen ≤ bufLen ∧ 16 ≤ payloadLen ∧ payloadLen ≤ 16640 := by
+    5 + payloadLen ≤ bufLen ∧ 17 ≤ payloadLen ∧ payloadLen ≤ 16640 := by
   rcases (validateRecordBounds_eq_true_iff bufLen payloadLen).mp h with ⟨hmin, hmax, hhdr, hsub⟩
   refine ⟨?_, hmin, hmax⟩
   change 5 ≤ bufLen at hhdr
@@ -1193,11 +1246,11 @@ theorem validateRecordBounds_rejects_short_header (bufLen payloadLen : Nat)
   simp [hnot]
 
 theorem validateRecordBounds_rejects_short_payload (bufLen payloadLen : Nat)
-    (h : payloadLen < 16) :
+    (h : payloadLen < 17) :
     validateRecordBounds bufLen payloadLen = false := by
   unfold validateRecordBounds
-  simp only [tlsAeadTagLen]
-  have hnot : ¬ (16 ≤ payloadLen) := by omega
+  simp only [tlsProtectedRecordMinLen, tlsAeadTagLen]
+  have hnot : ¬ (17 ≤ payloadLen) := by omega
   simp [hnot]
 
 theorem validateRecordBounds_rejects_oversize_payload (bufLen payloadLen : Nat)
@@ -1218,7 +1271,7 @@ theorem validateRecordBounds_rejects_truncated_buf (bufLen payloadLen : Nat)
       omega
 
 theorem validateRecordBounds_accepts_min_valid :
-    validateRecordBounds 21 16 = true := by
+    validateRecordBounds 22 17 = true := by
   decide
 
 theorem validateRecordBounds_accepts_max_valid :
@@ -1231,12 +1284,26 @@ theorem validateRecordHeader_requires_legacy_version
     isValidRecordContentType contentType = true ∧
     legacyVersion = tls12LegacyVersion ∧
     5 + payloadLen ≤ bufLen ∧
-    16 ≤ payloadLen ∧
-    payloadLen ≤ 16640 := by
+    (if contentType = tlsContentTypeAppData then 17 ≤ payloadLen ∧ payloadLen ≤ 16640
+     else 1 ≤ payloadLen ∧ payloadLen ≤ 16384) := by
   unfold validateRecordHeader at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
-  have hb := validateRecordBounds_implies_safe bufLen payloadLen h.2
-  exact ⟨h.1.1, h.1.2, hb.1, hb.2.1, hb.2.2⟩
+  by_cases hApp : contentType = tlsContentTypeAppData
+  · subst hApp
+    simp only [↓reduceIte] at h ⊢
+    have hb := validateRecordBounds_implies_safe bufLen payloadLen h.2
+    exact ⟨h.1.1, h.1.2, hb.1, hb.2.1, hb.2.2⟩
+  · split at h
+    · contradiction
+    · unfold validatePlaintextRecordBounds at h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      rcases h.2 with ⟨⟨⟨h1, hmax⟩, hhdr⟩, hsub⟩
+      change 5 ≤ bufLen at hhdr
+      change payloadLen ≤ bufLen - 5 at hsub
+      change payloadLen ≤ 16384 at hmax
+      split
+      · contradiction
+      · exact ⟨h.1.1, h.1.2, by omega, h1, hmax⟩
 
 theorem validateRecordHeader_rejects_bad_version
     (contentType legacyVersion bufLen payloadLen : Nat)
@@ -1254,7 +1321,7 @@ theorem validateRecordHeader_rejects_bad_contentType
 
 theorem acceptAppReadFramed_implies_bounds_safe (c c' : TlsConn) (bufLen payloadLen : Nat)
     (h : acceptAppReadFramed c bufLen payloadLen = some c') :
-    5 + payloadLen ≤ bufLen ∧ 16 ≤ payloadLen ∧ payloadLen ≤ 16640 ∧ c.state = .connected := by
+    5 + payloadLen ≤ bufLen ∧ 17 ≤ payloadLen ∧ payloadLen ≤ 16640 ∧ c.state = .connected := by
   unfold acceptAppReadFramed at h
   split at h
   case isTrue hb =>
@@ -1326,7 +1393,7 @@ theorem prepareAppWrite_success_spec (c c' : TlsConn) (n : Nat)
 theorem acceptAppRead_success_spec (c c' : TlsConn) (n : Nat)
     (h : acceptAppRead c n = some c') :
     c.state = .connected ∧
-    tlsAeadTagLen ≤ n ∧
+    tlsProtectedRecordMinLen ≤ n ∧
     n ≤ tlsMaxCiphertext ∧
     c.rxSeq < tlsMaxRecordSeq ∧
     c' = { c with rxSeq := c.rxSeq + 1 } ∧
@@ -1348,11 +1415,11 @@ theorem prepareAppWrite_rejects_oversize_plaintext (c : TlsConn) (n : Nat)
   simp [hnot]
 
 theorem acceptAppRead_rejects_bad_cipher_len (c : TlsConn) (n : Nat)
-    (h : n < tlsAeadTagLen ∨ n > tlsMaxCiphertext) :
+    (h : n < tlsProtectedRecordMinLen ∨ n > tlsMaxCiphertext) :
     acceptAppRead c n = none := by
   unfold acceptAppRead
   rcases h with hlt | hgt
-  · have hnot : ¬ (tlsAeadTagLen ≤ n) := by omega
+  · have hnot : ¬ (tlsProtectedRecordMinLen ≤ n) := by omega
     simp [hnot]
   · have hnot : ¬ (n ≤ tlsMaxCiphertext) := by omega
     simp [hnot]
@@ -1453,7 +1520,7 @@ theorem keyUpdate_restores_receivability_after_max_seq (c : TlsConn) (n : Nat)
     (hconn : c.state = .connected)
     (hepoch : c.rxEpoch < tlsMaxTrafficEpoch)
     (hmax : c.rxSeq = tlsMaxRecordSeq)
-    (hlo : tlsAeadTagLen ≤ n)
+    (hlo : tlsProtectedRecordMinLen ≤ n)
     (hhi : n ≤ tlsMaxCiphertext) :
     acceptAppRead c n = none ∧
     ∃ c1 c2,
@@ -1506,6 +1573,7 @@ theorem aborted_absorbs_all_events_state (c : TlsConn) (ev : TlsEvent)
       · simp [hc, abortedConnWith]
       · simp [hc, h, abortedConn, abortedConnWith]
   | serverFinished ok => simp [applyEvent, onServerFinished, h, abortedConn, abortedConnWith]
+  | clientFinished => simp [applyEvent, sendClientFinished, h, abortedConn, abortedConnWith]
   | closeNotify => simp [applyEvent, onCloseNotify, h, abortedConn, abortedConnWith]
   | fatalAlert => simp [applyEvent, onFatalAlert, abortedConn, abortedConnWith]
   | appWrite n => simp [applyEvent, prepareAppWrite, h, abortedConn, abortedConnWith]
@@ -1541,6 +1609,7 @@ theorem TlsStep_aborted_absorbing {c c' : TlsConn}
       · simp [hc, abortedConnWith]
       · simp [hc, h, abortedConn, abortedConnWith]
   | serverFinished ok => simp [onServerFinished, h, abortedConn, abortedConnWith]
+  | clientFinished => simp [sendClientFinished, h, abortedConn, abortedConnWith]
   | closeNotify => simp [onCloseNotify, h, abortedConn, abortedConnWith]
   | fatalAlert => simp [onFatalAlert, abortedConn, abortedConnWith]
   | appWrite _ n hw =>
@@ -1619,6 +1688,7 @@ theorem closed_cannot_reconnect (c : TlsConn) (ev : TlsEvent) (h : c.state = .cl
       · simp [hc, abortedConnWith]
       · simp [hc, h, abortedConn, abortedConnWith]
   | serverFinished ok => simp [applyEvent, onServerFinished, h, abortedConn, abortedConnWith]
+  | clientFinished => simp [applyEvent, sendClientFinished, h, abortedConn, abortedConnWith]
   | closeNotify => simp [applyEvent, onCloseNotify, h, abortedConn, abortedConnWith]
   | fatalAlert => simp [applyEvent, onFatalAlert, abortedConn, abortedConnWith]
   | appWrite n => simp [applyEvent, prepareAppWrite, h, abortedConn, abortedConnWith]
@@ -1785,5 +1855,171 @@ theorem attack_trace_classical_sig_0x0807_aborts :
       , .certVerify tlsSigEd25519 true ]
     c.state = .aborted ∧ c.lastError = some .classicalCryptoForbidden := by
   decide
+
+structure TlsKeyScheduleSecrets where
+  handshakeSecretZeroed : Bool
+  serverHsTrafficZeroed : Bool
+  clientHsTrafficZeroed : Bool
+  masterSecretZeroed : Bool
+  serverAppTrafficZeroed : Bool
+  clientAppTrafficZeroed : Bool
+  txKeyZeroed : Bool
+  rxKeyZeroed : Bool
+  txIvZeroed : Bool
+  rxIvZeroed : Bool
+  transcriptZeroed : Bool
+deriving DecidableEq, Repr
+
+def allTlsSecretsZeroed (s : TlsKeyScheduleSecrets) : Prop :=
+  s.handshakeSecretZeroed = true ∧
+  s.serverHsTrafficZeroed = true ∧
+  s.clientHsTrafficZeroed = true ∧
+  s.masterSecretZeroed = true ∧
+  s.serverAppTrafficZeroed = true ∧
+  s.clientAppTrafficZeroed = true ∧
+  s.txKeyZeroed = true ∧
+  s.rxKeyZeroed = true ∧
+  s.txIvZeroed = true ∧
+  s.rxIvZeroed = true ∧
+  s.transcriptZeroed = true
+
+structure TlsCryptoSession where
+  conn : TlsConn
+  transcript : List (BitVec 8)
+  handshakeDerived : Bool
+  masterDerived : Bool
+  kemSharedOk : Bool
+  secrets : TlsKeyScheduleSecrets
+deriving DecidableEq, Repr
+
+def zeroedSecrets : TlsKeyScheduleSecrets := {
+  handshakeSecretZeroed := true
+  serverHsTrafficZeroed := true
+  clientHsTrafficZeroed := true
+  masterSecretZeroed := true
+  serverAppTrafficZeroed := true
+  clientAppTrafficZeroed := true
+  txKeyZeroed := true
+  rxKeyZeroed := true
+  txIvZeroed := true
+  rxIvZeroed := true
+  transcriptZeroed := true
+}
+
+def liveSecrets : TlsKeyScheduleSecrets := {
+  handshakeSecretZeroed := false
+  serverHsTrafficZeroed := false
+  clientHsTrafficZeroed := false
+  masterSecretZeroed := false
+  serverAppTrafficZeroed := false
+  clientAppTrafficZeroed := false
+  txKeyZeroed := false
+  rxKeyZeroed := false
+  txIvZeroed := false
+  rxIvZeroed := false
+  transcriptZeroed := false
+}
+
+def tls13TranscriptAbsorb (s : TlsCryptoSession) (msg : List (BitVec 8)) : TlsCryptoSession :=
+  { s with transcript := s.transcript ++ msg }
+
+def tls13DeriveHandshakeKeysKemDecaps (s : TlsCryptoSession) (kemOk : Bool) : TlsCryptoSession :=
+  if s.conn.state != .waitEncExt || !kemOk then
+    { s with
+      conn := abortedConn s.conn
+      handshakeDerived := false
+      kemSharedOk := false
+      secrets := zeroedSecrets }
+  else
+    { s with
+      handshakeDerived := true
+      kemSharedOk := true }
+
+def tls13CloseAndZeroize (s : TlsCryptoSession) : TlsCryptoSession :=
+  { conn := onCloseNotify s.conn
+    transcript := []
+    handshakeDerived := false
+    masterDerived := false
+    kemSharedOk := false
+    secrets := zeroedSecrets }
+
+def tls13DeriveAppKeysAndSendClientFinished (s : TlsCryptoSession) : TlsCryptoSession :=
+  if s.conn.state != .waitClientFinished || !s.handshakeDerived || !s.conn.serverFinishedMacOk then
+    { s with
+      conn := abortedConn s.conn
+      secrets := zeroedSecrets }
+  else
+    { s with
+      conn := sendClientFinished s.conn
+      masterDerived := true
+      secrets := { liveSecrets with
+        handshakeSecretZeroed := true
+        serverHsTrafficZeroed := true
+        clientHsTrafficZeroed := true } }
+
+theorem attack_app_write_before_client_finished_rejected :
+    let c := runEvents initialConn
+      [ .clientHello
+      , .serverHello tls13Version sampleFreshRandom tlsCipherAes256GcmSha384 tlsGroupMlKem1024 true
+      , .encExt true
+      , .certificate true true
+      , .certVerify tlsSigMlDsa87 true
+      , .serverFinished true ]
+    c.state = .waitClientFinished ∧
+    prepareAppWrite c 32 = none ∧
+    acceptAppRead c 48 = none ∧
+    onTxKeyUpdate c = none ∧
+    onRxKeyUpdate c = none :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem attack_record_seq_2_pow_24_overflow_rejected (c : TlsConn) (n : Nat) :
+    prepareAppWrite { c with txSeq := 16777216 } n = none ∧
+    acceptAppRead { c with rxSeq := 16777216 } n = none := by
+  exact ⟨prepareAppWrite_refuses_seq_overflow { c with txSeq := 16777216 } n rfl,
+         acceptAppRead_refuses_seq_overflow { c with rxSeq := 16777216 } n rfl⟩
+
+theorem attack_oversize_plaintext_16385_rejected (c : TlsConn) :
+    prepareAppWrite c 16385 = none := by
+  exact prepareAppWrite_rejects_oversize_plaintext c 16385 (by decide)
+
+theorem attack_protected_record_len_16_rejected (c : TlsConn) :
+    validateRecordBounds 21 16 = false ∧
+    validateRecordHeader tlsContentTypeAppData tls12LegacyVersion 21 16 = false ∧
+    acceptAppRead c 16 = none := by
+  refine ⟨by decide, by decide, acceptAppRead_rejects_bad_cipher_len c 16 (by decide)⟩
+
+theorem attack_non_appData_oversize_16385_rejected :
+    validateRecordHeader tlsContentTypeHandshake tls12LegacyVersion 16390 16385 = false ∧
+    validateRecordHeader tlsContentTypeAlert tls12LegacyVersion 6 0 = false ∧
+    validateRecordHeader tlsContentTypeHandshake tls12LegacyVersion 16389 16384 = true := by
+  decide
+
+theorem tls13_kem_decaps_failure_aborts_and_zeroizes (s : TlsCryptoSession) :
+    let s' := tls13DeriveHandshakeKeysKemDecaps s false
+    s'.conn.state = .aborted ∧
+    s'.kemSharedOk = false ∧
+    allTlsSecretsZeroed s'.secrets := by
+  simp [tls13DeriveHandshakeKeysKemDecaps, abortedConn, abortedConnWith,
+    allTlsSecretsZeroed, zeroedSecrets]
+
+theorem tls13_closeNotify_zeroizes_all_secrets (s : TlsCryptoSession) :
+    let s' := tls13CloseAndZeroize s
+    s'.transcript = [] ∧
+    s'.handshakeDerived = false ∧
+    s'.masterDerived = false ∧
+    allTlsSecretsZeroed s'.secrets := by
+  simp [tls13CloseAndZeroize, allTlsSecretsZeroed, zeroedSecrets]
+
+theorem tls13_clientFinished_clears_handshake_secrets (s : TlsCryptoSession)
+    (hState : s.conn.state = .waitClientFinished)
+    (hHs : s.handshakeDerived = true)
+    (hMac : s.conn.serverFinishedMacOk = true) :
+    let s' := tls13DeriveAppKeysAndSendClientFinished s
+    s'.conn.state = .connected ∧
+    s'.masterDerived = true ∧
+    s'.secrets.handshakeSecretZeroed = true ∧
+    s'.secrets.serverHsTrafficZeroed = true ∧
+    s'.secrets.clientHsTrafficZeroed = true := by
+  simp [tls13DeriveAppKeysAndSendClientFinished, sendClientFinished, hState, hHs, hMac, liveSecrets]
 
 end BraceSec

@@ -1,0 +1,1986 @@
+import dex_verify;
+import std.mem;
+
+pub const ABI_PURE_I32: u8 = 0u8;
+pub const ABI_ARRAY_I32: u8 = 1u8;
+
+pub const GFX_CMD_CLEAR: u32 = 1u32;
+pub const GFX_CMD_FILL_RECT: u32 = 2u32;
+pub const GFX_CMD_STROKE_RECT: u32 = 3u32;
+pub const GFX_CMD_DRAW_LINE: u32 = 4u32;
+
+pub const METH_ID_GFX_CLEAR: u16 = 0x1001u16;
+pub const METH_ID_GFX_FILL_RECT: u16 = 0x1002u16;
+pub const METH_ID_GFX_STROKE_RECT: u16 = 0x1003u16;
+pub const METH_ID_GFX_DRAW_LINE: u16 = 0x1004u16;
+
+pub const MAX_CANVAS_CMDS: usize = 32usize;
+pub const MAX_IR_OUT: usize = 8192usize;
+pub const MAX_DEX_METHODS_IN_MOD: usize = 8usize;
+
+const DL_EXC_NONE: u32 = 0u32;
+const DL_EXC_BOUNDS: u32 = 2u32;
+const DL_EXC_ARITHMETIC: u32 = 3u32;
+const INT32_MIN_U32: u32 = 0x8000_0000u32;
+
+pub enum LowerIrError {
+    BufferFull,
+    TooManyRegs,
+    TooManyBlocks,
+    TooManyInsns,
+    TooManyVals,
+    InvalidOpcode,
+    InvalidOperand,
+    BadSwitchPayload,
+    BadBranchTarget,
+    FuelExhausted,
+    MissingReturn,
+    BoundsViolation,
+}
+
+impl Copy for LowerIrError {}
+
+pub struct CanvasCmd {
+    pub op: u32,
+    pub a0: i32,
+    pub a1: i32,
+    pub a2: i32,
+    pub a3: i32,
+    pub argb: u32,
+}
+
+impl Copy for CanvasCmd {}
+
+pub struct CanvasCmdLog {
+    pub cmds: [CanvasCmd; 32],
+    pub len: usize,
+    pub overflow: bool,
+}
+
+pub struct BytecodeInterpOutcome {
+    pub value: i32,
+    pub exc: u32,
+    pub steps_used: u32,
+}
+
+impl Copy for BytecodeInterpOutcome {}
+
+pub struct DexMethodSpec {
+    pub insns_start: usize,
+    pub insns_len: usize,
+    pub registers_size: u16,
+    pub ins_size: u16,
+    pub abi_kind: u8,
+    pub returns_void: bool,
+}
+
+impl Copy for DexMethodSpec {}
+
+pub struct IrTextBuf {
+    pub data: [u8; 8192],
+    pub len: usize,
+    pub overflow: bool,
+}
+
+pub fn new_canvas_cmd_log() -> CanvasCmdLog {
+    let empty = CanvasCmd.{ op: 0u32, a0: 0i32, a1: 0i32, a2: 0i32, a3: 0i32, argb: 0u32 };
+    return CanvasCmdLog.{
+        cmds: [empty; 32],
+        len: 0usize,
+        overflow: false,
+    };
+}
+
+pub fn new_ir_text_buf() -> IrTextBuf {
+    return IrTextBuf.{
+        data: [0u8; 8192],
+        len: 0usize,
+        overflow: false,
+    };
+}
+
+fn push_b(buf: &mut IrTextBuf, b: u8) -> bool {
+    if buf.overflow || buf.len >= MAX_IR_OUT {
+        buf.overflow = true;
+        buf.len = 0usize;
+        return false;
+    }
+    buf.data[buf.len] = b;
+    buf.len = buf.len + 1usize;
+    return true;
+}
+
+fn push_bs(buf: &mut IrTextBuf, bytes: &[u8]) -> bool {
+    if buf.overflow || bytes.len() > MAX_IR_OUT - buf.len {
+        buf.overflow = true;
+        buf.len = 0usize;
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < bytes.len() {
+        buf.data[buf.len + i] = bytes[i];
+        i = i + 1usize;
+    }
+    buf.len = buf.len + bytes.len();
+    return true;
+}
+
+fn push_s(buf: &mut IrTextBuf, s: &str) -> bool {
+    return push_bs(buf, mem.str_bytes(s));
+}
+
+fn push_u64(buf: &mut IrTextBuf, v: u64) -> bool {
+    if v == 0u64 {
+        return push_b(buf, 48u8);
+    }
+    let mut digs = [0u8; 20];
+    let mut n: usize = 0usize;
+    let mut cur = v;
+    while cur > 0u64 {
+        digs[n] = 48u8 + ((cur % 10u64) as% u8);
+        n = n + 1usize;
+        cur = cur / 10u64;
+    }
+    let mut i: usize = n;
+    while i > 0usize {
+        i = i - 1usize;
+        if !push_b(buf, digs[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn push_i64(buf: &mut IrTextBuf, v: i64) -> bool {
+    if v >= 0i64 {
+        return push_u64(buf, v as% u64);
+    }
+    if !push_b(buf, 45u8) {
+        return false;
+    }
+    let mag: u64 = 0u64 -% (v as% u64);
+    return push_u64(buf, mag);
+}
+
+fn push_val_id(buf: &mut IrTextBuf, vid: u32) -> bool {
+    return push_b(buf, 37u8) && push_u64(buf, vid as u64);
+}
+
+fn push_tid_id(buf: &mut IrTextBuf, tid: u32) -> bool {
+    return push_b(buf, 116u8) && push_u64(buf, tid as u64);
+}
+
+fn push_bid_id(buf: &mut IrTextBuf, bid: u32) -> bool {
+    return push_b(buf, 98u8) && push_u64(buf, bid as u64);
+}
+
+pub fn dalvik_insn_width(op: u8) -> usize {
+    if op == 0x00u8 || op == 0x01u8 || op == 0x07u8 || op == 0x0Au8 || op == 0x0Cu8
+        || op == 0x0Eu8 || op == 0x0Fu8 || op == 0x11u8 || op == 0x12u8 || op == 0x28u8
+        || (op >= 0xB0u8 && op <= 0xBAu8) {
+        return 1usize;
+    }
+    if op == 0x02u8 || op == 0x13u8 || op == 0x15u8 || op == 0x29u8
+        || (op >= 0x32u8 && op <= 0x3Du8)
+        || op == 0x44u8 || op == 0x4Bu8 || op == 0x52u8 || op == 0x59u8
+        || (op >= 0x90u8 && op <= 0x9Au8)
+        || (op >= 0xD0u8 && op <= 0xE2u8) {
+        return 2usize;
+    }
+    if op == 0x03u8 || op == 0x14u8 || op == 0x2Au8 || op == 0x2Bu8 || op == 0x2Cu8
+        || op == 0x6Eu8 || op == 0x71u8 {
+        return 3usize;
+    }
+    return 0usize;
+}
+
+fn sign_ext_nibble(n: u16) -> i32 {
+    let v = (n & 0x0Fu16) as i32;
+    return if v >= 8i32 then v - 16i32 else v;
+}
+
+fn reg_a_8(w: u16) -> usize {
+    return ((w >> 8u16) & 0xFFu16) as usize;
+}
+
+fn reg_a_4(w: u16) -> usize {
+    return ((w >> 8u16) & 0x0Fu16) as usize;
+}
+
+fn reg_b_4(w: u16) -> usize {
+    return ((w >> 12u16) & 0x0Fu16) as usize;
+}
+
+fn is_div_or_rem_op(op: u8) -> bool {
+    return op == 0x93u8 || op == 0x94u8 || op == 0xB3u8 || op == 0xB4u8
+        || op == 0xD3u8 || op == 0xD4u8 || op == 0xDBu8 || op == 0xDCu8;
+}
+
+fn is_mem_op(op: u8) -> bool {
+    return op == 0x44u8 || op == 0x4Bu8 || op == 0x52u8 || op == 0x59u8;
+}
+
+fn is_cond_branch_op(op: u8) -> bool {
+    return op >= 0x32u8 && op <= 0x3Du8;
+}
+
+fn is_return_op(op: u8) -> bool {
+    return op == 0x0Eu8 || op == 0x0Fu8 || op == 0x11u8;
+}
+
+fn is_goto_op(op: u8) -> bool {
+    return op == 0x28u8 || op == 0x29u8 || op == 0x2Au8;
+}
+
+fn is_switch_op(op: u8) -> bool {
+    return op == 0x2Bu8 || op == 0x2Cu8;
+}
+
+fn compute_branch_target(insns: &[u16], pc: usize, op: u8) -> Option<usize> {
+    let w = insns[pc];
+    let mut off_i64: i64 = 0i64;
+    if op == 0x28u8 {
+        let rel = ((w >> 8u16) as% u8) as% i8;
+        off_i64 = rel as i64;
+    } else if op == 0x29u8 || (op >= 0x32u8 && op <= 0x3Du8) {
+        if pc + 1usize >= insns.len() {
+            return Option.None;
+        }
+        let rel = insns[pc + 1usize] as% i16;
+        off_i64 = rel as i64;
+    } else if op == 0x2Au8 || op == 0x2Bu8 || op == 0x2Cu8 {
+        let Option.Some(rel) = dex_verify.read_insn_i32(insns, pc + 1usize) else {
+            return Option.None;
+        };
+        off_i64 = rel as i64;
+    } else {
+        return Option.None;
+    }
+    let tgt_i = (pc as% i64) +% off_i64;
+    if tgt_i < 0i64 || (tgt_i as% usize) >= insns.len() {
+        return Option.None;
+    }
+    return Option.Some(tgt_i as% usize);
+}
+
+fn eval_if_cond(op: u8, a: i32, b: i32) -> bool {
+    if op == 0x32u8 || op == 0x38u8 { return a == b; }
+    if op == 0x33u8 || op == 0x39u8 { return a != b; }
+    if op == 0x34u8 || op == 0x3Au8 { return a < b; }
+    if op == 0x35u8 || op == 0x3Bu8 { return a >= b; }
+    if op == 0x36u8 || op == 0x3Cu8 { return a > b; }
+    return a <= b;
+}
+
+fn eval_alu_bin(op: u8, a: i32, b: i32) -> (bool, i32, u32) {
+    if op == 0x90u8 || op == 0xB0u8 || op == 0xD0u8 || op == 0xD8u8 {
+        return (true, ((a as% u32) +% (b as% u32)) as% i32, DL_EXC_NONE);
+    }
+    if op == 0x91u8 || op == 0xB1u8 {
+        return (true, ((a as% u32) -% (b as% u32)) as% i32, DL_EXC_NONE);
+    }
+    if op == 0xD1u8 || op == 0xD9u8 {
+        return (true, ((b as% u32) -% (a as% u32)) as% i32, DL_EXC_NONE);
+    }
+    if op == 0x92u8 || op == 0xB2u8 || op == 0xD2u8 || op == 0xDAu8 {
+        return (true, ((a as% u32) *% (b as% u32)) as% i32, DL_EXC_NONE);
+    }
+    if op == 0x93u8 || op == 0xB3u8 || op == 0xD3u8 || op == 0xDBu8 {
+        if b == 0i32 {
+            return (false, 0i32, DL_EXC_ARITHMETIC);
+        }
+        if (a as% u32) == INT32_MIN_U32 && b == -1i32 {
+            return (true, a, DL_EXC_NONE);
+        }
+        return (true, a / b, DL_EXC_NONE);
+    }
+    if op == 0x94u8 || op == 0xB4u8 || op == 0xD4u8 || op == 0xDCu8 {
+        if b == 0i32 {
+            return (false, 0i32, DL_EXC_ARITHMETIC);
+        }
+        if (a as% u32) == INT32_MIN_U32 && b == -1i32 {
+            return (true, 0i32, DL_EXC_NONE);
+        }
+        return (true, a % b, DL_EXC_NONE);
+    }
+    if op == 0x95u8 || op == 0xB5u8 || op == 0xD5u8 || op == 0xDDu8 {
+        return (true, a & b, DL_EXC_NONE);
+    }
+    if op == 0x96u8 || op == 0xB6u8 || op == 0xD6u8 || op == 0xDEu8 {
+        return (true, a | b, DL_EXC_NONE);
+    }
+    if op == 0x97u8 || op == 0xB7u8 || op == 0xD7u8 || op == 0xDFu8 {
+        return (true, a ^ b, DL_EXC_NONE);
+    }
+    if op == 0x98u8 || op == 0xB8u8 || op == 0xE0u8 {
+        let sh = (b as% u32) & 0x1Fu32;
+        return (true, ((a as% u32) <<% sh) as% i32, DL_EXC_NONE);
+    }
+    if op == 0x99u8 || op == 0xB9u8 || op == 0xE1u8 {
+        let sh = b & 0x1Fi32;
+        return (true, a >>% sh, DL_EXC_NONE);
+    }
+    let sh = (b as% u32) & 0x1Fu32;
+    return (true, ((a as% u32) >>% sh) as% i32, DL_EXC_NONE);
+}
+
+fn switch_lookup_target(insns: &[u16], pc: usize, op: u8, key: i32) -> Result<usize, LowerIrError> {
+    let Option.Some(pay_pc) = compute_branch_target(insns, pc, op) else {
+        return Result.Err(LowerIrError.BadSwitchPayload);
+    };
+    if pay_pc + 2usize > insns.len() {
+        return Result.Err(LowerIrError.BadSwitchPayload);
+    }
+    let ident = insns[pay_pc];
+    let size = insns[pay_pc + 1usize] as usize;
+    if op == 0x2Bu8 {
+        if ident != 0x0100u16 {
+            return Result.Err(LowerIrError.BadSwitchPayload);
+        }
+        let Option.Some(first_key) = dex_verify.read_insn_i32(insns, pay_pc + 2usize) else {
+            return Result.Err(LowerIrError.BadSwitchPayload);
+        };
+        if pay_pc + 4usize + size * 2usize > insns.len() {
+            return Result.Err(LowerIrError.BadSwitchPayload);
+        }
+        let diff_i64 = (key as i64) - (first_key as i64);
+        if diff_i64 >= 0i64 && (diff_i64 as% usize) < size {
+            let k = diff_i64 as% usize;
+            let Option.Some(rel) = dex_verify.read_insn_i32(insns, pay_pc + 4usize + k * 2usize) else {
+                return Result.Err(LowerIrError.BadSwitchPayload);
+            };
+            let tgt_i = (pc as% i64) +% (rel as i64);
+            if tgt_i < 0i64 || (tgt_i as% usize) >= insns.len() {
+                return Result.Err(LowerIrError.BadBranchTarget);
+            }
+            return Result.Ok(tgt_i as% usize);
+        }
+        return Result.Ok(pc + 3usize);
+    }
+    if ident != 0x0200u16 {
+        return Result.Err(LowerIrError.BadSwitchPayload);
+    }
+    if pay_pc + 2usize + size * 4usize > insns.len() {
+        return Result.Err(LowerIrError.BadSwitchPayload);
+    }
+    let mut k: usize = 0usize;
+    while k < size {
+        let Option.Some(ck) = dex_verify.read_insn_i32(insns, pay_pc + 2usize + k * 2usize) else {
+            return Result.Err(LowerIrError.BadSwitchPayload);
+        };
+        if ck == key {
+            let Option.Some(rel) = dex_verify.read_insn_i32(insns, pay_pc + 2usize + size * 2usize + k * 2usize) else {
+                return Result.Err(LowerIrError.BadSwitchPayload);
+            };
+            let tgt_i = (pc as% i64) +% (rel as i64);
+            if tgt_i < 0i64 || (tgt_i as% usize) >= insns.len() {
+                return Result.Err(LowerIrError.BadBranchTarget);
+            }
+            return Result.Ok(tgt_i as% usize);
+        }
+        k = k + 1usize;
+    }
+    return Result.Ok(pc + 3usize);
+}
+
+fn push_canvas_cmd(log: &mut CanvasCmdLog, cmd: CanvasCmd) {
+    if log.len >= MAX_CANVAS_CMDS {
+        log.overflow = true;
+        return;
+    }
+    log.cmds[log.len] = cmd;
+    log.len = log.len + 1usize;
+}
+
+struct InterpFrame {
+    regs: [i32; 64],
+    insns_start: usize,
+    insns_len: usize,
+    registers_size: u16,
+    pc: usize,
+}
+
+impl Copy for InterpFrame {}
+
+fn empty_interp_frame() -> InterpFrame {
+    return InterpFrame.{
+        regs: [0i32; 64],
+        insns_start: 0usize,
+        insns_len: 0usize,
+        registers_size: 0u16,
+        pc: 0usize,
+    };
+}
+
+fn interp_bytecode_inner(
+    insns: &[u16],
+    methods: &[DexMethodSpec],
+    init_regs_size: u16,
+    init_ins_size: u16,
+    args: &[i32],
+    heap_mem: &mut [i32],
+    canvas: &mut CanvasCmdLog,
+    fuel: &mut u32,
+) -> Result<BytecodeInterpOutcome, LowerIrError> {
+    if (init_regs_size as usize) > dex_verify.MAX_DEX_REGS || init_ins_size > init_regs_size || args.len() != (init_ins_size as usize) {
+        return Result.Err(LowerIrError.TooManyRegs);
+    }
+    let mut stack = [empty_interp_frame(); 8];
+    let mut sp: usize = 0usize;
+    let mut regs = [0i32; 64];
+    let mut cur_start: usize = 0usize;
+    let mut cur_len: usize = insns.len();
+    let mut cur_regs_size: u16 = init_regs_size;
+    let param_base0 = (init_regs_size - init_ins_size) as usize;
+    let mut ai: usize = 0usize;
+    while ai < args.len() {
+        regs[param_base0 + ai] = args[ai];
+        ai = ai + 1usize;
+    }
+    let mut last_result: i32 = 0i32;
+    let mut pc: usize = 0usize;
+    let mut steps: u32 = 0u32;
+    while pc < cur_len {
+        if *fuel == 0u32 {
+            return Result.Err(LowerIrError.FuelExhausted);
+        }
+        *fuel = *fuel - 1u32;
+        steps = steps +% 1u32;
+        let sub_insns = &insns[cur_start..(cur_start + cur_len)];
+        let w0 = sub_insns[pc];
+        let op = (w0 & 0x00FFu16) as% u8;
+        let width = dalvik_insn_width(op);
+        if width == 0usize || width > cur_len - pc {
+            return Result.Err(LowerIrError.InvalidOpcode);
+        }
+        let r_cnt = cur_regs_size as usize;
+        if op == 0x00u8 {
+            pc = pc + 1usize;
+        } else if op == 0x01u8 || op == 0x07u8 {
+            let d = reg_a_4(w0);
+            let s = reg_b_4(w0);
+            if d >= r_cnt || s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            regs[d] = regs[s];
+            pc = pc + 1usize;
+        } else if op == 0x02u8 {
+            let d = reg_a_8(w0);
+            let s = sub_insns[pc + 1usize] as usize;
+            if d >= r_cnt || s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            regs[d] = regs[s];
+            pc = pc + 2usize;
+        } else if op == 0x03u8 {
+            let d = sub_insns[pc + 1usize] as usize;
+            let s = sub_insns[pc + 2usize] as usize;
+            if d >= r_cnt || s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            regs[d] = regs[s];
+            pc = pc + 3usize;
+        } else if op == 0x0Au8 || op == 0x0Cu8 {
+            let d = reg_a_8(w0);
+            if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            regs[d] = last_result;
+            pc = pc + 1usize;
+        } else if op == 0x0Eu8 || op == 0x0Fu8 || op == 0x11u8 {
+            let mut rval: i32 = 0i32;
+            if op != 0x0Eu8 {
+                let s = reg_a_8(w0);
+                if s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                rval = regs[s];
+            }
+            if sp == 0usize {
+                return Result.Ok(BytecodeInterpOutcome.{ value: rval, exc: DL_EXC_NONE, steps_used: steps });
+            }
+            last_result = rval;
+            sp = sp - 1usize;
+            regs = stack[sp].regs;
+            cur_start = stack[sp].insns_start;
+            cur_len = stack[sp].insns_len;
+            cur_regs_size = stack[sp].registers_size;
+            pc = stack[sp].pc + 3usize;
+        } else if op == 0x12u8 {
+            let d = reg_a_4(w0);
+            if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            regs[d] = sign_ext_nibble(w0 >> 12u16);
+            pc = pc + 1usize;
+        } else if op == 0x13u8 {
+            let d = reg_a_8(w0);
+            if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            regs[d] = (sub_insns[pc + 1usize] as% i16) as i32;
+            pc = pc + 2usize;
+        } else if op == 0x14u8 {
+            let d = reg_a_8(w0);
+            if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            let Option.Some(iv) = dex_verify.read_insn_i32(sub_insns, pc + 1usize) else {
+                return Result.Err(LowerIrError.InvalidOperand);
+            };
+            regs[d] = iv;
+            pc = pc + 3usize;
+        } else if op == 0x15u8 {
+            let d = reg_a_8(w0);
+            if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            regs[d] = ((sub_insns[pc + 1usize] as u32) << 16u32) as% i32;
+            pc = pc + 2usize;
+        } else if is_goto_op(op) {
+            let Option.Some(tgt) = compute_branch_target(sub_insns, pc, op) else {
+                return Result.Err(LowerIrError.BadBranchTarget);
+            };
+            pc = tgt;
+        } else if is_switch_op(op) {
+            let s = reg_a_8(w0);
+            if s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            pc = switch_lookup_target(sub_insns, pc, op, regs[s])?;
+        } else if op >= 0x32u8 && op <= 0x37u8 {
+            let sa = reg_a_4(w0);
+            let sb = reg_b_4(w0);
+            if sa >= r_cnt || sb >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            if eval_if_cond(op, regs[sa], regs[sb]) {
+                let Option.Some(tgt) = compute_branch_target(sub_insns, pc, op) else {
+                    return Result.Err(LowerIrError.BadBranchTarget);
+                };
+                pc = tgt;
+            } else {
+                pc = pc + 2usize;
+            }
+        } else if op >= 0x38u8 && op <= 0x3Du8 {
+            let sa = reg_a_8(w0);
+            if sa >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            if eval_if_cond(op, regs[sa], 0i32) {
+                let Option.Some(tgt) = compute_branch_target(sub_insns, pc, op) else {
+                    return Result.Err(LowerIrError.BadBranchTarget);
+                };
+                pc = tgt;
+            } else {
+                pc = pc + 2usize;
+            }
+        } else if op == 0x44u8 || op == 0x4Bu8 {
+            let va = reg_a_8(w0);
+            let w1 = sub_insns[pc + 1usize];
+            let vb = (w1 & 0xFFu16) as usize;
+            let vc = ((w1 >> 8u16) & 0xFFu16) as usize;
+            if va >= r_cnt || vb >= r_cnt || vc >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            let eff_i64 = (regs[vb] as i64) + (regs[vc] as i64);
+            if eff_i64 < 0i64 || (eff_i64 as% usize) >= heap_mem.len() {
+                return Result.Ok(BytecodeInterpOutcome.{ value: 0i32, exc: DL_EXC_BOUNDS, steps_used: steps });
+            }
+            let eidx = eff_i64 as% usize;
+            if op == 0x44u8 {
+                regs[va] = heap_mem[eidx];
+            } else {
+                heap_mem[eidx] = regs[va];
+            }
+            pc = pc + 2usize;
+        } else if op == 0x52u8 || op == 0x59u8 {
+            let va = reg_a_4(w0);
+            let vb = reg_b_4(w0);
+            let foff = sub_insns[pc + 1usize] as i64;
+            if va >= r_cnt || vb >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            let eff_i64 = (regs[vb] as i64) + foff;
+            if eff_i64 < 0i64 || (eff_i64 as% usize) >= heap_mem.len() {
+                return Result.Ok(BytecodeInterpOutcome.{ value: 0i32, exc: DL_EXC_BOUNDS, steps_used: steps });
+            }
+            let eidx = eff_i64 as% usize;
+            if op == 0x52u8 {
+                regs[va] = heap_mem[eidx];
+            } else {
+                heap_mem[eidx] = regs[va];
+            }
+            pc = pc + 2usize;
+        } else if op == 0x6Eu8 || op == 0x71u8 {
+            let arg_count = ((w0 >> 12u16) & 0x0Fu16) as usize;
+            let mid = sub_insns[pc + 1usize];
+            let w2 = sub_insns[pc + 2usize];
+            if arg_count > 5usize {
+                return Result.Err(LowerIrError.InvalidOperand);
+            }
+            let mut call_args = [0i32; 5];
+            let rlist: [usize; 5] = [
+                (w2 & 0x0Fu16) as usize,
+                ((w2 >> 4u16) & 0x0Fu16) as usize,
+                ((w2 >> 8u16) & 0x0Fu16) as usize,
+                ((w2 >> 12u16) & 0x0Fu16) as usize,
+                ((w0 >> 8u16) & 0x0Fu16) as usize,
+            ];
+            let mut ci: usize = 0usize;
+            while ci < arg_count {
+                if rlist[ci] >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                call_args[ci] = regs[rlist[ci]];
+                ci = ci + 1usize;
+            }
+            if mid == METH_ID_GFX_CLEAR && arg_count >= 1usize {
+                push_canvas_cmd(canvas, CanvasCmd.{ op: GFX_CMD_CLEAR, a0: 0i32, a1: 0i32, a2: 0i32, a3: 0i32, argb: call_args[0] as% u32 });
+                last_result = 1i32;
+                pc = pc + 3usize;
+            } else if mid == METH_ID_GFX_FILL_RECT && arg_count >= 5usize {
+                push_canvas_cmd(canvas, CanvasCmd.{ op: GFX_CMD_FILL_RECT, a0: call_args[0], a1: call_args[1], a2: call_args[2], a3: call_args[3], argb: call_args[4] as% u32 });
+                last_result = 1i32;
+                pc = pc + 3usize;
+            } else if mid == METH_ID_GFX_STROKE_RECT && arg_count >= 5usize {
+                push_canvas_cmd(canvas, CanvasCmd.{ op: GFX_CMD_STROKE_RECT, a0: call_args[0], a1: call_args[1], a2: call_args[2], a3: call_args[3], argb: call_args[4] as% u32 });
+                last_result = 1i32;
+                pc = pc + 3usize;
+            } else if mid == METH_ID_GFX_DRAW_LINE && arg_count >= 5usize {
+                push_canvas_cmd(canvas, CanvasCmd.{ op: GFX_CMD_DRAW_LINE, a0: call_args[0], a1: call_args[1], a2: call_args[2], a3: call_args[3], argb: call_args[4] as% u32 });
+                last_result = 1i32;
+                pc = pc + 3usize;
+            } else if (mid as usize) < methods.len() {
+                if sp >= 7usize {
+                    return Result.Err(LowerIrError.FuelExhausted);
+                }
+                let m = methods[mid as usize];
+                if (m.registers_size as usize) > dex_verify.MAX_DEX_REGS || m.ins_size > m.registers_size || arg_count != (m.ins_size as usize) {
+                    return Result.Err(LowerIrError.TooManyRegs);
+                }
+                if m.insns_start > insns.len() || m.insns_len > insns.len() - m.insns_start {
+                    return Result.Err(LowerIrError.BadBranchTarget);
+                }
+                stack[sp] = InterpFrame.{
+                    regs: regs,
+                    insns_start: cur_start,
+                    insns_len: cur_len,
+                    registers_size: cur_regs_size,
+                    pc: pc,
+                };
+                sp = sp + 1usize;
+                regs = [0i32; 64];
+                let pbase = (m.registers_size - m.ins_size) as usize;
+                let mut kai: usize = 0usize;
+                while kai < arg_count {
+                    regs[pbase + kai] = call_args[kai];
+                    kai = kai + 1usize;
+                }
+                cur_start = m.insns_start;
+                cur_len = m.insns_len;
+                cur_regs_size = m.registers_size;
+                pc = 0usize;
+            } else {
+                return Result.Err(LowerIrError.InvalidOpcode);
+            }
+        } else if op >= 0x90u8 && op <= 0x9Au8 {
+            let vd = reg_a_8(w0);
+            let w1 = sub_insns[pc + 1usize];
+            let va = (w1 & 0xFFu16) as usize;
+            let vb = ((w1 >> 8u16) & 0xFFu16) as usize;
+            if vd >= r_cnt || va >= r_cnt || vb >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            let (ok, val, exc) = eval_alu_bin(op, regs[va], regs[vb]);
+            if !ok {
+                return Result.Ok(BytecodeInterpOutcome.{ value: 0i32, exc: exc, steps_used: steps });
+            }
+            regs[vd] = val;
+            pc = pc + 2usize;
+        } else if op >= 0xB0u8 && op <= 0xBAu8 {
+            let vd = reg_a_4(w0);
+            let vb = reg_b_4(w0);
+            if vd >= r_cnt || vb >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            let (ok, val, exc) = eval_alu_bin(op, regs[vd], regs[vb]);
+            if !ok {
+                return Result.Ok(BytecodeInterpOutcome.{ value: 0i32, exc: exc, steps_used: steps });
+            }
+            regs[vd] = val;
+            pc = pc + 1usize;
+        } else if op >= 0xD0u8 && op <= 0xD7u8 {
+            let vd = reg_a_4(w0);
+            let va = reg_b_4(w0);
+            let imm = (sub_insns[pc + 1usize] as% i16) as i32;
+            if vd >= r_cnt || va >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            let (ok, val, exc) = eval_alu_bin(op, regs[va], imm);
+            if !ok {
+                return Result.Ok(BytecodeInterpOutcome.{ value: 0i32, exc: exc, steps_used: steps });
+            }
+            regs[vd] = val;
+            pc = pc + 2usize;
+        } else if op >= 0xD8u8 && op <= 0xE2u8 {
+            let vd = reg_a_8(w0);
+            let w1 = sub_insns[pc + 1usize];
+            let va = (w1 & 0xFFu16) as usize;
+            let imm = ((w1 >> 8u16) as% u8 as% i8) as i32;
+            if vd >= r_cnt || va >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+            let (ok, val, exc) = eval_alu_bin(op, regs[va], imm);
+            if !ok {
+                return Result.Ok(BytecodeInterpOutcome.{ value: 0i32, exc: exc, steps_used: steps });
+            }
+            regs[vd] = val;
+            pc = pc + 2usize;
+        } else {
+            return Result.Err(LowerIrError.InvalidOpcode);
+        }
+    }
+    return Result.Err(LowerIrError.MissingReturn);
+}
+
+pub fn interp_dex_bytecode(
+    insns: &[u16],
+    registers_size: u16,
+    ins_size: u16,
+    args: &[i32],
+    heap_mem: &mut [i32],
+    canvas: &mut CanvasCmdLog,
+    fuel: u32,
+) -> Result<BytecodeInterpOutcome, LowerIrError> {
+    let empty_m: [DexMethodSpec; 0] = [];
+    let mut f = fuel;
+    return interp_bytecode_inner(insns, &empty_m, registers_size, ins_size, args, heap_mem, canvas, &mut f);
+}
+
+struct TypePlan {
+    need_u32: bool,
+    need_usize: bool,
+    need_i32: bool,
+    need_i64: bool,
+    need_bool: bool,
+    need_slice_i32: bool,
+    need_ref_mut_slice_i32: bool,
+    need_ref_mut_i32: bool,
+    need_ptr_mut_i32: bool,
+    tid_u32: u32,
+    tid_usize: u32,
+    tid_i32: u32,
+    tid_i64: u32,
+    tid_bool: u32,
+    tid_slice_i32: u32,
+    tid_ref_mut_slice_i32: u32,
+    tid_ref_mut_i32: u32,
+    tid_ptr_mut_i32: u32,
+}
+
+impl Copy for TypePlan {}
+
+fn empty_type_plan() -> TypePlan {
+    return TypePlan.{
+        need_u32: false,
+        need_usize: false,
+        need_i32: false,
+        need_i64: false,
+        need_bool: false,
+        need_slice_i32: false,
+        need_ref_mut_slice_i32: false,
+        need_ref_mut_i32: false,
+        need_ptr_mut_i32: false,
+        tid_u32: 0u32,
+        tid_usize: 0u32,
+        tid_i32: 0u32,
+        tid_i64: 0u32,
+        tid_bool: 0u32,
+        tid_slice_i32: 0u32,
+        tid_ref_mut_slice_i32: 0u32,
+        tid_ref_mut_i32: 0u32,
+        tid_ptr_mut_i32: 0u32,
+    };
+}
+
+fn assign_and_emit_types(buf: &mut IrTextBuf, tp: &mut TypePlan) -> bool {
+    let mut next_t: u32 = 0u32;
+    let mut ok = true;
+    if tp.need_u32 {
+        tp.tid_u32 = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " int u 32\n");
+        next_t = next_t + 1u32;
+    }
+    if tp.need_usize {
+        tp.tid_usize = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " int u size\n");
+        next_t = next_t + 1u32;
+    }
+    if tp.need_i32 {
+        tp.tid_i32 = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " int s 32\n");
+        next_t = next_t + 1u32;
+    }
+    if tp.need_i64 {
+        tp.tid_i64 = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " int s 64\n");
+        next_t = next_t + 1u32;
+    }
+    if tp.need_bool {
+        tp.tid_bool = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " bool\n");
+        next_t = next_t + 1u32;
+    }
+    if tp.need_slice_i32 {
+        tp.tid_slice_i32 = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " slice ") && push_tid_id(buf, tp.tid_i32) && push_b(buf, 10u8);
+        next_t = next_t + 1u32;
+    }
+    if tp.need_ref_mut_slice_i32 {
+        tp.tid_ref_mut_slice_i32 = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " ref mut ") && push_tid_id(buf, tp.tid_slice_i32) && push_b(buf, 10u8);
+        next_t = next_t + 1u32;
+    }
+    if tp.need_ref_mut_i32 {
+        tp.tid_ref_mut_i32 = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " ref mut ") && push_tid_id(buf, tp.tid_i32) && push_b(buf, 10u8);
+        next_t = next_t + 1u32;
+    }
+    if tp.need_ptr_mut_i32 {
+        tp.tid_ptr_mut_i32 = next_t;
+        ok = ok && push_s(buf, "type ") && push_tid_id(buf, next_t) && push_s(buf, " ptr mut ") && push_tid_id(buf, tp.tid_i32) && push_b(buf, 10u8);
+    }
+    return ok;
+}
+
+struct CfgLayout {
+    block_pcs: [usize; 64],
+    block_ir_start: [u32; 64],
+    block_count: usize,
+    total_ir_blocks: u32,
+    pc_to_block: [u8; 256],
+    insn_at_pc: [bool; 256],
+    has_move_res: bool,
+}
+
+fn validate_and_measure_switch(insns: &[u16], pc: usize, op: u8) -> Result<(usize, usize, usize, i32), LowerIrError> {
+    let Option.Some(pay_pc) = compute_branch_target(insns, pc, op) else {
+        return Result.Err(LowerIrError.BadSwitchPayload);
+    };
+    if pay_pc + 2usize > insns.len() {
+        return Result.Err(LowerIrError.BadSwitchPayload);
+    }
+    let ident = insns[pay_pc];
+    let raw_sz = insns[pay_pc + 1usize] as usize;
+    if op == 0x2Bu8 {
+        if ident != 0x0100u16 {
+            return Result.Err(LowerIrError.BadSwitchPayload);
+        }
+        let Option.Some(first_key) = dex_verify.read_insn_i32(insns, pay_pc + 2usize) else {
+            return Result.Err(LowerIrError.BadSwitchPayload);
+        };
+        if raw_sz > (insns.len() - (pay_pc + 4usize)) / 2usize {
+            return Result.Err(LowerIrError.BadSwitchPayload);
+        }
+        let max_k = 2147483647i64 - (first_key as i64) + 1i64;
+        let eff_sz = if (raw_sz as% i64) > max_k then (max_k as% usize) else raw_sz;
+        return Result.Ok((pay_pc, raw_sz, eff_sz, first_key));
+    }
+    if ident != 0x0200u16 {
+        return Result.Err(LowerIrError.BadSwitchPayload);
+    }
+    if raw_sz > (insns.len() - (pay_pc + 2usize)) / 4usize {
+        return Result.Err(LowerIrError.BadSwitchPayload);
+    }
+    return Result.Ok((pay_pc, raw_sz, raw_sz, 0i32));
+}
+
+fn build_cfg_layout(insns: &[u16], tp: &mut TypePlan) -> Result<CfgLayout, LowerIrError> {
+    if insns.len() == 0usize || insns.len() > 256usize {
+        return Result.Err(LowerIrError.TooManyInsns);
+    }
+    let mut leaders = [false; 256];
+    let mut visited = [false; 256];
+    let mut enqueued = [false; 256];
+    let mut is_insn = [false; 256];
+    let mut is_interior = [false; 256];
+    let mut is_payload = [false; 256];
+    let mut req_tgts = [0usize; 256];
+    let mut req_len: usize = 0usize;
+    let mut wl = [0usize; 256];
+    let mut wl_len: usize = 0usize;
+    let mut has_move_res = false;
+    leaders[0usize] = true;
+    enqueued[0usize] = true;
+    wl[0usize] = 0usize;
+    wl_len = 1usize;
+
+    let mut cur_wl: usize = 0usize;
+    while cur_wl < wl_len {
+        let mut pc = wl[cur_wl];
+        cur_wl = cur_wl + 1usize;
+        while pc < insns.len() && !visited[pc] {
+            if is_payload[pc] || is_interior[pc] {
+                return Result.Err(LowerIrError.BadBranchTarget);
+            }
+            let op = (insns[pc] & 0x00FFu16) as% u8;
+            let w = dalvik_insn_width(op);
+            if w == 0usize || w > insns.len() - pc {
+                return Result.Err(LowerIrError.InvalidOpcode);
+            }
+            let mut u: usize = 1usize;
+            while u < w {
+                if is_insn[pc + u] || is_payload[pc + u] || is_interior[pc + u] {
+                    return Result.Err(LowerIrError.BadBranchTarget);
+                }
+                is_interior[pc + u] = true;
+                u = u + 1usize;
+            }
+            visited[pc] = true;
+            is_insn[pc] = true;
+            if op == 0x0Au8 || op == 0x0Cu8 {
+                has_move_res = true;
+                tp.need_i32 = true;
+                tp.need_ref_mut_i32 = true;
+            }
+            if op == 0x12u8 || op == 0x13u8 || op == 0x14u8 || op == 0x15u8
+                || op == 0x2Bu8 || op == 0x2Cu8 || op == 0x6Eu8 || op == 0x71u8
+                || (op >= 0x90u8 && op <= 0xE2u8) {
+                tp.need_i32 = true;
+            }
+            if op == 0x9Au8 || op == 0xBAu8 || op == 0xE2u8 {
+                tp.need_u32 = true;
+            }
+            if is_div_or_rem_op(op) {
+                tp.need_i32 = true;
+                tp.need_bool = true;
+            }
+            if is_mem_op(op) {
+                tp.need_i32 = true;
+                tp.need_bool = true;
+                tp.need_i64 = true;
+                tp.need_usize = true;
+                tp.need_slice_i32 = true;
+                tp.need_ref_mut_slice_i32 = true;
+                tp.need_ptr_mut_i32 = true;
+            }
+            if is_return_op(op) {
+                break;
+            }
+            if is_goto_op(op) {
+                let Option.Some(tgt) = compute_branch_target(insns, pc, op) else {
+                    return Result.Err(LowerIrError.BadBranchTarget);
+                };
+                if req_len >= 256usize {
+                    return Result.Err(LowerIrError.TooManyBlocks);
+                }
+                req_tgts[req_len] = tgt;
+                req_len = req_len + 1usize;
+                leaders[tgt] = true;
+                if !enqueued[tgt] {
+                    if wl_len >= 256usize {
+                        return Result.Err(LowerIrError.TooManyBlocks);
+                    }
+                    enqueued[tgt] = true;
+                    wl[wl_len] = tgt;
+                    wl_len = wl_len + 1usize;
+                }
+                break;
+            }
+            if is_cond_branch_op(op) {
+                tp.need_bool = true;
+                let Option.Some(tgt) = compute_branch_target(insns, pc, op) else {
+                    return Result.Err(LowerIrError.BadBranchTarget);
+                };
+                let fall = pc + w;
+                if fall >= insns.len() {
+                    return Result.Err(LowerIrError.MissingReturn);
+                }
+                if req_len + 2usize > 256usize {
+                    return Result.Err(LowerIrError.TooManyBlocks);
+                }
+                req_tgts[req_len] = tgt;
+                req_tgts[req_len + 1usize] = fall;
+                req_len = req_len + 2usize;
+                leaders[tgt] = true;
+                leaders[fall] = true;
+                if !enqueued[tgt] {
+                    if wl_len >= 256usize {
+                        return Result.Err(LowerIrError.TooManyBlocks);
+                    }
+                    enqueued[tgt] = true;
+                    wl[wl_len] = tgt;
+                    wl_len = wl_len + 1usize;
+                }
+                if !enqueued[fall] {
+                    if wl_len >= 256usize {
+                        return Result.Err(LowerIrError.TooManyBlocks);
+                    }
+                    enqueued[fall] = true;
+                    wl[wl_len] = fall;
+                    wl_len = wl_len + 1usize;
+                }
+                break;
+            }
+            if is_switch_op(op) {
+                let (pay_pc, raw_sz, eff_sz, _fk) = validate_and_measure_switch(insns, pc, op)?;
+                let pay_units = if op == 0x2Bu8 then 4usize + raw_sz * 2usize else 2usize + raw_sz * 4usize;
+                let mut pi: usize = 0usize;
+                while pi < pay_units {
+                    if is_insn[pay_pc + pi] {
+                        return Result.Err(LowerIrError.BadBranchTarget);
+                    }
+                    is_payload[pay_pc + pi] = true;
+                    pi = pi + 1usize;
+                }
+                let fall = pc + 3usize;
+                if fall >= insns.len() {
+                    return Result.Err(LowerIrError.MissingReturn);
+                }
+                if req_len >= 256usize {
+                    return Result.Err(LowerIrError.TooManyBlocks);
+                }
+                req_tgts[req_len] = fall;
+                req_len = req_len + 1usize;
+                leaders[fall] = true;
+                if !enqueued[fall] {
+                    if wl_len >= 256usize {
+                        return Result.Err(LowerIrError.TooManyBlocks);
+                    }
+                    enqueued[fall] = true;
+                    wl[wl_len] = fall;
+                    wl_len = wl_len + 1usize;
+                }
+                let mut k: usize = 0usize;
+                while k < raw_sz {
+                    let t_off = if op == 0x2Bu8 then pay_pc + 4usize + k * 2usize else pay_pc + 2usize + raw_sz * 2usize + k * 2usize;
+                    let Option.Some(rel) = dex_verify.read_insn_i32(insns, t_off) else {
+                        return Result.Err(LowerIrError.BadSwitchPayload);
+                    };
+                    let tgt_i = (pc as% i64) +% (rel as i64);
+                    if tgt_i < 0i64 || (tgt_i as% usize) >= insns.len() {
+                        return Result.Err(LowerIrError.BadBranchTarget);
+                    }
+                    if k < eff_sz {
+                        let tgt = tgt_i as% usize;
+                        if req_len >= 256usize {
+                            return Result.Err(LowerIrError.TooManyBlocks);
+                        }
+                        req_tgts[req_len] = tgt;
+                        req_len = req_len + 1usize;
+                        leaders[tgt] = true;
+                        if !enqueued[tgt] {
+                            if wl_len >= 256usize {
+                                return Result.Err(LowerIrError.TooManyBlocks);
+                            }
+                            enqueued[tgt] = true;
+                            wl[wl_len] = tgt;
+                            wl_len = wl_len + 1usize;
+                        }
+                    }
+                    k = k + 1usize;
+                }
+                break;
+            }
+            let next_pc = pc + w;
+            if next_pc >= insns.len() {
+                return Result.Err(LowerIrError.MissingReturn);
+            }
+            pc = next_pc;
+        }
+    }
+
+    let mut rqi: usize = 0usize;
+    while rqi < req_len {
+        let rt = req_tgts[rqi];
+        if rt >= insns.len() || !is_insn[rt] || is_payload[rt] || is_interior[rt] {
+            return Result.Err(LowerIrError.BadBranchTarget);
+        }
+        rqi = rqi + 1usize;
+    }
+
+    let mut cfg = CfgLayout.{
+        block_pcs: [0usize; 64],
+        block_ir_start: [0u32; 64],
+        block_count: 0usize,
+        total_ir_blocks: 1u32,
+        pc_to_block: [255u8; 256],
+        insn_at_pc: is_insn,
+        has_move_res: has_move_res,
+    };
+
+    let mut p: usize = 0usize;
+    while p < insns.len() {
+        if leaders[p] {
+            if cfg.block_count >= 63usize {
+                return Result.Err(LowerIrError.TooManyBlocks);
+            }
+            cfg.pc_to_block[p] = cfg.block_count as% u8;
+            cfg.block_pcs[cfg.block_count] = p;
+            cfg.block_count = cfg.block_count + 1usize;
+        }
+        p = p + 1usize;
+    }
+
+    let mut next_ir_blk: u32 = 1u32;
+    let mut bi: usize = 0usize;
+    while bi < cfg.block_count {
+        cfg.block_ir_start[bi] = next_ir_blk;
+        let b_start = cfg.block_pcs[bi];
+        let b_end = if bi + 1usize < cfg.block_count then cfg.block_pcs[bi + 1usize] else insns.len();
+        let mut ir_cnt: u32 = 1u32;
+        let mut cur_pc = b_start;
+        while cur_pc < b_end {
+            if !cfg.insn_at_pc[cur_pc] {
+                break;
+            }
+            let op = (insns[cur_pc] & 0x00FFu16) as% u8;
+            let w = dalvik_insn_width(op);
+            if is_div_or_rem_op(op) {
+                ir_cnt = ir_cnt + 5u32;
+            } else if is_mem_op(op) {
+                ir_cnt = ir_cnt + 4u32;
+            } else if is_switch_op(op) {
+                let (_pay_pc, _raw_sz, eff_sz, _fk) = validate_and_measure_switch(insns, cur_pc, op)?;
+                if eff_sz > 7usize {
+                    let extra = ((eff_sz - 1usize) / 7usize) as% u32;
+                    ir_cnt = ir_cnt + extra;
+                }
+            }
+            if is_return_op(op) || is_goto_op(op) || is_cond_branch_op(op) || is_switch_op(op) {
+                break;
+            }
+            cur_pc = cur_pc + w;
+        }
+        next_ir_blk = next_ir_blk + ir_cnt;
+        if next_ir_blk > (dex_verify.MAX_BASIC_BLOCKS as% u32) {
+            return Result.Err(LowerIrError.TooManyBlocks);
+        }
+        bi = bi + 1usize;
+    }
+    cfg.total_ir_blocks = next_ir_blk;
+    return Result.Ok(cfg);
+}
+
+struct EmitCtx {
+    next_val: u32,
+    cur_ir_blk: u32,
+    insn_count: usize,
+    safepoint_fn_id: u32,
+    slots: [u32; 64],
+    last_res_slot: u32,
+    has_last_res_slot: bool,
+    slice_param_val: u32,
+    has_slice_param: bool,
+    returns_void: bool,
+}
+
+fn alloc_val(ctx: &mut EmitCtx) -> Result<u32, LowerIrError> {
+    if ctx.next_val >= 256u32 {
+        return Result.Err(LowerIrError.TooManyVals);
+    }
+    let v = ctx.next_val;
+    ctx.next_val = ctx.next_val + 1u32;
+    return Result.Ok(v);
+}
+
+fn count_insn(ctx: &mut EmitCtx) -> Result<(), LowerIrError> {
+    if ctx.insn_count >= 256usize {
+        return Result.Err(LowerIrError.TooManyInsns);
+    }
+    ctx.insn_count = ctx.insn_count + 1usize;
+    return Result.Ok(());
+}
+fn emit_load_reg(buf: &mut IrTextBuf, ctx: &mut EmitCtx, tp: &TypePlan, r: usize) -> Result<u32, LowerIrError> {
+    let v = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let mut ok = push_s(buf, "  ") && push_val_id(buf, v) && push_s(buf, " = load ") && push_tid_id(buf, tp.tid_i32) && push_b(buf, 32u8) && push_val_id(buf, ctx.slots[r]) && push_s(buf, " !0\n");
+    let _ = &mut ok;
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(v);
+}
+
+fn emit_store_reg(buf: &mut IrTextBuf, ctx: &mut EmitCtx, r: usize, val_id: u32) -> Result<(), LowerIrError> {
+    count_insn(ctx)?;
+    let ok = push_s(buf, "  store () ") && push_val_id(buf, ctx.slots[r]) && push_b(buf, 32u8) && push_val_id(buf, val_id) && push_s(buf, " !0\n");
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(());
+}
+fn emit_store_imm(buf: &mut IrTextBuf, ctx: &mut EmitCtx, r: usize, imm: i64) -> Result<(), LowerIrError> {
+    count_insn(ctx)?;
+    let ok = push_s(buf, "  store () ") && push_val_id(buf, ctx.slots[r]) && push_b(buf, 32u8) && push_i64(buf, imm) && push_s(buf, " !0\n");
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(());
+}
+fn emit_bin_vv(buf: &mut IrTextBuf, ctx: &mut EmitCtx, op: &str, tid: u32, a: u32, b: u32) -> Result<u32, LowerIrError> {
+    let v = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let ok = push_s(buf, "  ") && push_val_id(buf, v) && push_s(buf, " = ") && push_s(buf, op) && push_b(buf, 32u8) && push_tid_id(buf, tid) && push_b(buf, 32u8) && push_val_id(buf, a) && push_b(buf, 32u8) && push_val_id(buf, b) && push_b(buf, 10u8);
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(v);
+}
+
+fn emit_bin_vi(buf: &mut IrTextBuf, ctx: &mut EmitCtx, op: &str, tid: u32, a: u32, imm: i64) -> Result<u32, LowerIrError> {
+    let v = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let ok = push_s(buf, "  ") && push_val_id(buf, v) && push_s(buf, " = ") && push_s(buf, op) && push_b(buf, 32u8) && push_tid_id(buf, tid) && push_b(buf, 32u8) && push_val_id(buf, a) && push_b(buf, 32u8) && push_i64(buf, imm) && push_b(buf, 10u8);
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(v);
+}
+
+fn emit_bin_iv(buf: &mut IrTextBuf, ctx: &mut EmitCtx, op: &str, tid: u32, imm: i64, b: u32) -> Result<u32, LowerIrError> {
+    let v = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let ok = push_s(buf, "  ") && push_val_id(buf, v) && push_s(buf, " = ") && push_s(buf, op) && push_b(buf, 32u8) && push_tid_id(buf, tid) && push_b(buf, 32u8) && push_i64(buf, imm) && push_b(buf, 32u8) && push_val_id(buf, b) && push_b(buf, 10u8);
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(v);
+}
+
+fn emit_cast(buf: &mut IrTextBuf, ctx: &mut EmitCtx, dst_tid: u32, src_v: u32) -> Result<u32, LowerIrError> {
+    let v = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let ok = push_s(buf, "  ") && push_val_id(buf, v) && push_s(buf, " = cast.wrap ") && push_tid_id(buf, dst_tid) && push_b(buf, 32u8) && push_val_id(buf, src_v) && push_b(buf, 10u8);
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(v);
+}
+
+fn emit_safepoint_if_backedge(buf: &mut IrTextBuf, ctx: &mut EmitCtx, tgt_blk: u32) -> Result<(), LowerIrError> {
+    if tgt_blk <= ctx.cur_ir_blk {
+        count_insn(ctx)?;
+        let ok = push_s(buf, "  call () @") && push_u64(buf, ctx.safepoint_fn_id as u64) && push_s(buf, " !0\n");
+        if !ok { return Result.Err(LowerIrError.BufferFull); }
+    }
+    return Result.Ok(());
+}
+fn emit_br_line(buf: &mut IrTextBuf, tgt: u32) -> Result<(), LowerIrError> {
+    let ok = push_s(buf, "  br ") && push_bid_id(buf, tgt) && push_s(buf, "()\n");
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(());
+}
+fn emit_blk_hdr(buf: &mut IrTextBuf, ctx: &mut EmitCtx, bid: u32) -> Result<(), LowerIrError> {
+    ctx.cur_ir_blk = bid;
+    let ok = push_bid_id(buf, bid) && push_s(buf, "():\n");
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(());
+}
+fn emit_ret_zero_or_void(buf: &mut IrTextBuf, ctx: &EmitCtx) -> Result<(), LowerIrError> {
+    let ok = if ctx.returns_void then push_s(buf, "  ret\n") else push_s(buf, "  ret 0\n");
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+    return Result.Ok(());
+}
+fn emit_div_rem_op(
+    buf: &mut IrTextBuf,
+    ctx: &mut EmitCtx,
+    tp: &TypePlan,
+    is_rem: bool,
+    dst_r: usize,
+    va: u32,
+    has_imm: bool,
+    vb: u32,
+    imm_b: i64,
+) -> Result<(), LowerIrError> {
+    let b_div0 = ctx.cur_ir_blk + 1u32;
+    let b_chkovf = ctx.cur_ir_blk + 2u32;
+    let b_ovf = ctx.cur_ir_blk + 3u32;
+    let b_safe = ctx.cur_ir_blk + 4u32;
+    let b_cont = ctx.cur_ir_blk + 5u32;
+
+    let mut b_eff: u32 = vb;
+    if has_imm {
+        let bv = alloc_val(ctx)?;
+        count_insn(ctx)?;
+        let ok = push_s(buf, "  ") && push_val_id(buf, bv) && push_s(buf, " = add.wrap ") && push_tid_id(buf, tp.tid_i32) && push_b(buf, 32u8) && push_i64(buf, imm_b) && push_s(buf, " 0\n");
+        if !ok { return Result.Err(LowerIrError.BufferFull); }
+        b_eff = bv;
+    }
+
+    let t_zero = emit_bin_vi(buf, ctx, "eq", tp.tid_bool, b_eff, 0i64)?;
+    let ok_c1 = push_s(buf, "  cbr ") && push_val_id(buf, t_zero) && push_b(buf, 32u8) && push_bid_id(buf, b_div0) && push_s(buf, "() ") && push_bid_id(buf, b_chkovf) && push_s(buf, "()\n");
+    if !ok_c1 { return Result.Err(LowerIrError.BufferFull); }
+
+    emit_blk_hdr(buf, ctx, b_div0)?;
+    emit_ret_zero_or_void(buf, ctx)?;
+
+    emit_blk_hdr(buf, ctx, b_chkovf)?;
+    let t_min = emit_bin_vi(buf, ctx, "eq", tp.tid_bool, va, -2147483648i64)?;
+    let t_n1 = emit_bin_vi(buf, ctx, "eq", tp.tid_bool, b_eff, -1i64)?;
+    let t_both = emit_bin_vv(buf, ctx, "and", tp.tid_bool, t_min, t_n1)?;
+    let ok_c2 = push_s(buf, "  cbr ") && push_val_id(buf, t_both) && push_b(buf, 32u8) && push_bid_id(buf, b_ovf) && push_s(buf, "() ") && push_bid_id(buf, b_safe) && push_s(buf, "()\n");
+    if !ok_c2 { return Result.Err(LowerIrError.BufferFull); }
+
+    emit_blk_hdr(buf, ctx, b_ovf)?;
+    let ovf_imm: i64 = if is_rem then 0i64 else -2147483648i64;
+    emit_store_imm(buf, ctx, dst_r, ovf_imm)?;
+    emit_br_line(buf, b_cont)?;
+
+    emit_blk_hdr(buf, ctx, b_safe)?;
+    let op_str = if is_rem then "rem" else "div";
+    let res_v = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let ok_d = push_s(buf, "  ") && push_val_id(buf, res_v) && push_s(buf, " = ") && push_s(buf, op_str) && push_b(buf, 32u8) && push_tid_id(buf, tp.tid_i32) && push_b(buf, 32u8) && push_val_id(buf, va) && push_b(buf, 32u8) && push_val_id(buf, b_eff) && push_s(buf, " !0\n");
+    if !ok_d { return Result.Err(LowerIrError.BufferFull); }
+    emit_store_reg(buf, ctx, dst_r, res_v)?;
+    emit_br_line(buf, b_cont)?;
+
+    emit_blk_hdr(buf, ctx, b_cont)?;
+    return Result.Ok(());
+}
+fn emit_mem_access(
+    buf: &mut IrTextBuf,
+    ctx: &mut EmitCtx,
+    tp: &TypePlan,
+    is_store: bool,
+    val_reg: usize,
+    base_reg: usize,
+    has_idx_reg: bool,
+    idx_reg: usize,
+    field_imm: i64,
+) -> Result<(), LowerIrError> {
+    if !ctx.has_slice_param {
+        return Result.Err(LowerIrError.InvalidOpcode);
+    }
+    let b_chk = ctx.cur_ir_blk + 1u32;
+    let b_ok = ctx.cur_ir_blk + 2u32;
+    let b_oob = ctx.cur_ir_blk + 3u32;
+    let b_cont = ctx.cur_ir_blk + 4u32;
+
+    let base_v = emit_load_reg(buf, ctx, tp, base_reg)?;
+    let base_i64 = emit_cast(buf, ctx, tp.tid_i64, base_v)?;
+    let mut eff_i64: u32 = 0u32;
+    if has_idx_reg {
+        let iv = emit_load_reg(buf, ctx, tp, idx_reg)?;
+        let iv_i64 = emit_cast(buf, ctx, tp.tid_i64, iv)?;
+        eff_i64 = emit_bin_vv(buf, ctx, "add.wrap", tp.tid_i64, base_i64, iv_i64)?;
+    } else {
+        eff_i64 = emit_bin_vi(buf, ctx, "add.wrap", tp.tid_i64, base_i64, field_imm)?;
+    }
+    let idx_u = emit_cast(buf, ctx, tp.tid_usize, eff_i64)?;
+    let slen = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let ok_l = push_s(buf, "  ") && push_val_id(buf, slen) && push_s(buf, " = slice.len ") && push_tid_id(buf, tp.tid_usize) && push_b(buf, 32u8) && push_val_id(buf, ctx.slice_param_val) && push_b(buf, 10u8);
+    if !ok_l { return Result.Err(LowerIrError.BufferFull); }
+    let is_empty = emit_bin_vi(buf, ctx, "eq", tp.tid_bool, slen, 0i64)?;
+    let ok_c0 = push_s(buf, "  cbr ") && push_val_id(buf, is_empty) && push_b(buf, 32u8) && push_bid_id(buf, b_oob) && push_s(buf, "() ") && push_bid_id(buf, b_chk) && push_s(buf, "()\n");
+    if !ok_c0 { return Result.Err(LowerIrError.BufferFull); }
+
+    emit_blk_hdr(buf, ctx, b_chk)?;
+    let oob = emit_bin_vv(buf, ctx, "ge", tp.tid_bool, idx_u, slen)?;
+    let ok_c = push_s(buf, "  cbr ") && push_val_id(buf, oob) && push_b(buf, 32u8) && push_bid_id(buf, b_oob) && push_s(buf, "() ") && push_bid_id(buf, b_ok) && push_s(buf, "()\n");
+    if !ok_c { return Result.Err(LowerIrError.BufferFull); }
+
+    emit_blk_hdr(buf, ctx, b_ok)?;
+    count_insn(ctx)?;
+    let ok_cb = push_s(buf, "  check.bounds () ") && push_val_id(buf, idx_u) && push_b(buf, 32u8) && push_val_id(buf, slen) && push_s(buf, " !0\n");
+    if !ok_cb { return Result.Err(LowerIrError.BufferFull); }
+    let sptr = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let ok_sp = push_s(buf, "  ") && push_val_id(buf, sptr) && push_s(buf, " = slice.ptr ") && push_tid_id(buf, tp.tid_ptr_mut_i32) && push_b(buf, 32u8) && push_val_id(buf, ctx.slice_param_val) && push_b(buf, 10u8);
+    if !ok_sp { return Result.Err(LowerIrError.BufferFull); }
+    let ep = alloc_val(ctx)?;
+    count_insn(ctx)?;
+    let ok_ae = push_s(buf, "  ") && push_val_id(buf, ep) && push_s(buf, " = addr.elem ") && push_tid_id(buf, tp.tid_ptr_mut_i32) && push_b(buf, 32u8) && push_val_id(buf, sptr) && push_b(buf, 32u8) && push_val_id(buf, idx_u) && push_s(buf, " !0\n");
+    if !ok_ae { return Result.Err(LowerIrError.BufferFull); }
+    if is_store {
+        let sv = emit_load_reg(buf, ctx, tp, val_reg)?;
+        count_insn(ctx)?;
+        let ok_st = push_s(buf, "  store () ") && push_val_id(buf, ep) && push_b(buf, 32u8) && push_val_id(buf, sv) && push_s(buf, " !0\n");
+        if !ok_st { return Result.Err(LowerIrError.BufferFull); }
+    } else {
+        let lv = alloc_val(ctx)?;
+        count_insn(ctx)?;
+        let ok_ld = push_s(buf, "  ") && push_val_id(buf, lv) && push_s(buf, " = load ") && push_tid_id(buf, tp.tid_i32) && push_b(buf, 32u8) && push_val_id(buf, ep) && push_s(buf, " !0\n");
+        if !ok_ld { return Result.Err(LowerIrError.BufferFull); }
+        emit_store_reg(buf, ctx, val_reg, lv)?;
+    }
+    emit_br_line(buf, b_cont)?;
+
+    emit_blk_hdr(buf, ctx, b_oob)?;
+    emit_ret_zero_or_void(buf, ctx)?;
+
+    emit_blk_hdr(buf, ctx, b_cont)?;
+    return Result.Ok(());
+}
+fn emit_alu_common(
+    buf: &mut IrTextBuf,
+    ctx: &mut EmitCtx,
+    tp: &TypePlan,
+    op: u8,
+    dst_r: usize,
+    va: u32,
+    has_imm: bool,
+    vb: u32,
+    imm: i64,
+) -> Result<(), LowerIrError> {
+    if is_div_or_rem_op(op) {
+        let is_rem = op == 0x94u8 || op == 0xB4u8 || op == 0xD4u8 || op == 0xDCu8;
+        return emit_div_rem_op(buf, ctx, tp, is_rem, dst_r, va, has_imm, vb, imm);
+    }
+    if op == 0xD1u8 || op == 0xD9u8 {
+        let res = emit_bin_iv(buf, ctx, "sub.wrap", tp.tid_i32, imm, va)?;
+        return emit_store_reg(buf, ctx, dst_r, res);
+    }
+    if op == 0x9Au8 || op == 0xBAu8 || op == 0xE2u8 {
+        let ua = emit_cast(buf, ctx, tp.tid_u32, va)?;
+        let mut mask_u: u32 = 0u32;
+        if has_imm {
+            let mval = imm & 31i64;
+            let t = alloc_val(ctx)?;
+            count_insn(ctx)?;
+            let ok = push_s(buf, "  ") && push_val_id(buf, t) && push_s(buf, " = and ") && push_tid_id(buf, tp.tid_u32) && push_b(buf, 32u8) && push_i64(buf, mval) && push_s(buf, " 31\n");
+            if !ok { return Result.Err(LowerIrError.BufferFull); }
+            mask_u = t;
+        } else {
+            let ub = emit_cast(buf, ctx, tp.tid_u32, vb)?;
+            mask_u = emit_bin_vi(buf, ctx, "and", tp.tid_u32, ub, 31i64)?;
+        }
+        let ures = emit_bin_vv(buf, ctx, "shr.wrap", tp.tid_u32, ua, mask_u)?;
+        let sres = emit_cast(buf, ctx, tp.tid_i32, ures)?;
+        return emit_store_reg(buf, ctx, dst_r, sres);
+    }
+    if op == 0x98u8 || op == 0xB8u8 || op == 0xE0u8 || op == 0x99u8 || op == 0xB9u8 || op == 0xE1u8 {
+        let sh_op = if op == 0x98u8 || op == 0xB8u8 || op == 0xE0u8 then "shl.wrap" else "shr.wrap";
+        let mut res: u32 = 0u32;
+        if has_imm {
+            res = emit_bin_vi(buf, ctx, sh_op, tp.tid_i32, va, imm & 31i64)?;
+        } else {
+            let m = emit_bin_vi(buf, ctx, "and", tp.tid_i32, vb, 31i64)?;
+            res = emit_bin_vv(buf, ctx, sh_op, tp.tid_i32, va, m)?;
+        }
+        return emit_store_reg(buf, ctx, dst_r, res);
+    }
+    let ir_op = if op == 0x90u8 || op == 0xB0u8 || op == 0xD0u8 || op == 0xD8u8 then "add.wrap"
+        else if op == 0x91u8 || op == 0xB1u8 then "sub.wrap"
+        else if op == 0x92u8 || op == 0xB2u8 || op == 0xD2u8 || op == 0xDAu8 then "mul.wrap"
+        else if op == 0x95u8 || op == 0xB5u8 || op == 0xD5u8 || op == 0xDDu8 then "and"
+        else if op == 0x96u8 || op == 0xB6u8 || op == 0xD6u8 || op == 0xDEu8 then "or"
+        else "xor";
+    let res = if has_imm then emit_bin_vi(buf, ctx, ir_op, tp.tid_i32, va, imm)? else emit_bin_vv(buf, ctx, ir_op, tp.tid_i32, va, vb)?;
+    return emit_store_reg(buf, ctx, dst_r, res);
+}
+
+fn emit_cond_cmp(
+    buf: &mut IrTextBuf,
+    ctx: &mut EmitCtx,
+    tp: &TypePlan,
+    op: u8,
+    va: u32,
+    vb: u32,
+    vs_zero: bool,
+) -> Result<u32, LowerIrError> {
+    let mut cname = "le";
+    if op == 0x32u8 || op == 0x38u8 { cname = "eq"; }
+    else if op == 0x33u8 || op == 0x39u8 { cname = "ne"; }
+    else if op == 0x34u8 || op == 0x3Au8 { cname = "lt"; }
+    else if op == 0x35u8 || op == 0x3Bu8 { cname = "ge"; }
+    else if op == 0x36u8 || op == 0x3Cu8 { cname = "gt"; }
+    if vs_zero {
+        return emit_bin_vi(buf, ctx, cname, tp.tid_bool, va, 0i64);
+    }
+    return emit_bin_vv(buf, ctx, cname, tp.tid_bool, va, vb);
+}
+
+fn emit_single_method(
+    buf: &mut IrTextBuf,
+    fn_id: u32,
+    fn_name: &str,
+    insns: &[u16],
+    mspec: DexMethodSpec,
+    methods: &[DexMethodSpec],
+    safepoint_fn_id: u32,
+    tp: &TypePlan,
+    cfg: &CfgLayout,
+) -> Result<(), LowerIrError> {
+    let r_cnt = mspec.registers_size as usize;
+    let ins_cnt = mspec.ins_size as usize;
+    let has_slice = mspec.abi_kind == ABI_ARRAY_I32;
+
+    let mut ok = push_s(buf, "fn @") && push_u64(buf, fn_id as u64) && push_b(buf, 32u8) && push_s(buf, fn_name) && push_b(buf, 40u8);
+    let mut param_idx: usize = 0usize;
+    if has_slice {
+        ok = ok && push_tid_id(buf, tp.tid_ref_mut_slice_i32);
+        param_idx = 1usize;
+    }
+    let mut pi: usize = 0usize;
+    while pi < ins_cnt {
+        if param_idx > 0usize {
+            ok = ok && push_s(buf, ", ");
+        }
+        ok = ok && push_tid_id(buf, tp.tid_i32);
+        param_idx = param_idx + 1usize;
+        pi = pi + 1usize;
+    }
+    ok = ok && push_b(buf, 41u8);
+    if !mspec.returns_void {
+        ok = ok && push_s(buf, " -> ") && push_tid_id(buf, tp.tid_i32);
+    }
+    ok = ok && push_s(buf, " site 0 {\nb0(");
+    let mut b0p: usize = 0usize;
+    let mut next_v: u32 = 0u32;
+    if has_slice {
+        ok = ok && push_val_id(buf, next_v) && push_s(buf, ": ") && push_tid_id(buf, tp.tid_ref_mut_slice_i32);
+        next_v = next_v + 1u32;
+        b0p = 1usize;
+    }
+    let mut pk: usize = 0usize;
+    while pk < ins_cnt {
+        if b0p > 0usize {
+            ok = ok && push_s(buf, ", ");
+        }
+        ok = ok && push_val_id(buf, next_v) && push_s(buf, ": ") && push_tid_id(buf, tp.tid_i32);
+        next_v = next_v + 1u32;
+        b0p = b0p + 1usize;
+        pk = pk + 1usize;
+    }
+    ok = ok && push_s(buf, "):\n");
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+
+    let mut ctx = EmitCtx.{
+        next_val: next_v,
+        cur_ir_blk: 0u32,
+        insn_count: 0usize,
+        safepoint_fn_id: safepoint_fn_id,
+        slots: [0u32; 64],
+        last_res_slot: 0u32,
+        has_last_res_slot: cfg.has_move_res,
+        slice_param_val: 0u32,
+        has_slice_param: has_slice,
+        returns_void: mspec.returns_void,
+    };
+
+    let mut ri: usize = 0usize;
+    while ri < r_cnt {
+        let sv = alloc_val(&mut ctx)?;
+        count_insn(&mut ctx)?;
+        ctx.slots[ri] = sv;
+        let ok_sl = push_s(buf, "  ") && push_val_id(buf, sv) && push_s(buf, " = slot ") && push_tid_id(buf, tp.tid_ref_mut_i32) && push_b(buf, 10u8);
+        if !ok_sl { return Result.Err(LowerIrError.BufferFull); }
+        ri = ri + 1usize;
+    }
+    if ctx.has_last_res_slot {
+        let lsv = alloc_val(&mut ctx)?;
+        count_insn(&mut ctx)?;
+        ctx.last_res_slot = lsv;
+        let ok_lsl = push_s(buf, "  ") && push_val_id(buf, lsv) && push_s(buf, " = slot ") && push_tid_id(buf, tp.tid_ref_mut_i32) && push_b(buf, 10u8);
+        if !ok_lsl { return Result.Err(LowerIrError.BufferFull); }
+    }
+
+    let param_base = r_cnt - ins_cnt;
+    let first_i32_val: u32 = if has_slice then 1u32 else 0u32;
+    let mut zi: usize = 0usize;
+    while zi < param_base {
+        emit_store_imm(buf, &mut ctx, zi, 0i64)?;
+        zi = zi + 1usize;
+    }
+    let mut ipi: usize = 0usize;
+    while ipi < ins_cnt {
+        emit_store_reg(buf, &mut ctx, param_base + ipi, first_i32_val + (ipi as% u32))?;
+        ipi = ipi + 1usize;
+    }
+    if ctx.has_last_res_slot {
+        count_insn(&mut ctx)?;
+        let ok_lsi = push_s(buf, "  store () ") && push_val_id(buf, ctx.last_res_slot) && push_s(buf, " 0 !0\n");
+        if !ok_lsi { return Result.Err(LowerIrError.BufferFull); }
+    }
+    emit_br_line(buf, cfg.block_ir_start[0usize])?;
+
+    let mut bi: usize = 0usize;
+    while bi < cfg.block_count {
+        let b_start = cfg.block_pcs[bi];
+        let b_end = if bi + 1usize < cfg.block_count then cfg.block_pcs[bi + 1usize] else insns.len();
+        emit_blk_hdr(buf, &mut ctx, cfg.block_ir_start[bi])?;
+
+        let mut pc = b_start;
+        let mut terminated = false;
+        while pc < b_end {
+            if !cfg.insn_at_pc[pc] {
+                break;
+            }
+            let w0 = insns[pc];
+            let op = (w0 & 0x00FFu16) as% u8;
+            let width = dalvik_insn_width(op);
+
+            if op == 0x00u8 {} else if op == 0x01u8 || op == 0x07u8 {
+                let d = reg_a_4(w0);
+                let s = reg_b_4(w0);
+                if d >= r_cnt || s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let sv = emit_load_reg(buf, &mut ctx, tp, s)?;
+                emit_store_reg(buf, &mut ctx, d, sv)?;
+            } else if op == 0x02u8 {
+                let d = reg_a_8(w0);
+                let s = insns[pc + 1usize] as usize;
+                if d >= r_cnt || s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let sv = emit_load_reg(buf, &mut ctx, tp, s)?;
+                emit_store_reg(buf, &mut ctx, d, sv)?;
+            } else if op == 0x03u8 {
+                let d = insns[pc + 1usize] as usize;
+                let s = insns[pc + 2usize] as usize;
+                if d >= r_cnt || s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let sv = emit_load_reg(buf, &mut ctx, tp, s)?;
+                emit_store_reg(buf, &mut ctx, d, sv)?;
+            } else if op == 0x0Au8 || op == 0x0Cu8 {
+                let d = reg_a_8(w0);
+                if d >= r_cnt || !ctx.has_last_res_slot { return Result.Err(LowerIrError.TooManyRegs); }
+                let lv = alloc_val(&mut ctx)?;
+                count_insn(&mut ctx)?;
+                let ok_l = push_s(buf, "  ") && push_val_id(buf, lv) && push_s(buf, " = load ") && push_tid_id(buf, tp.tid_i32) && push_b(buf, 32u8) && push_val_id(buf, ctx.last_res_slot) && push_s(buf, " !0\n");
+                if !ok_l { return Result.Err(LowerIrError.BufferFull); }
+                emit_store_reg(buf, &mut ctx, d, lv)?;
+            } else if op == 0x0Eu8 {
+                if !mspec.returns_void {
+                    return Result.Err(LowerIrError.InvalidOpcode);
+                }
+                let ok_r = push_s(buf, "  ret\n");
+                if !ok_r { return Result.Err(LowerIrError.BufferFull); }
+                terminated = true;
+                break;
+            } else if op == 0x0Fu8 || op == 0x11u8 {
+                if mspec.returns_void {
+                    return Result.Err(LowerIrError.InvalidOpcode);
+                }
+                let s = reg_a_8(w0);
+                if s >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let rv = emit_load_reg(buf, &mut ctx, tp, s)?;
+                let ok_r = push_s(buf, "  ret ") && push_val_id(buf, rv) && push_b(buf, 10u8);
+                if !ok_r { return Result.Err(LowerIrError.BufferFull); }
+                terminated = true;
+                break;
+            } else if op == 0x12u8 {
+                let d = reg_a_4(w0);
+                if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                emit_store_imm(buf, &mut ctx, d, sign_ext_nibble(w0 >> 12u16) as i64)?;
+            } else if op == 0x13u8 {
+                let d = reg_a_8(w0);
+                if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                emit_store_imm(buf, &mut ctx, d, ((insns[pc + 1usize] as% i16) as i64))?;
+            } else if op == 0x14u8 {
+                let d = reg_a_8(w0);
+                if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let Option.Some(iv) = dex_verify.read_insn_i32(insns, pc + 1usize) else {
+                    return Result.Err(LowerIrError.InvalidOperand);
+                };
+                emit_store_imm(buf, &mut ctx, d, iv as i64)?;
+            } else if op == 0x15u8 {
+                let d = reg_a_8(w0);
+                if d >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let hi = (((insns[pc + 1usize] as u32) << 16u32) as% i32) as i64;
+                emit_store_imm(buf, &mut ctx, d, hi)?;
+            } else if is_goto_op(op) {
+                let Option.Some(tgt_pc) = compute_branch_target(insns, pc, op) else {
+                    return Result.Err(LowerIrError.BadBranchTarget);
+                };
+                let t_ir = cfg.block_ir_start[cfg.pc_to_block[tgt_pc] as usize];
+                emit_safepoint_if_backedge(buf, &mut ctx, t_ir)?;
+                emit_br_line(buf, t_ir)?;
+                terminated = true;
+                break;
+            } else if is_cond_branch_op(op) {
+                let Option.Some(tgt_pc) = compute_branch_target(insns, pc, op) else {
+                    return Result.Err(LowerIrError.BadBranchTarget);
+                };
+                let fall_pc = pc + width;
+                let t_ir = cfg.block_ir_start[cfg.pc_to_block[tgt_pc] as usize];
+                let f_ir = cfg.block_ir_start[cfg.pc_to_block[fall_pc] as usize];
+                let mut cond_v: u32 = 0u32;
+                if op <= 0x37u8 {
+                    let sa = reg_a_4(w0);
+                    let sb = reg_b_4(w0);
+                    if sa >= r_cnt || sb >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                    let va = emit_load_reg(buf, &mut ctx, tp, sa)?;
+                    let vb = emit_load_reg(buf, &mut ctx, tp, sb)?;
+                    cond_v = emit_cond_cmp(buf, &mut ctx, tp, op, va, vb, false)?;
+                } else {
+                    let sa = reg_a_8(w0);
+                    if sa >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                    let va = emit_load_reg(buf, &mut ctx, tp, sa)?;
+                    cond_v = emit_cond_cmp(buf, &mut ctx, tp, op, va, 0u32, true)?;
+                }
+                if t_ir <= ctx.cur_ir_blk || f_ir <= ctx.cur_ir_blk {
+                    count_insn(&mut ctx)?;
+                    let ok_sp = push_s(buf, "  call () @") && push_u64(buf, ctx.safepoint_fn_id as u64) && push_s(buf, " !0\n");
+                    if !ok_sp { return Result.Err(LowerIrError.BufferFull); }
+                }
+                let ok_cb = push_s(buf, "  cbr ") && push_val_id(buf, cond_v) && push_b(buf, 32u8) && push_bid_id(buf, t_ir) && push_s(buf, "() ") && push_bid_id(buf, f_ir) && push_s(buf, "()\n");
+                if !ok_cb { return Result.Err(LowerIrError.BufferFull); }
+                terminated = true;
+                break;
+            } else if is_switch_op(op) {
+                let sa = reg_a_8(w0);
+                if sa >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let scrut = emit_load_reg(buf, &mut ctx, tp, sa)?;
+                let (pay_pc, raw_sz, eff_sz, first_key) = validate_and_measure_switch(insns, pc, op)?;
+                let fall_ir = cfg.block_ir_start[cfg.pc_to_block[pc + 3usize] as usize];
+                let mut emitted: usize = 0usize;
+                while emitted < eff_sz || eff_sz == 0usize {
+                    let chunk_end = if emitted + 7usize < eff_sz then emitted + 7usize else eff_sz;
+                    let has_more = chunk_end < eff_sz;
+                    let next_sw_blk = ctx.cur_ir_blk + 1u32;
+                    let def_ir = if has_more then next_sw_blk else fall_ir;
+                    let mut chunk_back = !has_more && fall_ir <= ctx.cur_ir_blk;
+                    let mut ck = emitted;
+                    while ck < chunk_end {
+                        let t_off = if op == 0x2Bu8 then pay_pc + 4usize + ck * 2usize else pay_pc + 2usize + raw_sz * 2usize + ck * 2usize;
+                        let Option.Some(rel) = dex_verify.read_insn_i32(insns, t_off) else {
+                            return Result.Err(LowerIrError.BadSwitchPayload);
+                        };
+                        let tgt_pc = ((pc as% i64) +% (rel as i64)) as% usize;
+                        let t_ir = cfg.block_ir_start[cfg.pc_to_block[tgt_pc] as usize];
+                        if t_ir <= ctx.cur_ir_blk {
+                            chunk_back = true;
+                        }
+                        ck = ck + 1usize;
+                    }
+                    if chunk_back {
+                        count_insn(&mut ctx)?;
+                        let ok_sp = push_s(buf, "  call () @") && push_u64(buf, ctx.safepoint_fn_id as u64) && push_s(buf, " !0\n");
+                        if !ok_sp { return Result.Err(LowerIrError.BufferFull); }
+                    }
+                    let mut ok_sw = push_s(buf, "  switch ") && push_val_id(buf, scrut);
+                    let mut k = emitted;
+                    while k < chunk_end {
+                        let mut key_i64: i64 = 0i64;
+                        if op == 0x2Bu8 {
+                            key_i64 = (first_key as i64) + (k as% i64);
+                        } else {
+                            let Option.Some(kv) = dex_verify.read_insn_i32(insns, pay_pc + 2usize + k * 2usize) else {
+                                return Result.Err(LowerIrError.BadSwitchPayload);
+                            };
+                            key_i64 = kv as i64;
+                        }
+                        let t_off = if op == 0x2Bu8 then pay_pc + 4usize + k * 2usize else pay_pc + 2usize + raw_sz * 2usize + k * 2usize;
+                        let Option.Some(rel) = dex_verify.read_insn_i32(insns, t_off) else {
+                            return Result.Err(LowerIrError.BadSwitchPayload);
+                        };
+                        let tgt_pc = ((pc as% i64) +% (rel as i64)) as% usize;
+                        let t_ir = cfg.block_ir_start[cfg.pc_to_block[tgt_pc] as usize];
+                        ok_sw = ok_sw && push_b(buf, 32u8) && push_i64(buf, key_i64) && push_b(buf, 58u8) && push_bid_id(buf, t_ir) && push_s(buf, "()");
+                        k = k + 1usize;
+                    }
+                    ok_sw = ok_sw && push_s(buf, " _:") && push_bid_id(buf, def_ir) && push_s(buf, "()\n");
+                    if !ok_sw { return Result.Err(LowerIrError.BufferFull); }
+                    if !has_more {
+                        break;
+                    }
+                    emit_blk_hdr(buf, &mut ctx, next_sw_blk)?;
+                    emitted = chunk_end;
+                }
+                terminated = true;
+                break;
+            } else if op == 0x44u8 || op == 0x4Bu8 {
+                let va = reg_a_8(w0);
+                let w1 = insns[pc + 1usize];
+                let vb = (w1 & 0xFFu16) as usize;
+                let vc = ((w1 >> 8u16) & 0xFFu16) as usize;
+                if va >= r_cnt || vb >= r_cnt || vc >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                emit_mem_access(buf, &mut ctx, tp, op == 0x4Bu8, va, vb, true, vc, 0i64)?;
+            } else if op == 0x52u8 || op == 0x59u8 {
+                let va = reg_a_4(w0);
+                let vb = reg_b_4(w0);
+                let foff = insns[pc + 1usize] as i64;
+                if va >= r_cnt || vb >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                emit_mem_access(buf, &mut ctx, tp, op == 0x59u8, va, vb, false, 0usize, foff)?;
+            } else if op == 0x6Eu8 || op == 0x71u8 {
+                let arg_count = ((w0 >> 12u16) & 0x0Fu16) as usize;
+                let mid = insns[pc + 1usize];
+                let w2 = insns[pc + 2usize];
+                if arg_count > 5usize { return Result.Err(LowerIrError.InvalidOperand); }
+                let rlist: [usize; 5] = [
+                    (w2 & 0x0Fu16) as usize,
+                    ((w2 >> 4u16) & 0x0Fu16) as usize,
+                    ((w2 >> 8u16) & 0x0Fu16) as usize,
+                    ((w2 >> 12u16) & 0x0Fu16) as usize,
+                    ((w0 >> 8u16) & 0x0Fu16) as usize,
+                ];
+                let mut arg_vals = [0u32; 5];
+                let mut ai: usize = 0usize;
+                while ai < arg_count {
+                    if rlist[ai] >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                    arg_vals[ai] = emit_load_reg(buf, &mut ctx, tp, rlist[ai])?;
+                    ai = ai + 1usize;
+                }
+                if mid >= METH_ID_GFX_CLEAR && mid <= METH_ID_GFX_DRAW_LINE {
+                    let req_args: usize = if mid == METH_ID_GFX_CLEAR then 1usize else 5usize;
+                    if arg_count < req_args {
+                        return Result.Err(LowerIrError.InvalidOperand);
+                    }
+                    if ctx.has_last_res_slot {
+                        count_insn(&mut ctx)?;
+                        let ok_1 = push_s(buf, "  store () ") && push_val_id(buf, ctx.last_res_slot) && push_s(buf, " 1 !0\n");
+                        if !ok_1 { return Result.Err(LowerIrError.BufferFull); }
+                    }
+                } else {
+                    if (mid as usize) >= methods.len() {
+                        return Result.Err(LowerIrError.InvalidOperand);
+                    }
+                    let callee = methods[mid as usize];
+                    if arg_count != (callee.ins_size as usize) {
+                        return Result.Err(LowerIrError.InvalidOperand);
+                    }
+                    let callee_slice = callee.abi_kind == ABI_ARRAY_I32;
+                    if callee_slice && !ctx.has_slice_param {
+                        return Result.Err(LowerIrError.InvalidOperand);
+                    }
+                    if callee.returns_void {
+                        count_insn(&mut ctx)?;
+                        let mut ok_c = push_s(buf, "  call () @") && push_u64(buf, mid as u64);
+                        if callee_slice {
+                            ok_c = ok_c && push_b(buf, 32u8) && push_val_id(buf, ctx.slice_param_val);
+                        }
+                        let mut ci: usize = 0usize;
+                        while ci < arg_count {
+                            ok_c = ok_c && push_b(buf, 32u8) && push_val_id(buf, arg_vals[ci]);
+                            ci = ci + 1usize;
+                        }
+                        ok_c = ok_c && push_s(buf, " !0\n");
+                        if !ok_c { return Result.Err(LowerIrError.BufferFull); }
+                        if ctx.has_last_res_slot {
+                            count_insn(&mut ctx)?;
+                            let ok_0 = push_s(buf, "  store () ") && push_val_id(buf, ctx.last_res_slot) && push_s(buf, " 0 !0\n");
+                            if !ok_0 { return Result.Err(LowerIrError.BufferFull); }
+                        }
+                    } else {
+                        let cv = alloc_val(&mut ctx)?;
+                        count_insn(&mut ctx)?;
+                        let mut ok_c = push_s(buf, "  ") && push_val_id(buf, cv) && push_s(buf, " = call ") && push_tid_id(buf, tp.tid_i32) && push_s(buf, " @") && push_u64(buf, mid as u64);
+                        if callee_slice {
+                            ok_c = ok_c && push_b(buf, 32u8) && push_val_id(buf, ctx.slice_param_val);
+                        }
+                        let mut ci: usize = 0usize;
+                        while ci < arg_count {
+                            ok_c = ok_c && push_b(buf, 32u8) && push_val_id(buf, arg_vals[ci]);
+                            ci = ci + 1usize;
+                        }
+                        ok_c = ok_c && push_s(buf, " !0\n");
+                        if !ok_c { return Result.Err(LowerIrError.BufferFull); }
+                        if ctx.has_last_res_slot {
+                            count_insn(&mut ctx)?;
+                            let ok_st = push_s(buf, "  store () ") && push_val_id(buf, ctx.last_res_slot) && push_b(buf, 32u8) && push_val_id(buf, cv) && push_s(buf, " !0\n");
+                            if !ok_st { return Result.Err(LowerIrError.BufferFull); }
+                        }
+                    }
+                }
+            } else if op >= 0x90u8 && op <= 0x9Au8 {
+                let vd = reg_a_8(w0);
+                let w1 = insns[pc + 1usize];
+                let va_r = (w1 & 0xFFu16) as usize;
+                let vb_r = ((w1 >> 8u16) & 0xFFu16) as usize;
+                if vd >= r_cnt || va_r >= r_cnt || vb_r >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let va = emit_load_reg(buf, &mut ctx, tp, va_r)?;
+                let vb = emit_load_reg(buf, &mut ctx, tp, vb_r)?;
+                emit_alu_common(buf, &mut ctx, tp, op, vd, va, false, vb, 0i64)?;
+            } else if op >= 0xB0u8 && op <= 0xBAu8 {
+                let vd = reg_a_4(w0);
+                let vb_r = reg_b_4(w0);
+                if vd >= r_cnt || vb_r >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let va = emit_load_reg(buf, &mut ctx, tp, vd)?;
+                let vb = emit_load_reg(buf, &mut ctx, tp, vb_r)?;
+                emit_alu_common(buf, &mut ctx, tp, op, vd, va, false, vb, 0i64)?;
+            } else if op >= 0xD0u8 && op <= 0xD7u8 {
+                let vd = reg_a_4(w0);
+                let va_r = reg_b_4(w0);
+                let imm = ((insns[pc + 1usize] as% i16) as i64);
+                if vd >= r_cnt || va_r >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let va = emit_load_reg(buf, &mut ctx, tp, va_r)?;
+                emit_alu_common(buf, &mut ctx, tp, op, vd, va, true, 0u32, imm)?;
+            } else if op >= 0xD8u8 && op <= 0xE2u8 {
+                let vd = reg_a_8(w0);
+                let w1 = insns[pc + 1usize];
+                let va_r = (w1 & 0xFFu16) as usize;
+                let imm = (((w1 >> 8u16) as% u8 as% i8) as i64);
+                if vd >= r_cnt || va_r >= r_cnt { return Result.Err(LowerIrError.TooManyRegs); }
+                let va = emit_load_reg(buf, &mut ctx, tp, va_r)?;
+                emit_alu_common(buf, &mut ctx, tp, op, vd, va, true, 0u32, imm)?;
+            } else {
+                return Result.Err(LowerIrError.InvalidOpcode);
+            }
+            pc = pc + width;
+        }
+        if !terminated {
+            if bi + 1usize >= cfg.block_count {
+                return Result.Err(LowerIrError.MissingReturn);
+            }
+            let next_ir = cfg.block_ir_start[bi + 1usize];
+            emit_br_line(buf, next_ir)?;
+        }
+        bi = bi + 1usize;
+    }
+
+    if !push_s(buf, "}\n") {
+        return Result.Err(LowerIrError.BufferFull);
+    }
+    return Result.Ok(());
+}
+pub fn lower_dex_bytecode_to_ir(
+    insns: &[u16],
+    registers_size: u16,
+    ins_size: u16,
+    abi_kind: u8,
+    returns_void: bool,
+    buf: &mut IrTextBuf,
+) -> Result<(), LowerIrError> {
+    let max_ins: usize = if abi_kind == ABI_ARRAY_I32 then 7usize else 8usize;
+    if (registers_size as usize) > dex_verify.MAX_DEX_REGS || ins_size > registers_size || (ins_size as usize) > max_ins {
+        return Result.Err(LowerIrError.TooManyRegs);
+    }
+    buf.len = 0usize;
+    buf.overflow = false;
+    let mut tp = empty_type_plan();
+    if abi_kind == ABI_ARRAY_I32 {
+        tp.need_slice_i32 = true;
+        tp.need_ref_mut_slice_i32 = true;
+    }
+    if registers_size > 0u16 {
+        tp.need_i32 = true;
+        tp.need_ref_mut_i32 = true;
+    } else if !returns_void || ins_size > 0u16 {
+        tp.need_i32 = true;
+    }
+    let cfg = build_cfg_layout(insns, &mut tp)?;
+    if tp.need_ref_mut_i32 {
+        tp.need_i32 = true;
+    }
+
+    let mut ok = push_s(buf, "stave.ir 4 \"aarch64-linux\" release lowered\n");
+    ok = ok && assign_and_emit_types(buf, &mut tp);
+    ok = ok && push_s(buf, "site 0 \"dex_aot.stv\" 1 1 dex.method\n");
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+
+    let mspec = DexMethodSpec.{
+        insns_start: 0usize,
+        insns_len: insns.len(),
+        registers_size: registers_size,
+        ins_size: ins_size,
+        abi_kind: abi_kind,
+        returns_void: returns_void,
+    };
+    let single_m: [DexMethodSpec; 1] = [mspec];
+    emit_single_method(buf, 0u32, "dex.entry", insns, mspec, &single_m, 1u32, &tp, &cfg)?;
+
+    let ok_sp = push_s(buf, "fn @1 dex.safepoint_poll() site 0 {\nb0():\n  ret\n}\n");
+    if !ok_sp || buf.overflow {
+        return Result.Err(LowerIrError.BufferFull);
+    }
+    return Result.Ok(());
+}
+pub fn lower_dex_module_to_ir(
+    insns: &[u16],
+    methods: &[DexMethodSpec],
+    buf: &mut IrTextBuf,
+) -> Result<(), LowerIrError> {
+    if methods.len() == 0usize || methods.len() > MAX_DEX_METHODS_IN_MOD {
+        return Result.Err(LowerIrError.TooManyBlocks);
+    }
+    buf.len = 0usize;
+    buf.overflow = false;
+    let mut tp = empty_type_plan();
+    let mut mi: usize = 0usize;
+    while mi < methods.len() {
+        let m = methods[mi];
+        let max_ins: usize = if m.abi_kind == ABI_ARRAY_I32 then 7usize else 8usize;
+        if (m.registers_size as usize) > dex_verify.MAX_DEX_REGS || m.ins_size > m.registers_size || (m.ins_size as usize) > max_ins {
+            return Result.Err(LowerIrError.TooManyRegs);
+        }
+        if m.insns_start > insns.len() || m.insns_len > insns.len() - m.insns_start {
+            return Result.Err(LowerIrError.TooManyInsns);
+        }
+        if m.abi_kind == ABI_ARRAY_I32 {
+            tp.need_slice_i32 = true;
+            tp.need_ref_mut_slice_i32 = true;
+        }
+        if m.registers_size > 0u16 {
+            tp.need_i32 = true;
+            tp.need_ref_mut_i32 = true;
+        } else if !m.returns_void || m.ins_size > 0u16 {
+            tp.need_i32 = true;
+        }
+        let sub = &insns[m.insns_start..(m.insns_start + m.insns_len)];
+        let _ = build_cfg_layout(sub, &mut tp)?;
+        mi = mi + 1usize;
+    }
+    if tp.need_ref_mut_i32 {
+        tp.need_i32 = true;
+    }
+
+    let mut ok = push_s(buf, "stave.ir 4 \"aarch64-linux\" release lowered\n");
+    ok = ok && assign_and_emit_types(buf, &mut tp);
+    ok = ok && push_s(buf, "site 0 \"dex_aot.stv\" 1 1 dex.method\n");
+    if !ok { return Result.Err(LowerIrError.BufferFull); }
+
+    let sp_id = methods.len() as% u32;
+    let mut ej: usize = 0usize;
+    while ej < methods.len() {
+        let m = methods[ej];
+        let sub = &insns[m.insns_start..(m.insns_start + m.insns_len)];
+        let mut dummy_tp = tp;
+        let cfg = build_cfg_layout(sub, &mut dummy_tp)?;
+        emit_single_method(buf, ej as% u32, "dex.fn", sub, m, methods, sp_id, &tp, &cfg)?;
+        ej = ej + 1usize;
+    }
+    let ok_sp = push_s(buf, "fn @") && push_u64(buf, sp_id as u64) && push_s(buf, " dex.safepoint_poll() site 0 {\nb0():\n  ret\n}\n");
+    if !ok_sp || buf.overflow {
+        return Result.Err(LowerIrError.BufferFull);
+    }
+    return Result.Ok(());
+}

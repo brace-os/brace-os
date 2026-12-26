@@ -1826,4 +1826,253 @@ theorem frameToSsaParams_attack_clobbered_hi_rejected :
 theorem frameToSsaParams_attack_clobbered_lo_rejected :
     (writeReg32 [.wideLo64, .wideHi64] 0 .int32).bind frameToSsaParams = none := rfl
 
+def dexInsnWidthUnits (op : Nat) : Nat :=
+  if op == 0x00 || op == 0x01 || op == 0x04 || op == 0x07
+      || op == 0x0A || op == 0x0B || op == 0x0C || op == 0x0D
+      || op == 0x0E || op == 0x0F || op == 0x10 || op == 0x11
+      || op == 0x12 || op == 0x27 || op == 0x28
+      || (0x7B ≤ op && op ≤ 0x8F)
+      || (0xB0 ≤ op && op ≤ 0xCF) then 1
+  else if op == 0x02 || op == 0x05 || op == 0x08
+      || op == 0x13 || op == 0x15 || op == 0x16 || op == 0x19
+      || op == 0x29
+      || (0x32 ≤ op && op ≤ 0x3D)
+      || (0x44 ≤ op && op ≤ 0x4B)
+      || (0x52 ≤ op && op ≤ 0x59)
+      || (0x90 ≤ op && op ≤ 0xAF)
+      || (0xD0 ≤ op && op ≤ 0xE2) then 2
+  else if op == 0x03 || op == 0x06 || op == 0x09
+      || op == 0x14 || op == 0x17 || op == 0x2A
+      || op == 0x2B || op == 0x2C
+      || (0x6E ≤ op && op ≤ 0x72)
+      || (0x74 ≤ op && op ≤ 0x78) then 3
+  else if op == 0x18 then 5
+  else 0
+
+theorem dexInsnWidthUnits_exact_2_and_3 :
+    dexInsnWidthUnits 0x02 = 2 ∧
+    dexInsnWidthUnits 0x13 = 2 ∧
+    dexInsnWidthUnits 0x29 = 2 ∧
+    dexInsnWidthUnits 0x32 = 2 ∧
+    dexInsnWidthUnits 0x44 = 2 ∧
+    dexInsnWidthUnits 0x52 = 2 ∧
+    dexInsnWidthUnits 0x90 = 2 ∧
+    dexInsnWidthUnits 0xD8 = 2 ∧
+    dexInsnWidthUnits 0x03 = 3 ∧
+    dexInsnWidthUnits 0x14 = 3 ∧
+    dexInsnWidthUnits 0x2A = 3 ∧
+    dexInsnWidthUnits 0x2B = 3 ∧
+    dexInsnWidthUnits 0x2C = 3 ∧
+    dexInsnWidthUnits 0x6E = 3 ∧
+    dexInsnWidthUnits 0x74 = 3 ∧
+    dexInsnWidthUnits 0x18 = 5 := by
+  decide
+
+structure DexHeaderStrict where
+  magic : BitVec 32
+  endianTag : BitVec 32
+  totalLen : Nat
+  fileSize : Nat
+  headerSize : Nat
+  linkOff : Nat
+  linkSize : Nat
+  mapOff : Nat
+  mapCount : Nat
+  stringIdsOff : Nat
+  stringIdsSize : Nat
+  typeIdsOff : Nat
+  typeIdsSize : Nat
+  protoIdsOff : Nat
+  protoIdsSize : Nat
+  fieldIdsOff : Nat
+  fieldIdsSize : Nat
+  methodIdsOff : Nat
+  methodIdsSize : Nat
+  classDefsOff : Nat
+  classDefsSize : Nat
+  dataOff : Nat
+  dataSize : Nat
+  deriving DecidableEq, Repr
+
+def validateTableRangeStrict (fileSize count entryBytes off : Nat) : Bool :=
+  if count == 0 then
+    off == 0
+  else
+    decide (entryBytes > 0) &&
+    decide (dexHeaderMinSize ≤ off) &&
+    isAligned4 off &&
+    validateScaledSectionRangeNat fileSize off count entryBytes
+
+def validateDexHeaderStrict (h : DexHeaderStrict) : Bool :=
+  let mapLen := mapListMinBytes + h.mapCount * 12
+  let nineSections : List (Nat × Nat) :=
+    [ (h.stringIdsOff, h.stringIdsSize * 4),
+      (h.typeIdsOff, h.typeIdsSize * 4),
+      (h.protoIdsOff, h.protoIdsSize * 12),
+      (h.fieldIdsOff, h.fieldIdsSize * 8),
+      (h.methodIdsOff, h.methodIdsSize * 8),
+      (h.classDefsOff, h.classDefsSize * 32),
+      (h.dataOff, h.dataSize),
+      (h.linkOff, h.linkSize),
+      (h.mapOff, mapLen) ]
+  h.magic == dexMagic039 &&
+  h.endianTag == dexEndianConst &&
+  h.headerSize == dexHeaderMinSize &&
+  decide (dexHeaderMinSize ≤ h.fileSize && h.fileSize ≤ dexFileSizeMax) &&
+  decide (h.fileSize == h.totalLen) &&
+  validateTableRangeStrict h.fileSize h.linkSize 1 h.linkOff &&
+  decide (h.mapOff ≠ 0 && dexHeaderMinSize ≤ h.mapOff) &&
+  isAligned4 h.mapOff &&
+  validateSectionRangeNat h.fileSize h.mapOff mapListMinBytes &&
+  validateSectionRangeNat h.fileSize h.mapOff mapLen &&
+  validateTableRangeStrict h.fileSize h.stringIdsSize 4 h.stringIdsOff &&
+  validateTableRangeStrict h.fileSize h.typeIdsSize 4 h.typeIdsOff &&
+  validateTableRangeStrict h.fileSize h.protoIdsSize 12 h.protoIdsOff &&
+  validateTableRangeStrict h.fileSize h.fieldIdsSize 8 h.fieldIdsOff &&
+  validateTableRangeStrict h.fileSize h.methodIdsSize 8 h.methodIdsOff &&
+  validateTableRangeStrict h.fileSize h.classDefsSize 32 h.classDefsOff &&
+  validateTableRangeStrict h.fileSize h.dataSize 1 h.dataOff &&
+  allRangesDisjoint nineSections
+
+def validSampleDexHeaderStrict : DexHeaderStrict := {
+  magic := dexMagic039
+  endianTag := dexEndianConst
+  totalLen := 512
+  fileSize := 512
+  headerSize := 112
+  linkOff := 0
+  linkSize := 0
+  mapOff := 400
+  mapCount := 1
+  stringIdsOff := 112
+  stringIdsSize := 4
+  typeIdsOff := 128
+  typeIdsSize := 4
+  protoIdsOff := 144
+  protoIdsSize := 2
+  fieldIdsOff := 168
+  fieldIdsSize := 2
+  methodIdsOff := 184
+  methodIdsSize := 2
+  classDefsOff := 200
+  classDefsSize := 1
+  dataOff := 232
+  dataSize := 168
+}
+
+theorem validateDexHeaderStrict_valid_witness :
+    validateDexHeaderStrict validSampleDexHeaderStrict = true := rfl
+
+theorem validateDexHeaderStrict_exact_file_size (h : DexHeaderStrict)
+    (hv : validateDexHeaderStrict h = true) :
+    h.fileSize = h.totalLen ∧ dexHeaderMinSize ≤ h.fileSize := by
+  unfold validateDexHeaderStrict at hv
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hv
+  exact ⟨hv.1.1.1.1.1.1.1.1.1.1.1.1.1.2, hv.1.1.1.1.1.1.1.1.1.1.1.1.1.1.2.1⟩
+
+theorem validateDexHeaderStrict_9_sections_disjoint (h : DexHeaderStrict)
+    (hv : validateDexHeaderStrict h = true) :
+    allRangesDisjoint
+      [ (h.stringIdsOff, h.stringIdsSize * 4),
+        (h.typeIdsOff, h.typeIdsSize * 4),
+        (h.protoIdsOff, h.protoIdsSize * 12),
+        (h.fieldIdsOff, h.fieldIdsSize * 8),
+        (h.methodIdsOff, h.methodIdsSize * 8),
+        (h.classDefsOff, h.classDefsSize * 32),
+        (h.dataOff, h.dataSize),
+        (h.linkOff, h.linkSize),
+        (h.mapOff, mapListMinBytes + h.mapCount * 12) ] = true := by
+  unfold validateDexHeaderStrict at hv
+  simp only [Bool.and_eq_true] at hv
+  exact hv.2
+
+theorem parseDexHeaderStrict_attack_trailing_bytes :
+    validateDexHeaderStrict { validSampleDexHeaderStrict with totalLen := 520 } = false := rfl
+
+theorem parseDexHeaderStrict_attack_nonzero_empty_link :
+    validateDexHeaderStrict { validSampleDexHeaderStrict with linkOff := 400, linkSize := 0 } = false := rfl
+
+theorem parseDexHeaderStrict_attack_link_map_overlap :
+    validateDexHeaderStrict { validSampleDexHeaderStrict with linkOff := 400, linkSize := 8 } = false := rfl
+
+theorem parseDexHeaderStrict_attack_data_map_overlap :
+    validateDexHeaderStrict { validSampleDexHeaderStrict with dataOff := 232, dataSize := 180 } = false := rfl
+
+def markInteriorAux (pc width n : Nat) (isInterior : List Bool) : List Bool :=
+  let rec go : Nat → List Bool → List Bool
+    | 0, acc => acc
+    | u + 1, acc =>
+      let pos := pc + (u + 1)
+      if pos < n then go u (acc.set pos true) else go u acc
+  go (width - 1) isInterior
+
+def validateInsnStartsNoInterior (insns : List Nat) : Option (List Bool × List Bool) :=
+  let n := insns.length
+  let rec go (fuel pc : Nat) (isInsn isInterior : List Bool) : Option (List Bool × List Bool) :=
+    match fuel with
+    | 0 => if pc == n then some (isInsn, isInterior) else none
+    | fuel' + 1 =>
+      if pc ≥ n then some (isInsn, isInterior)
+      else
+        let op := insns[pc]?.getD 0 &&& 0xFF
+        let w := dexInsnWidthUnits op
+        if w == 0 || w > n - pc then none
+        else if isInterior[pc]?.getD false then none
+        else
+          let isInsn' := isInsn.set pc true
+          let isInterior' := markInteriorAux pc w n isInterior
+          go fuel' (pc + w) isInsn' isInterior'
+  go n 0 (List.replicate n false) (List.replicate n false)
+
+def isValidJumpTargetStrict (insns : List Nat) (tgt : Nat) : Bool :=
+  match validateInsnStartsNoInterior insns with
+  | none => false
+  | some (isInsn, isInterior) =>
+    decide (tgt < insns.length) &&
+    isInsn[tgt]?.getD false &&
+    !(isInterior[tgt]?.getD false)
+
+theorem validateCfg_attack_interior_jump_2unit :
+    isValidJumpTargetStrict [0x0013, 0x0001, 0xFF28] 1 = false := by
+  decide
+
+theorem validateCfg_attack_interior_jump_3unit :
+    isValidJumpTargetStrict [0x0014, 0x1234, 0x5678, 0x000F] 2 = false := by
+  decide
+
+theorem validateCfg_valid_boundary_jump_3unit :
+    isValidJumpTargetStrict [0x0014, 0x1234, 0x5678, 0x000F] 3 = true := by
+  decide
+
+def cfgMergeTwoBranches (b1 b2 : List DexType) (readRegIdx : Nat) : Bool :=
+  match mergeFramesSafe b1 b2 with
+  | none => false
+  | some merged =>
+    match merged[readRegIdx]? with
+    | none => false
+    | some ty => isScalar32Type ty
+
+theorem cfgWorklist_attack_uninit_branch_merge_rejected :
+    cfgMergeTwoBranches [.int32, .uninit] [.int32, .int32] 1 = false := by
+  decide
+
+theorem cfgWorklist_attack_type_conflict_merge_rejected :
+    cfgMergeTwoBranches [.int32, .float32] [.int32, .int32] 1 = false := by
+  decide
+
+def verifyZipExtractJanusAndGap (firstSigIsLfh eocdUnique lfhCdMatch zeroLfhSeen gapValid : Bool) : Bool :=
+  firstSigIsLfh && eocdUnique && lfhCdMatch && zeroLfhSeen && gapValid
+
+theorem verifyZipExtract_attack_janus_prefix_rejected :
+    verifyZipExtractJanusAndGap false true true true true = false := by
+  decide
+
+theorem verifyZipExtract_attack_nonzero_lfh_rejected :
+    verifyZipExtractJanusAndGap true true true false true = false := by
+  decide
+
+theorem verifyZipExtract_attack_arbitrary_gap_rejected :
+    verifyZipExtractJanusAndGap true true true true false = false := by
+  decide
+
 end BraceDex

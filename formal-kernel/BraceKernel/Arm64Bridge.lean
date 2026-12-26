@@ -3,6 +3,8 @@ import BraceKernel.SmmuRingLinux
 import BraceKernel.FastIpcSmp
 import Arm64.Step
 
+set_option autoImplicit false
+
 namespace BraceKernel
 
 private theorem bitvec64_extract_and (a b : BitVec 64) (start len : Nat) :
@@ -1370,11 +1372,11 @@ theorem bridge_smmu_brace_and_arm64_order_agree_witness :
         cmdq := [], eventq := [], cfgiEpoch := 0, tlbiEpoch := 0,
         atcInvEpoch := 0, syncEpoch := 0, currentEpoch := 0 }
     let tOk := submitSmmuCmdsEpoch (SmmuEpochTracker.init s0)
-      [.cfgiSte 7#32, .tlbiNhVa 7#32 0x1000#64, .atcInv 7#32, .sync]
+      [.cfgiSte 7#32, .sync, .tlbiNhVa 7#32 0x1000#64, .atcInv 7#32, .sync]
     let tBad := submitSmmuCmdsEpoch (SmmuEpochTracker.init s0)
       [.cfgiSte 7#32, .tlbiNhVa 7#32 0x1000#64, .sync, .atcInv 7#32]
     let tNoAtc := submitSmmuCmdsEpoch (SmmuEpochTracker.init s0)
-      [.cfgiSte 7#32, .tlbiNhVa 7#32 0x1000#64, .sync]
+      [.cfgiSte 7#32, .sync, .tlbiNhVa 7#32 0x1000#64, .sync]
     dmaReclaimSafeForSidEpoch tOk 7#32 true 1 = true ∧
     dmaReclaimSafeForSidEpoch tBad 7#32 true 1 = false ∧
     dmaReclaimSafeForSidEpoch tNoAtc 7#32 true 1 = false ∧
@@ -1382,6 +1384,23 @@ theorem bridge_smmu_brace_and_arm64_order_agree_witness :
     atcBeforeSyncInLog [.cfgiSte 1, .tlbiNhAll 1, .atcInv 1, .cmdSync 1] 1 = true ∧
     atcBeforeSyncInLog [.cmdSync 1, .atcInv 1] 1 = false := by
   decide
+
+theorem bridge_smmu_smmuv3_cfgi_sync_tlbi_atc_sync_safe
+    (t : SmmuEpochTracker) (sid : BitVec 32) (va : BitVec 64)
+    (hge : t.arm.gerror = 0#32)
+    (hq : t.taggedLog = [])
+    (haq : t.arm.cmdq = [])
+    (ht : t.arm.tlbiEpoch = 0)
+    (ha : t.arm.atcInvEpoch = 0)
+    (hs : t.arm.syncEpoch = 0)
+    (hcur : t.arm.currentEpoch = 0) :
+    let t' := submitSmmuCmdsEpoch t [.cfgiSte sid, .sync, .tlbiNhVa sid va, .atcInv sid, .sync]
+    dmaReclaimSafeForSidEpoch t' sid true 1 = true ∧
+    Arm64.dmaReclaimSafeForSid t'.arm sid true 1 = true := by
+  simp [submitSmmuCmdsEpoch, submitSmmuCmdEpoch, Arm64.smmuSubmitCmd,
+    smmuUpdateSidEpoch, dmaReclaimSafeForSidEpoch, cmdqScanSidSince,
+    Arm64.dmaReclaimSafeForSid, Arm64.cmdqScanSidAccum,
+    hge, hq, haq, ht, ha, hs, hcur]
 
 theorem bridge_smmu_systemState_bypass_witness :
     let st : Arm64.SystemState := { pe := Arm64.ArchState.init }

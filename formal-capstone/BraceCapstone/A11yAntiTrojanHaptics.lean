@@ -1089,4 +1089,61 @@ theorem witness_haptic_release_and_cooldown_fires_twice :
       32768 40 35000 true).pulseCount = 2 := by
   decide
 
+def hapticThermalCutoffMc32 : BitVec 32 := BitVec.ofNat 32 50000
+def hapticThermalClearMc32 : BitVec 32 := BitVec.ofNat 32 48000
+def hapticMaxBurstMs32 : BitVec 32 := BitVec.ofNat 32 120
+def hapticMinCooldownMs64 : BitVec 64 := BitVec.ofNat 64 200
+
+def hapticThermalTripped32 (tempMc : BitVec 32) : Bool :=
+  tempMc == BitVec.ofNat 32 0 || tempMc ≥ hapticThermalCutoffMc32
+
+def hapticThermalTrippedWithHysteresis32 (currentlyTripped : Bool) (tempMc : BitVec 32) : Bool :=
+  if tempMc == BitVec.ofNat 32 0 || tempMc ≥ hapticThermalCutoffMc32 then
+    true
+  else if currentlyTripped && tempMc > hapticThermalClearMc32 then
+    true
+  else
+    false
+
+def cooldownSatisfied64 (hasPulsed : Bool) (lastPulseEndMs nowMs : BitVec 64) : Bool :=
+  if !hasPulsed then
+    true
+  else if nowMs < lastPulseEndMs then
+    false
+  else
+    (nowMs - lastPulseEndMs) ≥ hapticMinCooldownMs64
+
+theorem hapticThermalTrippedWithHysteresis32_zero_sensor_always_trips
+    (cur : Bool) :
+    hapticThermalTrippedWithHysteresis32 cur (BitVec.ofNat 32 0) = true := by
+  simp [hapticThermalTrippedWithHysteresis32]
+
+theorem hapticThermalTrippedWithHysteresis32_latches_above_clear
+    (tempMc : BitVec 32)
+    (hAbove : tempMc > hapticThermalClearMc32) :
+    hapticThermalTrippedWithHysteresis32 true tempMc = true := by
+  unfold hapticThermalTrippedWithHysteresis32
+  split
+  · rfl
+  · simp [hAbove]
+
+theorem cooldownSatisfied64_blocks_clock_regression
+    (lastEnd nowMs : BitVec 64)
+    (hRegress : nowMs < lastEnd) :
+    cooldownSatisfied64 true lastEnd nowMs = false := by
+  simp [cooldownSatisfied64, hRegress]
+
+theorem trackB_a11y_haptics_exploit_rejections :
+    hapticThermalTrippedWithHysteresis32 false (BitVec.ofNat 32 0) = true ∧
+      hapticThermalTrippedWithHysteresis32 false (BitVec.ofNat 32 50000) = true ∧
+      hapticThermalTrippedWithHysteresis32 true (BitVec.ofNat 32 49000) = true ∧
+      hapticThermalTrippedWithHysteresis32 true (BitVec.ofNat 32 48000) = false ∧
+      cooldownSatisfied64 true (BitVec.ofNat 64 1000) (BitVec.ofNat 64 1199) = false ∧
+      cooldownSatisfied64 true (BitVec.ofNat 64 1000) (BitVec.ofNat 64 900) = false ∧
+      (let (reg, cap) := mintAccessibilityCap emptyCapRegistry { appId := 10, tier := .systemSigned, attestation := sampleGoodAttestation }
+       readA11yNode reg sampleTree 10 cap 6 == .denied &&
+       dispatchSyntheticClick reg sampleTree 10 cap { targetNodeId := 5 } == .deniedPasswordField &&
+       dispatchSyntheticClick reg sampleTree 10 cap { targetNodeId := 6 } == .deniedObscured) = true := by
+  decide
+
 end BraceCapstone

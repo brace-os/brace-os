@@ -47,14 +47,24 @@ pub const APP_STATE_BACKGROUND: u32 = 2u32;
 pub const APP_STATE_TERMINATED: u32 = 3u32;
 
 pub const MAX_LOCAL_APPS: usize = 32usize;
+pub const MAX_APP_HWM_SLOTS: usize = 64usize;
 pub const MAX_PERM_LEASES: usize = 128usize;
 pub const MAX_PICKER_CAPS: usize = 32usize;
+pub const INSTALLER_CONFIRM_DWELL_MS: u64 = 1500u64;
+pub const MAX_QUARANTINE_SLOTS: usize = 16usize;
+pub const MAX_ELF_SEG_FLAGS: usize = 8usize;
+pub const AOT_SEG_R: u32 = 1u32;
+pub const AOT_SEG_W: u32 = 2u32;
+pub const AOT_SEG_X: u32 = 4u32;
+pub const AOT_SEG_RX: u32 = 5u32;
+pub const AOT_SEG_WX_MASK: u32 = 6u32;
+pub const LOCAL_DEV_PACKED_BUNDLE_MIN_SIZE: usize = 7267usize;
 
 const MAX_GEN_U64: u64 = 0xFFFF_FFFF_FFFF_FFFFu64;
 const MAX_LEASE_ID_U32: u32 = 0xFFFF_FFFFu32;
 const VERIFIED_PKG_PROOF_TAG: u64 = 0x5645_5249_4649_4544u64;
 
-const SHA512_K: [u64; 80] = [
+pub const SHA512_K: [u64; 80] = [
     0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
     0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
     0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
@@ -172,6 +182,23 @@ pub enum LocalSecError {
     EpochOverflow,
     ClassicalCryptoForbidden,
     JanusPolyglotDetected,
+    QuarantineTableFull,
+    InvalidQuarantineSlot,
+    QuarantineNotActive,
+    QuarantineAlreadyCommitted,
+    InsufficientDwell,
+    UiOccluded,
+    UnverifiedAot,
+    RollbackViolation,
+    SignerMismatch,
+    WxViolation,
+    MissingExecutableSegment,
+    ZeroAotDigest,
+    AotDigestMismatch,
+    InvalidDeviceSealKey,
+    DeviceSealMismatch,
+    InvalidBundlePayload,
+    QuarantinePending,
 }
 
 impl Copy for LocalSecError {}
@@ -196,9 +223,20 @@ pub struct InstalledApp {
     key_slot_gen: u64,
     perm_epoch: u64,
     keystore_revoke_pending: bool,
+    quarantine_active: bool,
 }
 
 impl Copy for InstalledApp {}
+
+pub struct AppGenHwm {
+    valid: bool,
+    app_id: u32,
+    data_dir_gen: u64,
+    key_slot_gen: u64,
+    perm_epoch: u64,
+}
+
+impl Copy for AppGenHwm {}
 
 pub struct InstallRevokeNotice {
     required: bool,
@@ -243,6 +281,8 @@ impl Copy for PickerFileCap {}
 pub struct LocalAppRegistry {
     slots: [InstalledApp; 32],
     count: usize,
+    hwm: [AppGenHwm; 64],
+    hwm_count: usize,
 }
 
 pub struct ScopedPermTable {
@@ -255,6 +295,36 @@ pub struct PickerCapTable {
     caps: [PickerFileCap; 32],
     count: usize,
     next_cap_id: u64,
+}
+
+pub struct InstallQuarantineEntry {
+    occupied: bool,
+    app_id: u32,
+    version_code: u64,
+    scheme_id: u32,
+    signer_digest: [u8; 48],
+    bundle_digest: [u8; 48],
+    aot_digest: [u8; 48],
+    seg_flags_digest: [u8; 48],
+    seal_sig_digest: [u8; 48],
+    seal_tag: [u8; 48],
+    seal_epoch: u64,
+    seal_scheme_id: u32,
+    started_ms: u64,
+    clean_data: bool,
+    occluded_during_dwell: bool,
+    aot_verified: bool,
+    sealed: bool,
+    committed: bool,
+}
+
+impl Copy for InstallQuarantineEntry {}
+
+pub struct InstallQuarantineTable {
+    entries: [InstallQuarantineEntry; 16],
+    count: usize,
+    device_seal_key_digest: [u8; 48],
+    device_seal_epoch: u64,
 }
 
 pub fn verified_pkg_app_id(pkg: &VerifiedPkg) -> u32 {
@@ -303,6 +373,10 @@ pub fn installed_app_perm_epoch(app: &InstalledApp) -> u64 {
 
 pub fn installed_app_keystore_revoke_pending(app: &InstalledApp) -> bool {
     return app.keystore_revoke_pending;
+}
+
+pub fn installed_app_quarantine_active(app: &InstalledApp) -> bool {
+    return app.quarantine_active;
 }
 
 pub fn revoke_notice_required(notice: &InstallRevokeNotice) -> bool {
@@ -376,6 +450,17 @@ fn empty_installed_app() -> InstalledApp {
         key_slot_gen: 0u64,
         perm_epoch: 0u64,
         keystore_revoke_pending: false,
+        quarantine_active: false,
+    };
+}
+
+fn empty_app_gen_hwm() -> AppGenHwm {
+    return AppGenHwm.{
+        valid: false,
+        app_id: 0u32,
+        data_dir_gen: 0u64,
+        key_slot_gen: 0u64,
+        perm_epoch: 0u64,
     };
 }
 
@@ -662,6 +747,8 @@ fn find_cnsa2_sig_payload_off(
 }
 
 fn hash_apk_sections_sha384(
+    app_id: u32,
+    version_code: u64,
     apk_buf: &[u8],
     block_off: usize,
     cd_off: usize,
@@ -670,7 +757,12 @@ fn hash_apk_sections_sha384(
     let mut ctx: Sha512Ctx = sha384_init();
     let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x41u8, 0x50u8, 0x4Bu8, 0x30u8, 0x30u8, 0x31u8];
     sha512_update(&mut ctx, &domain_tag);
+    let mut u32_buf: [u8; 4] = [0u8; 4];
     let mut len_buf: [u8; 8] = [0u8; 8];
+    write_le_u32_4(&mut u32_buf, app_id);
+    sha512_update(&mut ctx, &u32_buf);
+    write_le_u64_8(&mut len_buf, version_code);
+    sha512_update(&mut ctx, &len_buf);
     write_le_u64_8(&mut len_buf, signer_cert.len() as u64);
     sha512_update(&mut ctx, &len_buf);
     sha512_update(&mut ctx, signer_cert);
@@ -680,6 +772,33 @@ fn hash_apk_sections_sha384(
     write_le_u64_8(&mut len_buf, (apk_buf.len() - cd_off) as u64);
     sha512_update(&mut ctx, &len_buf);
     sha512_update(&mut ctx, &apk_buf[cd_off..apk_buf.len()]);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+fn hash_local_bundle_sha384(
+    app_id: u32,
+    version_code: u64,
+    payload: &[u8]
+) -> [u8; 48] {
+    let mut ctx: Sha512Ctx = sha384_init();
+    let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x45u8, 0x44u8, 0x42u8, 0x4Eu8, 0x44u8, 0x31u8];
+    sha512_update(&mut ctx, &domain_tag);
+    let mut u32_buf: [u8; 4] = [0u8; 4];
+    let mut len_buf: [u8; 8] = [0u8; 8];
+    write_le_u32_4(&mut u32_buf, app_id);
+    sha512_update(&mut ctx, &u32_buf);
+    write_le_u64_8(&mut len_buf, version_code);
+    sha512_update(&mut ctx, &len_buf);
+    write_le_u64_8(&mut len_buf, payload.len() as u64);
+    sha512_update(&mut ctx, &len_buf);
+    sha512_update(&mut ctx, payload);
     sha512_finalize_state(&mut ctx);
     let mut digest: [u8; 48] = [0u8; 48];
     let mut k: usize = 0usize;
@@ -836,7 +955,7 @@ pub fn verify_local_apk_package(
     if is_zero_digest_48(&signer_digest) {
         return Result.Err(LocalSecError.ZeroSignerDigest);
     }
-    let apk_digest: [u8; 48] = hash_apk_sections_sha384(apk_buf, block_off, cd_off, signer_cert);
+    let apk_digest: [u8; 48] = hash_apk_sections_sha384(app_id, version_code, apk_buf, block_off, cd_off, signer_cert);
     if !verify_mldsa87_slice_primitive(signer_cert, &apk_digest, sig_bytes) {
         return Result.Err(LocalSecError.SignatureNotVerified);
     }
@@ -899,11 +1018,22 @@ pub fn verify_local_mldsa87_bundle(
     if is_all_zero_slice(sig) {
         return Result.Err(LocalSecError.SignatureNotVerified);
     }
+    if payload.len() == 0usize {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    if payload.len() >= 4usize {
+        if ((payload[0usize] == 0x64u8 && payload[1usize] == 0x65u8 && payload[2usize] == 0x78u8)
+            || (payload[0usize] == 0x64u8 && payload[1usize] == 0x65u8 && payload[2usize] == 0x79u8))
+            && payload[3usize] == 0x0Au8 {
+            return Result.Err(LocalSecError.JanusPolyglotDetected);
+        }
+    }
     let signer_digest: [u8; 48] = sha384_bytes(pubkey);
     if is_zero_digest_48(&signer_digest) {
         return Result.Err(LocalSecError.ZeroSignerDigest);
     }
-    if !verify_mldsa87_slice_primitive(pubkey, payload, sig) {
+    let bundle_digest: [u8; 48] = hash_local_bundle_sha384(app_id, version_code, payload);
+    if !verify_mldsa87_slice_primitive(pubkey, &bundle_digest, sig) {
         return Result.Err(LocalSecError.SignatureNotVerified);
     }
     return Result.Ok(VerifiedPkg.{
@@ -922,6 +1052,12 @@ pub fn registry_init(reg: &mut LocalAppRegistry) {
         i = i + 1usize;
     }
     reg.count = 0usize;
+    let mut h: usize = 0usize;
+    while h < MAX_APP_HWM_SLOTS {
+        reg.hwm[h] = empty_app_gen_hwm();
+        h = h + 1usize;
+    }
+    reg.hwm_count = 0usize;
 }
 
 pub fn perm_table_init(tbl: &mut ScopedPermTable) {
@@ -1072,6 +1208,62 @@ pub fn picker_table_revoke_cap(tbl: &mut PickerCapTable, app_id: u32, cap_id: u6
     return false;
 }
 
+fn find_hwm_slot(reg: &LocalAppRegistry, app_id: u32) -> Option<usize> {
+    if app_id == 0u32 {
+        return Option.None;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_APP_HWM_SLOTS {
+        if reg.hwm[i].valid && reg.hwm[i].app_id == app_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+fn update_app_hwm(
+    reg: &mut LocalAppRegistry,
+    app_id: u32,
+    data_dir_gen: u64,
+    key_slot_gen: u64,
+    perm_epoch: u64
+) -> Result<(), LocalSecError> {
+    match find_hwm_slot(reg, app_id) {
+        Option.Some(idx) => {
+            let cur: AppGenHwm = reg.hwm[idx];
+            let max_d: u64 = if data_dir_gen > cur.data_dir_gen then data_dir_gen else cur.data_dir_gen;
+            let max_k: u64 = if key_slot_gen > cur.key_slot_gen then key_slot_gen else cur.key_slot_gen;
+            let max_p: u64 = if perm_epoch > cur.perm_epoch then perm_epoch else cur.perm_epoch;
+            reg.hwm[idx] = AppGenHwm.{
+                valid: true,
+                app_id: app_id,
+                data_dir_gen: max_d,
+                key_slot_gen: max_k,
+                perm_epoch: max_p,
+            };
+            return Result.Ok(());
+        }
+        Option.None => {}
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_APP_HWM_SLOTS {
+        if !reg.hwm[i].valid {
+            reg.hwm[i] = AppGenHwm.{
+                valid: true,
+                app_id: app_id,
+                data_dir_gen: data_dir_gen,
+                key_slot_gen: key_slot_gen,
+                perm_epoch: perm_epoch,
+            };
+            reg.hwm_count = reg.hwm_count + 1usize;
+            return Result.Ok(());
+        }
+        i = i + 1usize;
+    }
+    return Result.Err(LocalSecError.RegistryFull);
+}
+
 pub fn local_install_or_reinstall(
     reg: &mut LocalAppRegistry,
     perms: &mut ScopedPermTable,
@@ -1120,16 +1312,42 @@ pub fn local_install_or_reinstall(
                 return Result.Err(LocalSecError.RegistryFull);
             }
         }
+        let mut next_data_gen: u64 = 1u64;
+        let mut next_key_gen: u64 = 1u64;
+        let mut next_perm_epoch: u64 = 1u64;
+        let mut prev_key_gen: u64 = 0u64;
+        match find_hwm_slot(reg, pkg.app_id) {
+            Option.Some(hidx) => {
+                let hwm: AppGenHwm = reg.hwm[hidx];
+                if hwm.data_dir_gen == MAX_GEN_U64
+                    || hwm.key_slot_gen == MAX_GEN_U64
+                    || hwm.perm_epoch == MAX_GEN_U64 {
+                    return Result.Err(LocalSecError.EpochOverflow);
+                }
+                next_data_gen = hwm.data_dir_gen + 1u64;
+                next_key_gen = hwm.key_slot_gen + 1u64;
+                next_perm_epoch = hwm.perm_epoch + 1u64;
+                prev_key_gen = hwm.key_slot_gen;
+            }
+            Option.None => {}
+        }
+        match update_app_hwm(reg, pkg.app_id, next_data_gen, next_key_gen, next_perm_epoch) {
+            Result.Ok(_) => {}
+            Result.Err(err) => {
+                return Result.Err(err);
+            }
+        }
         let installed: InstalledApp = InstalledApp.{
             occupied: true,
             app_id: pkg.app_id,
             signer_digest: pkg.signer_digest,
             version_code: pkg.version_code,
             scheme_id: pkg.scheme_id,
-            data_dir_gen: 1u64,
-            key_slot_gen: 1u64,
-            perm_epoch: 1u64,
+            data_dir_gen: next_data_gen,
+            key_slot_gen: next_key_gen,
+            perm_epoch: next_perm_epoch,
             keystore_revoke_pending: false,
+            quarantine_active: false,
         };
         reg.slots[free_idx] = installed;
         reg.count = reg.count + 1usize;
@@ -1138,8 +1356,8 @@ pub fn local_install_or_reinstall(
         let notice: InstallRevokeNotice = InstallRevokeNotice.{
             required: false,
             app_id: pkg.app_id,
-            old_key_slot_gen: 0u64,
-            new_key_slot_gen: 1u64,
+            old_key_slot_gen: prev_key_gen,
+            new_key_slot_gen: next_key_gen,
         };
         return Result.Ok(InstallOutcome.{
             app: installed,
@@ -1166,8 +1384,10 @@ pub fn local_install_or_reinstall(
                 key_slot_gen: old.key_slot_gen,
                 perm_epoch: old.perm_epoch,
                 keystore_revoke_pending: old.keystore_revoke_pending,
+                quarantine_active: false,
             };
             reg.slots[existing_idx] = updated;
+            let _ = update_app_hwm(reg, pkg.app_id, updated.data_dir_gen, updated.key_slot_gen, updated.perm_epoch);
             let notice: InstallRevokeNotice = InstallRevokeNotice.{
                 required: old.keystore_revoke_pending,
                 app_id: pkg.app_id,
@@ -1184,17 +1404,21 @@ pub fn local_install_or_reinstall(
             || old.perm_epoch == MAX_GEN_U64 {
             return Result.Err(LocalSecError.EpochOverflow);
         }
+        let next_data_gen: u64 = old.data_dir_gen + 1u64;
         let next_key_gen: u64 = old.key_slot_gen + 1u64;
+        let next_perm_epoch: u64 = old.perm_epoch + 1u64;
+        let _ = update_app_hwm(reg, pkg.app_id, next_data_gen, next_key_gen, next_perm_epoch);
         let rotated: InstalledApp = InstalledApp.{
             occupied: true,
             app_id: pkg.app_id,
             signer_digest: pkg.signer_digest,
             version_code: pkg.version_code,
             scheme_id: pkg.scheme_id,
-            data_dir_gen: old.data_dir_gen + 1u64,
+            data_dir_gen: next_data_gen,
             key_slot_gen: next_key_gen,
-            perm_epoch: old.perm_epoch + 1u64,
+            perm_epoch: next_perm_epoch,
             keystore_revoke_pending: true,
+            quarantine_active: false,
         };
         reg.slots[existing_idx] = rotated;
         revoke_all_leases_for_app(perms, pkg.app_id);
@@ -1219,17 +1443,21 @@ pub fn local_install_or_reinstall(
         || old.perm_epoch == MAX_GEN_U64 {
         return Result.Err(LocalSecError.EpochOverflow);
     }
+    let next_data_gen: u64 = old.data_dir_gen + 1u64;
     let next_key_gen: u64 = old.key_slot_gen + 1u64;
+    let next_perm_epoch: u64 = old.perm_epoch + 1u64;
+    let _ = update_app_hwm(reg, pkg.app_id, next_data_gen, next_key_gen, next_perm_epoch);
     let switched: InstalledApp = InstalledApp.{
         occupied: true,
         app_id: pkg.app_id,
         signer_digest: pkg.signer_digest,
         version_code: pkg.version_code,
         scheme_id: pkg.scheme_id,
-        data_dir_gen: old.data_dir_gen + 1u64,
+        data_dir_gen: next_data_gen,
         key_slot_gen: next_key_gen,
-        perm_epoch: old.perm_epoch + 1u64,
+        perm_epoch: next_perm_epoch,
         keystore_revoke_pending: true,
+        quarantine_active: false,
     };
     reg.slots[existing_idx] = switched;
     revoke_all_leases_for_app(perms, pkg.app_id);
@@ -1277,6 +1505,7 @@ pub fn confirm_keystore_revoked(
         key_slot_gen: app.key_slot_gen,
         perm_epoch: app.perm_epoch,
         keystore_revoke_pending: false,
+        quarantine_active: app.quarantine_active,
     };
     return Result.Ok(());
 }
@@ -1299,7 +1528,9 @@ pub fn local_uninstall_app(
             return Result.Err(LocalSecError.AppNotInstalled);
         }
     }
-    let old_key_slot_gen: u64 = reg.slots[idx].key_slot_gen;
+    let old_app: InstalledApp = reg.slots[idx];
+    let old_key_slot_gen: u64 = old_app.key_slot_gen;
+    let _ = update_app_hwm(reg, app_id, old_app.data_dir_gen, old_app.key_slot_gen, old_app.perm_epoch);
     reg.slots[idx] = empty_installed_app();
     if reg.count > 0usize {
         reg.count = reg.count - 1usize;
@@ -1372,6 +1603,9 @@ pub fn grant_scoped_perm(
     }
     if app.keystore_revoke_pending {
         return Result.Err(LocalSecError.KeystoreRevocationPending);
+    }
+    if app.quarantine_active {
+        return Result.Err(LocalSecError.QuarantinePending);
     }
     if app_state == APP_STATE_TERMINATED {
         return Result.Err(LocalSecError.AppTerminated);
@@ -1455,7 +1689,7 @@ pub fn check_or_consume_perm(
         }
     }
     let app: InstalledApp = reg.slots[app_idx];
-    if app.keystore_revoke_pending {
+    if app.keystore_revoke_pending || app.quarantine_active {
         return false;
     }
     let mut idx: usize = MAX_PERM_LEASES;
@@ -1639,6 +1873,9 @@ pub fn picker_table_insert(
     if app.keystore_revoke_pending {
         return Result.Err(LocalSecError.KeystoreRevocationPending);
     }
+    if app.quarantine_active {
+        return Result.Err(LocalSecError.QuarantinePending);
+    }
     if app.perm_epoch == 0u64 {
         return Result.Err(LocalSecError.InvalidGrantGen);
     }
@@ -1715,11 +1952,11 @@ pub fn authorize_picker_table_access(
     return false;
 }
 
-fn rotr_u64(x: u64, n: u64) -> u64 {
+pub fn rotr_u64(x: u64, n: u64) -> u64 {
     return (x >> n) | (x << (64u64 - n));
 }
 
-fn rotl_u64(x: u64, n: u64) -> u64 {
+pub fn rotl_u64(x: u64, n: u64) -> u64 {
     return (x << n) | (x >> (64u64 - n));
 }
 
@@ -1745,7 +1982,7 @@ fn write_be_u64_48(out: &mut [u8; 48], off: usize, v: u64) {
     out[off + 7usize] = v as% u8;
 }
 
-fn sha512_compress(state: &mut [u64; 8], block: &[u8; 128]) {
+pub fn pkg_sha512_compress(state: &mut [u64; 8], block: &[u8; 128]) {
     let mut w: [u64; 80] = [0u64; 80];
     let mut i: usize = 0usize;
     while i < 16usize {
@@ -1846,7 +2083,7 @@ fn sha512_update(ctx: &mut Sha512Ctx, data: &[u8]) {
         ctx.block_len = ctx.block_len + 1usize;
         if ctx.block_len == 128usize {
             let blk: [u8; 128] = ctx.block;
-            sha512_compress(&mut ctx.state, &blk);
+            pkg_sha512_compress(&mut ctx.state, &blk);
             ctx.block_len = 0usize;
         }
         i = i + 1usize;
@@ -1862,7 +2099,7 @@ fn sha512_finalize_state(ctx: &mut Sha512Ctx) {
             ctx.block_len = ctx.block_len + 1usize;
         }
         let blk_pad: [u8; 128] = ctx.block;
-        sha512_compress(&mut ctx.state, &blk_pad);
+        pkg_sha512_compress(&mut ctx.state, &blk_pad);
         ctx.block_len = 0usize;
     }
     while ctx.block_len < 112usize {
@@ -1888,7 +2125,7 @@ fn sha512_finalize_state(ctx: &mut Sha512Ctx) {
     ctx.block[126usize] = (len_lo >> 8u64) as% u8;
     ctx.block[127usize] = len_lo as% u8;
     let blk_final: [u8; 128] = ctx.block;
-    sha512_compress(&mut ctx.state, &blk_final);
+    pkg_sha512_compress(&mut ctx.state, &blk_final);
 }
 
 pub fn sha512_bytes(data: &[u8]) -> [u8; 64] {
@@ -2406,4 +2643,1203 @@ pub fn ml_dsa_87_verify_internal_strict(pk: &[u8; 2592], m_prime: &[u8], sig: &[
 pub fn ml_dsa_87_verify_strict(pk: &[u8; 2592], msg: &[u8], sig: &[u8; 4627]) -> bool {
     let pure_empty_ctx: [u8; 2] = [0u8, 0u8];
     return ml_dsa_87_verify_core(pk, &pure_empty_ctx, msg, sig);
+}
+
+pub fn quarantine_entry_occupied(entry: &InstallQuarantineEntry) -> bool {
+    return entry.occupied;
+}
+
+pub fn quarantine_entry_app_id(entry: &InstallQuarantineEntry) -> u32 {
+    return entry.app_id;
+}
+
+pub fn quarantine_entry_version_code(entry: &InstallQuarantineEntry) -> u64 {
+    return entry.version_code;
+}
+
+pub fn quarantine_entry_scheme_id(entry: &InstallQuarantineEntry) -> u32 {
+    return entry.scheme_id;
+}
+
+pub fn quarantine_entry_signer_digest(entry: &InstallQuarantineEntry) -> [u8; 48] {
+    return entry.signer_digest;
+}
+
+pub fn quarantine_entry_bundle_digest(entry: &InstallQuarantineEntry) -> [u8; 48] {
+    return entry.bundle_digest;
+}
+
+pub fn quarantine_entry_aot_digest(entry: &InstallQuarantineEntry) -> [u8; 48] {
+    return entry.aot_digest;
+}
+
+pub fn quarantine_entry_seal_sig_digest(entry: &InstallQuarantineEntry) -> [u8; 48] {
+    return entry.seal_sig_digest;
+}
+
+pub fn quarantine_entry_seal_tag(entry: &InstallQuarantineEntry) -> [u8; 48] {
+    return entry.seal_tag;
+}
+
+pub fn quarantine_entry_seal_scheme_id(entry: &InstallQuarantineEntry) -> u32 {
+    return entry.seal_scheme_id;
+}
+
+pub fn quarantine_entry_started_ms(entry: &InstallQuarantineEntry) -> u64 {
+    return entry.started_ms;
+}
+
+pub fn quarantine_entry_aot_verified(entry: &InstallQuarantineEntry) -> bool {
+    return entry.aot_verified;
+}
+
+pub fn quarantine_entry_sealed(entry: &InstallQuarantineEntry) -> bool {
+    return entry.sealed;
+}
+
+pub fn quarantine_entry_committed(entry: &InstallQuarantineEntry) -> bool {
+    return entry.committed;
+}
+
+pub fn quarantine_entry_occluded_during_dwell(entry: &InstallQuarantineEntry) -> bool {
+    return entry.occluded_during_dwell;
+}
+
+pub fn quarantine_table_count(qtab: &InstallQuarantineTable) -> usize {
+    return qtab.count;
+}
+
+pub fn quarantine_table_device_seal_epoch(qtab: &InstallQuarantineTable) -> u64 {
+    return qtab.device_seal_epoch;
+}
+
+pub fn quarantine_table_entry(qtab: &InstallQuarantineTable, slot: usize) -> Option<InstallQuarantineEntry> {
+    if slot >= MAX_QUARANTINE_SLOTS {
+        return Option.None;
+    }
+    return Option.Some(qtab.entries[slot]);
+}
+
+fn empty_quarantine_entry() -> InstallQuarantineEntry {
+    return InstallQuarantineEntry.{
+        occupied: false,
+        app_id: 0u32,
+        version_code: 0u64,
+        scheme_id: 0u32,
+        signer_digest: [0u8; 48],
+        bundle_digest: [0u8; 48],
+        aot_digest: [0u8; 48],
+        seg_flags_digest: [0u8; 48],
+        seal_sig_digest: [0u8; 48],
+        seal_tag: [0u8; 48],
+        seal_epoch: 0u64,
+        seal_scheme_id: 0u32,
+        started_ms: 0u64,
+        clean_data: false,
+        occluded_during_dwell: false,
+        aot_verified: false,
+        sealed: false,
+        committed: false,
+    };
+}
+
+pub fn empty_quarantine_table() -> InstallQuarantineTable {
+    return InstallQuarantineTable.{
+        entries: [empty_quarantine_entry(); 16],
+        count: 0usize,
+        device_seal_key_digest: [0u8; 48],
+        device_seal_epoch: 0u64,
+    };
+}
+
+pub fn empty_app_registry() -> LocalAppRegistry {
+    return LocalAppRegistry.{
+        slots: [empty_installed_app(); 32],
+        count: 0usize,
+        hwm: [empty_app_gen_hwm(); 64],
+        hwm_count: 0usize,
+    };
+}
+
+pub fn empty_perm_table() -> ScopedPermTable {
+    return ScopedPermTable.{
+        leases: [empty_perm_lease(); 128],
+        count: 0usize,
+        next_lease_id: 1u32,
+    };
+}
+
+pub fn empty_picker_table() -> PickerCapTable {
+    return PickerCapTable.{
+        caps: [empty_picker_cap(); 32],
+        count: 0usize,
+        next_cap_id: 1u64,
+    };
+}
+
+fn clone_digest_48(src: &[u8; 48]) -> [u8; 48] {
+    let mut out: [u8; 48] = [0u8; 48];
+    let mut i: usize = 0usize;
+    while i < SIGNER_DIGEST_SHA384_LEN {
+        out[i] = src[i];
+        i = i + 1usize;
+    }
+    return out;
+}
+
+fn write_le_u32_4(out: &mut [u8; 4], v: u32) {
+    out[0usize] = v as% u8;
+    out[1usize] = (v >> 8u32) as% u8;
+    out[2usize] = (v >> 16u32) as% u8;
+    out[3usize] = (v >> 24u32) as% u8;
+}
+
+fn hash_bundle_manifest_dex_elf_sha384(
+    app_id: u32,
+    version_code: u64,
+    manifest: &[u8],
+    dex_payload: &[u8],
+    elf_payload: &[u8]
+) -> [u8; 48] {
+    let mut ctx: Sha512Ctx = sha384_init();
+    let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x42u8, 0x4Eu8, 0x44u8, 0x30u8, 0x30u8, 0x31u8];
+    sha512_update(&mut ctx, &domain_tag);
+    let mut u32_buf: [u8; 4] = [0u8; 4];
+    let mut u64_buf: [u8; 8] = [0u8; 8];
+    write_le_u32_4(&mut u32_buf, app_id);
+    sha512_update(&mut ctx, &u32_buf);
+    write_le_u64_8(&mut u64_buf, version_code);
+    sha512_update(&mut ctx, &u64_buf);
+    write_le_u64_8(&mut u64_buf, manifest.len() as u64);
+    sha512_update(&mut ctx, &u64_buf);
+    sha512_update(&mut ctx, manifest);
+    write_le_u64_8(&mut u64_buf, dex_payload.len() as u64);
+    sha512_update(&mut ctx, &u64_buf);
+    sha512_update(&mut ctx, dex_payload);
+    write_le_u64_8(&mut u64_buf, elf_payload.len() as u64);
+    sha512_update(&mut ctx, &u64_buf);
+    sha512_update(&mut ctx, elf_payload);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+fn hash_seg_flags_sha384(elf_seg_flags: &[u32]) -> [u8; 48] {
+    let mut ctx: Sha512Ctx = sha384_init();
+    let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x53u8, 0x45u8, 0x47u8, 0x30u8, 0x30u8, 0x31u8];
+    sha512_update(&mut ctx, &domain_tag);
+    let mut u64_buf: [u8; 8] = [0u8; 8];
+    let mut u32_buf: [u8; 4] = [0u8; 4];
+    write_le_u64_8(&mut u64_buf, elf_seg_flags.len() as u64);
+    sha512_update(&mut ctx, &u64_buf);
+    let mut i: usize = 0usize;
+    while i < elf_seg_flags.len() {
+        write_le_u32_4(&mut u32_buf, elf_seg_flags[i]);
+        sha512_update(&mut ctx, &u32_buf);
+        i = i + 1usize;
+    }
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+fn hash_device_pk_sha384(device_pk: &[u8; 2592]) -> [u8; 48] {
+    let mut ctx: Sha512Ctx = sha384_init();
+    let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x44u8, 0x45u8, 0x56u8, 0x50u8, 0x4Bu8, 0x31u8];
+    sha512_update(&mut ctx, &domain_tag);
+    sha512_update(&mut ctx, device_pk);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+fn hash_device_sig_sha384(device_sig: &[u8; 4627]) -> [u8; 48] {
+    let mut ctx: Sha512Ctx = sha384_init();
+    let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x53u8, 0x49u8, 0x47u8, 0x44u8, 0x30u8, 0x31u8];
+    sha512_update(&mut ctx, &domain_tag);
+    sha512_update(&mut ctx, device_sig);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+fn compute_aot_seal_tag(
+    device_seal_key_digest: &[u8; 48],
+    app_id: u32,
+    version_code: u64,
+    signer_digest: &[u8; 48],
+    bundle_digest: &[u8; 48],
+    aot_digest: &[u8; 48],
+    seg_flags_digest: &[u8; 48],
+    seal_sig_digest: &[u8; 48],
+    started_ms: u64,
+    clean_data: bool,
+    seal_epoch: u64,
+    seal_scheme_id: u32
+) -> [u8; 48] {
+    let mut ctx: Sha512Ctx = sha384_init();
+    let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x53u8, 0x45u8, 0x41u8, 0x4Cu8, 0x30u8, 0x31u8];
+    sha512_update(&mut ctx, &domain_tag);
+    sha512_update(&mut ctx, device_seal_key_digest);
+    let mut u32_buf: [u8; 4] = [0u8; 4];
+    let mut u64_buf: [u8; 8] = [0u8; 8];
+    write_le_u32_4(&mut u32_buf, app_id);
+    sha512_update(&mut ctx, &u32_buf);
+    write_le_u64_8(&mut u64_buf, version_code);
+    sha512_update(&mut ctx, &u64_buf);
+    sha512_update(&mut ctx, signer_digest);
+    sha512_update(&mut ctx, bundle_digest);
+    sha512_update(&mut ctx, aot_digest);
+    sha512_update(&mut ctx, seg_flags_digest);
+    sha512_update(&mut ctx, seal_sig_digest);
+    write_le_u64_8(&mut u64_buf, started_ms);
+    sha512_update(&mut ctx, &u64_buf);
+    let clean_arr: [u8; 1] = [if clean_data then 1u8 else 0u8];
+    sha512_update(&mut ctx, &clean_arr);
+    write_le_u64_8(&mut u64_buf, seal_epoch);
+    sha512_update(&mut ctx, &u64_buf);
+    write_le_u32_4(&mut u32_buf, seal_scheme_id);
+    sha512_update(&mut ctx, &u32_buf);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return digest;
+}
+
+pub fn pkg_quarantine_table_init(
+    qtab: &mut InstallQuarantineTable,
+    device_pk: &[u8; 2592]
+) -> Result<(), LocalSecError> {
+    if is_all_zero_slice(device_pk) {
+        return Result.Err(LocalSecError.InvalidDeviceSealKey);
+    }
+    let pk_digest: [u8; 48] = hash_device_pk_sha384(device_pk);
+    if is_zero_digest_48(&pk_digest) {
+        return Result.Err(LocalSecError.InvalidDeviceSealKey);
+    }
+    if qtab.device_seal_epoch == MAX_GEN_U64 {
+        return Result.Err(LocalSecError.EpochOverflow);
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_QUARANTINE_SLOTS {
+        if !qtab.entries[i].committed {
+            qtab.entries[i] = empty_quarantine_entry();
+        }
+        i = i + 1usize;
+    }
+    qtab.count = 0usize;
+    qtab.device_seal_key_digest = pk_digest;
+    qtab.device_seal_epoch = qtab.device_seal_epoch + 1u64;
+    return Result.Ok(());
+}
+
+pub fn pkg_quarantine_table_init_mldsa87(
+    qtab: &mut InstallQuarantineTable,
+    device_pk: &[u8; 2592]
+) -> Result<(), LocalSecError> {
+    return pkg_quarantine_table_init(qtab, device_pk);
+}
+
+pub fn pkg_has_active_quarantine(qtab: &InstallQuarantineTable, app_id: u32) -> bool {
+    if app_id == 0u32 {
+        return false;
+    }
+    let mut i: usize = 0usize;
+    while i < MAX_QUARANTINE_SLOTS {
+        let e: InstallQuarantineEntry = qtab.entries[i];
+        if e.occupied && !e.committed && e.app_id == app_id {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+
+fn find_free_quarantine_slot(qtab: &InstallQuarantineTable) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_QUARANTINE_SLOTS {
+        if !qtab.entries[i].occupied && !qtab.entries[i].committed {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
+pub fn pkg_elf_pflags_to_prot(p_flags: u32) -> u32 {
+    let r_bit: u32 = if (p_flags & 4u32) != 0u32 then AOT_SEG_R else 0u32;
+    let w_bit: u32 = if (p_flags & 2u32) != 0u32 then AOT_SEG_W else 0u32;
+    let x_bit: u32 = if (p_flags & 1u32) != 0u32 then AOT_SEG_X else 0u32;
+    let high_bits: u32 = p_flags & (~7u32);
+    return high_bits | r_bit | w_bit | x_bit;
+}
+
+fn validate_aot_seg_flags_wx(elf_seg_flags: &[u32]) -> Result<(), LocalSecError> {
+    if elf_seg_flags.len() == 0usize {
+        return Result.Err(LocalSecError.MissingExecutableSegment);
+    }
+    if elf_seg_flags.len() > MAX_ELF_SEG_FLAGS {
+        return Result.Err(LocalSecError.WxViolation);
+    }
+    let mut has_rx: bool = false;
+    let mut i: usize = 0usize;
+    while i < elf_seg_flags.len() {
+        let flags: u32 = elf_seg_flags[i];
+        if (flags & (~7u32)) != 0u32 {
+            return Result.Err(LocalSecError.WxViolation);
+        }
+        if (flags & AOT_SEG_WX_MASK) == AOT_SEG_WX_MASK {
+            return Result.Err(LocalSecError.WxViolation);
+        }
+        if (flags & 7u32) == AOT_SEG_RX {
+            has_rx = true;
+        }
+        i = i + 1usize;
+    }
+    if !has_rx {
+        return Result.Err(LocalSecError.MissingExecutableSegment);
+    }
+    return Result.Ok(());
+}
+
+pub fn pkg_quarantine_begin(
+    qtab: &mut InstallQuarantineTable,
+    reg: &LocalAppRegistry,
+    app_id: u32,
+    version_code: u64,
+    bundle_buf: &[u8],
+    manifest: &[u8],
+    dex_payload: &[u8],
+    elf_payload: &[u8],
+    clean_data: bool,
+    started_ms: u64
+) -> Result<usize, LocalSecError> {
+    if app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    if version_code == 0u64 {
+        return Result.Err(LocalSecError.InvalidVersionCode);
+    }
+    if pkg_has_active_quarantine(qtab, app_id) {
+        return Result.Err(LocalSecError.QuarantinePending);
+    }
+    if bundle_buf.len() < 12usize {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let Option.Some(magic) = read_le_u64(bundle_buf, 0usize) else {
+        return Result.Err(LocalSecError.BundleBadMagic);
+    };
+    if magic != LOCAL_DEV_BUNDLE_MAGIC {
+        return Result.Err(LocalSecError.BundleBadMagic);
+    }
+    let Option.Some(scheme_id) = read_le_u32(bundle_buf, 8usize) else {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    };
+    if is_forbidden_classical_scheme_id(scheme_id) {
+        return Result.Err(LocalSecError.ClassicalCryptoForbidden);
+    }
+    if scheme_id != CNSA2_ML_DSA_87_SCHEME_ID {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    }
+    if bundle_buf.len() < LOCAL_DEV_BUNDLE_MIN_SIZE {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    if manifest.len() == 0usize {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    if dex_payload.len() == 0usize && elf_payload.len() == 0usize {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let pubkey_off: usize = 12usize;
+    let sig_off: usize = pubkey_off + ML_DSA_87_PUBKEY_LEN;
+    let tail_off: usize = sig_off + ML_DSA_87_SIG_LEN;
+    let pubkey = &bundle_buf[pubkey_off..sig_off];
+    let sig = &bundle_buf[sig_off..tail_off];
+    if pubkey.len() != ML_DSA_87_PUBKEY_LEN {
+        return Result.Err(LocalSecError.InvalidPubkeyLength);
+    }
+    if sig.len() != ML_DSA_87_SIG_LEN {
+        return Result.Err(LocalSecError.InvalidSignatureLength);
+    }
+    if is_all_zero_slice(pubkey) {
+        return Result.Err(LocalSecError.ZeroSignerDigest);
+    }
+    if is_all_zero_slice(sig) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    let bundle_digest: [u8; 48] = hash_bundle_manifest_dex_elf_sha384(
+        app_id,
+        version_code,
+        manifest,
+        dex_payload,
+        elf_payload
+    );
+    if bundle_buf.len() != LOCAL_DEV_BUNDLE_MIN_SIZE {
+        if bundle_buf.len() != LOCAL_DEV_BUNDLE_MIN_SIZE + SIGNER_DIGEST_SHA384_LEN {
+            return Result.Err(LocalSecError.InvalidBundlePayload);
+        }
+        let mut expected_embedded: [u8; 48] = [0u8; 48];
+        let mut di: usize = 0usize;
+        while di < SIGNER_DIGEST_SHA384_LEN {
+            expected_embedded[di] = bundle_buf[tail_off + di];
+            di = di + 1usize;
+        }
+        if !ct_digest_eq_48(&expected_embedded, &bundle_digest) {
+            return Result.Err(LocalSecError.InvalidBundlePayload);
+        }
+    }
+    let signer_digest: [u8; 48] = sha384_bytes(pubkey);
+    if is_zero_digest_48(&signer_digest) {
+        return Result.Err(LocalSecError.ZeroSignerDigest);
+    }
+    if !verify_mldsa87_slice_primitive(pubkey, &bundle_digest, sig) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    match find_app_slot(reg, app_id) {
+        Option.Some(idx) => {
+            let installed: InstalledApp = reg.slots[idx];
+            if !clean_data {
+                if !ct_digest_eq_48(&installed.signer_digest, &signer_digest) {
+                    return Result.Err(LocalSecError.SignerMismatch);
+                }
+                if version_code < installed.version_code {
+                    return Result.Err(LocalSecError.RollbackViolation);
+                }
+            }
+        }
+        Option.None => {}
+    }
+    let mut slot_idx: usize = MAX_QUARANTINE_SLOTS;
+    match find_free_quarantine_slot(qtab) {
+        Option.Some(s) => {
+            slot_idx = s;
+        }
+        Option.None => {
+            return Result.Err(LocalSecError.QuarantineTableFull);
+        }
+    }
+    qtab.entries[slot_idx] = InstallQuarantineEntry.{
+        occupied: true,
+        app_id: app_id,
+        version_code: version_code,
+        scheme_id: scheme_id,
+        signer_digest: signer_digest,
+        bundle_digest: bundle_digest,
+        aot_digest: [0u8; 48],
+        seg_flags_digest: [0u8; 48],
+        seal_sig_digest: [0u8; 48],
+        seal_tag: [0u8; 48],
+        seal_epoch: 0u64,
+        seal_scheme_id: 0u32,
+        started_ms: started_ms,
+        clean_data: clean_data,
+        occluded_during_dwell: false,
+        aot_verified: false,
+        sealed: false,
+        committed: false,
+    };
+    qtab.count = qtab.count + 1usize;
+    return Result.Ok(slot_idx);
+}
+
+pub fn pkg_quarantine_begin_packed(
+    qtab: &mut InstallQuarantineTable,
+    reg: &LocalAppRegistry,
+    app_id: u32,
+    version_code: u64,
+    bundle_buf: &[u8],
+    clean_data: bool,
+    started_ms: u64
+) -> Result<usize, LocalSecError> {
+    if app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    if version_code == 0u64 {
+        return Result.Err(LocalSecError.InvalidVersionCode);
+    }
+    if bundle_buf.len() < 12usize {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let Option.Some(magic) = read_le_u64(bundle_buf, 0usize) else {
+        return Result.Err(LocalSecError.BundleBadMagic);
+    };
+    if magic != LOCAL_DEV_BUNDLE_MAGIC {
+        return Result.Err(LocalSecError.BundleBadMagic);
+    }
+    let Option.Some(scheme_id) = read_le_u32(bundle_buf, 8usize) else {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    };
+    if is_forbidden_classical_scheme_id(scheme_id) {
+        return Result.Err(LocalSecError.ClassicalCryptoForbidden);
+    }
+    if scheme_id != CNSA2_ML_DSA_87_SCHEME_ID {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    }
+    if bundle_buf.len() < LOCAL_DEV_PACKED_BUNDLE_MIN_SIZE {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let Option.Some(emb_app_id) = read_le_u32(bundle_buf, 7231usize) else {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    };
+    if emb_app_id != app_id {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    let Option.Some(emb_ver) = read_le_u64(bundle_buf, 7235usize) else {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    };
+    if emb_ver != version_code {
+        return Result.Err(LocalSecError.InvalidVersionCode);
+    }
+    let Option.Some(manifest_len) = read_le_u64(bundle_buf, 7243usize) else {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    };
+    let Option.Some(dex_len) = read_le_u64(bundle_buf, 7251usize) else {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    };
+    let Option.Some(elf_len) = read_le_u64(bundle_buf, 7259usize) else {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    };
+    if manifest_len == 0u64 {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    if dex_len == 0u64 && elf_len == 0u64 {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let rem0: u64 = (bundle_buf.len() - LOCAL_DEV_PACKED_BUNDLE_MIN_SIZE) as u64;
+    if manifest_len > rem0 {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let rem1: u64 = rem0 - manifest_len;
+    if dex_len > rem1 {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    let rem2: u64 = rem1 - dex_len;
+    if elf_len > rem2 {
+        return Result.Err(LocalSecError.BundleTooSmall);
+    }
+    if elf_len != rem2 {
+        return Result.Err(LocalSecError.InvalidBundlePayload);
+    }
+    let m_off: usize = LOCAL_DEV_PACKED_BUNDLE_MIN_SIZE;
+    let d_off: usize = m_off + (manifest_len as% usize);
+    let e_off: usize = d_off + (dex_len as% usize);
+    let e_end: usize = e_off + (elf_len as% usize);
+    return pkg_quarantine_begin(
+        qtab,
+        reg,
+        app_id,
+        version_code,
+        &bundle_buf[0usize..LOCAL_DEV_BUNDLE_MIN_SIZE],
+        &bundle_buf[m_off..d_off],
+        &bundle_buf[d_off..e_off],
+        &bundle_buf[e_off..e_end],
+        clean_data,
+        started_ms
+    );
+}
+
+pub fn pkg_aot_seal_transcript_sha384(
+    qtab: &InstallQuarantineTable,
+    slot: usize,
+    aot_digest: &[u8; 48],
+    elf_seg_flags: &[u32]
+) -> Result<[u8; 48], LocalSecError> {
+    if slot >= MAX_QUARANTINE_SLOTS {
+        return Result.Err(LocalSecError.InvalidQuarantineSlot);
+    }
+    let entry: InstallQuarantineEntry = qtab.entries[slot];
+    if entry.committed {
+        return Result.Err(LocalSecError.QuarantineAlreadyCommitted);
+    }
+    if !entry.occupied {
+        return Result.Err(LocalSecError.QuarantineNotActive);
+    }
+    if is_zero_digest_48(aot_digest) {
+        return Result.Err(LocalSecError.ZeroAotDigest);
+    }
+    match validate_aot_seg_flags_wx(elf_seg_flags) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let seg_flags_digest: [u8; 48] = hash_seg_flags_sha384(elf_seg_flags);
+    let mut ctx: Sha512Ctx = sha384_init();
+    let domain_tag: [u8; 8] = [0x42u8, 0x52u8, 0x41u8, 0x4Fu8, 0x54u8, 0x30u8, 0x30u8, 0x31u8];
+    sha512_update(&mut ctx, &domain_tag);
+    let mut u32_buf: [u8; 4] = [0u8; 4];
+    let mut u64_buf: [u8; 8] = [0u8; 8];
+    write_le_u32_4(&mut u32_buf, entry.app_id);
+    sha512_update(&mut ctx, &u32_buf);
+    write_le_u64_8(&mut u64_buf, entry.version_code);
+    sha512_update(&mut ctx, &u64_buf);
+    sha512_update(&mut ctx, &entry.signer_digest);
+    sha512_update(&mut ctx, &entry.bundle_digest);
+    sha512_update(&mut ctx, aot_digest);
+    sha512_update(&mut ctx, &seg_flags_digest);
+    write_le_u64_8(&mut u64_buf, entry.started_ms);
+    sha512_update(&mut ctx, &u64_buf);
+    let clean_arr: [u8; 1] = [if entry.clean_data then 1u8 else 0u8];
+    sha512_update(&mut ctx, &clean_arr);
+    write_le_u64_8(&mut u64_buf, qtab.device_seal_epoch);
+    sha512_update(&mut ctx, &u64_buf);
+    write_le_u32_4(&mut u32_buf, CNSA2_ML_DSA_87_SCHEME_ID);
+    sha512_update(&mut ctx, &u32_buf);
+    sha512_finalize_state(&mut ctx);
+    let mut digest: [u8; 48] = [0u8; 48];
+    let mut k: usize = 0usize;
+    while k < 6usize {
+        write_be_u64_48(&mut digest, k * 8usize, ctx.state[k]);
+        k = k + 1usize;
+    }
+    return Result.Ok(digest);
+}
+
+fn pkg_record_aot_verification_inner(
+    qtab: &mut InstallQuarantineTable,
+    slot: usize,
+    aot_digest: &[u8; 48],
+    elf_seg_flags: &[u32],
+    seal_sig_digest: &[u8; 48]
+) -> Result<(), LocalSecError> {
+    if slot >= MAX_QUARANTINE_SLOTS {
+        return Result.Err(LocalSecError.InvalidQuarantineSlot);
+    }
+    let entry: InstallQuarantineEntry = qtab.entries[slot];
+    if entry.committed {
+        return Result.Err(LocalSecError.QuarantineAlreadyCommitted);
+    }
+    if !entry.occupied {
+        return Result.Err(LocalSecError.QuarantineNotActive);
+    }
+    if is_zero_digest_48(aot_digest) {
+        return Result.Err(LocalSecError.ZeroAotDigest);
+    }
+    if is_zero_digest_48(&qtab.device_seal_key_digest) || qtab.device_seal_epoch == 0u64 {
+        return Result.Err(LocalSecError.InvalidDeviceSealKey);
+    }
+    if is_zero_digest_48(seal_sig_digest) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    match validate_aot_seg_flags_wx(elf_seg_flags) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    let seg_flags_digest: [u8; 48] = hash_seg_flags_sha384(elf_seg_flags);
+    let aot_copy: [u8; 48] = clone_digest_48(aot_digest);
+    let sig_digest_copy: [u8; 48] = clone_digest_48(seal_sig_digest);
+    let seal_tag: [u8; 48] = compute_aot_seal_tag(
+        &qtab.device_seal_key_digest,
+        entry.app_id,
+        entry.version_code,
+        &entry.signer_digest,
+        &entry.bundle_digest,
+        &aot_copy,
+        &seg_flags_digest,
+        &sig_digest_copy,
+        entry.started_ms,
+        entry.clean_data,
+        qtab.device_seal_epoch,
+        CNSA2_ML_DSA_87_SCHEME_ID
+    );
+    qtab.entries[slot] = InstallQuarantineEntry.{
+        occupied: true,
+        app_id: entry.app_id,
+        version_code: entry.version_code,
+        scheme_id: entry.scheme_id,
+        signer_digest: entry.signer_digest,
+        bundle_digest: entry.bundle_digest,
+        aot_digest: aot_copy,
+        seg_flags_digest: seg_flags_digest,
+        seal_sig_digest: sig_digest_copy,
+        seal_tag: seal_tag,
+        seal_epoch: qtab.device_seal_epoch,
+        seal_scheme_id: CNSA2_ML_DSA_87_SCHEME_ID,
+        started_ms: entry.started_ms,
+        clean_data: entry.clean_data,
+        occluded_during_dwell: entry.occluded_during_dwell,
+        aot_verified: true,
+        sealed: true,
+        committed: false,
+    };
+    return Result.Ok(());
+}
+
+pub fn pkg_record_aot_verification(
+    qtab: &mut InstallQuarantineTable,
+    slot: usize,
+    aot_digest: &[u8; 48],
+    elf_seg_flags: &[u32],
+    device_pk: &[u8; 2592],
+    device_sig: &[u8; 4627]
+) -> Result<(), LocalSecError> {
+    if is_all_zero_slice(device_pk) {
+        return Result.Err(LocalSecError.InvalidDeviceSealKey);
+    }
+    if is_all_zero_slice(device_sig) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    if is_zero_digest_48(&qtab.device_seal_key_digest) || qtab.device_seal_epoch == 0u64 {
+        return Result.Err(LocalSecError.InvalidDeviceSealKey);
+    }
+    let pk_digest: [u8; 48] = hash_device_pk_sha384(device_pk);
+    if !ct_digest_eq_48(&qtab.device_seal_key_digest, &pk_digest) {
+        return Result.Err(LocalSecError.DeviceSealMismatch);
+    }
+    let mut transcript: [u8; 48] = [0u8; 48];
+    match pkg_aot_seal_transcript_sha384(qtab, slot, aot_digest, elf_seg_flags) {
+        Result.Ok(d) => {
+            transcript = d;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    if !ml_dsa_87_verify_strict(device_pk, &transcript, device_sig) {
+        return Result.Err(LocalSecError.SignatureNotVerified);
+    }
+    let sig_digest: [u8; 48] = hash_device_sig_sha384(device_sig);
+    return pkg_record_aot_verification_inner(qtab, slot, aot_digest, elf_seg_flags, &sig_digest);
+}
+
+pub fn pkg_record_aot_verification_elf(
+    qtab: &mut InstallQuarantineTable,
+    slot: usize,
+    aot_digest: &[u8; 48],
+    elf_p_flags: &[u32],
+    device_pk: &[u8; 2592],
+    device_sig: &[u8; 4627]
+) -> Result<(), LocalSecError> {
+    if elf_p_flags.len() == 0usize {
+        return Result.Err(LocalSecError.MissingExecutableSegment);
+    }
+    if elf_p_flags.len() > MAX_ELF_SEG_FLAGS {
+        return Result.Err(LocalSecError.WxViolation);
+    }
+    let mut converted: [u32; 8] = [0u32; 8];
+    let mut i: usize = 0usize;
+    while i < elf_p_flags.len() {
+        converted[i] = pkg_elf_pflags_to_prot(elf_p_flags[i]);
+        i = i + 1usize;
+    }
+    return pkg_record_aot_verification(
+        qtab,
+        slot,
+        aot_digest,
+        &converted[0usize..elf_p_flags.len()],
+        device_pk,
+        device_sig
+    );
+}
+
+pub fn pkg_record_aot_verification_mldsa87(
+    qtab: &mut InstallQuarantineTable,
+    slot: usize,
+    aot_digest: &[u8; 48],
+    elf_seg_flags: &[u32],
+    device_pk: &[u8; 2592],
+    device_sig: &[u8; 4627]
+) -> Result<(), LocalSecError> {
+    return pkg_record_aot_verification(qtab, slot, aot_digest, elf_seg_flags, device_pk, device_sig);
+}
+
+pub fn pkg_quarantine_verify_aot_digest(
+    qtab: &InstallQuarantineTable,
+    slot: usize,
+    expected_aot_digest: &[u8; 48]
+) -> Result<(), LocalSecError> {
+    if slot >= MAX_QUARANTINE_SLOTS {
+        return Result.Err(LocalSecError.InvalidQuarantineSlot);
+    }
+    let entry: InstallQuarantineEntry = qtab.entries[slot];
+    if !entry.occupied {
+        return Result.Err(LocalSecError.QuarantineNotActive);
+    }
+    if !entry.aot_verified || !entry.sealed {
+        return Result.Err(LocalSecError.UnverifiedAot);
+    }
+    if is_zero_digest_48(&entry.seal_sig_digest) {
+        return Result.Err(LocalSecError.UnverifiedAot);
+    }
+    if is_zero_digest_48(expected_aot_digest) {
+        return Result.Err(LocalSecError.ZeroAotDigest);
+    }
+    if !ct_digest_eq_48(&entry.aot_digest, expected_aot_digest) {
+        return Result.Err(LocalSecError.AotDigestMismatch);
+    }
+    let expected_seal: [u8; 48] = compute_aot_seal_tag(
+        &qtab.device_seal_key_digest,
+        entry.app_id,
+        entry.version_code,
+        &entry.signer_digest,
+        &entry.bundle_digest,
+        &entry.aot_digest,
+        &entry.seg_flags_digest,
+        &entry.seal_sig_digest,
+        entry.started_ms,
+        entry.clean_data,
+        entry.seal_epoch,
+        entry.seal_scheme_id
+    );
+    if !ct_digest_eq_48(&entry.seal_tag, &expected_seal) {
+        return Result.Err(LocalSecError.DeviceSealMismatch);
+    }
+    return Result.Ok(());
+}
+
+pub fn pkg_quarantine_sample_surface(
+    qtab: &mut InstallQuarantineTable,
+    slot: usize,
+    now_ms: u64,
+    top_surface_unoccluded: bool
+) -> Result<(), LocalSecError> {
+    if slot >= MAX_QUARANTINE_SLOTS {
+        return Result.Err(LocalSecError.InvalidQuarantineSlot);
+    }
+    let entry: InstallQuarantineEntry = qtab.entries[slot];
+    if entry.committed {
+        return Result.Err(LocalSecError.QuarantineAlreadyCommitted);
+    }
+    if !entry.occupied {
+        return Result.Err(LocalSecError.QuarantineNotActive);
+    }
+    if now_ms < entry.started_ms {
+        return Result.Err(LocalSecError.InsufficientDwell);
+    }
+    if !top_surface_unoccluded {
+        qtab.entries[slot] = InstallQuarantineEntry.{
+            occupied: entry.occupied,
+            app_id: entry.app_id,
+            version_code: entry.version_code,
+            scheme_id: entry.scheme_id,
+            signer_digest: entry.signer_digest,
+            bundle_digest: entry.bundle_digest,
+            aot_digest: entry.aot_digest,
+            seg_flags_digest: entry.seg_flags_digest,
+            seal_sig_digest: entry.seal_sig_digest,
+            seal_tag: entry.seal_tag,
+            seal_epoch: entry.seal_epoch,
+            seal_scheme_id: entry.seal_scheme_id,
+            started_ms: entry.started_ms,
+            clean_data: entry.clean_data,
+            occluded_during_dwell: true,
+            aot_verified: entry.aot_verified,
+            sealed: entry.sealed,
+            committed: entry.committed,
+        };
+        return Result.Err(LocalSecError.UiOccluded);
+    }
+    return Result.Ok(());
+}
+
+pub fn pkg_quarantine_commit(
+    qtab: &mut InstallQuarantineTable,
+    reg: &mut LocalAppRegistry,
+    perms: &mut ScopedPermTable,
+    pickers: &mut PickerCapTable,
+    slot: usize,
+    now_ms: u64,
+    top_surface_unoccluded: bool
+) -> Result<InstallOutcome, LocalSecError> {
+    if slot >= MAX_QUARANTINE_SLOTS {
+        return Result.Err(LocalSecError.InvalidQuarantineSlot);
+    }
+    let entry: InstallQuarantineEntry = qtab.entries[slot];
+    if entry.committed {
+        return Result.Err(LocalSecError.QuarantineAlreadyCommitted);
+    }
+    if !entry.occupied {
+        return Result.Err(LocalSecError.QuarantineNotActive);
+    }
+    if now_ms < entry.started_ms || (now_ms - entry.started_ms) < INSTALLER_CONFIRM_DWELL_MS {
+        return Result.Err(LocalSecError.InsufficientDwell);
+    }
+    if entry.occluded_during_dwell {
+        return Result.Err(LocalSecError.UiOccluded);
+    }
+    if !top_surface_unoccluded {
+        qtab.entries[slot] = InstallQuarantineEntry.{
+            occupied: entry.occupied,
+            app_id: entry.app_id,
+            version_code: entry.version_code,
+            scheme_id: entry.scheme_id,
+            signer_digest: entry.signer_digest,
+            bundle_digest: entry.bundle_digest,
+            aot_digest: entry.aot_digest,
+            seg_flags_digest: entry.seg_flags_digest,
+            seal_sig_digest: entry.seal_sig_digest,
+            seal_tag: entry.seal_tag,
+            seal_epoch: entry.seal_epoch,
+            seal_scheme_id: entry.seal_scheme_id,
+            started_ms: entry.started_ms,
+            clean_data: entry.clean_data,
+            occluded_during_dwell: true,
+            aot_verified: entry.aot_verified,
+            sealed: entry.sealed,
+            committed: entry.committed,
+        };
+        return Result.Err(LocalSecError.UiOccluded);
+    }
+    if !entry.aot_verified || !entry.sealed {
+        return Result.Err(LocalSecError.UnverifiedAot);
+    }
+    if is_zero_digest_48(&entry.aot_digest) {
+        return Result.Err(LocalSecError.UnverifiedAot);
+    }
+    if is_forbidden_classical_scheme_id(entry.seal_scheme_id) {
+        return Result.Err(LocalSecError.ClassicalCryptoForbidden);
+    }
+    if entry.seal_scheme_id != CNSA2_ML_DSA_87_SCHEME_ID {
+        return Result.Err(LocalSecError.UnverifiedAot);
+    }
+    if is_zero_digest_48(&qtab.device_seal_key_digest) || entry.seal_epoch == 0u64 {
+        return Result.Err(LocalSecError.UnverifiedAot);
+    }
+    if is_zero_digest_48(&entry.seal_sig_digest) {
+        return Result.Err(LocalSecError.UnverifiedAot);
+    }
+    let expected_seal: [u8; 48] = compute_aot_seal_tag(
+        &qtab.device_seal_key_digest,
+        entry.app_id,
+        entry.version_code,
+        &entry.signer_digest,
+        &entry.bundle_digest,
+        &entry.aot_digest,
+        &entry.seg_flags_digest,
+        &entry.seal_sig_digest,
+        entry.started_ms,
+        entry.clean_data,
+        entry.seal_epoch,
+        entry.seal_scheme_id
+    );
+    if !ct_digest_eq_48(&entry.seal_tag, &expected_seal) {
+        return Result.Err(LocalSecError.DeviceSealMismatch);
+    }
+    if entry.app_id == 0u32 {
+        return Result.Err(LocalSecError.InvalidAppId);
+    }
+    if entry.version_code == 0u64 {
+        return Result.Err(LocalSecError.InvalidVersionCode);
+    }
+    if is_zero_digest_48(&entry.signer_digest) {
+        return Result.Err(LocalSecError.ZeroSignerDigest);
+    }
+    if is_forbidden_classical_scheme_id(entry.scheme_id) {
+        return Result.Err(LocalSecError.ClassicalCryptoForbidden);
+    }
+    if !is_valid_scheme_id(entry.scheme_id) {
+        return Result.Err(LocalSecError.InvalidSchemeId);
+    }
+    match find_app_slot(reg, entry.app_id) {
+        Option.Some(idx) => {
+            let installed: InstalledApp = reg.slots[idx];
+            if !entry.clean_data {
+                if !ct_digest_eq_48(&installed.signer_digest, &entry.signer_digest) {
+                    return Result.Err(LocalSecError.SignerMismatch);
+                }
+                if entry.version_code < installed.version_code {
+                    return Result.Err(LocalSecError.RollbackViolation);
+                }
+            }
+        }
+        Option.None => {}
+    }
+    let verified: VerifiedPkg = VerifiedPkg.{
+        app_id: entry.app_id,
+        signer_digest: entry.signer_digest,
+        version_code: entry.version_code,
+        scheme_id: entry.scheme_id,
+        proof_tag: VERIFIED_PKG_PROOF_TAG,
+    };
+    let mut outcome: InstallOutcome = InstallOutcome.{
+        app: empty_installed_app(),
+        revoke_notice: InstallRevokeNotice.{
+            required: false,
+            app_id: 0u32,
+            old_key_slot_gen: 0u64,
+            new_key_slot_gen: 0u64,
+        },
+    };
+    match local_install_or_reinstall(reg, perms, pickers, verified, entry.clean_data) {
+        Result.Ok(o) => {
+            outcome = o;
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    qtab.entries[slot] = InstallQuarantineEntry.{
+        occupied: false,
+        app_id: entry.app_id,
+        version_code: entry.version_code,
+        scheme_id: entry.scheme_id,
+        signer_digest: entry.signer_digest,
+        bundle_digest: entry.bundle_digest,
+        aot_digest: entry.aot_digest,
+        seg_flags_digest: entry.seg_flags_digest,
+        seal_sig_digest: entry.seal_sig_digest,
+        seal_tag: entry.seal_tag,
+        seal_epoch: entry.seal_epoch,
+        seal_scheme_id: entry.seal_scheme_id,
+        started_ms: entry.started_ms,
+        clean_data: entry.clean_data,
+        occluded_during_dwell: entry.occluded_during_dwell,
+        aot_verified: entry.aot_verified,
+        sealed: entry.sealed,
+        committed: true,
+    };
+    if qtab.count > 0usize {
+        qtab.count = qtab.count - 1usize;
+    }
+    return Result.Ok(outcome);
+}
+
+pub fn pkg_quarantine_release_committed(
+    qtab: &mut InstallQuarantineTable,
+    slot: usize
+) -> Result<(), LocalSecError> {
+    if slot >= MAX_QUARANTINE_SLOTS {
+        return Result.Err(LocalSecError.InvalidQuarantineSlot);
+    }
+    let entry: InstallQuarantineEntry = qtab.entries[slot];
+    if !entry.committed {
+        return Result.Err(LocalSecError.QuarantineNotActive);
+    }
+    qtab.entries[slot] = empty_quarantine_entry();
+    return Result.Ok(());
+}
+
+pub fn pkg_sync_quarantine_flag(
+    reg: &mut LocalAppRegistry,
+    qtab: &InstallQuarantineTable,
+    app_id: u32
+) {
+    match find_app_slot(reg, app_id) {
+        Option.Some(idx) => {
+            let app: InstalledApp = reg.slots[idx];
+            let active: bool = pkg_has_active_quarantine(qtab, app_id);
+            reg.slots[idx] = InstalledApp.{
+                occupied: app.occupied,
+                app_id: app.app_id,
+                signer_digest: app.signer_digest,
+                version_code: app.version_code,
+                scheme_id: app.scheme_id,
+                data_dir_gen: app.data_dir_gen,
+                key_slot_gen: app.key_slot_gen,
+                perm_epoch: app.perm_epoch,
+                keystore_revoke_pending: app.keystore_revoke_pending,
+                quarantine_active: active,
+            };
+        }
+        Option.None => {}
+    }
+}
+
+pub fn pkg_quarantine_commit_checked(
+    qtab: &mut InstallQuarantineTable,
+    reg: &mut LocalAppRegistry,
+    perms: &mut ScopedPermTable,
+    pickers: &mut PickerCapTable,
+    slot: usize,
+    expected_aot_digest: &[u8; 48],
+    now_ms: u64,
+    top_surface_unoccluded: bool
+) -> Result<InstallOutcome, LocalSecError> {
+    match pkg_quarantine_verify_aot_digest(qtab, slot, expected_aot_digest) {
+        Result.Ok(_) => {}
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
+    return pkg_quarantine_commit(qtab, reg, perms, pickers, slot, now_ms, top_surface_unoccluded);
+}
+
+pub fn pkg_quarantine_abort(
+    qtab: &mut InstallQuarantineTable,
+    slot: usize
+) -> Result<(), LocalSecError> {
+    if slot >= MAX_QUARANTINE_SLOTS {
+        return Result.Err(LocalSecError.InvalidQuarantineSlot);
+    }
+    let entry: InstallQuarantineEntry = qtab.entries[slot];
+    if entry.committed {
+        return Result.Err(LocalSecError.QuarantineAlreadyCommitted);
+    }
+    if !entry.occupied {
+        return Result.Err(LocalSecError.QuarantineNotActive);
+    }
+    qtab.entries[slot] = empty_quarantine_entry();
+    if qtab.count > 0usize {
+        qtab.count = qtab.count - 1usize;
+    }
+    return Result.Ok(());
+}
+
+pub fn grant_scoped_perm_unquarantined(
+    tbl: &mut ScopedPermTable,
+    reg: &LocalAppRegistry,
+    qtab: &InstallQuarantineTable,
+    app_id: u32,
+    perm: u32,
+    mode: u32,
+    app_state: u32
+) -> Result<u32, LocalSecError> {
+    if pkg_has_active_quarantine(qtab, app_id) {
+        return Result.Err(LocalSecError.QuarantinePending);
+    }
+    return grant_scoped_perm(tbl, reg, app_id, perm, mode, app_state);
+}
+
+pub fn mint_picker_cap_unquarantined(
+    tbl: &mut PickerCapTable,
+    reg: &LocalAppRegistry,
+    qtab: &InstallQuarantineTable,
+    owner_app_id: u32,
+    inode_id: u64
+) -> Result<PickerFileCap, LocalSecError> {
+    if pkg_has_active_quarantine(qtab, owner_app_id) {
+        return Result.Err(LocalSecError.QuarantinePending);
+    }
+    return picker_table_insert(tbl, reg, owner_app_id, inode_id);
+}
+
+pub fn check_or_consume_perm_unquarantined(
+    tbl: &mut ScopedPermTable,
+    reg: &LocalAppRegistry,
+    qtab: &InstallQuarantineTable,
+    app_id: u32,
+    lease_id: u32,
+    perm: u32,
+    app_state: u32
+) -> bool {
+    if pkg_has_active_quarantine(qtab, app_id) {
+        return false;
+    }
+    return check_or_consume_perm(tbl, reg, app_id, lease_id, perm, app_state);
 }

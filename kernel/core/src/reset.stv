@@ -62,7 +62,7 @@ pub fn record_fault_and_check_breaker(dev: &mut DeviceFaultTracker, now_ns: u64)
 }
 
 pub fn can_use_sbr(dev: &DeviceFaultTracker) -> bool {
-    return dev.same_domain_siblings || dev.siblings_quiesced;
+    return dev.same_domain_siblings && dev.siblings_quiesced;
 }
 
 pub fn supervise_device_reset(
@@ -76,6 +76,13 @@ pub fn supervise_device_reset(
     coherent: bool,
     dline_bytes: usize,
 ) -> DeviceState {
+    let already_fenced = match dev.state {
+        DeviceState.Fenced => true,
+        _ => false,
+    };
+    if already_fenced {
+        return DeviceState.Fenced;
+    }
     if !record_fault_and_check_breaker(dev, now_ns) {
         return DeviceState.Fenced;
     }
@@ -107,20 +114,27 @@ pub fn supervise_device_reset(
             return DeviceState.Fenced;
         }
     }
+    match smmu.issue_cmd_sync_and_wait(false) {
+        Result.Ok(_) => {}
+        Result.Err(_) => {
+            dev.state = DeviceState.Fenced;
+            return DeviceState.Fenced;
+        }
+    }
     if dev.has_ats {
-        match smmu.issue_atc_inv(dev.stream_id, 0u64, 63u8) {
+        match smmu.issue_atc_inv(dev.stream_id, 0u64, 52u8) {
             Result.Ok(_) => {}
             Result.Err(_) => {
                 dev.state = DeviceState.Fenced;
                 return DeviceState.Fenced;
             }
         }
-    }
-    match smmu.issue_cmd_sync_and_wait(dev.has_ats) {
-        Result.Ok(_) => {}
-        Result.Err(_) => {
-            dev.state = DeviceState.Fenced;
-            return DeviceState.Fenced;
+        match smmu.issue_cmd_sync_and_wait(true) {
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                dev.state = DeviceState.Fenced;
+                return DeviceState.Fenced;
+            }
         }
     }
     match smmu.issue_tlbi_nh_all(dev.vmid) {

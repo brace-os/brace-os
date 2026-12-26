@@ -218,6 +218,18 @@ impl EpollInstance {
         }
         return emitted;
     }
+
+    pub fn epoll_del_ofd(&mut self, ofd_id: u64) {
+        for i in 0usize..MAX_EPOLL_ENTRIES {
+            if self.entries[i].active && self.entries[i].ofd_id == ofd_id {
+                self.entries[i] = empty_interest();
+            }
+        }
+    }
+
+    pub fn watches_ofd(&self, ofd_id: u64) -> bool {
+        return self.find_ofd_slot(ofd_id).is_some();
+    }
 }
 
 fn next_nonzero_gen(cur: u64) -> u64 {

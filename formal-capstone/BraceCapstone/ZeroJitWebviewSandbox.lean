@@ -1022,4 +1022,226 @@ theorem witness_reachable_sandbox_populates_and_isolates :
            readCrossOriginResource s3 tokEvil tokBank.domainId .cookie 1 == none) = true := by
   decide
 
+def oauthFlowTtlMs64 : BitVec 64 := BitVec.ofNat 64 300000
+def maxSpentNonceTombstones : Nat := 256
+def spentNonceBloomWords : Nat := 64
+
+structure StrictOriginPolicyEntry where
+  isHttps : Bool
+  port : BitVec 16
+  execMode : Nat
+  cookieSameSite : Nat
+  cspPolicy : Nat
+  deriving DecidableEq
+
+def isStrictOriginPolicy (e : StrictOriginPolicyEntry) : Bool :=
+  e.isHttps &&
+    e.port != BitVec.ofNat 16 0 &&
+    e.execMode == wvJitDisabledWxInterp &&
+    e.cookieSameSite == cookieSameSiteStrict &&
+    e.cspPolicy == cspDefaultDenyInline
+
+theorem isStrictOriginPolicy_rejects_http_or_port_zero
+    (e : StrictOriginPolicyEntry)
+    (hBad : e.isHttps = false ∨ e.port = BitVec.ofNat 16 0) :
+    isStrictOriginPolicy e = false := by
+  rcases hBad with hHttp | hPort
+  · simp [isStrictOriginPolicy, hHttp]
+  · simp [isStrictOriginPolicy, hPort]
+
+structure Bloom64 where
+  words : List (BitVec 64)
+  deriving DecidableEq
+
+def emptyBloom64 : Bloom64 :=
+  { words := List.replicate spentNonceBloomWords (BitVec.ofNat 64 0) }
+
+def bloomProbeWordIdx (digestTag : BitVec 64) (k : Nat) : Nat :=
+  ((digestTag.toNat >>> (k * 8)) + k * 13) % spentNonceBloomWords
+
+def bloomProbeBitMask (digestTag : BitVec 64) (k : Nat) : BitVec 64 :=
+  let shift := ((digestTag.toNat >>> (k * 8 + 3)) + k) % 64
+  (BitVec.ofNat 64 1) <<< shift
+
+def setBloomBit (b : Bloom64) (wordIdx : Nat) (mask : BitVec 64) : Bloom64 :=
+  { words := b.words.mapIdx (fun i w => if i == wordIdx then w ||| mask else w) }
+
+def bloomInsertTag (b : Bloom64) (digestTag : BitVec 64) : Bloom64 :=
+  let b0 := setBloomBit b (bloomProbeWordIdx digestTag 0) (bloomProbeBitMask digestTag 0)
+  let b1 := setBloomBit b0 (bloomProbeWordIdx digestTag 1) (bloomProbeBitMask digestTag 1)
+  let b2 := setBloomBit b1 (bloomProbeWordIdx digestTag 2) (bloomProbeBitMask digestTag 2)
+  let b3 := setBloomBit b2 (bloomProbeWordIdx digestTag 3) (bloomProbeBitMask digestTag 3)
+  let b4 := setBloomBit b3 (bloomProbeWordIdx digestTag 4) (bloomProbeBitMask digestTag 4)
+  setBloomBit b4 (bloomProbeWordIdx digestTag 5) (bloomProbeBitMask digestTag 5)
+
+def bloomHasBit (b : Bloom64) (wordIdx : Nat) (mask : BitVec 64) : Bool :=
+  match b.words[wordIdx]? with
+  | none => false
+  | some w => (w &&& mask) != BitVec.ofNat 64 0
+
+def bloomContainsTag (b : Bloom64) (evicted : Bool) (digestTag : BitVec 64) : Bool :=
+  evicted &&
+    bloomHasBit b (bloomProbeWordIdx digestTag 0) (bloomProbeBitMask digestTag 0) &&
+    bloomHasBit b (bloomProbeWordIdx digestTag 1) (bloomProbeBitMask digestTag 1) &&
+    bloomHasBit b (bloomProbeWordIdx digestTag 2) (bloomProbeBitMask digestTag 2) &&
+    bloomHasBit b (bloomProbeWordIdx digestTag 3) (bloomProbeBitMask digestTag 3) &&
+    bloomHasBit b (bloomProbeWordIdx digestTag 4) (bloomProbeBitMask digestTag 4) &&
+    bloomHasBit b (bloomProbeWordIdx digestTag 5) (bloomProbeBitMask digestTag 5)
+
+structure SpentNonceRing where
+  ring : List (BitVec 64)
+  head : Nat
+  bloom : Bloom64
+  evicted : Bool
+  deriving DecidableEq
+
+def emptySpentNonceRing : SpentNonceRing :=
+  { ring := []
+    head := 0
+    bloom := emptyBloom64
+    evicted := false }
+
+def isSpentNonceExact (r : SpentNonceRing) (digestTag : BitVec 64) : Bool :=
+  r.ring.any (fun t => t == digestTag)
+
+def isSpentNonceDigest (r : SpentNonceRing) (digestTag : BitVec 64) : Bool :=
+  isSpentNonceExact r digestTag || bloomContainsTag r.bloom r.evicted digestTag
+
+def recordSpentNonceTag (r : SpentNonceRing) (digestTag : BitVec 64) : SpentNonceRing :=
+  if isSpentNonceExact r digestTag then
+    r
+  else if r.ring.length < maxSpentNonceTombstones then
+    { r with
+      ring := r.ring ++ [digestTag]
+      head := (r.head + 1) % maxSpentNonceTombstones }
+  else
+    let slot := r.head % maxSpentNonceTombstones
+    let evictedTag := r.ring[slot]?.getD (BitVec.ofNat 64 0)
+    let nextBloom := bloomInsertTag r.bloom evictedTag
+    let nextRing := r.ring.mapIdx (fun i t => if i == slot then digestTag else t)
+    { ring := nextRing
+      head := (slot + 1) % maxSpentNonceTombstones
+      bloom := nextBloom
+      evicted := true }
+
+structure OAuthFlow64 where
+  flowId : BitVec 64
+  originId : BitVec 32
+  domainId : BitVec 32
+  originGen : BitVec 32
+  pkceMethod : BitVec 32
+  createdAtMs : BitVec 64
+  expiresAtMs : BitVec 64
+  stateDigest : BitVec 64
+  pkceChallenge : BitVec 64
+  consumed : Bool
+  active : Bool
+  deriving DecidableEq
+
+structure OAuthSandbox64 where
+  lastOAuthNowMs : BitVec 64
+  spent : SpentNonceRing
+  flows : List OAuthFlow64
+  deriving DecidableEq
+
+inductive OAuthCallback64Result where
+  | ok (sb : OAuthSandbox64)
+  | errExpired (sb : OAuthSandbox64)
+  | errFailed (sb : OAuthSandbox64)
+  deriving DecidableEq
+
+def satAdd64 (a b : BitVec 64) : BitVec 64 :=
+  if a.toNat + b.toNat ≥ 18446744073709551616 then BitVec.ofNat 64 18446744073709551615 else a + b
+
+def registerOAuthFlow64
+    (sb : OAuthSandbox64) (flowId : BitVec 64)
+    (originId domainId originGen : BitVec 32)
+    (policy : StrictOriginPolicyEntry)
+    (stateDigest pkceChallenge : BitVec 64) (nowMs : BitVec 64) : Option OAuthSandbox64 :=
+  if !isStrictOriginPolicy policy then
+    none
+  else if nowMs < sb.lastOAuthNowMs then
+    none
+  else if isSpentNonceDigest sb.spent stateDigest || sb.flows.any (fun f => f.active && f.stateDigest == stateDigest) then
+    none
+  else
+    let entry : OAuthFlow64 :=
+      { flowId := flowId
+        originId := originId
+        domainId := domainId
+        originGen := originGen
+        pkceMethod := BitVec.ofNat 32 oauthPkceMethodCnsa2S384
+        createdAtMs := nowMs
+        expiresAtMs := satAdd64 nowMs oauthFlowTtlMs64
+        stateDigest := stateDigest
+        pkceChallenge := pkceChallenge
+        consumed := false
+        active := true }
+    some { sb with lastOAuthNowMs := nowMs, flows := entry :: sb.flows }
+
+def burnOAuthFlow64 (sb : OAuthSandbox64) (flowId : BitVec 64) (digest : BitVec 64) : OAuthSandbox64 :=
+  { sb with
+    spent := recordSpentNonceTag sb.spent digest
+    flows := sb.flows.map (fun f =>
+      if f.flowId == flowId then { f with consumed := true, pkceChallenge := BitVec.ofNat 64 0 } else f) }
+
+def verifyOAuthCallback64
+    (sb : OAuthSandbox64) (flowId : BitVec 64)
+    (originId domainId originGen : BitVec 32)
+    (policy : StrictOriginPolicyEntry)
+    (stateDigest pkceVerifierHash : BitVec 64)
+    (nowMs : BitVec 64) : OAuthCallback64Result :=
+  if !isStrictOriginPolicy policy then
+    .errFailed sb
+  else
+    match sb.flows.find? (fun f => f.active && f.flowId == flowId) with
+    | none => .errFailed sb
+    | some f =>
+      if f.consumed || f.originId != originId || f.domainId != domainId || f.originGen != originGen ||
+          f.pkceMethod != BitVec.ofNat 32 oauthPkceMethodCnsa2S384 || f.stateDigest != stateDigest then
+        .errFailed sb
+      else
+        let expired := nowMs < sb.lastOAuthNowMs || nowMs < f.createdAtMs || nowMs > f.expiresAtMs
+        let pkceBad := f.pkceChallenge != pkceVerifierHash
+        if expired || pkceBad then
+          let burned := burnOAuthFlow64 sb flowId f.stateDigest
+          if expired then .errExpired burned else .errFailed burned
+        else
+          let burned := burnOAuthFlow64 { sb with lastOAuthNowMs := nowMs } flowId f.stateDigest
+          .ok burned
+
+theorem bloomHasBit_setBloomBit_self
+    (b : Bloom64) (idx : Nat) (mask : BitVec 64)
+    (hLen : idx < b.words.length) (hMask : mask ≠ BitVec.ofNat 64 0) :
+    bloomHasBit (setBloomBit b idx mask) idx mask = true := by
+  unfold bloomHasBit setBloomBit
+  simp only [List.getElem?_mapIdx, List.getElem?_eq_getElem hLen, beq_self_eq_true, ↓reduceIte,
+    Option.map_some, bne_iff_ne]
+  have hDist : (b.words[idx] ||| mask) &&& mask = mask := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or]
+    cases (mask.getLsbD i) <;> simp
+  rw [hDist]
+  exact hMask
+
+theorem witness_oauth_ttl_burn_and_strict_origin_blocks_replay :
+    let pol : StrictOriginPolicyEntry :=
+      { isHttps := true, port := BitVec.ofNat 16 443, execMode := 0, cookieSameSite := 2, cspPolicy := 1 }
+    let badPortPol : StrictOriginPolicyEntry :=
+      { isHttps := true, port := BitVec.ofNat 16 0, execMode := 0, cookieSameSite := 2, cspPolicy := 1 }
+    let sb0 : OAuthSandbox64 := { lastOAuthNowMs := BitVec.ofNat 64 1000, spent := emptySpentNonceRing, flows := [] }
+    let bloom1 := bloomInsertTag emptyBloom64 (BitVec.ofNat 64 0x1122334455667788)
+    isStrictOriginPolicy badPortPol = false ∧
+      bloomContainsTag bloom1 true (BitVec.ofNat 64 0x1122334455667788) = true ∧
+      (match registerOAuthFlow64 sb0 (BitVec.ofNat 64 1) (BitVec.ofNat 32 1) (BitVec.ofNat 32 1) (BitVec.ofNat 32 1) pol (BitVec.ofNat 64 0xAA) (BitVec.ofNat 64 0xBB) (BitVec.ofNat 64 1000) with
+       | none => false
+       | some sb1 =>
+         match verifyOAuthCallback64 sb1 (BitVec.ofNat 64 1) (BitVec.ofNat 32 1) (BitVec.ofNat 32 1) (BitVec.ofNat 32 1) pol (BitVec.ofNat 64 0xAA) (BitVec.ofNat 64 0xBB) (BitVec.ofNat 64 400000) with
+         | .errExpired sbBurned =>
+           isSpentNonceDigest sbBurned.spent (BitVec.ofNat 64 0xAA) &&
+             (registerOAuthFlow64 sbBurned (BitVec.ofNat 64 2) (BitVec.ofNat 32 1) (BitVec.ofNat 32 1) (BitVec.ofNat 32 1) pol (BitVec.ofNat 64 0xAA) (BitVec.ofNat 64 0xBB) (BitVec.ofNat 64 400001)).isNone
+         | _ => false) = true := by
+  decide
+
 end BraceCapstone

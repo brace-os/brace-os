@@ -1,6 +1,7 @@
 import hal.barriers;
 import hal.intrinsics;
 import hal.mmio;
+import hal.sysreg;
 
 pub const MAX_ADDR_USIZE: usize = 0xffff_ffff_ffff_ffffusize;
 pub const MAX_ADDR_U64: u64 = 0xffff_ffff_ffff_ffffu64;
@@ -249,8 +250,10 @@ impl DmaRegion {
 
     pub fn read_once_u8(&self, off: usize) -> Result<u8, mmio.MmioError> {
         if off >= self.size {
+            barriers.csdb();
             return Result.Err(mmio.MmioError.OutOfBounds);
         }
+        barriers.csdb();
         let val = unsafe("bounds checked single-fetch u8 inside DmaRegion") intrinsics.raw_read_once_u8((self.base +% off) as *const u8);
         return Result.Ok(val);
     }
@@ -258,11 +261,14 @@ impl DmaRegion {
     pub fn read_once_u16(&self, off: usize) -> Result<u16, mmio.MmioError> {
         let addr = self.base +% off;
         if (addr & 1usize) != 0usize {
+            barriers.csdb();
             return Result.Err(mmio.MmioError.Unaligned);
         }
         if off > self.size || self.size - off < 2usize {
+            barriers.csdb();
             return Result.Err(mmio.MmioError.OutOfBounds);
         }
+        barriers.csdb();
         let val = unsafe("bounds and alignment checked single-fetch u16 inside DmaRegion") intrinsics.raw_read_once_u16(addr as *const u16);
         return Result.Ok(val);
     }
@@ -270,11 +276,14 @@ impl DmaRegion {
     pub fn read_once_u32(&self, off: usize) -> Result<u32, mmio.MmioError> {
         let addr = self.base +% off;
         if (addr & 3usize) != 0usize {
+            barriers.csdb();
             return Result.Err(mmio.MmioError.Unaligned);
         }
         if off > self.size || self.size - off < 4usize {
+            barriers.csdb();
             return Result.Err(mmio.MmioError.OutOfBounds);
         }
+        barriers.csdb();
         let val = unsafe("bounds and alignment checked single-fetch u32 inside DmaRegion") intrinsics.raw_read_once_u32(addr as *const u32);
         return Result.Ok(val);
     }
@@ -282,11 +291,14 @@ impl DmaRegion {
     pub fn read_once_u64(&self, off: usize) -> Result<u64, mmio.MmioError> {
         let addr = self.base +% off;
         if (addr & 7usize) != 0usize {
+            barriers.csdb();
             return Result.Err(mmio.MmioError.Unaligned);
         }
         if off > self.size || self.size - off < 8usize {
+            barriers.csdb();
             return Result.Err(mmio.MmioError.OutOfBounds);
         }
+        barriers.csdb();
         let val = unsafe("bounds and alignment checked single-fetch u64 inside DmaRegion") intrinsics.raw_read_once_u64(addr as *const u64);
         return Result.Ok(val);
     }
@@ -608,12 +620,21 @@ impl DmaRegion {
         return Result.Ok(());
     }
 
+    fn effective_dline(&self, line_bytes: usize) -> usize {
+        let hw_raw = sysreg.cache_dline_bytes();
+        let hw = if hw_raw == 0usize then barriers.DEFAULT_CACHE_LINE else hw_raw;
+        let req = if line_bytes == 0usize then hw else line_bytes;
+        let pow2 = if (req & (req - 1usize)) == 0usize then req else hw;
+        return if pow2 <= hw then pow2 else hw;
+    }
+
     pub fn clean_cache_range(&self, off: usize, len: usize, line_bytes: usize) -> Result<(), mmio.MmioError> {
         if off > self.size || len > self.size - off {
             return Result.Err(mmio.MmioError.OutOfBounds);
         }
+        let stride = self.effective_dline(line_bytes);
         unsafe("bounds-checked DmaRegion range for clean to PoC") {
-            barriers.dc_cvac_range(self.base +% off, len, line_bytes);
+            barriers.dc_cvac_range(self.base +% off, len, stride);
         }
         return Result.Ok(());
     }
@@ -622,8 +643,9 @@ impl DmaRegion {
         if off > self.size || len > self.size - off {
             return Result.Err(mmio.MmioError.OutOfBounds);
         }
+        let stride = self.effective_dline(line_bytes);
         unsafe("bounds-checked DmaRegion range for clean+invalidate to PoC") {
-            barriers.dc_civac_range(self.base +% off, len, line_bytes);
+            barriers.dc_civac_range(self.base +% off, len, stride);
         }
         return Result.Ok(());
     }
@@ -635,14 +657,13 @@ impl DmaRegion {
         if len == 0usize {
             return Result.Ok(());
         }
-        let raw_stride = if line_bytes == 0usize then barriers.DEFAULT_CACHE_LINE else line_bytes;
-        let stride = if (raw_stride & (raw_stride - 1usize)) == 0usize then raw_stride else barriers.DEFAULT_CACHE_LINE;
+        let stride = self.effective_dline(line_bytes);
         let start = self.base +% off;
         let line_mask = stride - 1usize;
         if (start & line_mask) == 0usize && (len & line_mask) == 0usize {
             let mut va = start;
-            let end = start + len;
-            while va < end {
+            let end_m1 = start +% (len - 1usize);
+            while va <= end_m1 {
                 unsafe("exclusively aligned full cache line inside bounds-checked DmaRegion") {
                     intrinsics.raw_dc_ivac(va);
                 }

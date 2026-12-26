@@ -1575,4 +1575,116 @@ theorem witness_positive_personal_work_share_unaffected_by_private_lock :
         sharedResource := some (.vfs 100) } = .allowShareSheetTransfer := by
   decide
 
+structure ProfileRecord64 where
+  profileId : Nat
+  active : Bool
+  unlocked : Bool
+  appsFrozen : Bool
+  fbeRootKeyWord : BitVec 64
+  vfsNsId : BitVec 32
+  deriving DecidableEq
+
+structure ShareRequest64 where
+  srcProfileId : Nat
+  dstProfileId : Nat
+  userConfirmed : Bool
+  readOnly : Bool
+  singleFile : Bool
+  fileHandle : BitVec 64
+  deriving DecidableEq
+
+inductive CrossProfileGateResult64 where
+  | allow
+  | errProfileNotFound
+  | errDestUnavailable
+  | errInvalidHandle
+  | errDenied
+  deriving DecidableEq
+
+def isValidHandleForNs64 (handle : BitVec 64) (nsId : BitVec 32) : Bool :=
+  let hi := BitVec.ofNat 32 (handle.toNat >>> 32)
+  let lo := handle &&& BitVec.ofNat 64 4294967295
+  handle != BitVec.ofNat 64 0 && hi == nsId && lo != BitVec.ofNat 64 0
+
+def evaluateCrossProfileGate64
+    (deviceUnlocked : Bool)
+    (src dst : ProfileRecord64)
+    (channel : AccessChannel)
+    (req : ShareRequest64) : CrossProfileGateResult64 :=
+  if !deviceUnlocked then
+    .errDestUnavailable
+  else if !src.active then
+    .errProfileNotFound
+  else if !dst.active then
+    .errDestUnavailable
+  else if src.profileId != req.srcProfileId || dst.profileId != req.dstProfileId then
+    .errDenied
+  else if src.profileId == dst.profileId then
+    if !src.unlocked || src.fbeRootKeyWord == BitVec.ofNat 64 0 || src.appsFrozen then
+      .errDenied
+    else
+      .allow
+  else if src.vfsNsId == dst.vfsNsId || src.fbeRootKeyWord == dst.fbeRootKeyWord then
+    .errDenied
+  else
+    match channel with
+    | .shareSheet =>
+      if !src.unlocked || !dst.unlocked then
+        .errDestUnavailable
+      else if src.fbeRootKeyWord == BitVec.ofNat 64 0 || dst.fbeRootKeyWord == BitVec.ofNat 64 0 then
+        .errDestUnavailable
+      else if src.appsFrozen || dst.appsFrozen then
+        .errDestUnavailable
+      else if !req.userConfirmed || !req.readOnly || !req.singleFile then
+        .errDenied
+      else if !isValidHandleForNs64 req.fileHandle src.vfsNsId then
+        .errInvalidHandle
+      else
+        .allow
+    | _ => .errDenied
+
+theorem evaluateCrossProfileGate64_hidden_non_oracle
+    (deviceUnlocked : Bool) (hDev : deviceUnlocked = true)
+    (src : ProfileRecord64) (hSrc : src.active = true)
+    (req : ShareRequest64)
+    (hSid : src.profileId = req.srcProfileId)
+    (dstAbsent dstLocked : ProfileRecord64)
+    (_hDidA : dstAbsent.profileId = req.dstProfileId)
+    (hDidL : dstLocked.profileId = req.dstProfileId)
+    (_hNeA : src.profileId ≠ dstAbsent.profileId)
+    (hNeL : src.profileId ≠ dstLocked.profileId)
+    (hDisjL : src.vfsNsId ≠ dstLocked.vfsNsId ∧ src.fbeRootKeyWord ≠ dstLocked.fbeRootKeyWord)
+    (hAbs : dstAbsent.active = false)
+    (hLckAct : dstLocked.active = true) (hLck : dstLocked.unlocked = false) :
+    evaluateCrossProfileGate64 deviceUnlocked src dstAbsent .shareSheet req = .errDestUnavailable ∧
+      evaluateCrossProfileGate64 deviceUnlocked src dstLocked .shareSheet req = .errDestUnavailable := by
+  have hReqNeL : req.srcProfileId ≠ req.dstProfileId := by omega
+  constructor
+  · simp [evaluateCrossProfileGate64, hDev, hSrc, hAbs]
+  · simp [evaluateCrossProfileGate64, hDev, hSrc, hLckAct, hSid, hDidL, hReqNeL, hDisjL.1, hDisjL.2, hLck]
+
+theorem trackB_private_profiles_exploit_rejections :
+    let src : ProfileRecord64 :=
+      { profileId := 0, active := true, unlocked := true, appsFrozen := false
+        fbeRootKeyWord := BitVec.ofNat 64 0xAAA1, vfsNsId := BitVec.ofNat 32 10 }
+    let dstPrivateLocked : ProfileRecord64 :=
+      { profileId := 2, active := true, unlocked := false, appsFrozen := true
+        fbeRootKeyWord := BitVec.ofNat 64 0, vfsNsId := BitVec.ofNat 32 20 }
+    let dstAbsent : ProfileRecord64 :=
+      { profileId := 2, active := false, unlocked := false, appsFrozen := true
+        fbeRootKeyWord := BitVec.ofNat 64 0, vfsNsId := BitVec.ofNat 32 20 }
+    let dstPrivateUnlocked : ProfileRecord64 :=
+      { profileId := 2, active := true, unlocked := true, appsFrozen := false
+        fbeRootKeyWord := BitVec.ofNat 64 0xBBB2, vfsNsId := BitVec.ofNat 32 20 }
+    let goodReq : ShareRequest64 :=
+      { srcProfileId := 0, dstProfileId := 2, userConfirmed := true, readOnly := true, singleFile := true
+        fileHandle := BitVec.ofNat 64 (10 * 4294967296 + 7) }
+    let spoofNsReq : ShareRequest64 :=
+      { goodReq with fileHandle := BitVec.ofNat 64 (20 * 4294967296 + 7) }
+    evaluateCrossProfileGate64 false src dstPrivateUnlocked .shareSheet goodReq = .errDestUnavailable ∧
+      evaluateCrossProfileGate64 true src dstAbsent .shareSheet goodReq = .errDestUnavailable ∧
+      evaluateCrossProfileGate64 true src dstPrivateLocked .shareSheet goodReq = .errDestUnavailable ∧
+      evaluateCrossProfileGate64 true src dstPrivateUnlocked .shareSheet spoofNsReq = .errInvalidHandle := by
+  decide
+
 end BracePocket

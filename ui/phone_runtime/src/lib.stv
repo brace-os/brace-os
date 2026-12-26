@@ -55,6 +55,10 @@ pub struct PhoneUiRuntime {
     pub back_swipe_dx_px: i32,
     pub arbiter: spring_gesture.ArbiterState,
     pub nav: shell_nav.NavStack,
+    pub stack_gen: u64,
+    pub preview_start_gen: u64,
+    pub preview_active: bool,
+    pub kill_switch_auth_verified: bool,
     pub anim_snappy: bool,
     pub notif_count: u32,
     pub frames_rendered: u64,
@@ -181,6 +185,32 @@ fn is_home_screen(s: core_screens.ActiveScreenId) -> bool {
     return res;
 }
 
+fn is_emergency_dialer_screen(s: core_screens.ActiveScreenId) -> bool {
+    let mut res = false;
+    match s {
+        core_screens.ActiveScreenId.DialerEmergency => {
+            res = true;
+        }
+        _ => {
+            res = false;
+        }
+    }
+    return res;
+}
+
+fn is_lock_screen_only(rt: &PhoneUiRuntime) -> bool {
+    let mut res = false;
+    match rt.view_model.screen {
+        core_screens.ActiveScreenId.LockScreen => {
+            res = true;
+        }
+        _ => {
+            res = false;
+        }
+    }
+    return res;
+}
+
 fn is_lock_screen_active(rt: &PhoneUiRuntime) -> bool {
     let mut screen_locked = false;
     match rt.view_model.screen {
@@ -212,10 +242,17 @@ fn set_spring_state(s: &mut spring_gesture.SpringQ16, target_permille: u32, snap
     *s = spring_gesture.spring_new(pos, 0i64, target, SPRING_SETTLE_EPS_Q16);
 }
 
+fn reset_back_preview(rt: &mut PhoneUiRuntime) {
+    rt.back_scale_permille = 1000u32;
+    rt.back_swipe_dx_px = 0i32;
+    rt.preview_active = false;
+}
+
 fn push_nav_dest(rt: &mut PhoneUiRuntime, dest: u32) {
     match shell_nav.nav_push(rt.nav, dest) {
         Result.Ok(next) => {
             rt.nav = next;
+            rt.stack_gen = rt.stack_gen +% 1u64;
         }
         Result.Err(_) => {}
     }
@@ -223,6 +260,7 @@ fn push_nav_dest(rt: &mut PhoneUiRuntime, dest: u32) {
 
 fn latch_kill_switch(rt: &mut PhoneUiRuntime) {
     rt.radio = secure_hud.apply_controller_kill_switch(rt.radio);
+    rt.kill_switch_auth_verified = false;
     rt.status.kill_switch_latched = true;
     rt.status.wifi_on = false;
     rt.status.bt_on = false;
@@ -299,8 +337,21 @@ fn toggle_airplane(rt: &mut PhoneUiRuntime) {
     }
 }
 
+pub fn runtime_authenticate_kill_switch_rearm(rt: &mut PhoneUiRuntime, user_authenticated: bool) {
+    if is_lock_screen_active(rt) || !user_authenticated {
+        rt.kill_switch_auth_verified = false;
+        return;
+    }
+    rt.kill_switch_auth_verified = true;
+}
+
 fn rearm_kill_switch_ui(rt: &mut PhoneUiRuntime) {
+    if is_lock_screen_active(rt) || !rt.kill_switch_auth_verified {
+        rt.kill_switch_auth_verified = false;
+        return;
+    }
     rt.radio = secure_hud.rearm_controller_after_auth(rt.radio, secure_hud.CallerRole.SystemCompositor);
+    rt.kill_switch_auth_verified = false;
     rt.status.kill_switch_latched = rt.radio.kill_switch_latched;
 }
 
@@ -352,6 +403,7 @@ fn screen_from_nav_id(id: u32) -> core_screens.ActiveScreenId {
 }
 
 fn apply_screen_without_push(rt: &mut PhoneUiRuntime, next: core_screens.ActiveScreenId) {
+    reset_back_preview(rt);
     let was_cam = is_camera_screen(rt.view_model.screen);
     let will_cam = is_camera_screen(next);
     rt.view_model.screen = next;
@@ -369,14 +421,21 @@ fn apply_screen_without_push(rt: &mut PhoneUiRuntime, next: core_screens.ActiveS
 }
 
 fn navigate_back(rt: &mut PhoneUiRuntime) {
-    rt.back_scale_permille = 1000u32;
-    rt.back_swipe_dx_px = 0i32;
+    reset_back_preview(rt);
+    if is_lock_screen_active(rt) {
+        if is_emergency_dialer_screen(rt.view_model.screen) {
+            apply_screen_without_push(rt, core_screens.ActiveScreenId.LockScreen);
+        }
+        return;
+    }
     rt.nav = shell_nav.nav_pop(rt.nav);
+    rt.stack_gen = rt.stack_gen +% 1u64;
     let dest = screen_from_nav_id(shell_nav.nav_top(&rt.nav));
     apply_screen_without_push(rt, dest);
 }
 
 fn set_active_screen(rt: &mut PhoneUiRuntime, next: core_screens.ActiveScreenId) {
+    reset_back_preview(rt);
     let was_cam = is_camera_screen(rt.view_model.screen);
     let will_cam = is_camera_screen(next);
     rt.view_model.screen = next;
@@ -393,6 +452,7 @@ fn set_active_screen(rt: &mut PhoneUiRuntime, next: core_screens.ActiveScreenId)
     }
     if is_home_screen(next) {
         rt.nav = shell_nav.nav_stack_init(1u32);
+        rt.stack_gen = rt.stack_gen +% 1u64;
     } else {
         push_nav_dest(rt, screen_nav_id(next));
     }
@@ -558,7 +618,7 @@ fn handle_camera_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
             rt.view_model.camera_frame_seq = rt.view_model.camera_frame_seq +% 1u32;
         } else {
             rt.view_model.show_permission_sheet = true;
-            rt.view_model.perm_dwell_ms = 250u32;
+            rt.view_model.perm_dwell_ms = 0u32;
         }
     }
 }
@@ -598,8 +658,14 @@ fn handle_dialer_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
     let call_bot = sh -| widgets.dp_min(rt.surf, 56i32, 34i32);
     if y >= call_top && y < call_bot {
         let next_active = !rt.view_model.call_active;
+        let is_emerg = is_emergency_dialed(&rt.view_model.dialed_digits, rt.view_model.dialed_len);
+        if next_active && is_lock_screen_active(rt) && !is_emerg {
+            rt.view_model.call_active = false;
+            rt.view_model.call_is_emergency = false;
+            return;
+        }
         rt.view_model.call_active = next_active;
-        rt.view_model.call_is_emergency = if next_active then is_emergency_dialed(&rt.view_model.dialed_digits, rt.view_model.dialed_len) else false;
+        rt.view_model.call_is_emergency = if next_active then is_emerg else false;
         return;
     }
     if y > disp_bot && y < call_top {
@@ -621,8 +687,49 @@ fn handle_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
     let sw = widgets.surf_dim_i32(rt.surf.width);
     let sh = widgets.surf_dim_i32(rt.surf.height);
     if rt.view_model.show_permission_sheet {
-        rt.view_model.show_permission_sheet = false;
-        rt.view_model.perm_dwell_ms = 0u32;
+        if x < (sw / 2i32) {
+            rt.view_model.show_permission_sheet = false;
+            rt.view_model.perm_dwell_ms = 0u32;
+            return;
+        }
+        let tap_check = secure_hud.PromptTapCheck.{
+            occluding_overlay_count: if rt.shade_open then 1u32 else 0u32,
+            unoccluded_dwell_ms: rt.view_model.perm_dwell_ms,
+            is_synthetic: false,
+            tap_in_accept_btn: true,
+        };
+        if secure_hud.validate_permission_tap_anti_tapjack(tap_check) {
+            rt.view_model.show_permission_sheet = false;
+            rt.view_model.perm_dwell_ms = 0u32;
+        }
+        return;
+    }
+    if is_lock_screen_active(rt) {
+        rt.shade_open = false;
+        set_spring_state(&mut rt.shade_spring, 0u32, true);
+        if is_emergency_dialer_screen(rt.view_model.screen) {
+            let nav_r = widgets.bottom_nav_bar_rect(rt.surf);
+            let nav_top = nav_r.y -| widgets.dp_min(rt.surf, 8i32, 4i32);
+            if y >= nav_top {
+                if x < (sw / 3i32) {
+                    apply_screen_without_push(rt, core_screens.ActiveScreenId.LockScreen);
+                }
+                return;
+            }
+            handle_dialer_tap(rt, x, y);
+            return;
+        }
+        let em_y = widgets.dp_min(rt.surf, 694i32, 340i32);
+        let em_h = widgets.dp_min(rt.surf, 44i32, 30i32);
+        if x < (sw / 2i32) && y >= (em_y -| 12i32) && y <= (em_y +| em_h +| 12i32) {
+            set_emergency_112(rt);
+            apply_screen_without_push(rt, core_screens.ActiveScreenId.DialerEmergency);
+            return;
+        }
+        if y >= (sh / 2i32) {
+            rt.lock_state = secure_hud.LockScreenState.Unlocked;
+            set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+        }
         return;
     }
     let cap_hit = widgets.expand_hit_rect_48dp(rt.surf, system_chrome.dynamic_capsule_rect(rt.surf, rt.status));
@@ -649,21 +756,6 @@ fn handle_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
     }
     if rt.shade_open {
         handle_shade_tap(rt, x, y);
-        return;
-    }
-    if is_lock_screen_active(rt) {
-        let em_y = widgets.dp_min(rt.surf, 694i32, 340i32);
-        let em_h = widgets.dp_min(rt.surf, 44i32, 30i32);
-        if x < (sw / 2i32) && y >= (em_y -| 12i32) && y <= (em_y +| em_h +| 12i32) {
-            rt.lock_state = secure_hud.LockScreenState.Unlocked;
-            set_emergency_112(rt);
-            set_active_screen(rt, core_screens.ActiveScreenId.DialerEmergency);
-            return;
-        }
-        if y >= (sh / 2i32) {
-            rt.lock_state = secure_hud.LockScreenState.Unlocked;
-            set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
-        }
         return;
     }
     let nav_r = widgets.bottom_nav_bar_rect(rt.surf);
@@ -762,6 +854,11 @@ fn handle_key_command(rt: &mut PhoneUiRuntime, k: u8) {
     }
     match k {
         113u8 => {
+            if is_lock_screen_active(rt) {
+                rt.shade_open = false;
+                set_spring_state(&mut rt.shade_spring, 0u32, true);
+                return;
+            }
             let next_open = !rt.shade_open;
             rt.shade_open = next_open;
             let target_p = if next_open then 1000u32 else 0u32;
@@ -771,21 +868,33 @@ fn handle_key_command(rt: &mut PhoneUiRuntime, k: u8) {
             latch_kill_switch(rt);
         }
         112u8 => {
-            rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked;
+            if !is_lock_screen_active(rt) {
+                rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked;
+            }
         }
         98u8 => {
+            if is_lock_screen_active(rt) {
+                return;
+            }
             if rt.back_scale_permille < 1000u32 {
-                rt.back_scale_permille = 1000u32;
-                rt.back_swipe_dx_px = 0i32;
+                reset_back_preview(rt);
             } else {
                 rt.back_scale_permille = BACK_PREVIEW_SCALE_PERMILLE;
                 rt.back_swipe_dx_px = BACK_PREVIEW_DX_PX;
+                rt.preview_active = true;
+                rt.preview_start_gen = rt.stack_gen;
             }
         }
         114u8 => {
             rearm_kill_switch_ui(rt);
         }
         104u8 => {
+            if is_lock_screen_active(rt) {
+                if is_emergency_dialer_screen(rt.view_model.screen) {
+                    apply_screen_without_push(rt, core_screens.ActiveScreenId.LockScreen);
+                }
+                return;
+            }
             if rt.shade_open {
                 rt.shade_open = false;
                 set_spring_state(&mut rt.shade_spring, 0u32, false);
@@ -793,21 +902,19 @@ fn handle_key_command(rt: &mut PhoneUiRuntime, k: u8) {
                 rt.view_model.show_permission_sheet = false;
                 rt.view_model.perm_dwell_ms = 0u32;
             } else if rt.back_scale_permille < 1000u32 {
-                rt.back_scale_permille = 1000u32;
-                rt.back_swipe_dx_px = 0i32;
                 set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
-            } else if !is_lock_screen_active(rt) {
+            } else {
                 set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
             }
         }
         32u8 => {
-            if is_lock_screen_active(rt) {
+            if is_lock_screen_active(rt) && is_lock_screen_only(rt) {
                 rt.lock_state = secure_hud.LockScreenState.Unlocked;
                 set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
             }
         }
         13u8 => {
-            if is_lock_screen_active(rt) {
+            if is_lock_screen_active(rt) && is_lock_screen_only(rt) {
                 rt.lock_state = secure_hud.LockScreenState.Unlocked;
                 set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
             }
@@ -832,10 +939,18 @@ fn handle_touch_move(rt: &mut PhoneUiRuntime, x: i32, y: i32, t_us: u64) {
     rt.arbiter = dec.next_state;
     match dec.gesture {
         spring_gesture.GestureClass.CommittedEdgeBackLeft => {
+            if !rt.preview_active {
+                rt.preview_active = true;
+                rt.preview_start_gen = rt.stack_gen;
+            }
             let dx = abs_i32_to_u32(x -% (rt.arbiter.down_x as% i32));
             handle_edge_back_move(rt, dx);
         }
         spring_gesture.GestureClass.CommittedEdgeBackRight => {
+            if !rt.preview_active {
+                rt.preview_active = true;
+                rt.preview_start_gen = rt.stack_gen;
+            }
             let dx = abs_i32_to_u32(x -% (rt.arbiter.down_x as% i32));
             handle_edge_back_move(rt, dx);
         }
@@ -857,29 +972,36 @@ fn handle_touch_up(rt: &mut PhoneUiRuntime, x: i32, y: i32, t_us: u64) {
     let dy_abs = abs_i32_to_u32(y -% down_y);
     match dec.gesture {
         spring_gesture.GestureClass.CommittedEdgeBackLeft => {
-            rt.back_scale_permille = 1000u32;
-            rt.back_swipe_dx_px = 0i32;
-            if dx_abs >= (rt.surf.width / 6u32) {
-                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            let gen_ok = rt.preview_active && rt.stack_gen == rt.preview_start_gen;
+            reset_back_preview(rt);
+            if gen_ok && dx_abs >= (rt.surf.width / 6u32) {
+                navigate_back(rt);
             }
             return;
         }
         spring_gesture.GestureClass.CommittedEdgeBackRight => {
-            rt.back_scale_permille = 1000u32;
-            rt.back_swipe_dx_px = 0i32;
-            if dx_abs >= (rt.surf.width / 6u32) {
-                set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
+            let gen_ok = rt.preview_active && rt.stack_gen == rt.preview_start_gen;
+            reset_back_preview(rt);
+            if gen_ok && dx_abs >= (rt.surf.width / 6u32) {
+                navigate_back(rt);
             }
             return;
         }
         spring_gesture.GestureClass.CommittedHomeMorph => {
+            reset_back_preview(rt);
+            if is_lock_screen_active(rt) {
+                if is_emergency_dialer_screen(rt.view_model.screen) {
+                    apply_screen_without_push(rt, core_screens.ActiveScreenId.LockScreen);
+                }
+                return;
+            }
             set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
             return;
         }
         _ => {}
     }
     let dy_signed = y -| down_y;
-    if down_y < widgets.dp_min(rt.surf, 48i32, 28i32) && dy_signed >= widgets.dp_min(rt.surf, 36i32, 20i32) {
+    if !is_lock_screen_active(rt) && down_y < widgets.dp_min(rt.surf, 48i32, 28i32) && dy_signed >= widgets.dp_min(rt.surf, 36i32, 20i32) {
         rt.shade_open = true;
         set_spring_state(&mut rt.shade_spring, 1000u32, false);
         return;
@@ -889,7 +1011,7 @@ fn handle_touch_up(rt: &mut PhoneUiRuntime, x: i32, y: i32, t_us: u64) {
         set_spring_state(&mut rt.shade_spring, 0u32, false);
         return;
     }
-    if is_lock_screen_active(rt) && (down_y -| y) >= widgets.dp_min(rt.surf, 40i32, 24i32) {
+    if is_lock_screen_active(rt) && is_lock_screen_only(rt) && (down_y -| y) >= widgets.dp_min(rt.surf, 40i32, 24i32) {
         rt.lock_state = secure_hud.LockScreenState.Unlocked;
         set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
         return;
@@ -914,7 +1036,11 @@ fn handle_tick_frame(rt: &mut PhoneUiRuntime, dt_ms: u32) {
         rt.view_model.camera_frame_seq = rt.view_model.camera_frame_seq +% 1u32;
     }
     if rt.view_model.show_permission_sheet {
-        rt.view_model.perm_dwell_ms = rt.view_model.perm_dwell_ms +| dt_ms;
+        if rt.shade_open {
+            rt.view_model.perm_dwell_ms = 0u32;
+        } else {
+            rt.view_model.perm_dwell_ms = rt.view_model.perm_dwell_ms +| dt_ms;
+        }
     }
     let settled = spring_gesture.is_spring_settled(rt.shade_spring) && spring_gesture.is_spring_settled(rt.capsule_spring);
     let cam_active = is_camera_screen(rt.view_model.screen);
@@ -949,6 +1075,10 @@ pub fn runtime_init(width: u32, height: u32, stride: u32, scale_q8: u32) -> Phon
         back_swipe_dx_px: 0i32,
         arbiter: spring_gesture.arbiter_init(w_i, h_i),
         nav: shell_nav.nav_stack_init(1u32),
+        stack_gen: 1u64,
+        preview_start_gen: 0u64,
+        preview_active: false,
+        kill_switch_auth_verified: false,
         anim_snappy: false,
         notif_count: 2u32,
         frames_rendered: 0u64,
@@ -962,6 +1092,10 @@ pub fn runtime_load_preset_scene(rt: &mut PhoneUiRuntime, preset_id: u32) {
     let h_i = if rt.surf.height > 16384u32 then 16384i64 else rt.surf.height as i64;
     rt.back_scale_permille = 1000u32;
     rt.back_swipe_dx_px = 0i32;
+    rt.preview_active = false;
+    rt.preview_start_gen = 0u64;
+    rt.stack_gen = rt.stack_gen +% 1u64;
+    rt.kill_switch_auth_verified = false;
     rt.shade_open = false;
     set_spring_state(&mut rt.shade_spring, 0u32, true);
     set_spring_state(&mut rt.capsule_spring, 0u32, true);
@@ -1064,7 +1198,7 @@ pub fn runtime_handle_event(rt: &mut PhoneUiRuntime, ev: UiInputEvent) {
 }
 
 pub fn runtime_render_frame(rt: &mut PhoneUiRuntime, fb: &mut [u32]) -> FramePresentReport {
-    if is_lock_screen_active(rt) {
+    if is_lock_screen_active(rt) && !is_emergency_dialer_screen(rt.view_model.screen) {
         system_chrome.render_lock_screen(
             fb,
             rt.surf,
@@ -1085,7 +1219,7 @@ pub fn runtime_render_frame(rt: &mut PhoneUiRuntime, fb: &mut [u32]) -> FramePre
     }
     let spring_open = q16_to_permille(rt.shade_spring.pos);
     let open_permille = if rt.shade_open && spring_open == 0u32 then 1000u32 else spring_open;
-    if rt.shade_open || open_permille > 0u32 {
+    if !is_lock_screen_active(rt) && (rt.shade_open || open_permille > 0u32) {
         system_chrome.render_quick_settings_shade_z500(
             fb,
             rt.surf,

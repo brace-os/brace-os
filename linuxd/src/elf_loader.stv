@@ -12,6 +12,7 @@ pub const PT_LOAD: u32 = 1u32;
 pub const PT_DYNAMIC: u32 = 2u32;
 pub const PT_INTERP: u32 = 3u32;
 pub const PT_TLS: u32 = 7u32;
+pub const PT_GNU_STACK: u32 = 0x6474_E551u32;
 pub const PT_GNU_RELRO: u32 = 0x6474_E552u32;
 
 pub const PF_X: u32 = 1u32;
@@ -122,6 +123,8 @@ pub struct AuxvTable {
     pub entries: [AuxvEntry; 20],
     pub count: usize,
 }
+
+impl Copy for AuxvTable {}
 
 pub struct LoadedImage {
     pub is_pie: bool,
@@ -243,7 +246,10 @@ pub fn parse_phdr(buf: &[u8], off: usize) -> Result<Elf64Phdr, ElfError> {
 
 pub fn compute_variant1_tls(ph: Elf64Phdr, tls_block_base: u64) -> Result<TlsLayout, ElfError> {
     let eff_align = if ph.p_alignment == 0u64 then 16u64 else ph.p_alignment;
-    if ph.p_filesz > ph.p_memsz {
+    if ph.p_filesz > ph.p_memsz || tls_block_base == 0u64 {
+        return Result.Err(ElfError.InvalidTlsLayout);
+    }
+    if (eff_align & (eff_align - 1u64)) != 0u64 {
         return Result.Err(ElfError.InvalidTlsLayout);
     }
     if eff_align < 16u64 {
@@ -265,9 +271,6 @@ pub fn compute_variant1_tls(ph: Elf64Phdr, tls_block_base: u64) -> Result<TlsLay
             tpidr_el0: tls_block_base,
             total_alloc: total,
         });
-    }
-    if (eff_align & (eff_align - 1u64)) != 0u64 {
-        return Result.Err(ElfError.InvalidTlsLayout);
     }
     let tcb_padded = align_up_u64(TCB_HEADER_VARIANT_I, eff_align)?;
     if ph.p_memsz > 0xFFFF_FFFF_FFFF_FFFFu64 - tcb_padded {
@@ -340,6 +343,7 @@ pub fn plan_image_ex(
     let mut phdr_va: u64 = 0u64;
     let mut relro_start: u64 = 0u64;
     let mut relro_end: u64 = 0u64;
+    let mut has_relro: bool = false;
     let mut has_interp: bool = false;
     let mut tls = TlsLayout.{
         present: false,
@@ -355,17 +359,48 @@ pub fn plan_image_ex(
     let count = eh.e_phnum as usize;
     let step = eh.e_phentsize as usize;
     let base_off = eh.e_phoff as% usize;
+    let ph_table_bytes = (eh.e_phnum as u64) * (eh.e_phentsize as u64);
     let buf_len = buf.len() as u64;
     let mut load_lo: [u64; 16] = [0u64; 16];
     let mut load_hi: [u64; 16] = [0u64; 16];
     let mut load_cnt: usize = 0usize;
+    let mut rw_lo: [u64; 16] = [0u64; 16];
+    let mut rw_hi: [u64; 16] = [0u64; 16];
+    let mut rw_cnt: usize = 0usize;
+    let mut max_load_hi: u64 = 0u64;
     for i in 0usize..count {
         let ph = parse_phdr(buf, base_off + (i * step))?;
         if ph.p_kind == PT_INTERP {
+            if has_interp {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
+            if ph.p_filesz == 0u64 || ph.p_filesz > 4096u64 {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
+            if ph.p_offset > buf_len || buf_len - ph.p_offset < ph.p_filesz {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
+            let last_b = (ph.p_offset + ph.p_filesz - 1u64) as% usize;
+            if buf[last_b] != 0u8 {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
             has_interp = true;
         } else if ph.p_kind == PT_TLS {
+            if tls.present {
+                return Result.Err(ElfError.InvalidTlsLayout);
+            }
+            if ph.p_offset > buf_len || buf_len - ph.p_offset < ph.p_filesz {
+                return Result.Err(ElfError.InvalidTlsLayout);
+            }
             tls = compute_variant1_tls(ph, tls_block_base)?;
+        } else if ph.p_kind == PT_GNU_STACK {
+            if (ph.p_flags & PF_X) != 0u32 {
+                return Result.Err(ElfError.SegmentOverlapOrWx);
+            }
         } else if ph.p_kind == PT_GNU_RELRO {
+            if has_relro {
+                return Result.Err(ElfError.BadPhdrTable);
+            }
             if ph.p_vaddr > EL0_USER_LIMIT || EL0_USER_LIMIT - ph.p_vaddr < load_bias {
                 return Result.Err(ElfError.AddressOutOfEl0Range);
             }
@@ -373,6 +408,7 @@ pub fn plan_image_ex(
             if ph.p_memsz > EL0_USER_LIMIT || EL0_USER_LIMIT - r_start < ph.p_memsz {
                 return Result.Err(ElfError.AddressOutOfEl0Range);
             }
+            has_relro = true;
             relro_start = r_start;
             relro_end = r_start + ph.p_memsz;
         } else if ph.p_kind == PT_LOAD {
@@ -397,34 +433,63 @@ pub fn plan_image_ex(
             if seg_hi > EL0_USER_LIMIT {
                 return Result.Err(ElfError.AddressOutOfEl0Range);
             }
-            for s in 0usize..load_cnt {
-                if seg_lo < load_hi[s] && load_lo[s] < seg_hi {
-                    return Result.Err(ElfError.SegmentOverlapOrWx);
+            if ph.p_memsz > 0u64 {
+                if load_cnt >= MAX_LOAD_SEGS {
+                    return Result.Err(ElfError.BadPhdrTable);
                 }
-            }
-            if load_cnt < MAX_LOAD_SEGS {
+                for s in 0usize..load_cnt {
+                    if seg_lo < load_hi[s] && load_lo[s] < seg_hi {
+                        return Result.Err(ElfError.SegmentOverlapOrWx);
+                    }
+                }
                 load_lo[load_cnt] = seg_lo;
                 load_hi[load_cnt] = seg_hi;
                 load_cnt = load_cnt + 1usize;
+                if seg_hi > max_load_hi {
+                    max_load_hi = seg_hi;
+                }
+                if ph.p_offset <= eh.e_phoff && eh.e_phoff - ph.p_offset <= ph.p_filesz {
+                    let in_seg = eh.e_phoff - ph.p_offset;
+                    if ph.p_filesz - in_seg >= ph_table_bytes {
+                        phdr_va = vaddr_base + in_seg;
+                    }
+                }
+                if (ph.p_flags & PF_X) != 0u32 {
+                    if text_start == 0u64 || seg_lo < text_start {
+                        text_start = seg_lo;
+                    }
+                    if seg_hi > text_end {
+                        text_end = seg_hi;
+                    }
+                } else if (ph.p_flags & PF_W) != 0u32 {
+                    if data_start == 0u64 || seg_lo < data_start {
+                        data_start = seg_lo;
+                    }
+                    if seg_hi > data_end {
+                        data_end = seg_hi;
+                    }
+                    rw_lo[rw_cnt] = seg_lo;
+                    rw_hi[rw_cnt] = seg_hi;
+                    rw_cnt = rw_cnt + 1usize;
+                }
             }
-            if ph.p_offset <= eh.e_phoff && eh.e_phoff - ph.p_offset < ph.p_filesz {
-                phdr_va = vaddr_base + (eh.e_phoff - ph.p_offset);
+        }
+    }
+
+    if phdr_va == 0u64 {
+        return Result.Err(ElfError.BadPhdrTable);
+    }
+
+    if has_relro && relro_end > relro_start {
+        let mut relro_in_rw = false;
+        for r in 0usize..rw_cnt {
+            if relro_start >= rw_lo[r] && relro_end <= rw_hi[r] {
+                relro_in_rw = true;
+                break;
             }
-            if (ph.p_flags & PF_X) != 0u32 {
-                if text_start == 0u64 || seg_lo < text_start {
-                    text_start = seg_lo;
-                }
-                if seg_hi > text_end {
-                    text_end = seg_hi;
-                }
-            } else if (ph.p_flags & PF_W) != 0u32 {
-                if data_start == 0u64 || seg_lo < data_start {
-                    data_start = seg_lo;
-                }
-                if seg_hi > data_end {
-                    data_end = seg_hi;
-                }
-            }
+        }
+        if !relro_in_rw {
+            return Result.Err(ElfError.AddressOutOfEl0Range);
         }
     }
 
@@ -432,6 +497,12 @@ pub fn plan_image_ex(
     let effective_vdso = if vdso_va != 0u64 then vdso_va else DEFAULT_VDSO_BASE;
     let effective_lib = if require_shared_lib then (if shared_lib_va != 0u64 then shared_lib_va else DEFAULT_SHARED_LIB_BASE) else 0u64;
     check_code_site_invariant(text_start, text_end, state_va, effective_vdso, effective_lib)?;
+    if effective_lib != 0u64 && max_load_hi > effective_lib {
+        return Result.Err(ElfError.CodeSiteOrderViolation);
+    }
+    if effective_vdso != 0u64 && max_load_hi > effective_vdso {
+        return Result.Err(ElfError.CodeSiteOrderViolation);
+    }
 
     if load_bias > EL0_USER_LIMIT || EL0_USER_LIMIT - load_bias < eh.e_entry {
         return Result.Err(ElfError.AddressOutOfEl0Range);

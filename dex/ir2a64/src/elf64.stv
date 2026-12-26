@@ -1,0 +1,489 @@
+import ir2a64.a64_enc;
+
+pub const ELF_PAGE_SIZE: u64 = 4096u64;
+pub const MAX_ELF_BYTES: usize = 131072usize;
+
+pub const ELF_MAGIC_LE: u32 = 0x464C_457Fu32;
+pub const ELFCLASS64: u8 = 2u8;
+pub const ELFDATA2LSB: u8 = 1u8;
+pub const EV_CURRENT: u8 = 1u8;
+pub const ET_EXEC: u16 = 2u16;
+pub const ET_DYN: u16 = 3u16;
+pub const EM_AARCH64: u16 = 183u16;
+
+pub const PT_LOAD: u32 = 1u32;
+pub const PT_GNU_STACK: u32 = 0x6474_E551u32;
+pub const PF_X: u32 = 1u32;
+pub const PF_W: u32 = 2u32;
+pub const PF_R: u32 = 4u32;
+
+pub enum ElfError {
+    EmptyCode,
+    CodeOverflow,
+    BufferFull,
+    BadAlignment,
+    MissingBtiLanding,
+    WxViolation,
+    BadHeader,
+    BadSegment,
+    SegmentOverlap,
+    BadEntryPoint,
+}
+
+impl Copy for ElfError {}
+
+pub struct ElfBuf {
+    pub bytes: [u8; 131072],
+    pub len: usize,
+    pub overflow: bool,
+    pub entry_vaddr: u64,
+    pub ro_vaddr: u64,
+    pub ro_filesz: u64,
+    pub rx_vaddr: u64,
+    pub rx_filesz: u64,
+    pub rw_vaddr: u64,
+    pub rw_filesz: u64,
+    pub rw_memsz: u64,
+}
+
+pub struct Elf64Summary {
+    pub e_type: u16,
+    pub e_entry: u64,
+    pub phnum: u16,
+    pub rx_count: u16,
+    pub ro_count: u16,
+    pub rw_count: u16,
+    pub entry_insn: u32,
+}
+
+impl Copy for Elf64Summary {}
+
+pub fn init_elf_buf(elf: &mut ElfBuf) {
+    elf.len = 0usize;
+    elf.overflow = false;
+    elf.entry_vaddr = 0u64;
+    elf.ro_vaddr = 0u64;
+    elf.ro_filesz = 0u64;
+    elf.rx_vaddr = 0u64;
+    elf.rx_filesz = 0u64;
+    elf.rw_vaddr = 0u64;
+    elf.rw_filesz = 0u64;
+    elf.rw_memsz = 0u64;
+}
+
+pub fn new_elf_buf() -> ElfBuf {
+    return ElfBuf.{
+        bytes: [0u8; 131072],
+        len: 0usize,
+        overflow: false,
+        entry_vaddr: 0u64,
+        ro_vaddr: 0u64,
+        ro_filesz: 0u64,
+        rx_vaddr: 0u64,
+        rx_filesz: 0u64,
+        rw_vaddr: 0u64,
+        rw_filesz: 0u64,
+        rw_memsz: 0u64,
+    };
+}
+
+fn align_up_4k(v: u64) -> u64 {
+    return (v + 4095u64) & ~4095u64;
+}
+
+fn write_u16_le(buf: &mut [u8; 131072], off: usize, val: u16) {
+    buf[off] = (val & 0xFFu16) as% u8;
+    buf[off + 1usize] = ((val >> 8u16) & 0xFFu16) as% u8;
+}
+
+fn write_u32_le(buf: &mut [u8; 131072], off: usize, val: u32) {
+    buf[off] = (val & 0xFFu32) as% u8;
+    buf[off + 1usize] = ((val >> 8u32) & 0xFFu32) as% u8;
+    buf[off + 2usize] = ((val >> 16u32) & 0xFFu32) as% u8;
+    buf[off + 3usize] = ((val >> 24u32) & 0xFFu32) as% u8;
+}
+
+fn write_u64_le(buf: &mut [u8; 131072], off: usize, val: u64) {
+    write_u32_le(buf, off, (val & 0xFFFF_FFFFu64) as% u32);
+    write_u32_le(buf, off + 4usize, ((val >> 32u64) & 0xFFFF_FFFFu64) as% u32);
+}
+
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    if bytes.len() < 2usize || off > bytes.len() - 2usize {
+        return Option.None;
+    }
+    let val = ((bytes[off + 1usize] as u16) << 8u16) | (bytes[off] as u16);
+    return Option.Some(val);
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    if off > bytes.len() || bytes.len() - off < 4usize {
+        return Option.None;
+    }
+    let Option.Some(lo) = read_u16_le(bytes, off) else {
+        return Option.None;
+    };
+    let Option.Some(hi) = read_u16_le(bytes, off + 2usize) else {
+        return Option.None;
+    };
+    return Option.Some((lo as u32) | ((hi as u32) << 16u32));
+}
+
+fn read_u64_le(bytes: &[u8], off: usize) -> Option<u64> {
+    let Option.Some(lo) = read_u32_le(bytes, off) else {
+        return Option.None;
+    };
+    let Option.Some(hi) = read_u32_le(bytes, off + 4usize) else {
+        return Option.None;
+    };
+    return Option.Some((lo as u64) | ((hi as u64) << 32u64));
+}
+
+fn write_phdr64(
+    buf: &mut [u8; 131072],
+    off: usize,
+    p_flags: u32,
+    p_offset: u64,
+    p_vaddr: u64,
+    p_filesz: u64,
+    p_memsz: u64,
+) {
+    write_u32_le(buf, off, PT_LOAD);
+    write_u32_le(buf, off + 4usize, p_flags);
+    write_u64_le(buf, off + 8usize, p_offset);
+    write_u64_le(buf, off + 16usize, p_vaddr);
+    write_u64_le(buf, off + 24usize, p_vaddr);
+    write_u64_le(buf, off + 32usize, p_filesz);
+    write_u64_le(buf, off + 40usize, p_memsz);
+    write_u64_le(buf, off + 48usize, ELF_PAGE_SIZE);
+}
+
+pub fn emit_elf64_wx(
+    code_buf: &a64_enc.CodeBuf,
+    rodata: &[u8],
+    data: &[u8],
+    bss_size: u64,
+    entry_word_off: usize,
+    is_dyn: bool,
+    base_vaddr: u64,
+    elf: &mut ElfBuf,
+) -> Result<(), ElfError> {
+    if code_buf.overflow {
+        elf.overflow = true;
+        return Result.Err(ElfError.CodeOverflow);
+    }
+    if code_buf.word_len == 0usize {
+        return Result.Err(ElfError.EmptyCode);
+    }
+    if (base_vaddr & 4095u64) != 0u64 {
+        return Result.Err(ElfError.BadAlignment);
+    }
+    if entry_word_off >= code_buf.word_len || code_buf.code[entry_word_off] != a64_enc.A64_BTI_C {
+        return Result.Err(ElfError.MissingBtiLanding);
+    }
+    if code_buf.bti_len == 0usize {
+        return Result.Err(ElfError.MissingBtiLanding);
+    }
+    let mut bi: usize = 0usize;
+    while bi < code_buf.bti_len {
+        let boff = code_buf.bti_landing_offsets[bi] as usize;
+        let woff = boff / 4usize;
+        if (boff & 3usize) != 0usize || woff >= code_buf.word_len || code_buf.code[woff] != a64_enc.A64_BTI_C {
+            return Result.Err(ElfError.MissingBtiLanding);
+        }
+        bi = bi + 1usize;
+    }
+
+    let hdr_bytes: u64 = 512u64;
+    let ro_filesz: u64 = hdr_bytes + (rodata.len() as u64);
+    let text_off: u64 = align_up_4k(ro_filesz);
+    let text_filesz: u64 = (code_buf.word_len as u64) * 4u64;
+    let data_off: u64 = align_up_4k(text_off + text_filesz);
+    let rw_filesz: u64 = data.len() as u64;
+    if bss_size > (0xFFFF_FFFF_FFFF_FFFFu64 - rw_filesz) {
+        return Result.Err(ElfError.BadSegment);
+    }
+    let rw_raw_memsz: u64 = rw_filesz + bss_size;
+    let rw_memsz: u64 = if rw_raw_memsz < ELF_PAGE_SIZE then ELF_PAGE_SIZE else rw_raw_memsz;
+    if data_off > (0xFFFF_FFFF_FFFF_FFFFu64 - rw_memsz) {
+        return Result.Err(ElfError.BadSegment);
+    }
+    let rw_end_off: u64 = data_off + rw_memsz;
+    if base_vaddr > (0xFFFF_FFFF_FFFF_FFFFu64 - rw_end_off) {
+        return Result.Err(ElfError.BadSegment);
+    }
+    let total_file_u64: u64 = data_off + rw_filesz;
+
+    if total_file_u64 > (MAX_ELF_BYTES as u64) {
+        elf.overflow = true;
+        elf.len = 0usize;
+        return Result.Err(ElfError.BufferFull);
+    }
+
+    let total_len = total_file_u64 as usize;
+    let mut zi: usize = 0usize;
+    while zi < total_len {
+        elf.bytes[zi] = 0u8;
+        zi = zi + 1usize;
+    }
+
+    let e_type: u16 = if is_dyn then ET_DYN else ET_EXEC;
+    let e_entry: u64 = base_vaddr + text_off + ((entry_word_off as u64) * 4u64);
+
+    elf.bytes[0] = 0x7Fu8;
+    elf.bytes[1] = 69u8;
+    elf.bytes[2] = 76u8;
+    elf.bytes[3] = 70u8;
+    elf.bytes[4] = ELFCLASS64;
+    elf.bytes[5] = ELFDATA2LSB;
+    elf.bytes[6] = EV_CURRENT;
+    write_u16_le(&mut elf.bytes, 16usize, e_type);
+    write_u16_le(&mut elf.bytes, 18usize, EM_AARCH64);
+    write_u32_le(&mut elf.bytes, 20usize, 1u32);
+    write_u64_le(&mut elf.bytes, 24usize, e_entry);
+    write_u64_le(&mut elf.bytes, 32usize, 64u64);
+    write_u64_le(&mut elf.bytes, 40usize, 0u64);
+    write_u32_le(&mut elf.bytes, 48usize, 0u32);
+    write_u16_le(&mut elf.bytes, 52usize, 64u16);
+    write_u16_le(&mut elf.bytes, 54usize, 56u16);
+    write_u16_le(&mut elf.bytes, 56usize, 3u16);
+    write_u16_le(&mut elf.bytes, 58usize, 64u16);
+    write_u16_le(&mut elf.bytes, 60usize, 0u16);
+    write_u16_le(&mut elf.bytes, 62usize, 0u16);
+
+    write_phdr64(&mut elf.bytes, 64usize, PF_R, 0u64, base_vaddr, ro_filesz, ro_filesz);
+    write_phdr64(&mut elf.bytes, 120usize, PF_R | PF_X, text_off, base_vaddr + text_off, text_filesz, text_filesz);
+    write_phdr64(&mut elf.bytes, 176usize, PF_R | PF_W, data_off, base_vaddr + data_off, rw_filesz, rw_memsz);
+
+    let mut ri: usize = 0usize;
+    while ri < rodata.len() {
+        elf.bytes[512usize + ri] = rodata[ri];
+        ri = ri + 1usize;
+    }
+
+    let text_start = text_off as usize;
+    let mut wi: usize = 0usize;
+    while wi < code_buf.word_len {
+        write_u32_le(&mut elf.bytes, text_start + (wi * 4usize), code_buf.code[wi]);
+        wi = wi + 1usize;
+    }
+
+    let data_start = data_off as usize;
+    let mut di: usize = 0usize;
+    while di < data.len() {
+        elf.bytes[data_start + di] = data[di];
+        di = di + 1usize;
+    }
+
+    elf.len = total_len;
+    elf.overflow = false;
+    elf.entry_vaddr = e_entry;
+    elf.ro_vaddr = base_vaddr;
+    elf.ro_filesz = ro_filesz;
+    elf.rx_vaddr = base_vaddr + text_off;
+    elf.rx_filesz = text_filesz;
+    elf.rw_vaddr = base_vaddr + data_off;
+    elf.rw_filesz = rw_filesz;
+    elf.rw_memsz = rw_memsz;
+    return Result.Ok(());
+}
+
+fn ranges_overlap_u64(a_start: u64, a_len: u64, b_start: u64, b_len: u64) -> bool {
+    if a_len == 0u64 || b_len == 0u64 {
+        return false;
+    }
+    if a_start == b_start {
+        return true;
+    }
+    if a_start < b_start {
+        return b_start - a_start < a_len;
+    }
+    return a_start - b_start < b_len;
+}
+
+pub fn validate_elf64_wx(elf_bytes: &[u8]) -> Result<Elf64Summary, ElfError> {
+    if elf_bytes.len() < 64usize {
+        return Result.Err(ElfError.BadHeader);
+    }
+    let Option.Some(magic) = read_u32_le(elf_bytes, 0usize) else {
+        return Result.Err(ElfError.BadHeader);
+    };
+    if magic != ELF_MAGIC_LE {
+        return Result.Err(ElfError.BadHeader);
+    }
+    if elf_bytes[4] != ELFCLASS64 || elf_bytes[5] != ELFDATA2LSB || elf_bytes[6] != EV_CURRENT {
+        return Result.Err(ElfError.BadHeader);
+    }
+    let Option.Some(e_type) = read_u16_le(elf_bytes, 16usize) else {
+        return Result.Err(ElfError.BadHeader);
+    };
+    if e_type != ET_EXEC && e_type != ET_DYN {
+        return Result.Err(ElfError.BadHeader);
+    }
+    let Option.Some(e_machine) = read_u16_le(elf_bytes, 18usize) else {
+        return Result.Err(ElfError.BadHeader);
+    };
+    if e_machine != EM_AARCH64 {
+        return Result.Err(ElfError.BadHeader);
+    }
+    let Option.Some(e_entry) = read_u64_le(elf_bytes, 24usize) else {
+        return Result.Err(ElfError.BadHeader);
+    };
+    let Option.Some(e_phoff) = read_u64_le(elf_bytes, 32usize) else {
+        return Result.Err(ElfError.BadHeader);
+    };
+    let Option.Some(e_ehsize) = read_u16_le(elf_bytes, 52usize) else {
+        return Result.Err(ElfError.BadHeader);
+    };
+    let Option.Some(e_phentsize) = read_u16_le(elf_bytes, 54usize) else {
+        return Result.Err(ElfError.BadHeader);
+    };
+    let Option.Some(e_phnum) = read_u16_le(elf_bytes, 56usize) else {
+        return Result.Err(ElfError.BadHeader);
+    };
+    if e_ehsize != 64u16 || e_phentsize != 56u16 || e_phnum == 0u16 || e_phnum > 16u16 {
+        return Result.Err(ElfError.BadHeader);
+    }
+    let ph_bytes = (e_phnum as u64) * 56u64;
+    if e_phoff > (elf_bytes.len() as u64) || ph_bytes > (elf_bytes.len() as u64) - e_phoff {
+        return Result.Err(ElfError.BadHeader);
+    }
+
+    let mut v_starts = [0u64; 16];
+    let mut v_lens = [0u64; 16];
+    let mut f_starts = [0u64; 16];
+    let mut f_lens = [0u64; 16];
+    let mut v_flags = [0u32; 16];
+    let mut v_aligns = [0u64; 16];
+    let mut load_count: usize = 0usize;
+    let mut rx_count: u16 = 0u16;
+    let mut ro_count: u16 = 0u16;
+    let mut rw_count: u16 = 0u16;
+    let mut entry_found = false;
+    let mut entry_insn: u32 = 0u32;
+
+    let mut i: usize = 0usize;
+    while i < (e_phnum as usize) {
+        let ph_off = (e_phoff as usize) + (i * 56usize);
+        let Option.Some(p_type) = read_u32_le(elf_bytes, ph_off) else {
+            return Result.Err(ElfError.BadSegment);
+        };
+        let Option.Some(p_flags) = read_u32_le(elf_bytes, ph_off + 4usize) else {
+            return Result.Err(ElfError.BadSegment);
+        };
+        let Option.Some(p_offset) = read_u64_le(elf_bytes, ph_off + 8usize) else {
+            return Result.Err(ElfError.BadSegment);
+        };
+        let Option.Some(p_vaddr) = read_u64_le(elf_bytes, ph_off + 16usize) else {
+            return Result.Err(ElfError.BadSegment);
+        };
+        let Option.Some(p_filesz) = read_u64_le(elf_bytes, ph_off + 32usize) else {
+            return Result.Err(ElfError.BadSegment);
+        };
+        let Option.Some(p_memsz) = read_u64_le(elf_bytes, ph_off + 40usize) else {
+            return Result.Err(ElfError.BadSegment);
+        };
+        let Option.Some(p_align) = read_u64_le(elf_bytes, ph_off + 48usize) else {
+            return Result.Err(ElfError.BadSegment);
+        };
+
+        if p_type == PT_GNU_STACK {
+            if (p_flags & PF_X) != 0u32 {
+                return Result.Err(ElfError.WxViolation);
+            }
+        }
+        if p_type == PT_LOAD {
+            if (p_flags & (PF_W | PF_X)) == (PF_W | PF_X) {
+                return Result.Err(ElfError.WxViolation);
+            }
+            if p_align < ELF_PAGE_SIZE || (p_align & (p_align - 1u64)) != 0u64 {
+                return Result.Err(ElfError.BadAlignment);
+            }
+            if (p_vaddr & 4095u64) != 0u64 || (p_offset & 4095u64) != 0u64 {
+                return Result.Err(ElfError.BadAlignment);
+            }
+            if (p_vaddr & (p_align - 1u64)) != (p_offset & (p_align - 1u64)) {
+                return Result.Err(ElfError.BadAlignment);
+            }
+            if p_filesz > p_memsz {
+                return Result.Err(ElfError.BadSegment);
+            }
+            if p_memsz > (0xFFFF_FFFF_FFFF_FFFFu64 - p_vaddr) {
+                return Result.Err(ElfError.BadSegment);
+            }
+            if p_offset > (elf_bytes.len() as u64) || p_filesz > (elf_bytes.len() as u64) - p_offset {
+                return Result.Err(ElfError.BadSegment);
+            }
+            if (p_flags & PF_X) != 0u32 {
+                rx_count = rx_count + 1u16;
+                if e_entry >= p_vaddr && e_entry - p_vaddr < p_filesz {
+                    let delta = e_entry - p_vaddr;
+                    if (delta & 3u64) != 0u64 || p_filesz - delta < 4u64 {
+                        return Result.Err(ElfError.BadEntryPoint);
+                    }
+                    let file_pos = (p_offset + delta) as usize;
+                    let Option.Some(insn) = read_u32_le(elf_bytes, file_pos) else {
+                        return Result.Err(ElfError.BadEntryPoint);
+                    };
+                    if insn != a64_enc.A64_BTI_C {
+                        return Result.Err(ElfError.MissingBtiLanding);
+                    }
+                    entry_found = true;
+                    entry_insn = insn;
+                }
+            } else if (p_flags & PF_W) != 0u32 {
+                rw_count = rw_count + 1u16;
+            } else {
+                ro_count = ro_count + 1u16;
+            }
+            v_starts[load_count] = p_vaddr;
+            v_lens[load_count] = p_memsz;
+            f_starts[load_count] = p_offset;
+            f_lens[load_count] = p_filesz;
+            v_flags[load_count] = p_flags;
+            v_aligns[load_count] = p_align;
+            load_count = load_count + 1usize;
+        }
+        i = i + 1usize;
+    }
+
+    let mut a: usize = 0usize;
+    while a < load_count {
+        let mut b: usize = a + 1usize;
+        while b < load_count {
+            if ranges_overlap_u64(v_starts[a], v_lens[a], v_starts[b], v_lens[b]) {
+                return Result.Err(ElfError.SegmentOverlap);
+            }
+            if ranges_overlap_u64(f_starts[a], f_lens[a], f_starts[b], f_lens[b]) {
+                return Result.Err(ElfError.SegmentOverlap);
+            }
+            let x_vs_w = (((v_flags[a] & PF_X) != 0u32) && ((v_flags[b] & PF_W) != 0u32)) || (((v_flags[a] & PF_W) != 0u32) && ((v_flags[b] & PF_X) != 0u32));
+            if x_vs_w && v_lens[a] > 0u64 && v_lens[b] > 0u64 {
+                let page_al = if v_aligns[a] > v_aligns[b] then v_aligns[a] else v_aligns[b];
+                let a_first = v_starts[a] / page_al;
+                let a_last = (v_starts[a] + v_lens[a] - 1u64) / page_al;
+                let b_first = v_starts[b] / page_al;
+                let b_last = (v_starts[b] + v_lens[b] - 1u64) / page_al;
+                if a_first <= b_last && b_first <= a_last {
+                    return Result.Err(ElfError.WxViolation);
+                }
+            }
+            b = b + 1usize;
+        }
+        a = a + 1usize;
+    }
+
+    if rx_count == 0u16 || !entry_found {
+        return Result.Err(ElfError.BadEntryPoint);
+    }
+
+    return Result.Ok(Elf64Summary.{
+        e_type: e_type,
+        e_entry: e_entry,
+        phnum: e_phnum,
+        rx_count: rx_count,
+        ro_count: ro_count,
+        rw_count: rw_count,
+        entry_insn: entry_insn,
+    });
+}

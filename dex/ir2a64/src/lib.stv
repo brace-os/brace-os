@@ -1,0 +1,219 @@
+import dex2ir;
+import dex_verify;
+import ir2a64.a64_enc;
+import ir2a64.elf64;
+import ir2a64.ir_parse;
+import ir2a64.lower;
+import ir2a64.regalloc;
+
+pub const IR2A64_ABI_VERSION: u32 = 1u32;
+pub const DEFAULT_AOT_BASE_VADDR: u64 = 0x0000_0000_0040_0000u64;
+
+pub enum CompileError {
+    ParseFailed,
+    VerifyLimitsExceeded,
+    RegAllocFailed,
+    LowerFailed,
+    ElfFailed,
+    NoEntryFunction,
+}
+
+impl Copy for CompileError {}
+
+pub struct CompileReport {
+    pub fn_count: u32,
+    pub entry_fn_idx: u32,
+    pub entry_word_off: u32,
+    pub code_words: u32,
+    pub safepoint_count: u32,
+    pub bti_landing_count: u32,
+    pub max_spills: u16,
+    pub elf_bytes: u32,
+    pub entry_vaddr: u64,
+    pub fn_entry_words: [u32; 32],
+}
+
+impl Copy for CompileReport {}
+
+pub fn ir2a64_abi_version() -> u32 {
+    return IR2A64_ABI_VERSION;
+}
+
+pub extern "C" fn brace_ir2a64_abi_version() -> u32 {
+    return IR2A64_ABI_VERSION;
+}
+
+pub fn validate_ir_module_bytes(ir_bytes: &[u8]) -> Result<usize, CompileError>
+    without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut meta = ir_parse.new_module_meta();
+    match ir_parse.parse_module_meta(ir_bytes, &mut meta) {
+        Result.Ok(()) => {}
+        Result.Err(_) => { return Result.Err(CompileError.ParseFailed); }
+    }
+    let mut func = ir_parse.new_ir_func();
+    let mut i: usize = 0usize;
+    while i < meta.fn_len {
+        if meta.fns[i].has_body {
+            match ir_parse.parse_fn_body(ir_bytes, &meta, i, &mut func) {
+                Result.Ok(()) => {}
+                Result.Err(_) => { return Result.Err(CompileError.ParseFailed); }
+            }
+            if func.block_len > dex_verify.MAX_BASIC_BLOCKS {
+                return Result.Err(CompileError.VerifyLimitsExceeded);
+            }
+        }
+        i = i + 1usize;
+    }
+    return Result.Ok(meta.fn_len);
+}
+
+pub fn compile_ir_to_a64(ir_bytes: &[u8], code: &mut a64_enc.CodeBuf) -> Result<CompileReport, CompileError>
+    without(unsafe, alloc, rec, lock, io, block, park) {
+    a64_enc.init_code_buf(code);
+    let mut meta = ir_parse.new_module_meta();
+    match ir_parse.parse_module_meta(ir_bytes, &mut meta) {
+        Result.Ok(()) => {}
+        Result.Err(_) => { return Result.Err(CompileError.ParseFailed); }
+    }
+
+    let mut safepoint_fn_idx: u32 = 0xFFFFu32;
+    let mut si: usize = 0usize;
+    while si < meta.fn_len {
+        if meta.fns[si].is_safepoint && meta.fns[si].has_body && meta.fns[si].param_len == 0u8 && !meta.fns[si].has_ret {
+            safepoint_fn_idx = si as% u32;
+            break;
+        }
+        si = si + 1usize;
+    }
+
+    let mut fn_entry_words_sz = [0usize; 32];
+    let mut fn_entry_words_u32 = [0u32; 32];
+    let mut fn_has_body = [false; 32];
+    let mut func = ir_parse.new_ir_func();
+    let mut plan = regalloc.new_reg_alloc_plan();
+    let mut max_spills: u16 = 0u16;
+    let mut first_body_idx: usize = 32usize;
+
+    let mut i: usize = 0usize;
+    while i < meta.fn_len {
+        if meta.fns[i].has_body {
+            if first_body_idx == 32usize {
+                first_body_idx = i;
+            }
+            match ir_parse.parse_fn_body(ir_bytes, &meta, i, &mut func) {
+                Result.Ok(()) => {}
+                Result.Err(_) => { return Result.Err(CompileError.ParseFailed); }
+            }
+            if func.block_len > dex_verify.MAX_BASIC_BLOCKS {
+                return Result.Err(CompileError.VerifyLimitsExceeded);
+            }
+            match regalloc.allocate_registers(&func, &meta, &mut plan) {
+                Result.Ok(()) => {}
+                Result.Err(_) => { return Result.Err(CompileError.RegAllocFailed); }
+            }
+            if plan.spill_count > max_spills {
+                max_spills = plan.spill_count;
+            }
+            let mut entry_w: usize = 0usize;
+            match lower.lower_function(&func, &meta, &plan, code, safepoint_fn_idx) {
+                Result.Ok(w) => { entry_w = w; }
+                Result.Err(_) => { return Result.Err(CompileError.LowerFailed); }
+            }
+            fn_entry_words_sz[i] = entry_w;
+            fn_entry_words_u32[i] = entry_w as% u32;
+            fn_has_body[i] = true;
+        }
+        i = i + 1usize;
+    }
+
+    let Option.Some(stub_word) = lower.emit_default_safepoint_stub(code) else {
+        return Result.Err(CompileError.LowerFailed);
+    };
+
+    match lower.patch_call_relocs(code, &fn_entry_words_sz, &fn_has_body, meta.fn_len, stub_word) {
+        Result.Ok(()) => {}
+        Result.Err(_) => { return Result.Err(CompileError.LowerFailed); }
+    }
+
+    let entry_fn_idx: usize = if meta.has_main then meta.main_fn_idx else first_body_idx;
+    if entry_fn_idx >= meta.fn_len || !fn_has_body[entry_fn_idx] {
+        return Result.Err(CompileError.NoEntryFunction);
+    }
+
+    return Result.Ok(CompileReport.{
+        fn_count: meta.fn_len as% u32,
+        entry_fn_idx: entry_fn_idx as% u32,
+        entry_word_off: fn_entry_words_u32[entry_fn_idx],
+        code_words: code.word_len as% u32,
+        safepoint_count: code.safepoint_len as% u32,
+        bti_landing_count: code.bti_len as% u32,
+        max_spills: max_spills,
+        elf_bytes: 0u32,
+        entry_vaddr: 0u64,
+        fn_entry_words: fn_entry_words_u32,
+    });
+}
+
+pub fn compile_ir_to_elf64(
+    ir_bytes: &[u8],
+    is_dyn: bool,
+    base_vaddr: u64,
+    code: &mut a64_enc.CodeBuf,
+    elf: &mut elf64.ElfBuf,
+) -> Result<CompileReport, CompileError>
+    without(unsafe, alloc, rec, lock, io, block, park) {
+    let mut rep = compile_ir_to_a64(ir_bytes, code)?;
+    let empty_ro: [u8; 0] = [];
+    let empty_rw: [u8; 0] = [];
+    match elf64.emit_elf64_wx(
+        code,
+        &empty_ro,
+        &empty_rw,
+        0u64,
+        rep.entry_word_off as usize,
+        is_dyn,
+        base_vaddr,
+        elf,
+    ) {
+        Result.Ok(()) => {}
+        Result.Err(_) => { return Result.Err(CompileError.ElfFailed); }
+    }
+    match elf64.validate_elf64_wx(&elf.bytes[0usize..elf.len]) {
+        Result.Ok(_) => {}
+        Result.Err(_) => { return Result.Err(CompileError.ElfFailed); }
+    }
+    rep.elf_bytes = elf.len as% u32;
+    rep.entry_vaddr = elf.entry_vaddr;
+    return Result.Ok(rep);
+}
+
+pub fn compile_dex2ir_buf_to_elf64(
+    ir_buf: &dex2ir.IrBuf,
+    is_dyn: bool,
+    base_vaddr: u64,
+    code: &mut a64_enc.CodeBuf,
+    elf: &mut elf64.ElfBuf,
+) -> Result<CompileReport, CompileError>
+    without(unsafe, alloc, rec, lock, io, block, park) {
+    match dex2ir.finalize_ir(ir_buf) {
+        Result.Ok(s) => {
+            return compile_ir_to_elf64(s, is_dyn, base_vaddr, code, elf);
+        }
+        Result.Err(_) => {
+            return Result.Err(CompileError.ParseFailed);
+        }
+    }
+}
+
+pub fn validate_elf64_wx_bytes(elf_bytes: &[u8]) -> Result<elf64.Elf64Summary, CompileError>
+    without(unsafe, alloc, rec, lock, io, block, park) {
+    match elf64.validate_elf64_wx(elf_bytes) {
+        Result.Ok(s) => { return Result.Ok(s); }
+        Result.Err(_) => { return Result.Err(CompileError.ElfFailed); }
+    }
+}
+
+pub fn sync_compiled_code_icache(va: usize, byte_len: usize) -> bool
+    without(alloc, rec, lock, io, block, park) {
+    return a64_enc.sync_code_icache_pou(va, byte_len);
+}

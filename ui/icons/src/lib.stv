@@ -40,33 +40,48 @@ pub fn icons_abi_version() -> u32 {
     return ICONS_ABI_VERSION;
 }
 
+fn clamp_icon_i32(v: i64) -> i32 {
+    if v < -2147483648i64 {
+        return -2147483648i32;
+    }
+    if v > 2147483647i64 {
+        return 2147483647i32;
+    }
+    return v as% i32;
+}
+
 fn make_ctx(box_r: gfx2d.RectI32) -> IconCtx {
     let min_dim = if box_r.w < box_r.h then box_r.w else box_r.h;
-    let side = if min_dim <= 0i32 then 0i32 else min_dim;
-    let x0 = box_r.x + (box_r.w - side) / 2i32;
-    let y0 = box_r.y + (box_r.h - side) / 2i32;
-    let t_px = if side / 12i32 < 2i32 then 2i32 else side / 12i32;
-    let t_q4 = t_px * 16i32;
+    let side_i64 = if min_dim <= 0i32 then 0i64 else (min_dim as i64);
+    let x0_i64 = (box_r.x as i64) + ((box_r.w as i64) - side_i64) / 2i64;
+    let y0_i64 = (box_r.y as i64) + ((box_r.h as i64) - side_i64) / 2i64;
+    let t_px_i64 = if side_i64 / 12i64 < 2i64 then 2i64 else side_i64 / 12i64;
+    let t_q4_i64 = t_px_i64 * 16i64;
     return IconCtx.{
-        x0: x0,
-        y0: y0,
-        side: side,
-        thick_q4: if t_q4 < 20i32 then 20i32 else t_q4,
-        thick_px: t_px,
+        x0: clamp_icon_i32(x0_i64),
+        y0: clamp_icon_i32(y0_i64),
+        side: clamp_icon_i32(side_i64),
+        thick_q4: clamp_icon_i32(if t_q4_i64 < 20i64 then 20i64 else t_q4_i64),
+        thick_px: clamp_icon_i32(t_px_i64),
     };
 }
 
 fn ix(ctx: IconCtx, u: i32) -> i32 {
-    return ctx.x0 + (((ctx.side * u) + 50i32) / 100i32);
+    let num = (ctx.side as i64) * (u as i64);
+    let delta = if num >= 0i64 then (num + 50i64) / 100i64 else (num - 50i64) / 100i64;
+    return clamp_icon_i32((ctx.x0 as i64) + delta);
 }
 
 fn iy(ctx: IconCtx, v: i32) -> i32 {
-    return ctx.y0 + (((ctx.side * v) + 50i32) / 100i32);
+    let num = (ctx.side as i64) * (v as i64);
+    let delta = if num >= 0i64 then (num + 50i64) / 100i64 else (num - 50i64) / 100i64;
+    return clamp_icon_i32((ctx.y0 as i64) + delta);
 }
 
 fn isz(ctx: IconCtx, d: i32) -> i32 {
-    let v = ((ctx.side * d) + 50i32) / 100i32;
-    return if v < 1i32 then 1i32 else v;
+    let num = (ctx.side as i64) * (d as i64);
+    let v = if num >= 0i64 then (num + 50i64) / 100i64 else (num - 50i64) / 100i64;
+    return clamp_icon_i32(if v < 1i64 then 1i64 else v);
 }
 
 fn seg_w(

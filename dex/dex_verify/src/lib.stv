@@ -198,6 +198,15 @@ fn check_sections_disjoint(offs: &[u64], lens: &[u64], count: usize) -> bool {
     return true;
 }
 
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    if off > bytes.len() || bytes.len() - off < 2usize {
+        return Option.None;
+    }
+    let lo = bytes[off] as u16;
+    let hi = (bytes[off + 1usize] as u16) << 8u16;
+    return Option.Some(lo | hi);
+}
+
 fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
     if off > bytes.len() {
         return Option.None;
@@ -254,7 +263,7 @@ pub fn parse_dex_header(bytes: &[u8]) -> Result<DexHeader, VerifyError> {
         return Result.Err(VerifyError.FileTooSmall);
     };
     let file_size = file_size_u32 as u64;
-    if file_size < DEX_HEADER_SIZE || file_size > total_len {
+    if file_size < DEX_HEADER_SIZE || file_size != total_len {
         return Result.Err(VerifyError.RangeOverflow);
     }
     let expected_adler = compute_adler32_dex(bytes, 12usize, file_size_u32 as usize);
@@ -325,17 +334,29 @@ pub fn parse_dex_header(bytes: &[u8]) -> Result<DexHeader, VerifyError> {
         return Result.Err(VerifyError.FileTooSmall);
     };
     let (link_o, link_l) = validate_table_range(file_size, link_size, 1u64, link_off)?;
-    if map_off != 0u32 {
-        let map_o = map_off as u64;
-        if map_o < DEX_HEADER_SIZE {
-            return Result.Err(VerifyError.BadOffset);
-        }
-        if (map_off & 3u32) != 0u32 {
-            return Result.Err(VerifyError.BadAlignment);
-        }
-        if !validate_section_range(file_size, map_o, WORD_BYTES) {
-            return Result.Err(VerifyError.RangeOverflow);
-        }
+    if map_off == 0u32 {
+        return Result.Err(VerifyError.BadOffset);
+    }
+    let map_o = map_off as u64;
+    if map_o < DEX_HEADER_SIZE {
+        return Result.Err(VerifyError.BadOffset);
+    }
+    if (map_off & 3u32) != 0u32 {
+        return Result.Err(VerifyError.BadAlignment);
+    }
+    if !validate_section_range(file_size, map_o, WORD_BYTES) {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
+    let Option.Some(map_cnt) = read_u32_le(bytes, map_off as usize) else {
+        return Result.Err(VerifyError.RangeOverflow);
+    };
+    let max_map_items = (file_size - map_o - WORD_BYTES) / 12u64;
+    if (map_cnt as u64) > max_map_items {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
+    let map_l = WORD_BYTES + (map_cnt as u64) * 12u64;
+    if !validate_section_range(file_size, map_o, map_l) {
+        return Result.Err(VerifyError.RangeOverflow);
     }
     let (str_o, str_l) = validate_table_range(file_size, string_ids_size, WORD_BYTES, string_ids_off)?;
     let (typ_o, typ_l) = validate_table_range(file_size, type_ids_size, WORD_BYTES, type_ids_off)?;
@@ -344,9 +365,9 @@ pub fn parse_dex_header(bytes: &[u8]) -> Result<DexHeader, VerifyError> {
     let (mth_o, mth_l) = validate_table_range(file_size, method_ids_size, METHOD_ID_BYTES, method_ids_off)?;
     let (cls_o, cls_l) = validate_table_range(file_size, class_defs_size, CLASS_DEF_BYTES, class_defs_off)?;
     let (dat_o, dat_l) = validate_table_range(file_size, data_size, 1u64, data_off)?;
-    let sec_offs: [u64; 8] = [str_o, typ_o, pro_o, fld_o, mth_o, cls_o, dat_o, link_o];
-    let sec_lens: [u64; 8] = [str_l, typ_l, pro_l, fld_l, mth_l, cls_l, dat_l, link_l];
-    if !check_sections_disjoint(&sec_offs, &sec_lens, 8usize) {
+    let sec_offs: [u64; 9] = [str_o, typ_o, pro_o, fld_o, mth_o, cls_o, dat_o, link_o, map_o];
+    let sec_lens: [u64; 9] = [str_l, typ_l, pro_l, fld_l, mth_l, cls_l, dat_l, link_l, map_l];
+    if !check_sections_disjoint(&sec_offs, &sec_lens, 9usize) {
         return Result.Err(VerifyError.SectionOverlap);
     }
     return Result.Ok(DexHeader.{
@@ -395,6 +416,9 @@ pub fn validate_code_item(item: CodeItem, code_units_available: u32, file_size: 
     if item.insns_size > code_units_available {
         return Result.Err(VerifyError.RangeOverflow);
     }
+    if file_size < DEX_HEADER_SIZE || (code_units_available as u64) * 2u64 > file_size - DEX_HEADER_SIZE {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
     if item.tries_size > 0u16 {
         let avail_bytes = (code_units_available as u64) * 2u64;
         let insns_bytes = (item.insns_size as u64) * 2u64;
@@ -426,6 +450,78 @@ pub fn validate_code_item(item: CodeItem, code_units_available: u32, file_size: 
         }
     }
     return Result.Ok(true);
+}
+
+pub fn validate_code_item_in_file(bytes: &[u8], code_item_off: usize, file_size: u64) -> Result<CodeItem, VerifyError> {
+    if file_size < DEX_HEADER_SIZE || file_size != (bytes.len() as u64) {
+        return Result.Err(VerifyError.RangeOverflow);
+    }
+    let off64 = code_item_off as u64;
+    if off64 < DEX_HEADER_SIZE || code_item_off > bytes.len() || bytes.len() - code_item_off < 16usize {
+        return Result.Err(VerifyError.BadOffset);
+    }
+    if (code_item_off & 3usize) != 0usize {
+        return Result.Err(VerifyError.BadAlignment);
+    }
+    let Option.Some(registers_size) = read_u16_le(bytes, code_item_off) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(ins_size) = read_u16_le(bytes, code_item_off + 2usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(outs_size) = read_u16_le(bytes, code_item_off + 4usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(tries_size) = read_u16_le(bytes, code_item_off + 6usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(debug_info_off) = read_u32_le(bytes, code_item_off + 8usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let Option.Some(insns_size) = read_u32_le(bytes, code_item_off + 12usize) else {
+        return Result.Err(VerifyError.FileTooSmall);
+    };
+    let item = CodeItem.{
+        registers_size: registers_size,
+        ins_size: ins_size,
+        outs_size: outs_size,
+        tries_size: tries_size,
+        debug_info_off: debug_info_off,
+        insns_size: insns_size,
+    };
+    let avail_bytes = bytes.len() - (code_item_off + 16usize);
+    let code_units_available = (avail_bytes / 2usize) as% u32;
+    let _ = validate_code_item(item, code_units_available, file_size)?;
+    if tries_size > 0u16 {
+        let pad_bytes: usize = if (insns_size & 1u32) != 0u32 then 2usize else 0usize;
+        let tries_start = code_item_off + 16usize + ((insns_size as usize) * 2usize) + pad_bytes;
+        let tries_bytes = (tries_size as usize) * 8usize;
+        if tries_start > bytes.len() || bytes.len() - tries_start <= tries_bytes {
+            return Result.Err(VerifyError.RangeOverflow);
+        }
+        let handlers_base = tries_start + tries_bytes;
+        let mut ti: usize = 0usize;
+        while ti < (tries_size as usize) {
+            let toff = tries_start + ti * 8usize;
+            let Option.Some(s_addr) = read_u32_le(bytes, toff) else {
+                return Result.Err(VerifyError.RangeOverflow);
+            };
+            let Option.Some(cnt) = read_u16_le(bytes, toff + 4usize) else {
+                return Result.Err(VerifyError.RangeOverflow);
+            };
+            let Option.Some(hoff) = read_u16_le(bytes, toff + 6usize) else {
+                return Result.Err(VerifyError.RangeOverflow);
+            };
+            if (s_addr as u64) + (cnt as u64) > (insns_size as u64) {
+                return Result.Err(VerifyError.BadBranchTarget);
+            }
+            if (hoff as usize) >= bytes.len() - handlers_base {
+                return Result.Err(VerifyError.BadOffset);
+            }
+            ti = ti +% 1usize;
+        }
+    }
+    return Result.Ok(item);
 }
 
 fn dex_type_tag(ty: DexType) -> u8 {
@@ -554,18 +650,24 @@ pub fn dex_insn_width_units(opcode: u8) -> usize {
     if opcode == 0x00u8 || opcode == 0x01u8 || opcode == 0x04u8 || opcode == 0x07u8
         || opcode == 0x0Au8 || opcode == 0x0Bu8 || opcode == 0x0Cu8 || opcode == 0x0Du8
         || opcode == 0x0Eu8 || opcode == 0x0Fu8 || opcode == 0x10u8 || opcode == 0x11u8
-        || opcode == 0x12u8 || opcode == 0x27u8 || opcode == 0x28u8 {
+        || opcode == 0x12u8 || opcode == 0x27u8 || opcode == 0x28u8
+        || (opcode >= 0x7Bu8 && opcode <= 0x8Fu8)
+        || (opcode >= 0xB0u8 && opcode <= 0xCFu8) {
         return 1usize;
     }
     if opcode == 0x02u8 || opcode == 0x05u8 || opcode == 0x08u8
         || opcode == 0x13u8 || opcode == 0x15u8 || opcode == 0x16u8 || opcode == 0x19u8
         || opcode == 0x29u8
         || (opcode >= 0x32u8 && opcode <= 0x3Du8)
-        || (opcode >= 0x90u8 && opcode <= 0xAFu8) {
+        || (opcode >= 0x44u8 && opcode <= 0x4Bu8)
+        || (opcode >= 0x52u8 && opcode <= 0x59u8)
+        || (opcode >= 0x90u8 && opcode <= 0xAFu8)
+        || (opcode >= 0xD0u8 && opcode <= 0xE2u8) {
         return 2usize;
     }
     if opcode == 0x03u8 || opcode == 0x06u8 || opcode == 0x09u8
         || opcode == 0x14u8 || opcode == 0x17u8 || opcode == 0x2Au8
+        || opcode == 0x2Bu8 || opcode == 0x2Cu8
         || (opcode >= 0x6Eu8 && opcode <= 0x72u8)
         || (opcode >= 0x74u8 && opcode <= 0x78u8) {
         return 3usize;
@@ -573,7 +675,7 @@ pub fn dex_insn_width_units(opcode: u8) -> usize {
     if opcode == 0x18u8 {
         return 5usize;
     }
-    return 1usize;
+    return 0usize;
 }
 
 fn is_move_result_opcode(opcode: u8) -> bool {
@@ -584,15 +686,344 @@ fn is_move_result_producer(opcode: u8) -> bool {
     return (opcode >= 0x6Eu8 && opcode <= 0x72u8) || (opcode >= 0x74u8 && opcode <= 0x78u8);
 }
 
-fn is_target_on_boundary(target: usize, boundaries: &[usize], boundary_count: usize) -> bool {
-    let mut i: usize = 0usize;
-    while i < boundary_count {
-        if boundaries[i] == target {
-            return true;
-        }
-        i = i +% 1usize;
+pub fn read_insn_i32(insns: &[u16], off: usize) -> Option<i32> {
+    if off >= insns.len() || insns.len() - off < 2usize {
+        return Option.None;
     }
-    return false;
+    let lo = insns[off] as u32;
+    let hi = (insns[off + 1usize] as u32) << 16u32;
+    return Option.Some((lo | hi) as% i32);
+}
+
+fn verify_read_reg_initialized(frame: &RegFrame, idx: usize) -> Result<DexType, VerifyError> {
+    if idx >= frame.count || idx >= MAX_DEX_REGS {
+        return Result.Err(VerifyError.InvalidRegIndex);
+    }
+    let ty = frame.regs[idx];
+    let tag = dex_type_tag(ty);
+    if tag == 0u8 || tag == 7u8 {
+        return Result.Err(VerifyError.TypeConflict);
+    }
+    if tag == 3u8 || tag == 4u8 {
+        return Result.Err(VerifyError.InvalidWidePair);
+    }
+    return Result.Ok(ty);
+}
+
+fn verify_read_int32(frame: &RegFrame, idx: usize) -> Result<(), VerifyError> {
+    let ty = verify_read_reg_initialized(frame, idx)?;
+    let tag = dex_type_tag(ty);
+    if tag != 1u8 {
+        return Result.Err(VerifyError.TypeConflict);
+    }
+    return Result.Ok(());
+}
+
+fn verify_read_obj_or_null(frame: &RegFrame, idx: usize) -> Result<DexType, VerifyError> {
+    let ty = verify_read_reg_initialized(frame, idx)?;
+    let tag = dex_type_tag(ty);
+    if tag != 5u8 && tag != 6u8 {
+        return Result.Err(VerifyError.TypeConflict);
+    }
+    return Result.Ok(ty);
+}
+
+fn verify_branch_pc(cur_pc: usize, rel_i64: i64, n: usize) -> Result<usize, VerifyError> {
+    let target_i = (cur_pc as% i64) +% rel_i64;
+    if target_i < 0i64 || (target_i as% usize) >= n {
+        return Result.Err(VerifyError.BadBranchTarget);
+    }
+    return Result.Ok(target_i as% usize);
+}
+
+fn verify_switch_payload_and_targets(
+    insns: &[u16],
+    cur_pc: usize,
+    op: u8,
+    n: usize,
+    is_payload: &mut [bool; 256],
+    out_targets: &mut [usize; 256],
+    out_len: &mut usize,
+) -> Result<(), VerifyError> {
+    let Option.Some(rel) = read_insn_i32(insns, cur_pc + 1usize) else {
+        return Result.Err(VerifyError.BadBranchTarget);
+    };
+    let pay_pc = verify_branch_pc(cur_pc, rel as i64, n)?;
+    if pay_pc + 2usize > n {
+        return Result.Err(VerifyError.BadBranchTarget);
+    }
+    let ident = insns[pay_pc];
+    let sz = insns[pay_pc + 1usize] as usize;
+    let pay_units: usize = if op == 0x2Bu8 then 4usize + sz * 2usize else 2usize + sz * 4usize;
+    if op == 0x2Bu8 {
+        if ident != 0x0100u16 || pay_pc + 4usize > n || sz > (n - (pay_pc + 4usize)) / 2usize {
+            return Result.Err(VerifyError.BadBranchTarget);
+        }
+    } else {
+        if ident != 0x0200u16 || sz > (n - (pay_pc + 2usize)) / 4usize {
+            return Result.Err(VerifyError.BadBranchTarget);
+        }
+    }
+    let mut pi: usize = 0usize;
+    while pi < pay_units {
+        is_payload[pay_pc + pi] = true;
+        pi = pi +% 1usize;
+    }
+    *out_len = 0usize;
+    let mut k: usize = 0usize;
+    while k < sz {
+        let t_off = if op == 0x2Bu8 then pay_pc + 4usize + k * 2usize else pay_pc + 2usize + sz * 2usize + k * 2usize;
+        let Option.Some(t_rel) = read_insn_i32(insns, t_off) else {
+            return Result.Err(VerifyError.BadBranchTarget);
+        };
+        let tgt = verify_branch_pc(cur_pc, t_rel as i64, n)?;
+        if *out_len >= 256usize {
+            return Result.Err(VerifyError.TooManyBlocks);
+        }
+        out_targets[*out_len] = tgt;
+        *out_len = *out_len +% 1usize;
+        k = k +% 1usize;
+    }
+    return Result.Ok(());
+}
+
+fn push_cfg_pc(
+    pc: usize,
+    is_normal: bool,
+    is_branch: bool,
+    n: usize,
+    leaders: &mut [bool; 256],
+    has_normal_pred: &mut [bool; 256],
+    is_branch_tgt: &mut [bool; 256],
+    enqueued: &mut [bool; 256],
+    wl: &mut [usize; 256],
+    wl_len: &mut usize,
+) -> Result<(), VerifyError> {
+    if pc >= n {
+        return Result.Err(VerifyError.BadBranchTarget);
+    }
+    leaders[pc] = true;
+    if is_normal {
+        has_normal_pred[pc] = true;
+    }
+    if is_branch {
+        is_branch_tgt[pc] = true;
+    }
+    if !enqueued[pc] {
+        if *wl_len >= 256usize {
+            return Result.Err(VerifyError.TooManyBlocks);
+        }
+        enqueued[pc] = true;
+        wl[*wl_len] = pc;
+        *wl_len = *wl_len +% 1usize;
+    }
+    return Result.Ok(());
+}
+
+fn step_reg_frame_insn(
+    insns: &[u16],
+    cur_pc: usize,
+    op: u8,
+    registers_size: usize,
+    prev_producer: bool,
+    idx_in_block: usize,
+    is_handler_block: bool,
+    has_normal_entry: bool,
+    is_br_tgt: bool,
+    frame: &mut RegFrame,
+) -> Result<(), VerifyError> {
+    let word = insns[cur_pc];
+    let reg_a8 = ((word >> 8u16) & 0x00FFu16) as usize;
+    let reg_a4 = ((word >> 8u16) & 0x000Fu16) as usize;
+    let reg_b4 = ((word >> 12u16) & 0x000Fu16) as usize;
+
+    if is_move_result_opcode(op) {
+        if idx_in_block == 0usize || is_br_tgt || !check_move_result_adjacent(prev_producer, true) {
+            return Result.Err(VerifyError.MoveResultNotAdjacent);
+        }
+    }
+    if op == 0x0Du8 {
+        if !is_handler_block || has_normal_entry || !check_move_exception_first(true, idx_in_block, true) {
+            return Result.Err(VerifyError.MoveExceptionNotFirst);
+        }
+        write_reg32(frame, reg_a8, DexType.ObjRef)?;
+        return Result.Ok(());
+    }
+    if op == 0x00u8 || op == 0x0Eu8 || op == 0x28u8 || op == 0x29u8 || op == 0x2Au8 {
+        return Result.Ok(());
+    }
+    if op == 0x01u8 || op == 0x02u8 || op == 0x03u8
+        || op == 0x07u8 || op == 0x08u8 || op == 0x09u8 {
+        let mut dst = reg_a4;
+        let mut src = reg_b4;
+        if op == 0x02u8 || op == 0x08u8 {
+            dst = reg_a8;
+            src = insns[cur_pc + 1usize] as usize;
+        } else if op == 0x03u8 || op == 0x09u8 {
+            dst = insns[cur_pc + 1usize] as usize;
+            src = insns[cur_pc + 2usize] as usize;
+        }
+        let sty = if op >= 0x07u8 then verify_read_obj_or_null(frame, src)? else verify_read_reg_initialized(frame, src)?;
+        write_reg32(frame, dst, sty)?;
+        return Result.Ok(());
+    }
+    if op == 0x04u8 || op == 0x05u8 || op == 0x06u8 {
+        let mut dst = reg_a4;
+        let mut src = reg_b4;
+        if op == 0x05u8 {
+            dst = reg_a8;
+            src = insns[cur_pc + 1usize] as usize;
+        } else if op == 0x06u8 {
+            dst = insns[cur_pc + 1usize] as usize;
+            src = insns[cur_pc + 2usize] as usize;
+        }
+        if !can_read_wide64(frame, src) {
+            return Result.Err(VerifyError.InvalidWidePair);
+        }
+        write_reg_wide64(frame, dst)?;
+        return Result.Ok(());
+    }
+    if op == 0x0Au8 {
+        write_reg32(frame, reg_a8, DexType.Int32)?;
+        return Result.Ok(());
+    }
+    if op == 0x0Bu8 {
+        write_reg_wide64(frame, reg_a8)?;
+        return Result.Ok(());
+    }
+    if op == 0x0Cu8 {
+        write_reg32(frame, reg_a8, DexType.ObjRef)?;
+        return Result.Ok(());
+    }
+    if op == 0x0Fu8 {
+        let ty = verify_read_reg_initialized(frame, reg_a8)?;
+        let tag = dex_type_tag(ty);
+        if tag != 1u8 && tag != 2u8 {
+            return Result.Err(VerifyError.TypeConflict);
+        }
+        return Result.Ok(());
+    }
+    if op == 0x10u8 {
+        if !can_read_wide64(frame, reg_a8) {
+            return Result.Err(VerifyError.InvalidWidePair);
+        }
+        return Result.Ok(());
+    }
+    if op == 0x11u8 {
+        let _ = verify_read_obj_or_null(frame, reg_a8)?;
+        return Result.Ok(());
+    }
+    if op == 0x12u8 {
+        write_reg32(frame, reg_a4, DexType.Int32)?;
+        return Result.Ok(());
+    }
+    if op == 0x13u8 || op == 0x14u8 || op == 0x15u8 {
+        write_reg32(frame, reg_a8, DexType.Int32)?;
+        return Result.Ok(());
+    }
+    if op == 0x16u8 || op == 0x17u8 || op == 0x18u8 || op == 0x19u8 {
+        write_reg_wide64(frame, reg_a8)?;
+        return Result.Ok(());
+    }
+    if op == 0x27u8 {
+        let _ = verify_read_obj_or_null(frame, reg_a8)?;
+        return Result.Ok(());
+    }
+    if op == 0x2Bu8 || op == 0x2Cu8 {
+        verify_read_int32(frame, reg_a8)?;
+        return Result.Ok(());
+    }
+    if op >= 0x32u8 && op <= 0x37u8 {
+        let _ = verify_read_reg_initialized(frame, reg_a4)?;
+        let _ = verify_read_reg_initialized(frame, reg_b4)?;
+        return Result.Ok(());
+    }
+    if op >= 0x38u8 && op <= 0x3Du8 {
+        let _ = verify_read_reg_initialized(frame, reg_a8)?;
+        return Result.Ok(());
+    }
+    if op >= 0x44u8 && op <= 0x4Bu8 {
+        let w1 = insns[cur_pc + 1usize];
+        let vb = (w1 & 0xFFu16) as usize;
+        let vc = ((w1 >> 8u16) & 0xFFu16) as usize;
+        verify_read_int32(frame, vb)?;
+        verify_read_int32(frame, vc)?;
+        if op >= 0x4Bu8 {
+            let _ = verify_read_reg_initialized(frame, reg_a8)?;
+        } else {
+            write_reg32(frame, reg_a8, DexType.Int32)?;
+        }
+        return Result.Ok(());
+    }
+    if op >= 0x52u8 && op <= 0x59u8 {
+        verify_read_int32(frame, reg_b4)?;
+        if op >= 0x59u8 {
+            let _ = verify_read_reg_initialized(frame, reg_a4)?;
+        } else {
+            write_reg32(frame, reg_a4, DexType.Int32)?;
+        }
+        return Result.Ok(());
+    }
+    if (op >= 0x6Eu8 && op <= 0x72u8) || (op >= 0x74u8 && op <= 0x78u8) {
+        let is_range = op >= 0x74u8;
+        let w2 = insns[cur_pc + 2usize];
+        if is_range {
+            let cnt = reg_a8;
+            let start_r = w2 as usize;
+            if cnt > registers_size || start_r > registers_size - cnt {
+                return Result.Err(VerifyError.InvalidRegIndex);
+            }
+            let mut ri: usize = 0usize;
+            while ri < cnt {
+                let _ = verify_read_reg_initialized(frame, start_r + ri)?;
+                ri = ri +% 1usize;
+            }
+        } else {
+            let cnt = ((word >> 12u16) & 0x0Fu16) as usize;
+            if cnt > 5usize {
+                return Result.Err(VerifyError.InvalidRegIndex);
+            }
+            let rlist: [usize; 5] = [
+                (w2 & 0x0Fu16) as usize,
+                ((w2 >> 4u16) & 0x0Fu16) as usize,
+                ((w2 >> 8u16) & 0x0Fu16) as usize,
+                ((w2 >> 12u16) & 0x0Fu16) as usize,
+                ((word >> 8u16) & 0x0Fu16) as usize,
+            ];
+            let mut ai: usize = 0usize;
+            while ai < cnt {
+                let _ = verify_read_reg_initialized(frame, rlist[ai])?;
+                ai = ai +% 1usize;
+            }
+        }
+        return Result.Ok(());
+    }
+    if op >= 0x7Bu8 && op <= 0x8Fu8 {
+        verify_read_int32(frame, reg_b4)?;
+        write_reg32(frame, reg_a4, DexType.Int32)?;
+        return Result.Ok(());
+    }
+    if op >= 0x90u8 && op <= 0xAFu8 {
+        let w1 = insns[cur_pc + 1usize];
+        let vb = (w1 & 0xFFu16) as usize;
+        let vc = ((w1 >> 8u16) & 0xFFu16) as usize;
+        verify_read_int32(frame, vb)?;
+        verify_read_int32(frame, vc)?;
+        write_reg32(frame, reg_a8, DexType.Int32)?;
+        return Result.Ok(());
+    }
+    if op >= 0xB0u8 && op <= 0xCFu8 {
+        verify_read_int32(frame, reg_a4)?;
+        verify_read_int32(frame, reg_b4)?;
+        write_reg32(frame, reg_a4, DexType.Int32)?;
+        return Result.Ok(());
+    }
+    if op >= 0xD0u8 && op <= 0xE2u8 {
+        verify_read_int32(frame, reg_b4)?;
+        write_reg32(frame, reg_a4, DexType.Int32)?;
+        return Result.Ok(());
+    }
+    return Result.Err(VerifyError.BadBranchTarget);
 }
 
 pub fn validate_code_stream(
@@ -615,103 +1046,326 @@ pub fn validate_code_stream(
     if n == 0usize {
         return Result.Err(VerifyError.EmptyCode);
     }
-    let mut boundaries = [0usize; 64];
-    let mut opcodes = [0u8; 64];
-    let mut widths = [0usize; 64];
-    let mut insn_count: usize = 0usize;
-    let mut pc: usize = 0usize;
-    while pc < n {
-        if insn_count >= MAX_BASIC_BLOCKS {
-            return Result.Err(VerifyError.TooManyBlocks);
-        }
-        let op = (insns[pc] & 0x00FFu16) as% u8;
-        let w = dex_insn_width_units(op);
-        if w == 0usize || w > n - pc {
-            return Result.Err(VerifyError.RangeOverflow);
-        }
-        boundaries[insn_count] = pc;
-        opcodes[insn_count] = op;
-        widths[insn_count] = w;
-        insn_count = insn_count +% 1usize;
-        pc = pc +% w;
+    if n > 256usize {
+        return Result.Err(VerifyError.RangeOverflow);
     }
 
-    let mut frame = new_reg_frame(registers_size as usize)?;
-    let mut prev_producer = false;
-    let mut idx: usize = 0usize;
-    while idx < insn_count {
-        let cur_pc = boundaries[idx];
-        let word = insns[cur_pc];
-        let op = opcodes[idx];
-        let reg_a = ((word >> 8u16) & 0x00FFu16) as usize;
-        if !check_move_result_adjacent(prev_producer, is_move_result_opcode(op)) {
-            return Result.Err(VerifyError.MoveResultNotAdjacent);
+    let mut leaders = [false; 256];
+    let mut is_insn = [false; 256];
+    let mut is_interior = [false; 256];
+    let mut is_payload = [false; 256];
+    let mut widths = [0usize; 256];
+    let mut has_normal_pred = [false; 256];
+    let mut is_branch_tgt = [false; 256];
+    let mut visited = [false; 256];
+    let mut enqueued = [false; 256];
+    let mut wl = [0usize; 256];
+    let mut wl_len: usize = 0usize;
+    let mut sw_targets = [0usize; 256];
+    let mut sw_len: usize = 0usize;
+    let mut req_boundaries = [0usize; 256];
+    let mut req_count: usize = 0usize;
+
+    push_cfg_pc(0usize, false, false, n, &mut leaders, &mut has_normal_pred, &mut is_branch_tgt, &mut enqueued, &mut wl, &mut wl_len)?;
+    let mut has_handler = false;
+    let mut handler_pc: usize = 0usize;
+    match handler_entry_pc {
+        Option.Some(hpc) => {
+            has_handler = true;
+            handler_pc = hpc;
+            push_cfg_pc(hpc, false, false, n, &mut leaders, &mut has_normal_pred, &mut is_branch_tgt, &mut enqueued, &mut wl, &mut wl_len)?;
         }
-        let mut is_handler = false;
-        match handler_entry_pc {
-            Option.Some(hpc) => {
-                is_handler = cur_pc == hpc;
+        Option.None => {}
+    }
+
+    let mut wi: usize = 0usize;
+    while wi < wl_len {
+        let mut pc = wl[wi];
+        wi = wi +% 1usize;
+        while pc < n && !visited[pc] {
+            if is_payload[pc] || is_interior[pc] {
+                return Result.Err(VerifyError.BadBranchTarget);
             }
-            Option.None => {}
+            let op = (insns[pc] & 0x00FFu16) as% u8;
+            let w = dex_insn_width_units(op);
+            if w == 0usize || w > n - pc {
+                return Result.Err(VerifyError.RangeOverflow);
+            }
+            let mut u: usize = 1usize;
+            while u < w {
+                if is_insn[pc + u] || is_payload[pc + u] || is_interior[pc + u] {
+                    return Result.Err(VerifyError.BadBranchTarget);
+                }
+                is_interior[pc + u] = true;
+                u = u +% 1usize;
+            }
+            visited[pc] = true;
+            is_insn[pc] = true;
+            widths[pc] = w;
+            let word = insns[pc];
+
+            if op == 0x0Eu8 || op == 0x0Fu8 || op == 0x10u8 || op == 0x11u8 || op == 0x27u8 {
+                break;
+            } else if op == 0x28u8 || op == 0x29u8 || op == 0x2Au8 {
+                let mut rel_i64: i64 = 0i64;
+                if op == 0x28u8 {
+                    rel_i64 = (((word >> 8u16) as% u8) as% i8) as i64;
+                } else if op == 0x29u8 {
+                    rel_i64 = (insns[pc + 1usize] as% i16) as i64;
+                } else {
+                    let Option.Some(r32) = read_insn_i32(insns, pc + 1usize) else {
+                        return Result.Err(VerifyError.BadBranchTarget);
+                    };
+                    rel_i64 = r32 as i64;
+                }
+                let tgt = verify_branch_pc(pc, rel_i64, n)?;
+                if req_count < 256usize {
+                    req_boundaries[req_count] = tgt;
+                    req_count = req_count +% 1usize;
+                }
+                push_cfg_pc(tgt, true, true, n, &mut leaders, &mut has_normal_pred, &mut is_branch_tgt, &mut enqueued, &mut wl, &mut wl_len)?;
+                break;
+            } else if op >= 0x32u8 && op <= 0x3Du8 {
+                let rel_i16 = insns[pc + 1usize] as% i16;
+                let tgt = verify_branch_pc(pc, rel_i16 as i64, n)?;
+                let fall = pc + w;
+                if req_count + 2usize <= 256usize {
+                    req_boundaries[req_count] = tgt;
+                    req_boundaries[req_count + 1usize] = fall;
+                    req_count = req_count +% 2usize;
+                }
+                push_cfg_pc(tgt, true, true, n, &mut leaders, &mut has_normal_pred, &mut is_branch_tgt, &mut enqueued, &mut wl, &mut wl_len)?;
+                push_cfg_pc(fall, true, false, n, &mut leaders, &mut has_normal_pred, &mut is_branch_tgt, &mut enqueued, &mut wl, &mut wl_len)?;
+                break;
+            } else if op == 0x2Bu8 || op == 0x2Cu8 {
+                verify_switch_payload_and_targets(insns, pc, op, n, &mut is_payload, &mut sw_targets, &mut sw_len)?;
+                let fall = pc + w;
+                if req_count < 256usize {
+                    req_boundaries[req_count] = fall;
+                    req_count = req_count +% 1usize;
+                }
+                push_cfg_pc(fall, true, false, n, &mut leaders, &mut has_normal_pred, &mut is_branch_tgt, &mut enqueued, &mut wl, &mut wl_len)?;
+                let mut si: usize = 0usize;
+                while si < sw_len {
+                    let st = sw_targets[si];
+                    if req_count < 256usize {
+                        req_boundaries[req_count] = st;
+                        req_count = req_count +% 1usize;
+                    }
+                    push_cfg_pc(st, true, true, n, &mut leaders, &mut has_normal_pred, &mut is_branch_tgt, &mut enqueued, &mut wl, &mut wl_len)?;
+                    si = si +% 1usize;
+                }
+                break;
+            } else {
+                let next_pc = pc + w;
+                if next_pc >= n {
+                    return Result.Err(VerifyError.RangeOverflow);
+                }
+                has_normal_pred[next_pc] = true;
+                pc = next_pc;
+            }
         }
-        let cur_is_move_exc = op == 0x0Du8;
-        let idx_in_block: usize = if is_handler then 0usize else idx;
-        if !check_move_exception_first(is_handler, idx_in_block, cur_is_move_exc) {
-            return Result.Err(VerifyError.MoveExceptionNotFirst);
+    }
+
+    let mut rbi: usize = 0usize;
+    while rbi < req_count {
+        let bpc = req_boundaries[rbi];
+        if bpc >= n || !is_insn[bpc] || is_payload[bpc] || is_interior[bpc] {
+            return Result.Err(VerifyError.BadBranchTarget);
+        }
+        rbi = rbi +% 1usize;
+    }
+
+    let mut blk_starts = [0usize; 64];
+    let mut blk_ends = [0usize; 64];
+    let mut pc_to_blk = [255u8; 256];
+    let mut blk_count: usize = 0usize;
+    let mut cur_p: usize = 0usize;
+    let mut insn_count: usize = 0usize;
+    while cur_p < n {
+        if is_insn[cur_p] {
+            insn_count = insn_count +% 1usize;
+            if leaders[cur_p] {
+                if blk_count >= MAX_BASIC_BLOCKS {
+                    return Result.Err(VerifyError.TooManyBlocks);
+                }
+                pc_to_blk[cur_p] = blk_count as% u8;
+                blk_starts[blk_count] = cur_p;
+                if blk_count > 0usize && blk_ends[blk_count - 1usize] == 0usize {
+                    blk_ends[blk_count - 1usize] = cur_p;
+                }
+                blk_count = blk_count +% 1usize;
+            }
+            cur_p = cur_p +% widths[cur_p];
+        } else {
+            if blk_count > 0usize && blk_ends[blk_count - 1usize] == 0usize {
+                blk_ends[blk_count - 1usize] = cur_p;
+            }
+            cur_p = cur_p +% 1usize;
+        }
+    }
+    if blk_count > 0usize && blk_ends[blk_count - 1usize] == 0usize {
+        blk_ends[blk_count - 1usize] = n;
+    }
+
+    let empty_f = new_reg_frame(registers_size as usize)?;
+    let mut in_frames = [empty_f; 64];
+    let mut in_init = [false; 64];
+    let mut bq = [0usize; 64];
+    let mut b_enq = [false; 64];
+    let mut bq_head: usize = 0usize;
+    let mut bq_tail: usize = 0usize;
+
+    let param_base = (registers_size - ins_size) as usize;
+    let mut pi: usize = param_base;
+    while pi < (registers_size as usize) {
+        write_reg32(&mut in_frames[0usize], pi, DexType.Int32)?;
+        pi = pi +% 1usize;
+    }
+    in_init[0usize] = true;
+    bq[0usize] = 0usize;
+    b_enq[0usize] = true;
+    bq_tail = 1usize;
+
+    if has_handler {
+        let hb = pc_to_blk[handler_pc] as usize;
+        if hb < blk_count {
+            let mut hpi: usize = param_base;
+            while hpi < (registers_size as usize) {
+                write_reg32(&mut in_frames[hb], hpi, DexType.Int32)?;
+                hpi = hpi +% 1usize;
+            }
+            in_init[hb] = true;
+            if !b_enq[hb] {
+                bq[bq_tail] = hb;
+                b_enq[hb] = true;
+                bq_tail = bq_tail +% 1usize;
+            }
+        }
+    }
+
+    let mut steps: usize = 0usize;
+    let max_steps: usize = MAX_BASIC_BLOCKS * MAX_DEX_REGS * 4usize;
+    while bq_head != bq_tail {
+        if steps >= max_steps {
+            return Result.Err(VerifyError.TooManyBlocks);
+        }
+        steps = steps +% 1usize;
+        let bi = bq[bq_head % 64usize];
+        bq_head = bq_head +% 1usize;
+        b_enq[bi] = false;
+
+        let mut frame = in_frames[bi];
+        let b_start = blk_starts[bi];
+        let b_end = blk_ends[bi];
+        let is_h_blk = has_handler && b_start == handler_pc;
+        let norm_entry = has_normal_pred[b_start];
+
+        let mut pc = b_start;
+        let mut idx_in_block: usize = 0usize;
+        let mut prev_producer = false;
+        let mut out_t1: usize = n;
+        let mut out_t2: usize = n;
+        let mut has_sw_out = false;
+        let mut sw_out_pc: usize = 0usize;
+
+        while pc < b_end && is_insn[pc] {
+            let op = (insns[pc] & 0x00FFu16) as% u8;
+            let w = widths[pc];
+            step_reg_frame_insn(
+                insns,
+                pc,
+                op,
+                registers_size as usize,
+                prev_producer,
+                idx_in_block,
+                is_h_blk,
+                norm_entry,
+                is_branch_tgt[pc],
+                &mut frame,
+            )?;
+            prev_producer = is_move_result_producer(op);
+            idx_in_block = idx_in_block +% 1usize;
+
+            if op == 0x0Eu8 || op == 0x0Fu8 || op == 0x10u8 || op == 0x11u8 || op == 0x27u8 {
+                break;
+            } else if op == 0x28u8 || op == 0x29u8 || op == 0x2Au8 {
+                let mut rel_i64: i64 = 0i64;
+                if op == 0x28u8 {
+                    rel_i64 = (((insns[pc] >> 8u16) as% u8) as% i8) as i64;
+                } else if op == 0x29u8 {
+                    rel_i64 = (insns[pc + 1usize] as% i16) as i64;
+                } else {
+                    let Option.Some(r32) = read_insn_i32(insns, pc + 1usize) else {
+                        return Result.Err(VerifyError.BadBranchTarget);
+                    };
+                    rel_i64 = r32 as i64;
+                }
+                out_t1 = verify_branch_pc(pc, rel_i64, n)?;
+                break;
+            } else if op >= 0x32u8 && op <= 0x3Du8 {
+                let rel_i16 = insns[pc + 1usize] as% i16;
+                out_t1 = verify_branch_pc(pc, rel_i16 as i64, n)?;
+                out_t2 = pc + w;
+                break;
+            } else if op == 0x2Bu8 || op == 0x2Cu8 {
+                has_sw_out = true;
+                sw_out_pc = pc;
+                out_t1 = pc + w;
+                break;
+            }
+            let nxt = pc + w;
+            if nxt >= b_end {
+                out_t1 = nxt;
+                break;
+            }
+            pc = nxt;
         }
 
-        if op == 0x12u8 {
-            let dst = reg_a & 0x0Fusize;
-            write_reg32(&mut frame, dst, DexType.Int32)?;
-        } else if op == 0x13u8 || op == 0x14u8 || op == 0x15u8 {
-            write_reg32(&mut frame, reg_a, DexType.Int32)?;
-        } else if op == 0x16u8 || op == 0x17u8 || op == 0x18u8 || op == 0x19u8 {
-            write_reg_wide64(&mut frame, reg_a)?;
-        } else if op == 0x0Au8 {
-            write_reg32(&mut frame, reg_a, DexType.Int32)?;
-        } else if op == 0x0Bu8 {
-            write_reg_wide64(&mut frame, reg_a)?;
-        } else if op == 0x0Cu8 || op == 0x0Du8 {
-            write_reg32(&mut frame, reg_a, DexType.ObjRef)?;
-        } else if op == 0x28u8 {
-            let rel_u8 = (word >> 8u16) as% u8;
-            let rel_i8 = rel_u8 as% i8;
-            let target_i = (cur_pc as% i64) +% (rel_i8 as i64);
-            if target_i < 0i64 || (target_i as% usize) >= n {
-                return Result.Err(VerifyError.BadBranchTarget);
-            }
-            let target = target_i as% usize;
-            let on_b = is_target_on_boundary(target, &boundaries, insn_count);
-            validate_branch_target(target as% u32, n as% u32, on_b, insn_count)?;
-        } else if op == 0x29u8 {
-            let rel_i16 = insns[cur_pc + 1usize] as% i16;
-            let target_i = (cur_pc as% i64) +% (rel_i16 as i64);
-            if target_i < 0i64 || (target_i as% usize) >= n {
-                return Result.Err(VerifyError.BadBranchTarget);
-            }
-            let target = target_i as% usize;
-            let on_b = is_target_on_boundary(target, &boundaries, insn_count);
-            validate_branch_target(target as% u32, n as% u32, on_b, insn_count)?;
-        } else if op >= 0x32u8 && op <= 0x3Du8 {
-            let rel_i16 = insns[cur_pc + 1usize] as% i16;
-            let target_i = (cur_pc as% i64) +% (rel_i16 as i64);
-            if target_i < 0i64 || (target_i as% usize) >= n {
-                return Result.Err(VerifyError.BadBranchTarget);
-            }
-            let target = target_i as% usize;
-            let on_b = is_target_on_boundary(target, &boundaries, insn_count);
-            validate_branch_target(target as% u32, n as% u32, on_b, insn_count)?;
-        } else if op == 0x0Fu8 || op == 0x11u8 {
-            if reg_a >= (registers_size as usize) {
-                return Result.Err(VerifyError.InvalidRegIndex);
-            }
-        } else if op == 0x10u8 {
-            if !can_read_wide64(&frame, reg_a) {
-                return Result.Err(VerifyError.InvalidWidePair);
+        let mut succs = [0usize; 256];
+        let mut succ_cnt: usize = 0usize;
+        if out_t1 < n && pc_to_blk[out_t1] != 255u8 {
+            succs[succ_cnt] = pc_to_blk[out_t1] as usize;
+            succ_cnt = succ_cnt +% 1usize;
+        }
+        if out_t2 < n && pc_to_blk[out_t2] != 255u8 {
+            succs[succ_cnt] = pc_to_blk[out_t2] as usize;
+            succ_cnt = succ_cnt +% 1usize;
+        }
+        if has_sw_out {
+            let sw_op = (insns[sw_out_pc] & 0x00FFu16) as% u8;
+            verify_switch_payload_and_targets(insns, sw_out_pc, sw_op, n, &mut is_payload, &mut sw_targets, &mut sw_len)?;
+            let mut si: usize = 0usize;
+            while si < sw_len {
+                let st = sw_targets[si];
+                if st < n && pc_to_blk[st] != 255u8 && succ_cnt < 256usize {
+                    succs[succ_cnt] = pc_to_blk[st] as usize;
+                    succ_cnt = succ_cnt +% 1usize;
+                }
+                si = si +% 1usize;
             }
         }
-        prev_producer = is_move_result_producer(op);
-        idx = idx +% 1usize;
+        let mut sci: usize = 0usize;
+        while sci < succ_cnt {
+            let sb = succs[sci];
+            if !in_init[sb] {
+                in_frames[sb] = frame;
+                in_init[sb] = true;
+                if !b_enq[sb] {
+                    bq[bq_tail % 64usize] = sb;
+                    b_enq[sb] = true;
+                    bq_tail = bq_tail +% 1usize;
+                }
+            } else {
+                let changed = merge_reg_frames(&mut in_frames[sb], &frame)?;
+                if changed && !b_enq[sb] {
+                    bq[bq_tail % 64usize] = sb;
+                    b_enq[sb] = true;
+                    bq_tail = bq_tail +% 1usize;
+                }
+            }
+            sci = sci +% 1usize;
+        }
     }
     return Result.Ok(insn_count);
 }

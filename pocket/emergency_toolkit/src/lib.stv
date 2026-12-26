@@ -87,6 +87,8 @@ pub enum EmergencyError {
     InvalidUserCapMask,
     InvalidDialKind,
     EmergencyCallActive,
+    DeviceWipedLatched,
+    UnauthorizedCaller,
 }
 
 impl Copy for EmergencyError {}
@@ -426,7 +428,28 @@ pub fn emergency_dial_allowed(lock_state: DeviceLockState, number_code: u32) -> 
     }
 }
 
+pub fn is_emergency_wiped(lock_state: DeviceLockState) -> bool {
+    match lock_state {
+        DeviceLockState.EmergencyWiped => {
+            return true;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
 pub fn emergency_set_lock_state(state: &mut EmergencyDialerState, next_state: DeviceLockState) {
+    if is_emergency_wiped(state.lock_state) {
+        state.lock_state = DeviceLockState.EmergencyWiped;
+        clear_normal_queue(state);
+        if state.active_call.active && state.active_call.dial_kind == DIAL_NORMAL_CALL {
+            state.active_call = empty_active_call_slot();
+        }
+        state.active_call.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+        state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+        return;
+    }
     state.lock_state = next_state;
     if !is_device_unlocked(next_state) {
         clear_normal_queue(state);
@@ -436,6 +459,22 @@ pub fn emergency_set_lock_state(state: &mut EmergencyDialerState, next_state: De
         state.active_call.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
         state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
     }
+}
+
+pub fn emergency_set_lock_state_verified(
+    state: &mut EmergencyDialerState,
+    next_state: DeviceLockState,
+    unlock_verified: bool
+) -> Result<(), EmergencyError> {
+    if is_emergency_wiped(state.lock_state) {
+        emergency_set_lock_state(state, DeviceLockState.EmergencyWiped);
+        return Result.Err(EmergencyError.DeviceWipedLatched);
+    }
+    if is_device_unlocked(next_state) && !unlock_verified {
+        return Result.Err(EmergencyError.UnauthorizedCaller);
+    }
+    emergency_set_lock_state(state, next_state);
+    return Result.Ok(());
 }
 
 pub fn dialer_request_user_caps(state: &mut EmergencyDialerState, requested_caps: u32) -> Result<(), EmergencyError> {
@@ -469,7 +508,11 @@ pub fn emergency_place_call(state: &mut EmergencyDialerState, req: CallRequest) 
             state.blocked_cap_leaks = sat_inc_u64(state.blocked_cap_leaks);
         }
         if state.active_call.active && state.active_call.dial_kind == DIAL_EMERGENCY_112_911 {
-            return Result.Err(EmergencyError.EmergencyCallActive);
+            clear_normal_queue(state);
+            state.queued_normal_calls = 0u32;
+            state.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+            state.active_call.exposed_user_caps = EMERGENCY_EXPOSED_USER_CAPS;
+            return Result.Ok(state.active_call);
         }
         let mut preempted: u32 = state.queued_normal_calls;
         if state.active_call.active && state.active_call.dial_kind == DIAL_NORMAL_CALL {
@@ -544,6 +587,16 @@ pub fn end_emergency_call(state: &mut EmergencyDialerState) -> ActiveCallSlot {
         return cleared;
     }
     return state.active_call;
+}
+
+pub fn end_emergency_call_checked(
+    state: &mut EmergencyDialerState,
+    caller_authorized: bool
+) -> Result<ActiveCallSlot, EmergencyError> {
+    if !caller_authorized {
+        return Result.Err(EmergencyError.UnauthorizedCaller);
+    }
+    return Result.Ok(end_emergency_call(state));
 }
 
 pub fn end_normal_call(state: &mut EmergencyDialerState) -> ActiveCallSlot {

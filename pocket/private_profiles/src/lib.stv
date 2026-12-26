@@ -30,8 +30,13 @@ pub enum ProfileError {
     ProfileNotFound,
     NotPrivateSpaceProfile,
     ProfileLocked,
+    ProfileAlreadyUnlocked,
     ProfileKeyZeroed,
     ProfileFrozen,
+    DestUnavailable,
+    DeviceLocked,
+    AuthenticationRequired,
+    AuthenticationFailed,
     CrossProfileVfsDenied,
     CrossProfileDbDenied,
     CrossProfileClipboardDenied,
@@ -87,6 +92,8 @@ impl Copy for CrossProfileRequest {}
 
 pub struct ProfileManager {
     profiles: [ProfileRecord; 4],
+    expected_auth_tokens: [u64; 4],
+    device_unlocked: bool,
     profile_count: usize,
     lock_transitions: u64,
     unlock_transitions: u64,
@@ -129,6 +136,8 @@ pub fn profile_manager_new() -> ProfileManager {
     let empty: ProfileRecord = empty_profile_record();
     return ProfileManager.{
         profiles: [empty; 4],
+        expected_auth_tokens: [0u64; 4],
+        device_unlocked: true,
         profile_count: 0usize,
         lock_transitions: 0u64,
         unlock_transitions: 0u64,
@@ -236,8 +245,10 @@ pub fn profile_manager_init(mgr: &mut ProfileManager) {
     let mut i: usize = 0usize;
     while i < MAX_PROFILES {
         mgr.profiles[i] = empty_profile_record();
+        mgr.expected_auth_tokens[i] = 0u64;
         i = i + 1usize;
     }
+    mgr.device_unlocked = true;
     mgr.profile_count = 0usize;
     mgr.lock_transitions = 0u64;
     mgr.unlock_transitions = 0u64;
@@ -272,6 +283,77 @@ pub fn get_profile(mgr: &ProfileManager, profile_id: u32) -> Result<ProfileRecor
         return Result.Err(ProfileError.ProfileNotFound);
     }
     return Result.Ok(mgr.profiles[idx]);
+}
+
+pub fn make_profile_file_handle(vfs_ns_id: u32, local_file_id: u32) -> u64 {
+    if vfs_ns_id == 0u32 || local_file_id == 0u32 {
+        return 0u64;
+    }
+    return ((vfs_ns_id as u64) << 32u64) | (local_file_id as u64);
+}
+
+pub fn set_manager_device_unlocked(mgr: &mut ProfileManager, unlocked: bool) {
+    mgr.device_unlocked = unlocked;
+    if !unlocked {
+        let _ = lock_all_private_spaces(mgr);
+    }
+    barriers.compiler_fence();
+    barriers.dsb_ish();
+}
+
+pub fn set_profile_auth_token(
+    mgr: &mut ProfileManager,
+    profile_id: u32,
+    auth_token: u64
+) -> Result<(), ProfileError> {
+    if profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
+        return Result.Err(ProfileError.InvalidProfileId);
+    }
+    if auth_token == 0u64 {
+        return Result.Err(ProfileError.AuthenticationRequired);
+    }
+    let idx: usize = find_profile_slot(mgr, profile_id);
+    if idx >= MAX_PROFILES {
+        return Result.Err(ProfileError.ProfileNotFound);
+    }
+    mgr.expected_auth_tokens[idx] = auth_token;
+    barriers.compiler_fence();
+    return Result.Ok(());
+}
+
+pub fn provision_profile_with_auth(
+    mgr: &mut ProfileManager,
+    profile_id: u32,
+    profile_kind: u32,
+    fbe_key_slot: u32,
+    vfs_ns_id: u32,
+    mvcc_db_id: u32,
+    clipboard_id: u32,
+    binder_table_id: u32,
+    auth_token: u64
+) -> Result<usize, ProfileError> {
+    if auth_token == 0u64 {
+        return Result.Err(ProfileError.AuthenticationRequired);
+    }
+    match provision_profile(
+        mgr,
+        profile_id,
+        profile_kind,
+        fbe_key_slot,
+        vfs_ns_id,
+        mvcc_db_id,
+        clipboard_id,
+        binder_table_id
+    ) {
+        Result.Ok(idx) => {
+            mgr.expected_auth_tokens[idx] = auth_token;
+            barriers.compiler_fence();
+            return Result.Ok(idx);
+        }
+        Result.Err(err) => {
+            return Result.Err(err);
+        }
+    }
 }
 
 pub fn provision_profile(
@@ -336,6 +418,7 @@ pub fn provision_profile(
         barrier_count: 0u64,
         active: true,
     };
+    mgr.expected_auth_tokens[free_idx] = 0u64;
     mgr.profile_count = mgr.profile_count + 1usize;
     barriers.compiler_fence();
     barriers.dsb_ish();
@@ -359,9 +442,20 @@ fn zeroize_and_lock_slot(mgr: &mut ProfileManager, idx: usize) -> bool {
     return was_unlocked;
 }
 
-pub fn unlock_profile(mgr: &mut ProfileManager, profile_id: u32, key_word: u64) -> Result<(), ProfileError> {
+pub fn unlock_profile(
+    mgr: &mut ProfileManager,
+    profile_id: u32,
+    key_word: u64,
+    auth_token: u64
+) -> Result<(), ProfileError> {
+    if !mgr.device_unlocked {
+        return Result.Err(ProfileError.DeviceLocked);
+    }
     if profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
         return Result.Err(ProfileError.InvalidProfileId);
+    }
+    if auth_token == 0u64 {
+        return Result.Err(ProfileError.AuthenticationRequired);
     }
     if key_word == 0u64 {
         return Result.Err(ProfileError.InvalidKeyWord);
@@ -369,6 +463,12 @@ pub fn unlock_profile(mgr: &mut ProfileManager, profile_id: u32, key_word: u64) 
     let idx: usize = find_profile_slot(mgr, profile_id);
     if idx >= MAX_PROFILES {
         return Result.Err(ProfileError.ProfileNotFound);
+    }
+    if mgr.profiles[idx].state == PROFILE_STATE_RUNNING_UNLOCKED {
+        return Result.Err(ProfileError.ProfileAlreadyUnlocked);
+    }
+    if mgr.expected_auth_tokens[idx] == 0u64 || auth_token != mgr.expected_auth_tokens[idx] {
+        return Result.Err(ProfileError.AuthenticationFailed);
     }
     let mut i: usize = 0usize;
     while i < MAX_PROFILES {
@@ -405,13 +505,6 @@ pub fn unlock_profile(mgr: &mut ProfileManager, profile_id: u32, key_word: u64) 
             }
         }
         j = j + 1usize;
-    }
-    if base.state == PROFILE_STATE_RUNNING_UNLOCKED {
-        mgr.profiles[idx].fbe_root_key_word = 0u64;
-        barriers.compiler_fence();
-        barriers.dsb_ish();
-        mgr.profiles[idx].dsb_ish_issued = true;
-        mgr.profiles[idx].barrier_count = sat_inc_u64(mgr.profiles[idx].barrier_count);
     }
     mgr.profiles[idx].fbe_root_key_word = key_word;
     mgr.profiles[idx].notifications_visible = true;
@@ -465,9 +558,15 @@ pub fn lock_all_private_spaces(mgr: &mut ProfileManager) -> usize {
     return locked_count;
 }
 
-pub fn evaluate_cross_profile_gate(src: ProfileRecord, dst: ProfileRecord, req: CrossProfileRequest) -> Result<(), ProfileError> {
-    if !src.active || !dst.active {
+pub fn evaluate_cross_profile_gate(mgr: &ProfileManager, src: ProfileRecord, dst: ProfileRecord, req: CrossProfileRequest) -> Result<(), ProfileError> {
+    if !mgr.device_unlocked {
+        return Result.Err(ProfileError.DestUnavailable);
+    }
+    if !src.active {
         return Result.Err(ProfileError.ProfileNotFound);
+    }
+    if !dst.active {
+        return Result.Err(ProfileError.DestUnavailable);
     }
     if src.profile_id != req.src_profile_id || dst.profile_id != req.dst_profile_id {
         return Result.Err(ProfileError.InvalidProfileId);
@@ -502,13 +601,13 @@ pub fn evaluate_cross_profile_gate(src: ProfileRecord, dst: ProfileRecord, req: 
         }
         CrossProfileResource.ShareSheet => {
             if src.state != PROFILE_STATE_RUNNING_UNLOCKED || dst.state != PROFILE_STATE_RUNNING_UNLOCKED {
-                return Result.Err(ProfileError.ProfileLocked);
+                return Result.Err(ProfileError.DestUnavailable);
             }
             if src.fbe_root_key_word == 0u64 || dst.fbe_root_key_word == 0u64 {
-                return Result.Err(ProfileError.ProfileKeyZeroed);
+                return Result.Err(ProfileError.DestUnavailable);
             }
             if src.apps_frozen || dst.apps_frozen {
-                return Result.Err(ProfileError.ProfileFrozen);
+                return Result.Err(ProfileError.DestUnavailable);
             }
             if !req.user_confirmed {
                 return Result.Err(ProfileError.ShareSheetUnconfirmed);
@@ -519,7 +618,9 @@ pub fn evaluate_cross_profile_gate(src: ProfileRecord, dst: ProfileRecord, req: 
             if !req.single_file {
                 return Result.Err(ProfileError.ShareSheetMultipleFilesDenied);
             }
-            if req.file_handle == 0u64 {
+            if req.file_handle == 0u64
+                || ((req.file_handle >> 32u64) as% u32) != src.vfs_ns_id
+                || (req.file_handle & 0xFFFF_FFFFu64) == 0u64 {
                 return Result.Err(ProfileError.ShareSheetInvalidHandle);
             }
             return Result.Ok(());
@@ -582,6 +683,9 @@ fn record_access_denial(mgr: &mut ProfileManager, resource: CrossProfileResource
         ProfileError.ProfileFrozen => {
             record_channel_denial(mgr, resource);
         }
+        ProfileError.DestUnavailable => {
+            record_channel_denial(mgr, resource);
+        }
         ProfileError.DisjointNamespaceViolation => {
             mgr.blocked_other_denials = sat_inc_u64(mgr.blocked_other_denials);
         }
@@ -598,19 +702,27 @@ fn record_access_denial(mgr: &mut ProfileManager, resource: CrossProfileResource
 }
 
 pub fn check_cross_profile_access(mgr: &mut ProfileManager, req: CrossProfileRequest) -> Result<(), ProfileError> {
+    if !mgr.device_unlocked {
+        record_access_denial(mgr, req.resource, ProfileError.DestUnavailable);
+        return Result.Err(ProfileError.DestUnavailable);
+    }
     if req.src_profile_id >= MAX_PROFILE_ID_EXCLUSIVE || req.dst_profile_id >= MAX_PROFILE_ID_EXCLUSIVE {
         record_access_denial(mgr, req.resource, ProfileError.InvalidProfileId);
         return Result.Err(ProfileError.InvalidProfileId);
     }
     let src_idx: usize = find_profile_slot(mgr, req.src_profile_id);
-    let dst_idx: usize = find_profile_slot(mgr, req.dst_profile_id);
-    if src_idx >= MAX_PROFILES || dst_idx >= MAX_PROFILES {
+    if src_idx >= MAX_PROFILES {
         record_access_denial(mgr, req.resource, ProfileError.ProfileNotFound);
         return Result.Err(ProfileError.ProfileNotFound);
     }
+    let dst_idx: usize = find_profile_slot(mgr, req.dst_profile_id);
+    if dst_idx >= MAX_PROFILES {
+        record_access_denial(mgr, req.resource, ProfileError.DestUnavailable);
+        return Result.Err(ProfileError.DestUnavailable);
+    }
     let src: ProfileRecord = mgr.profiles[src_idx];
     let dst: ProfileRecord = mgr.profiles[dst_idx];
-    match evaluate_cross_profile_gate(src, dst, req) {
+    match evaluate_cross_profile_gate(mgr, src, dst, req) {
         Result.Ok(_) => {
             if req.src_profile_id != req.dst_profile_id {
                 mgr.allowed_sharesheet_transfers = sat_inc_u64(mgr.allowed_sharesheet_transfers);
