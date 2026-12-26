@@ -1356,4 +1356,133 @@ theorem guestPoolContains_implies_in_range (seeded : Bool) (basePa totalPages pa
   · omega
   · omega
 
+def afUnix32 : BitVec 32 := BitVec.ofNat 32 1
+def afInet32 : BitVec 32 := BitVec.ofNat 32 2
+def sockStream32 : BitVec 32 := BitVec.ofNat 32 1
+def sockDgram32 : BitVec 32 := BitVec.ofNat 32 2
+def sockNonblock32 : BitVec 32 := BitVec.ofNat 32 2048
+def sockCloexec32 : BitVec 32 := BitVec.ofNat 32 524288
+
+def errnoEperm : Int := -1
+def errnoEbadf : Int := -9
+def errnoEinval : Int := -22
+def errnoEnosys : Int := -38
+def errnoEnotsock : Int := -88
+def errnoEafnosupport : Int := -97
+
+def userRangeOk64 (addr len : BitVec 64) : Bool :=
+  addr.toNat != 0 &&
+  addr.toNat < el0UserLimit64.toNat &&
+  len.toNat <= el0UserLimit64.toNat - addr.toNat
+
+theorem userRangeOk64_implies_no_overflow_and_below_limit (addr len : BitVec 64)
+    (h : userRangeOk64 addr len = true) :
+    addr.toNat > 0 ∧
+    addr.toNat + len.toNat ≤ el0UserLimit64.toNat ∧
+    addr.toNat + len.toNat < 2 ^ 64 := by
+  unfold userRangeOk64 at h
+  simp only [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq] at h
+  have hel : el0UserLimit64.toNat < 2 ^ 64 := el0UserLimit64.isLt
+  omega
+
+theorem userRangeOk64_rejects_null_wrap_and_kernel :
+    userRangeOk64 (BitVec.ofNat 64 0) (BitVec.ofNat 64 16) = false ∧
+    userRangeOk64 (BitVec.ofNat 64 0xFFFFFFFFFFFFFFF0) (BitVec.ofNat 64 32) = false ∧
+    userRangeOk64 (BitVec.ofNat 64 0x0000FFFFFFFFFFF0) (BitVec.ofNat 64 32) = false ∧
+    userRangeOk64 el0UserLimit64 (BitVec.ofNat 64 1) = false := by
+  decide
+
+def validateSocketArgs (domain rawType : BitVec 32) : Except Int Unit :=
+  if domain != afUnix32 && domain != afInet32 then
+    Except.error errnoEafnosupport
+  else
+    let baseType := rawType.toNat &&& 0xF
+    let extra := rawType.toNat &&& (0xFFFFFFFF ^^^ 0xF)
+    let allowedExtra := sockNonblock32.toNat ||| sockCloexec32.toNat
+    if (baseType != sockStream32.toNat && baseType != sockDgram32.toNat) ||
+        (extra &&& (0xFFFFFFFF ^^^ allowedExtra)) != 0 then
+      Except.error errnoEinval
+    else
+      Except.ok ()
+
+theorem validateSocketArgs_rejects_bad_family (domain rawType : BitVec 32)
+    (hnotUnix : domain ≠ afUnix32) (hnotInet : domain ≠ afInet32) :
+    validateSocketArgs domain rawType = Except.error errnoEafnosupport := by
+  unfold validateSocketArgs
+  have h1 : (domain != afUnix32) = true := bne_iff_ne.mpr hnotUnix
+  have h2 : (domain != afInet32) = true := bne_iff_ne.mpr hnotInet
+  simp [h1, h2]
+
+theorem validateSocketArgs_rejects_bad_type_flags (domain rawType : BitVec 32)
+    (hfam : domain = afUnix32 ∨ domain = afInet32)
+    (hbad : (rawType.toNat &&& 0xF ≠ 1 ∧ rawType.toNat &&& 0xF ≠ 2) ∨
+      ((rawType.toNat &&& (0xFFFFFFFF ^^^ 0xF)) &&&
+        (0xFFFFFFFF ^^^ (sockNonblock32.toNat ||| sockCloexec32.toNat))) ≠ 0) :
+    validateSocketArgs domain rawType = Except.error errnoEinval := by
+  unfold validateSocketArgs
+  have hcond : (domain != afUnix32 && domain != afInet32) = false := by
+    rcases hfam with rfl | rfl <;> decide
+  simp only [hcond, Bool.false_eq_true, ↓reduceIte]
+  rcases hbad with ⟨hb1, hb2⟩ | hfl
+  · have h1 : ((rawType.toNat &&& 0xF) != sockStream32.toNat) = true := bne_iff_ne.mpr hb1
+    have h2 : ((rawType.toNat &&& 0xF) != sockDgram32.toNat) = true := bne_iff_ne.mpr hb2
+    simp [h1, h2]
+  · have hfl' : rawType.toNat &&& 4294967280 &&&
+        (4294967295 ^^^ (sockNonblock32.toNat ||| sockCloexec32.toNat)) ≠ 0 := by
+      simpa using hfl
+    simp [hfl']
+
+theorem validateSocketArgs_accepts_unix_inet_valid :
+    validateSocketArgs afUnix32 sockStream32 = Except.ok () ∧
+    validateSocketArgs afInet32 (sockStream32 ||| sockNonblock32 ||| sockCloexec32) = Except.ok () ∧
+    validateSocketArgs afInet32 sockDgram32 = Except.ok () := by
+  exact ⟨rfl, rfl, rfl⟩
+
+def checkSockFdOk (active isSock : Bool) : Except Int Unit :=
+  if !active then Except.error errnoEbadf
+  else if !isSock then Except.error errnoEnotsock
+  else Except.ok ()
+
+theorem checkSockFdOk_requires_active_socket (active isSock : Bool)
+    (h : checkSockFdOk active isSock = Except.ok ()) :
+    active = true ∧ isSock = true := by
+  unfold checkSockFdOk at h
+  cases active <;> cases isSock <;> simp_all
+
+def newfstatatBufOk (v : VmaPermState) (bufVa : BitVec 64) : Bool :=
+  v.active &&
+  isValidWxProt v.prot &&
+  ((v.prot.toNat &&& protWrite32.toNat) != 0) &&
+  ((v.prot.toNat &&& protExec32.toNat) == 0) &&
+  userRangeOk64 bufVa (BitVec.ofNat 64 128) &&
+  v.startVa.toNat <= bufVa.toNat &&
+  v.len.toNat <= el0UserLimit64.toNat - v.startVa.toNat &&
+  bufVa.toNat + 128 <= v.startVa.toNat + v.len.toNat
+
+theorem newfstatatBufOk_preserves_wx_and_bounds (v : VmaPermState) (bufVa : BitVec 64)
+    (h : newfstatatBufOk v bufVa = true) :
+    isValidWxProt v.prot = true ∧
+    (v.prot.toNat &&& protWrite32.toNat) ≠ 0 ∧
+    (v.prot.toNat &&& protExec32.toNat) = 0 ∧
+    bufVa.toNat + 128 ≤ el0UserLimit64.toNat := by
+  unfold newfstatatBufOk at h
+  simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at h
+  have hrange := userRangeOk64_implies_no_overflow_and_below_limit bufVa (BitVec.ofNat 64 128) h.1.1.1.2
+  have h128 : (BitVec.ofNat 64 128).toNat = 128 := rfl
+  rw [h128] at hrange
+  exact ⟨h.1.1.1.1.1.1.2, h.1.1.1.1.1.2, h.1.1.1.1.2, hrange.2.1⟩
+
+theorem newfstatatBufOk_rejects_ro_and_exec (startVa len bufVa : BitVec 64) :
+    newfstatatBufOk { active := true, startVa := startVa, len := len, prot := protRead32, maxProt := protRead32 } bufVa = false ∧
+    newfstatatBufOk { active := true, startVa := startVa, len := len, prot := protRead32 ||| protExec32, maxProt := protRead32 ||| protExec32 } bufVa = false := by
+  unfold newfstatatBufOk
+  simp [protRead32, protWrite32, protExec32]
+
+def dispatchChrootResult (_path : BitVec 64) : Int := errnoEperm
+def dispatchShmResult : Int := errnoEnosys
+
+theorem chroot_always_eperm_and_shm_enosys (path : BitVec 64) :
+    dispatchChrootResult path = errnoEperm ∧ dispatchShmResult = errnoEnosys := by
+  exact ⟨rfl, rfl⟩
+
 end BraceSys

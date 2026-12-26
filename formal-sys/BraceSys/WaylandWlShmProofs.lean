@@ -77,6 +77,8 @@ inductive WlObjKind where
   | dataOffer
   | dataDevice
   | pointer
+  | region
+  | xdgPositioner
   deriving DecidableEq, Repr
 
 structure MemfdBacking where
@@ -1185,5 +1187,199 @@ theorem destroyParentSurfaceDetachesChildren_no_dangling_parent
       subst hs
       simp only [Bool.and_eq_true, beq_iff_eq] at h1 h2
       exact ⟨fun heq => h1 ⟨⟨hact, hdom⟩, heq⟩, fun heq => h2 ⟨⟨hact, hdom⟩, heq⟩⟩
+
+def verifyDomainObjKind (objs : List WlObjEntry) (domainId objId : BitVec 32) (expected : WlObjKind) : Bool :=
+  objs.any (fun o => o.active && o.domainId == domainId && o.objectId == objId && o.kind == expected)
+
+def verifyOptionalDomainRegion (objs : List WlObjEntry) (domainId regionId : BitVec 32) : Bool :=
+  regionId == 0#32 || verifyDomainObjKind objs domainId regionId .region
+
+def verifyDomainSeat (objs : List WlObjEntry) (domainId seatId : BitVec 32) : Bool :=
+  verifyDomainObjKind objs domainId seatId .seat
+
+def validateSurfaceBufferScale (scale : Int) : Bool :=
+  1 ≤ scale && scale ≤ 8
+
+def validateSurfaceBufferTransform (transform : Int) : Bool :=
+  0 ≤ transform && transform ≤ 7
+
+theorem verifyDomainObjKind_rejects_cross_domain
+    (objs : List WlObjEntry) (dom objId : BitVec 32) (expected : WlObjKind)
+    (hnone : ∀ o ∈ objs, o.active = true → o.objectId = objId → o.kind = expected → o.domainId ≠ dom) :
+    verifyDomainObjKind objs dom objId expected = false := by
+  unfold verifyDomainObjKind
+  rw [Bool.eq_false_iff]
+  intro h
+  rw [List.any_eq_true] at h
+  rcases h with ⟨o, hmem, ho⟩
+  simp only [Bool.and_eq_true, beq_iff_eq] at ho
+  exact hnone o hmem ho.1.1.1 ho.1.2 ho.2 ho.1.1.2
+
+theorem verifyOptionalDomainRegion_rejects_cross_domain
+    (objs : List WlObjEntry) (dom regionId : BitVec 32)
+    (hnz : regionId ≠ 0#32)
+    (hnone : ∀ o ∈ objs, o.active = true → o.objectId = regionId → o.kind = .region → o.domainId ≠ dom) :
+    verifyOptionalDomainRegion objs dom regionId = false := by
+  unfold verifyOptionalDomainRegion
+  have h1 : (regionId == 0#32) = false := beq_false_of_ne hnz
+  have h2 := verifyDomainObjKind_rejects_cross_domain objs dom regionId .region hnone
+  simp [h1, h2]
+
+theorem verifyOptionalDomainRegion_rejects_wrong_kind
+    (objs : List WlObjEntry) (dom regionId : BitVec 32)
+    (hnz : regionId ≠ 0#32)
+    (hnone : ∀ o ∈ objs, o.active = true → o.domainId = dom → o.objectId = regionId → o.kind ≠ .region) :
+    verifyOptionalDomainRegion objs dom regionId = false := by
+  unfold verifyOptionalDomainRegion
+  have h1 : (regionId == 0#32) = false := beq_false_of_ne hnz
+  have h2 : verifyDomainObjKind objs dom regionId .region = false := by
+    unfold verifyDomainObjKind
+    rw [Bool.eq_false_iff]
+    intro h
+    rw [List.any_eq_true] at h
+    rcases h with ⟨o, hmem, ho⟩
+    simp only [Bool.and_eq_true, beq_iff_eq] at ho
+    exact hnone o hmem ho.1.1.1 ho.1.1.2 ho.1.2 ho.2
+  simp [h1, h2]
+
+theorem verifyDomainSeat_rejects_cross_domain
+    (objs : List WlObjEntry) (dom seatId : BitVec 32)
+    (hnone : ∀ o ∈ objs, o.active = true → o.objectId = seatId → o.kind = .seat → o.domainId ≠ dom) :
+    verifyDomainSeat objs dom seatId = false :=
+  verifyDomainObjKind_rejects_cross_domain objs dom seatId .seat hnone
+
+theorem verifyDomainSeat_rejects_wrong_kind
+    (objs : List WlObjEntry) (dom seatId : BitVec 32)
+    (hnone : ∀ o ∈ objs, o.active = true → o.domainId = dom → o.objectId = seatId → o.kind ≠ .seat) :
+    verifyDomainSeat objs dom seatId = false := by
+  unfold verifyDomainSeat verifyDomainObjKind
+  rw [Bool.eq_false_iff]
+  intro h
+  rw [List.any_eq_true] at h
+  rcases h with ⟨o, hmem, ho⟩
+  simp only [Bool.and_eq_true, beq_iff_eq] at ho
+  exact hnone o hmem ho.1.1.1 ho.1.1.2 ho.1.2 ho.2
+
+theorem validateSurfaceBufferScale_bounds (scale : Int)
+    (h : validateSurfaceBufferScale scale = true) :
+    1 ≤ scale ∧ scale ≤ 8 := by
+  unfold validateSurfaceBufferScale at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h
+
+theorem validateSurfaceBufferTransform_bounds (transform : Int)
+    (h : validateSurfaceBufferTransform transform = true) :
+    0 ≤ transform ∧ transform ≤ 7 := by
+  unfold validateSurfaceBufferTransform at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h
+
+theorem wlCreateSurfaceAtomic_client_z_lt_hud
+    (srv srv' : WlShmServerState) (dom surfId x y z : BitVec 32)
+    (hclient : dom.toNat ≠ 0)
+    (hok : wlCreateSurfaceAtomic srv dom surfId x y z = Except.ok srv') :
+    z.toNat < wlZSplitDivider.toNat ∧ z.toNat < wlZSystemHud.toNat := by
+  unfold wlCreateSurfaceAtomic at hok
+  have hdiv : wlZSplitDivider.toNat ≤ wlZSystemHud.toNat := by decide
+  by_cases h1 : surfId.toNat = 0
+  · simp [h1] at hok
+  · by_cases h2 : srv.activeDomains.contains dom = false
+    · have hnotmem : dom ∉ srv.activeDomains := by
+        intro hm
+        have hc : srv.activeDomains.contains dom = true := List.contains_iff_mem.mpr hm
+        rw [hc] at h2
+        cases h2
+      simp [h1, hnotmem] at hok
+    · have hact : srv.activeDomains.contains dom = true := by
+        cases hc : srv.activeDomains.contains dom <;> simp_all
+      by_cases hz : z.toNat ≥ wlZSplitDivider.toNat
+      · have hrej := wlCreateSurfaceAtomic_rejects_client_z_ge_split_divider srv dom surfId x y z h1 hact hclient hz
+        unfold wlCreateSurfaceAtomic at hrej
+        rw [hrej] at hok
+        cases hok
+      · have hlt : z.toNat < wlZSplitDivider.toNat := Nat.lt_of_not_ge hz
+        exact ⟨hlt, Nat.lt_of_lt_of_le hlt hdiv⟩
+
+theorem toolkit_surface_z_never_occludes_system_hud
+    (target : WlSurfaceEntry) (others : List WlSurfaceEntry) (sw sh : BitVec 32)
+    (hclient : target.zOrder.toNat < wlZSplitDivider.toNat)
+    (hHudNonEmpty : (computePrivacyHudRect sw sh).w.toNat > 0 ∧ (computePrivacyHudRect sw sh).h.toNat > 0)
+    (hoverlap : rectsOverlapU32 target.x target.y target.width target.height
+      (computePrivacyHudRect sw sh).x (computePrivacyHudRect sw sh).y
+      (computePrivacyHudRect sw sh).w (computePrivacyHudRect sw sh).h = true) :
+    target.zOrder.toNat < wlZSystemHud.toNat ∧
+    isSurfaceUnoccludedWithHud target others sw sh true = false := by
+  have hdiv : wlZSplitDivider.toNat ≤ wlZSystemHud.toNat := by decide
+  exact ⟨Nat.lt_of_lt_of_le hclient hdiv,
+    hud_privacy_indicator_occludes_overlapping_client_surface target others sw sh hclient hHudNonEmpty hoverlap⟩
+
+structure FrameSerialState where
+  nextSerial : Nat
+  pendingFrameCbId : BitVec 32
+  configuredSerial : Nat
+  deriving DecidableEq, Repr
+
+def commitFrameCallback (st : FrameSerialState) : FrameSerialState × Option (BitVec 32 × Nat) :=
+  if st.pendingFrameCbId == 0#32 then
+    (st, none)
+  else
+    ({ st with nextSerial := st.nextSerial + 1, pendingFrameCbId := 0#32 },
+     some (st.pendingFrameCbId, st.nextSerial))
+
+def emitConfigureSerial (st : FrameSerialState) : FrameSerialState × Nat :=
+  ({ st with nextSerial := st.nextSerial + 1, configuredSerial := st.nextSerial },
+   st.nextSerial)
+
+theorem commitFrameCallback_clears_pending_and_advances_serial
+    (st : FrameSerialState) (hnz : st.pendingFrameCbId ≠ 0#32) :
+    let r := commitFrameCallback st
+    r.1.pendingFrameCbId = 0#32 ∧
+    r.1.nextSerial = st.nextSerial + 1 ∧
+    r.1.nextSerial > st.nextSerial ∧
+    r.2 = some (st.pendingFrameCbId, st.nextSerial) := by
+  unfold commitFrameCallback
+  have hf : (st.pendingFrameCbId == 0#32) = false := beq_false_of_ne hnz
+  simp [hf]
+
+theorem commitFrameCallback_noop_when_no_pending_cb
+    (st : FrameSerialState) (hz : st.pendingFrameCbId = 0#32) :
+    commitFrameCallback st = (st, none) := by
+  unfold commitFrameCallback
+  simp [hz]
+
+theorem emitConfigureSerial_strictly_monotone (st : FrameSerialState) :
+    let r1 := emitConfigureSerial st
+    let r2 := emitConfigureSerial r1.1
+    r1.2 = st.nextSerial ∧
+    r2.2 = st.nextSerial + 1 ∧
+    r2.2 > r1.2 ∧
+    r2.1.configuredSerial > r1.1.configuredSerial := by
+  unfold emitConfigureSerial
+  dsimp only
+  omega
+
+theorem frame_and_configure_serials_strictly_increasing
+    (st : FrameSerialState) (hnz : st.pendingFrameCbId ≠ 0#32) :
+    let r1 := commitFrameCallback st
+    let r2 := emitConfigureSerial r1.1
+    r2.2 > st.nextSerial ∧ r2.1.nextSerial > r2.2 := by
+  unfold commitFrameCallback emitConfigureSerial
+  have hf : (st.pendingFrameCbId == 0#32) = false := beq_false_of_ne hnz
+  simp only [hf, Bool.false_eq_true, ↓reduceIte]
+  omega
+
+theorem witness_toolkit_opcodes_negative_exploits_rejected :
+    let objs : List WlObjEntry :=
+      [ { active := true, objectId := 60#32, domainId := 1#32, kind := .region, auxId := 0#32 }
+      , { active := true, objectId := 13#32, domainId := 1#32, kind := .seat, auxId := 4#32 } ]
+    verifyOptionalDomainRegion objs 2#32 60#32 = false ∧
+    verifyOptionalDomainRegion objs 1#32 13#32 = false ∧
+    verifyOptionalDomainRegion objs 1#32 0#32 = true ∧
+    verifyDomainSeat objs 2#32 13#32 = false ∧
+    verifyDomainSeat objs 1#32 60#32 = false ∧
+    validateSurfaceBufferScale 0 = false ∧
+    validateSurfaceBufferScale 9 = false ∧
+    validateSurfaceBufferTransform 8 = false := by
+  decide
 
 end BraceSys

@@ -27,6 +27,7 @@ pub enum FdKind {
     PipeWrite,
     EventFd,
     UnixSock,
+    InetSock,
     PtyMaster,
     PtySlave,
     TimerFd,
@@ -39,6 +40,22 @@ pub enum FdKind {
 }
 
 impl Copy for FdKind {}
+
+pub struct InetSockMeta {
+    pub active: bool,
+    pub domain: u32,
+    pub sock_type: u32,
+    pub bound: bool,
+    pub listening: bool,
+    pub connected: bool,
+    pub shut_rd: bool,
+    pub shut_wr: bool,
+    pub local_port: u16,
+    pub peer_ip: u32,
+    pub peer_port: u16,
+}
+
+impl Copy for InetSockMeta {}
 
 pub struct SyscallArgs {
     pub nr_id: usize,
@@ -94,6 +111,8 @@ pub struct LinuxdContext {
     pub inotifys: [epoll_pipe.InotifyInstance; 4],
     pub socks: [socket_pty.UnixSockEnd; 8],
     pub sock_peer_idx: [u8; 8],
+    pub unix_meta: [InetSockMeta; 8],
+    pub inet_socks: [InetSockMeta; 8],
     pub ptys: [socket_pty.PtyPair; 4],
     pub pty_gens: [u64; 4],
     pub fd_pty_gens: [u64; 512],
@@ -150,6 +169,22 @@ fn empty_timerfd() -> epoll_pipe.TimerFd {
         expirations: 0u64,
         ofd_id: 0u64,
         ready_gen: 0u64,
+    };
+}
+
+fn empty_inet_sock() -> InetSockMeta {
+    return InetSockMeta.{
+        active: false,
+        domain: 0u32,
+        sock_type: 0u32,
+        bound: false,
+        listening: false,
+        connected: false,
+        shut_rd: false,
+        shut_wr: false,
+        local_port: 0u16,
+        peer_ip: 0u32,
+        peer_port: 0u16,
     };
 }
 
@@ -226,6 +261,8 @@ pub fn init_context_in_place(ctx: &mut LinuxdContext, pid: i32, domain_id: u32, 
     for i in 0usize..MAX_SOCKS {
         ctx.socks[i] = socket_pty.empty_unix_sock();
         ctx.sock_peer_idx[i] = 0xFFu8;
+        ctx.unix_meta[i] = empty_inet_sock();
+        ctx.inet_socks[i] = empty_inet_sock();
     }
     for i in 0usize..MAX_PTYS {
         ctx.ptys[i] = empty_pty();
@@ -323,6 +360,8 @@ pub fn init_context(pid: i32, domain_id: u32, aspace_id: u64) -> LinuxdContext {
             socket_pty.empty_unix_sock(),
         ],
         sock_peer_idx: [0xFFu8; 8],
+        unix_meta: [empty_inet_sock(); 8],
+        inet_socks: [empty_inet_sock(); 8],
         ptys: [
             empty_pty(),
             empty_pty(),
@@ -403,6 +442,82 @@ fn alloc_sock_slot(ctx: &LinuxdContext, skip: usize) -> Option<usize> {
         }
     }
     return Option.None;
+}
+
+fn alloc_inet_sock_slot(ctx: &LinuxdContext) -> Option<usize> {
+    for i in 0usize..MAX_SOCKS {
+        if !ctx.inet_socks[i].active {
+            return Option.Some(i);
+        }
+    }
+    return Option.None;
+}
+
+fn user_range_ok(addr: usize, len: usize) -> bool {
+    let a = addr as u64;
+    let l = len as u64;
+    if a == 0u64 || a >= vma_fork.EL0_USER_LIMIT {
+        return false;
+    }
+    if l > vma_fork.EL0_USER_LIMIT - a {
+        return false;
+    }
+    return true;
+}
+
+fn writable_non_exec_vma(ctx: &LinuxdContext, buf_va: u64, buf_len: u64) -> bool {
+    if buf_va == 0u64 || buf_va >= vma_fork.EL0_USER_LIMIT || buf_len > vma_fork.EL0_USER_LIMIT - buf_va {
+        return false;
+    }
+    let buf_end = buf_va + buf_len;
+    for vi in 0usize..vma_fork.MAX_VMAS {
+        let v = ctx.vma.vmas[vi];
+        if v.active && v.len != 0u64 && buf_va >= v.start && v.len <= vma_fork.EL0_USER_LIMIT - v.start && buf_end <= v.start + v.len {
+            return (v.prot & vma_fork.PROT_WRITE) != 0u32 && (v.prot & vma_fork.PROT_EXEC) == 0u32;
+        }
+    }
+    return false;
+}
+
+fn check_sock_fd(ctx: &LinuxdContext, raw_fd: usize) -> Result<(bool, usize), isize> {
+    if raw_fd >= procfs.MAX_FDS || !ctx.proc.fds[raw_fd].active {
+        return Result.Err(-nr.EBADF);
+    }
+    let si = ctx.fd_obj_idx[raw_fd] as usize;
+    match ctx.fd_kinds[raw_fd] {
+        FdKind.UnixSock => {
+            if si >= MAX_SOCKS || !ctx.socks[si].active {
+                return Result.Err(-nr.EBADF);
+            }
+            return Result.Ok((false, si));
+        }
+        FdKind.InetSock => {
+            if si >= MAX_SOCKS || !ctx.inet_socks[si].active {
+                return Result.Err(-nr.EBADF);
+            }
+            return Result.Ok((true, si));
+        }
+        _ => {
+            return Result.Err(-nr.ENOTSOCK);
+        }
+    }
+}
+
+fn validate_sockaddr_args(domain: u32, addr: usize, addrlen: usize) -> isize {
+    if addr == 0usize {
+        return -nr.EFAULT;
+    }
+    if addrlen < 2usize {
+        return -nr.EINVAL;
+    }
+    let min_len = if domain == nr.AF_INET then 16usize else 4usize;
+    if addrlen < min_len {
+        return -nr.EINVAL;
+    }
+    if !user_range_ok(addr, addrlen) {
+        return -nr.EFAULT;
+    }
+    return 0isize;
 }
 
 fn alloc_pty_slot(ctx: &LinuxdContext) -> Option<usize> {
@@ -532,6 +647,7 @@ fn close_fd_with_kind(ctx: &mut LinuxdContext, fd: i32) -> isize {
                 let drained_cnt = ctx.socks[obj_idx].pending_rights_count;
                 ctx.socks[obj_idx] = socket_pty.empty_unix_sock();
                 ctx.sock_peer_idx[obj_idx] = 0xFFu8;
+                ctx.unix_meta[obj_idx] = empty_inet_sock();
                 for p in 0usize..MAX_SOCKS {
                     if ctx.sock_peer_idx[p] == (obj_idx as% u8) {
                         ctx.sock_peer_idx[p] = 0xFFu8;
@@ -551,6 +667,11 @@ fn close_fd_with_kind(ctx: &mut LinuxdContext, fd: i32) -> isize {
                         }
                     }
                 }
+            }
+        }
+        FdKind.InetSock => {
+            if obj_idx < MAX_SOCKS {
+                ctx.inet_socks[obj_idx] = empty_inet_sock();
             }
         }
         FdKind.PtyMaster => {
@@ -766,6 +887,20 @@ pub fn dispatch_socketpair_out(
     ctx.socks[si_b] = sb;
     ctx.sock_peer_idx[si_a] = si_b as% u8;
     ctx.sock_peer_idx[si_b] = si_a as% u8;
+    ctx.unix_meta[si_a] = InetSockMeta.{
+        active: true,
+        domain: nr.AF_UNIX,
+        sock_type: sock_type & 0xFu32,
+        bound: false,
+        listening: false,
+        connected: true,
+        shut_rd: false,
+        shut_wr: false,
+        local_port: 0u16,
+        peer_ip: 0u32,
+        peer_port: 0u16,
+    };
+    ctx.unix_meta[si_b] = ctx.unix_meta[si_a];
     let ia = fd_a as% usize;
     let ib = fd_b as% usize;
     ctx.fd_ofd_ids[ia] = ofd_a;
@@ -1603,6 +1738,327 @@ pub fn dispatch_syscall(ctx: &mut LinuxdContext, sc: SyscallArgs) -> isize {
             }
         }
         return -nr.ENOTTY;
+    } else if n == nr.NR_SOCKET {
+        if sc.a0 > 0xFFFF_FFFFusize {
+            return -nr.EAFNOSUPPORT;
+        }
+        let domain = sc.a0 as% u32;
+        if domain != nr.AF_UNIX && domain != nr.AF_INET {
+            return -nr.EAFNOSUPPORT;
+        }
+        if sc.a1 > 0xFFFF_FFFFusize {
+            return -nr.EINVAL;
+        }
+        let raw_type = sc.a1 as% u32;
+        let base_type = raw_type & 0xFu32;
+        let extra = raw_type & (~0xFu32);
+        let allowed_extra = nr.SOCK_NONBLOCK | nr.SOCK_CLOEXEC;
+        if (base_type != nr.SOCK_STREAM && base_type != nr.SOCK_DGRAM) || (extra & (~allowed_extra)) != 0u32 {
+            return -nr.EINVAL;
+        }
+        let nonblock = (extra & nr.SOCK_NONBLOCK) != 0u32;
+        let cloexec = (extra & nr.SOCK_CLOEXEC) != 0u32;
+        let ofd = alloc_ofd_id(ctx);
+        if domain == nr.AF_UNIX {
+            let Option.Some(si) = alloc_sock_slot(ctx, MAX_SOCKS) else {
+                return -nr.EMFILE;
+            };
+            let Result.Ok(fd) = ctx.proc.open_generic_fd(cloexec) else {
+                return -nr.EMFILE;
+            };
+            let mut us = socket_pty.empty_unix_sock();
+            us.active = true;
+            us.is_dgram = base_type == nr.SOCK_DGRAM;
+            us.ofd_id = ofd;
+            us.nonblock = nonblock;
+            us.cloexec = cloexec;
+            ctx.socks[si] = us;
+            ctx.sock_peer_idx[si] = 0xFFu8;
+            ctx.unix_meta[si] = InetSockMeta.{
+                active: true,
+                domain: nr.AF_UNIX,
+                sock_type: base_type,
+                bound: false,
+                listening: false,
+                connected: false,
+                shut_rd: false,
+                shut_wr: false,
+                local_port: 0u16,
+                peer_ip: 0u32,
+                peer_port: 0u16,
+            };
+            let fi = fd as% usize;
+            ctx.fd_ofd_ids[fi] = ofd;
+            ctx.fd_kinds[fi] = FdKind.UnixSock;
+            ctx.fd_obj_idx[fi] = si as% u16;
+            ctx.fd_nonblock[fi] = nonblock;
+            return fd as% isize;
+        } else {
+            let Option.Some(si) = alloc_inet_sock_slot(ctx) else {
+                return -nr.EMFILE;
+            };
+            let Result.Ok(fd) = ctx.proc.open_generic_fd(cloexec) else {
+                return -nr.EMFILE;
+            };
+            ctx.inet_socks[si] = InetSockMeta.{
+                active: true,
+                domain: nr.AF_INET,
+                sock_type: base_type,
+                bound: false,
+                listening: false,
+                connected: false,
+                shut_rd: false,
+                shut_wr: false,
+                local_port: 0u16,
+                peer_ip: 0u32,
+                peer_port: 0u16,
+            };
+            let fi = fd as% usize;
+            ctx.fd_ofd_ids[fi] = ofd;
+            ctx.fd_kinds[fi] = FdKind.InetSock;
+            ctx.fd_obj_idx[fi] = si as% u16;
+            ctx.fd_nonblock[fi] = nonblock;
+            return fd as% isize;
+        }
+    } else if n == nr.NR_BIND {
+        let sock_chk = check_sock_fd(ctx, sc.a0);
+        let Result.Ok((is_inet, si)) = sock_chk else {
+            return match sock_chk {
+                Result.Err(e) => e,
+                Result.Ok(_) => -nr.EBADF,
+            };
+        };
+        let dom = if is_inet then ctx.inet_socks[si].domain else ctx.unix_meta[si].domain;
+        let vrc = validate_sockaddr_args(dom, sc.a1, sc.a2);
+        if vrc != 0isize {
+            return vrc;
+        }
+        if is_inet {
+            ctx.inet_socks[si].bound = true;
+        } else {
+            ctx.unix_meta[si].bound = true;
+        }
+        return 0isize;
+    } else if n == nr.NR_LISTEN {
+        let sock_chk = check_sock_fd(ctx, sc.a0);
+        let Result.Ok((is_inet, si)) = sock_chk else {
+            return match sock_chk {
+                Result.Err(e) => e,
+                Result.Ok(_) => -nr.EBADF,
+            };
+        };
+        let meta = if is_inet then ctx.inet_socks[si] else ctx.unix_meta[si];
+        if meta.sock_type != nr.SOCK_STREAM {
+            return -nr.EOPNOTSUPP;
+        }
+        if !meta.bound {
+            return -nr.EINVAL;
+        }
+        if is_inet {
+            ctx.inet_socks[si].listening = true;
+        } else {
+            ctx.unix_meta[si].listening = true;
+        }
+        return 0isize;
+    } else if n == nr.NR_ACCEPT || n == nr.NR_ACCEPT4 {
+        let sock_chk = check_sock_fd(ctx, sc.a0);
+        let Result.Ok((is_inet, si)) = sock_chk else {
+            return match sock_chk {
+                Result.Err(e) => e,
+                Result.Ok(_) => -nr.EBADF,
+            };
+        };
+        if n == nr.NR_ACCEPT4 {
+            if sc.a3 > 0xFFFF_FFFFusize {
+                return -nr.EINVAL;
+            }
+            let aflags = sc.a3 as% u32;
+            let allowed = nr.SOCK_NONBLOCK | nr.SOCK_CLOEXEC;
+            if (aflags & (~allowed)) != 0u32 {
+                return -nr.EINVAL;
+            }
+        }
+        if sc.a1 != 0usize {
+            if sc.a2 == 0usize || !user_range_ok(sc.a2, 4usize) || !user_range_ok(sc.a1, 2usize) {
+                return -nr.EFAULT;
+            }
+        }
+        let meta = if is_inet then ctx.inet_socks[si] else ctx.unix_meta[si];
+        if !meta.listening {
+            return -nr.EINVAL;
+        }
+        return -nr.EAGAIN;
+    } else if n == nr.NR_CONNECT {
+        let sock_chk = check_sock_fd(ctx, sc.a0);
+        let Result.Ok((is_inet, si)) = sock_chk else {
+            return match sock_chk {
+                Result.Err(e) => e,
+                Result.Ok(_) => -nr.EBADF,
+            };
+        };
+        let dom = if is_inet then ctx.inet_socks[si].domain else ctx.unix_meta[si].domain;
+        let vrc = validate_sockaddr_args(dom, sc.a1, sc.a2);
+        if vrc != 0isize {
+            return vrc;
+        }
+        if is_inet {
+            ctx.inet_socks[si].connected = true;
+        } else {
+            ctx.unix_meta[si].connected = true;
+        }
+        return 0isize;
+    } else if n == nr.NR_GETSOCKNAME {
+        match check_sock_fd(ctx, sc.a0) {
+            Result.Err(e) => {
+                return e;
+            }
+            Result.Ok(_) => {}
+        }
+        if sc.a1 == 0usize || sc.a2 == 0usize || !user_range_ok(sc.a2, 4usize) || !user_range_ok(sc.a1, 2usize) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_GETPEERNAME {
+        let sock_chk = check_sock_fd(ctx, sc.a0);
+        let Result.Ok((is_inet, si)) = sock_chk else {
+            return match sock_chk {
+                Result.Err(e) => e,
+                Result.Ok(_) => -nr.EBADF,
+            };
+        };
+        let is_conn = if is_inet then ctx.inet_socks[si].connected else (ctx.unix_meta[si].connected || (ctx.sock_peer_idx[si] as usize) < MAX_SOCKS);
+        if !is_conn {
+            return -nr.ENOTCONN;
+        }
+        if sc.a1 == 0usize || sc.a2 == 0usize || !user_range_ok(sc.a2, 4usize) || !user_range_ok(sc.a1, 2usize) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_SENDTO {
+        let sock_chk = check_sock_fd(ctx, sc.a0);
+        let Result.Ok((is_inet, si)) = sock_chk else {
+            return match sock_chk {
+                Result.Err(e) => e,
+                Result.Ok(_) => -nr.EBADF,
+            };
+        };
+        if sc.a2 > 0x7FFF_FFFF_FFFF_FFFFusize {
+            return -nr.EINVAL;
+        }
+        if !user_range_ok(sc.a1, sc.a2) {
+            return -nr.EFAULT;
+        }
+        let meta = if is_inet then ctx.inet_socks[si] else ctx.unix_meta[si];
+        if sc.a4 != 0usize {
+            let vrc = validate_sockaddr_args(meta.domain, sc.a4, sc.a5);
+            if vrc != 0isize {
+                return vrc;
+            }
+        }
+        if meta.shut_wr {
+            return -nr.EPIPE;
+        }
+        if !is_inet {
+            let peer = ctx.sock_peer_idx[si] as usize;
+            if peer >= MAX_SOCKS || peer == si || !ctx.socks[peer].active || ctx.socks[peer].ofd_id != ctx.socks[si].peer_id || ctx.socks[si].peer_id == 0u64 {
+                return -nr.EPIPE;
+            }
+            let send_len = if sc.a2 < 256usize then sc.a2 else 256usize;
+            let mut tmp_tx: [u8; 256] = [0u8; 256];
+            match socket_pty.unix_send_msg(&mut ctx.socks[peer], &tmp_tx[0usize..send_len], Option.None) {
+                Result.Ok(sent) => {
+                    return sent as% isize;
+                }
+                Result.Err(e) => {
+                    return e;
+                }
+            }
+        }
+        return sc.a2 as% isize;
+    } else if n == nr.NR_RECVFROM {
+        let sock_chk = check_sock_fd(ctx, sc.a0);
+        let Result.Ok((is_inet, si)) = sock_chk else {
+            return match sock_chk {
+                Result.Err(e) => e,
+                Result.Ok(_) => -nr.EBADF,
+            };
+        };
+        if sc.a2 > 0x7FFF_FFFF_FFFF_FFFFusize {
+            return -nr.EINVAL;
+        }
+        if !user_range_ok(sc.a1, sc.a2) {
+            return -nr.EFAULT;
+        }
+        if sc.a4 != 0usize {
+            if sc.a5 == 0usize || !user_range_ok(sc.a5, 4usize) || !user_range_ok(sc.a4, 2usize) {
+                return -nr.EFAULT;
+            }
+        }
+        let meta = if is_inet then ctx.inet_socks[si] else ctx.unix_meta[si];
+        if meta.shut_rd {
+            return 0isize;
+        }
+        if !is_inet {
+            let want = if sc.a2 < 256usize then sc.a2 else 256usize;
+            let mut tmp_rx: [u8; 256] = [0u8; 256];
+            let mut out_fds: [socket_pty.CapFdTransfer; 1] = [socket_pty.empty_cap_transfer(); 1];
+            match socket_pty.unix_recv_msg(&mut ctx.socks[si], &mut tmp_rx[0usize..want], 0u32, &mut out_fds) {
+                Result.Ok((rn, _, _)) => {
+                    return rn as% isize;
+                }
+                Result.Err(e) => {
+                    return e;
+                }
+            }
+        }
+        return -nr.EAGAIN;
+    } else if n == nr.NR_SETSOCKOPT {
+        match check_sock_fd(ctx, sc.a0) {
+            Result.Err(e) => {
+                return e;
+            }
+            Result.Ok(_) => {}
+        }
+        if sc.a3 == 0usize {
+            if sc.a4 != 0usize {
+                return -nr.EFAULT;
+            }
+        } else if !user_range_ok(sc.a3, sc.a4) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_GETSOCKOPT {
+        match check_sock_fd(ctx, sc.a0) {
+            Result.Err(e) => {
+                return e;
+            }
+            Result.Ok(_) => {}
+        }
+        if sc.a3 == 0usize || sc.a4 == 0usize || !user_range_ok(sc.a4, 4usize) || !user_range_ok(sc.a3, 1usize) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_SHUTDOWN {
+        let sock_chk = check_sock_fd(ctx, sc.a0);
+        let Result.Ok((is_inet, si)) = sock_chk else {
+            return match sock_chk {
+                Result.Err(e) => e,
+                Result.Ok(_) => -nr.EBADF,
+            };
+        };
+        if sc.a1 > 2usize {
+            return -nr.EINVAL;
+        }
+        let shut_rd = sc.a1 == 0usize || sc.a1 == 2usize;
+        let shut_wr = sc.a1 == 1usize || sc.a1 == 2usize;
+        if is_inet {
+            ctx.inet_socks[si].shut_rd = ctx.inet_socks[si].shut_rd || shut_rd;
+            ctx.inet_socks[si].shut_wr = ctx.inet_socks[si].shut_wr || shut_wr;
+        } else {
+            ctx.unix_meta[si].shut_rd = ctx.unix_meta[si].shut_rd || shut_rd;
+            ctx.unix_meta[si].shut_wr = ctx.unix_meta[si].shut_wr || shut_wr;
+        }
+        return 0isize;
     } else if n == nr.NR_SOCKETPAIR {
         if sc.a3 == 0usize || sc.a0 > 0xFFFF_FFFFusize || sc.a1 > 0xFFFF_FFFFusize || sc.a2 > 0xFFFF_FFFFusize {
             return -nr.EINVAL;
@@ -1614,17 +2070,13 @@ pub fn dispatch_syscall(ctx: &mut LinuxdContext, sc: SyscallArgs) -> isize {
         }
         return rc;
     } else if n == nr.NR_SENDMSG || n == nr.NR_RECVMSG {
-        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
-            return -nr.EBADF;
+        match check_sock_fd(ctx, sc.a0) {
+            Result.Err(e) => {
+                return e;
+            }
+            Result.Ok(_) => {}
         }
-        let is_sock = match ctx.fd_kinds[sc.a0] {
-            FdKind.UnixSock => true,
-            _ => false,
-        };
-        if !is_sock {
-            return -nr.ENOTSOCK;
-        }
-        if sc.a1 == 0usize {
+        if sc.a1 == 0usize || (sc.a1 as u64) >= vma_fork.EL0_USER_LIMIT {
             return -nr.EFAULT;
         }
         return -nr.EAGAIN;
@@ -1664,6 +2116,127 @@ pub fn dispatch_syscall(ctx: &mut LinuxdContext, sc: SyscallArgs) -> isize {
             return -nr.EINVAL;
         }
         return -nr.ENOENT;
+    } else if n == nr.NR_STATFS {
+        if !user_range_ok(sc.a0, 1usize) || !user_range_ok(sc.a1, 120usize) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_FSTATFS {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        if !user_range_ok(sc.a1, 120usize) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_FCHOWN {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        return -nr.EROFS;
+    } else if n == nr.NR_WRITEV {
+        if sc.a0 >= procfs.MAX_FDS || !ctx.proc.fds[sc.a0].active {
+            return -nr.EBADF;
+        }
+        if sc.a2 > 1024usize {
+            return -nr.EINVAL;
+        }
+        if sc.a2 == 0usize {
+            return 0isize;
+        }
+        if !user_range_ok(sc.a1, sc.a2 * 16usize) {
+            return -nr.EFAULT;
+        }
+        let writable_fd = match ctx.fd_kinds[sc.a0] {
+            FdKind.DevNull | FdKind.Memfd | FdKind.PipeWrite | FdKind.UnixSock | FdKind.InetSock | FdKind.PtyMaster | FdKind.PtySlave => true,
+            _ => false,
+        };
+        if !writable_fd {
+            return -nr.EBADF;
+        }
+        return 0isize;
+    } else if n == nr.NR_NEWFSTATAT {
+        if !writable_non_exec_vma(ctx, sc.a2 as u64, 128u64) {
+            return -nr.EFAULT;
+        }
+        if (sc.a3 & (nr.AT_EMPTY_PATH as usize)) != 0usize && sc.a0 < procfs.MAX_FDS && ctx.proc.fds[sc.a0].active {
+            return 0isize;
+        }
+        if sc.a1 == 0usize || (sc.a1 as u64) >= vma_fork.EL0_USER_LIMIT {
+            return -nr.EFAULT;
+        }
+        return -nr.ENOENT;
+    } else if n == nr.NR_NANOSLEEP {
+        if !user_range_ok(sc.a0, 16usize) || (sc.a1 != 0usize && !user_range_ok(sc.a1, 16usize)) {
+            return -nr.EFAULT;
+        }
+        ctx.now_ns = ctx.now_ns +% 1000u64;
+        return 0isize;
+    } else if n == nr.NR_CLOCK_NANOSLEEP {
+        if !user_range_ok(sc.a2, 16usize) || (sc.a3 != 0usize && !user_range_ok(sc.a3, 16usize)) {
+            return -nr.EFAULT;
+        }
+        ctx.now_ns = ctx.now_ns +% 1000u64;
+        return 0isize;
+    } else if n == nr.NR_GETITIMER {
+        if !user_range_ok(sc.a1, 32usize) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_SETITIMER {
+        if !user_range_ok(sc.a1, 32usize) || (sc.a2 != 0usize && !user_range_ok(sc.a2, 32usize)) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_GETTIMEOFDAY {
+        if (sc.a0 != 0usize && !user_range_ok(sc.a0, 16usize)) || (sc.a1 != 0usize && !user_range_ok(sc.a1, 8usize)) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_GETRUSAGE {
+        if !user_range_ok(sc.a1, 144usize) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_SYSINFO {
+        if !user_range_ok(sc.a0, 112usize) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_MSYNC || n == nr.NR_MINCORE || n == nr.NR_MLOCK || n == nr.NR_MUNLOCK {
+        if (sc.a0 & 0xFFFusize) != 0usize {
+            return -nr.EINVAL;
+        }
+        let a = sc.a0 as u64;
+        let l = sc.a1 as u64;
+        if a >= vma_fork.EL0_USER_LIMIT || l > vma_fork.EL0_USER_LIMIT - a {
+            return -nr.ENOMEM;
+        }
+        if n == nr.NR_MINCORE && (sc.a2 == 0usize || (sc.a2 as u64) >= vma_fork.EL0_USER_LIMIT) {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_MLOCKALL || n == nr.NR_MUNLOCKALL {
+        return 0isize;
+    } else if n == nr.NR_SCHED_GETSCHEDULER {
+        return 0isize;
+    } else if n == nr.NR_SCHED_SETSCHEDULER {
+        if sc.a1 != 0usize {
+            return -nr.EPERM;
+        }
+        if sc.a2 == 0usize || (sc.a2 as u64) >= vma_fork.EL0_USER_LIMIT {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_SCHED_GETPARAM {
+        if sc.a1 == 0usize || (sc.a1 as u64) >= vma_fork.EL0_USER_LIMIT {
+            return -nr.EFAULT;
+        }
+        return 0isize;
+    } else if n == nr.NR_GETPRIORITY {
+        return 20isize;
+    } else if n == nr.NR_SETPRIORITY {
+        return 0isize;
     } else if n == nr.NR_FCHMOD {
         return -nr.EROFS;
     } else if n == nr.NR_OPENAT {
@@ -2195,7 +2768,7 @@ pub fn dispatch_syscall(ctx: &mut LinuxdContext, sc: SyscallArgs) -> isize {
         return 0isize;
     } else if n == nr.NR_CHROOT {
         return -nr.EPERM;
-    } else if n == nr.NR_RSEQ || n == nr.NR_USERFAULTFD || n == nr.NR_IO_URING_SETUP || n == nr.NR_IO_URING_ENTER || n == nr.NR_IO_URING_REGISTER || n == nr.NR_LANDLOCK_CREATE_RULESET || n == nr.NR_LANDLOCK_ADD_RULE || n == nr.NR_LANDLOCK_RESTRICT_SELF || n == nr.NR_STATFS || n == nr.NR_SETITIMER || n == nr.NR_SCHED_SETSCHEDULER || n == nr.NR_SCHED_GETSCHEDULER || n == nr.NR_SETPRIORITY || n == nr.NR_GETPRIORITY || n == nr.NR_SHMGET || n == nr.NR_SHMCTL || n == nr.NR_SHMAT || n == nr.NR_SHMDT || n == nr.NR_MLOCK {
+    } else if n == nr.NR_RSEQ || n == nr.NR_USERFAULTFD || n == nr.NR_IO_URING_SETUP || n == nr.NR_IO_URING_ENTER || n == nr.NR_IO_URING_REGISTER || n == nr.NR_LANDLOCK_CREATE_RULESET || n == nr.NR_LANDLOCK_ADD_RULE || n == nr.NR_LANDLOCK_RESTRICT_SELF || n == nr.NR_SHMGET || n == nr.NR_SHMCTL || n == nr.NR_SHMAT || n == nr.NR_SHMDT {
         return -nr.ENOSYS;
     } else if n == nr.NR_CLONE3 {
         if sc.a1 != 0usize && sc.a1 < 64usize {
