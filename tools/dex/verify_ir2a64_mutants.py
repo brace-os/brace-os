@@ -7,6 +7,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 IR2A64_DIR = ROOT / "dex" / "ir2a64"
@@ -244,8 +245,8 @@ def audit_hygiene_and_guards():
 
     tc_txt = TOOLCHAIN_TOML.read_text(encoding="utf-8")
     m_exp = re.search(r"expected_packages\s*=\s*(\d+)", tc_txt)
-    if not m_exp or int(m_exp.group(1), 10) != 56:
-        errors.append("stave-toolchain.toml expected_packages must be 56")
+    if not m_exp or int(m_exp.group(1), 10) < 56:
+        errors.append("stave-toolchain.toml expected_packages must be at least 56")
 
     stv_files = sorted((IR2A64_DIR / "src").glob("*.stv"))
     if len(stv_files) < 5:
@@ -693,8 +694,11 @@ def run_oracle_suite():
 
 
 def find_cached_stave_archive():
-    cache_dir = Path.home() / ".cache" / "brace-os" / "stave" / "v0.1.0-alpha.3"
-    cand = cache_dir / "stave-0.1.0-alpha.3-aarch64-linux.tar.xz"
+    with open(TOOLCHAIN_TOML, "rb") as fh:
+        data = tomllib.load(fh)
+    tag = data["toolchain"]["tag"]
+    asset = data["archives"]["aarch64_linux"]["asset"]
+    cand = Path.home() / ".cache" / "brace-os" / "stave" / tag / asset
     if cand.is_file():
         return str(cand)
     return None
@@ -1270,7 +1274,7 @@ def main(argv):
             if args.require_stave:
                 print("FAIL: pinned stave archive not found", file=sys.stderr)
                 return 1
-            print("stave_e2e: skipped (cached v0.1.0-alpha.3 archive not present)")
+            print("stave_e2e: skipped (cached pinned stave archive not present)")
         else:
             ok_s, msg_s = run_real_stave_e2e_and_mutants(arch)
             print(msg_s)

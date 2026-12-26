@@ -4,7 +4,7 @@
 
 `formal-kernel/` hosts the zero-Mathlib Lean `4.37.1` / Lake `5.0.0` verification library `BraceKernel` covering Brace OS kernel invariants across layers **L1–L6**, `Arm64Bridge`, and `BootAsmProofs` (`848` assembled instruction words + `7` literal pool entries from `boot/boot.S` and `boot/vectors.S`), verified by the three-axiom firewall in [Axioms.lean](Axioms.lean).
 
-AArch64 ISA and hardware proofs (`Arm64`, `A64`, `Arm64Test`, and `arm64oracle`) are no longer duplicated in this repo — [lakefile.toml](lakefile.toml) requires `stavecore` directly from [`https://github.com/stave-lang/stave`](https://github.com/stave-lang/stave) (`subDir = "formal"`, pinned to merged `main` commit `48ffc11200febf196b5e763ec667adcaf996aedf`).
+AArch64 ISA and hardware proofs (`Arm64`, `A64`, `Arm64Test`, and `arm64oracle`) are no longer duplicated in this repo — [lakefile.toml](lakefile.toml) requires `stavecore` directly from [`https://github.com/stave-lang/stave`](https://github.com/stave-lang/stave) (`subDir = "formal"`, pinned to `v0.1.0-alpha.4` commit `3990c9decaefd6dbfcdb1760289142c84c25f99f`).
 
 ## Package Configuration
 
