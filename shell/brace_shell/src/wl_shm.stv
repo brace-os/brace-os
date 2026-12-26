@@ -95,6 +95,8 @@ pub enum WlObjKind {
     DataOffer,
     DataDevice,
     Pointer,
+    Region,
+    XdgPositioner,
 }
 
 impl Copy for WlObjKind {}
@@ -196,6 +198,13 @@ pub struct WlSurfaceEntry {
     pub app_id_bytes: [u8; 64],
     pub toplevel_configured: bool,
     pub close_requested: bool,
+    pub pending_frame_cb_id: u32,
+    pub buffer_scale: i32,
+    pub buffer_transform: i32,
+    pub opaque_region_id: u32,
+    pub input_region_id: u32,
+    pub maximized: bool,
+    pub fullscreen: bool,
 }
 
 impl Copy for WlSurfaceEntry {}
@@ -350,6 +359,13 @@ fn empty_wl_surface() -> WlSurfaceEntry {
         app_id_bytes: [0u8; 64],
         toplevel_configured: false,
         close_requested: false,
+        pending_frame_cb_id: 0u32,
+        buffer_scale: 1i32,
+        buffer_transform: 0i32,
+        opaque_region_id: 0u32,
+        input_region_id: 0u32,
+        maximized: false,
+        fullscreen: false,
     };
 }
 
@@ -736,6 +752,13 @@ pub fn wl_write_minimal_xkb_keymap(out: &mut [u8]) -> usize {
         i = i + 1usize;
     }
     return MINIMAL_XKB_KEYMAP_LEN;
+}
+
+pub fn wl_write_minimal_xkb_keymap_checked(out: &mut [u8]) -> Result<usize, WlShmError> {
+    if out.len() < MINIMAL_XKB_KEYMAP_LEN {
+        return Result.Err(WlShmError.EventBufferTooSmall);
+    }
+    return Result.Ok(wl_write_minimal_xkb_keymap(out));
 }
 
 pub fn wl_set_output_dims(
@@ -1437,6 +1460,13 @@ pub fn wl_create_surface(
                 app_id_bytes: [0u8; 64],
                 toplevel_configured: false,
                 close_requested: false,
+                pending_frame_cb_id: 0u32,
+                buffer_scale: 1i32,
+                buffer_transform: 0i32,
+                opaque_region_id: 0u32,
+                input_region_id: 0u32,
+                maximized: false,
+                fullscreen: false,
             };
             return Result.Ok(i);
         }
@@ -1884,6 +1914,89 @@ fn read_i32_wire(msg: &[u8], off: usize, end: usize) -> Result<i32, WlShmError> 
     return Result.Ok(u as% i32);
 }
 
+fn verify_domain_seat(
+    srv: &WlShmServerState,
+    domain_id: u32,
+    seat_id: u32,
+) -> Result<(), WlShmError> {
+    let Option.Some(seat_idx) = find_wl_obj_slot(srv, domain_id, seat_id) else {
+        return Result.Err(WlShmError.SurfaceDomainMismatch);
+    };
+    match srv.objects[seat_idx].kind {
+        WlObjKind.Seat => {
+            return Result.Ok(());
+        }
+        _ => {
+            return Result.Err(WlShmError.SurfaceDomainMismatch);
+        }
+    }
+}
+
+fn verify_optional_domain_region(
+    srv: &WlShmServerState,
+    domain_id: u32,
+    region_id: u32,
+) -> Result<(), WlShmError> {
+    if region_id == 0u32 {
+        return Result.Ok(());
+    }
+    let Option.Some(reg_idx) = find_wl_obj_slot(srv, domain_id, region_id) else {
+        return Result.Err(WlShmError.SurfaceDomainMismatch);
+    };
+    match srv.objects[reg_idx].kind {
+        WlObjKind.Region => {
+            return Result.Ok(());
+        }
+        _ => {
+            return Result.Err(WlShmError.SurfaceDomainMismatch);
+        }
+    }
+}
+
+fn emit_toplevel_configure_pair(
+    srv: &mut WlShmServerState,
+    s_idx: usize,
+    toplevel_id: u32,
+    out_events: &mut [u8],
+) -> Result<usize, WlShmError> {
+    let xdg_surf_id = srv.surfaces[s_idx].xdg_surface_id;
+    let ser = srv.next_serial;
+    let mut cfg_w: i32 = srv.output_w as% i32;
+    let mut cfg_h: i32 = srv.output_h as% i32;
+    if !(srv.surfaces[s_idx].fullscreen || srv.surfaces[s_idx].maximized) {
+        if srv.surfaces[s_idx].win_w > 0i32 {
+            cfg_w = srv.surfaces[s_idx].win_w;
+        }
+        if srv.surfaces[s_idx].win_h > 0i32 {
+            cfg_h = srv.surfaces[s_idx].win_h;
+        }
+    }
+    let mut off: usize = 0usize;
+    match wayland_wire.encode_xdg_toplevel_configure(out_events, toplevel_id, cfg_w, cfg_h) {
+        Result.Ok(n) => {
+            off = off + n;
+        }
+        Result.Err(err) => {
+            return Result.Err(map_wire_err(err));
+        }
+    }
+    match wayland_wire.encode_xdg_surface_configure(&mut out_events[off..out_events.len()], xdg_surf_id, ser) {
+        Result.Ok(n) => {
+            off = off + n;
+        }
+        Result.Err(err) => {
+            return Result.Err(map_wire_err(err));
+        }
+    }
+    srv.next_serial = srv.next_serial +% 1u32;
+    if srv.next_serial == 0u32 {
+        srv.next_serial = 1u32;
+    }
+    srv.surfaces[s_idx].configured_serial = ser;
+    srv.surfaces[s_idx].toplevel_configured = true;
+    return Result.Ok(off);
+}
+
 fn emit_globals_bundle(
     out_events: &mut [u8],
     registry_obj: u32,
@@ -2096,25 +2209,74 @@ pub fn wl_dispatch_wire_msg(
             });
         }
         WlObjKind.Compositor => {
-            if hdr.opcode != wayland_wire.WL_COMPOSITOR_CREATE_SURFACE {
+            if hdr.opcode == wayland_wire.WL_COMPOSITOR_CREATE_SURFACE {
+                let new_surf_id = read_u32_wire(msg, 8usize, msg_len)?;
+                can_register_wl_obj(srv, domain_id, new_surf_id)?;
+                let s_idx = wl_create_surface(srv, ws, domain_id, new_surf_id, surface_x, surface_y, requested_z)?;
+                match register_wl_obj(srv, domain_id, new_surf_id, WlObjKind.Surface, new_surf_id) {
+                    Result.Ok(_) => {}
+                    Result.Err(err) => {
+                        srv.surfaces[s_idx] = empty_wl_surface();
+                        return Result.Err(err);
+                    }
+                }
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_COMPOSITOR_CREATE_REGION {
+                let new_reg_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let _ = register_wl_obj(srv, domain_id, new_reg_id, WlObjKind.Region, 0u32)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else {
                 return Result.Err(WlShmError.UnsupportedOpcode);
             }
-            let new_surf_id = read_u32_wire(msg, 8usize, msg_len)?;
-            can_register_wl_obj(srv, domain_id, new_surf_id)?;
-            let s_idx = wl_create_surface(srv, ws, domain_id, new_surf_id, surface_x, surface_y, requested_z)?;
-            match register_wl_obj(srv, domain_id, new_surf_id, WlObjKind.Surface, new_surf_id) {
-                Result.Ok(_) => {}
-                Result.Err(err) => {
-                    srv.surfaces[s_idx] = empty_wl_surface();
-                    return Result.Err(err);
+        }
+        WlObjKind.Region => {
+            if hdr.opcode == wayland_wire.WL_REGION_DESTROY {
+                let mut s: usize = 0usize;
+                while s < MAX_WL_SURFACES {
+                    if srv.surfaces[s].active && srv.surfaces[s].domain_id == domain_id {
+                        if srv.surfaces[s].opaque_region_id == hdr.object_id {
+                            srv.surfaces[s].opaque_region_id = 0u32;
+                        }
+                        if srv.surfaces[s].input_region_id == hdr.object_id {
+                            srv.surfaces[s].input_region_id = 0u32;
+                        }
+                    }
+                    s = s + 1usize;
                 }
+                srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_REGION_ADD || hdr.opcode == wayland_wire.WL_REGION_SUBTRACT {
+                let _rx = read_i32_wire(msg, 8usize, msg_len)?;
+                let _ry = read_i32_wire(msg, 12usize, msg_len)?;
+                let rw = read_i32_wire(msg, 16usize, msg_len)?;
+                let rh = read_i32_wire(msg, 20usize, msg_len)?;
+                if rw < 0i32 || rh < 0i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
             }
-            return Result.Ok(WlDispatchResult.{
-                consumed_bytes: msg_len,
-                emitted_event_bytes: 0usize,
-                committed_shell_surface_id: 0u32,
-                committed: false,
-            });
         }
         WlObjKind.Shm => {
             if hdr.opcode != wayland_wire.WL_SHM_CREATE_POOL {
@@ -2258,11 +2420,103 @@ pub fn wl_dispatch_wire_msg(
                     committed_shell_surface_id: 0u32,
                     committed: false,
                 });
-            } else if hdr.opcode == wayland_wire.WL_SURFACE_COMMIT {
-                let sid = wl_commit_surface(srv, ws, domain_id, hdr.object_id)?;
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_FRAME {
+                let cb_id = read_u32_wire(msg, 8usize, msg_len)?;
+                can_register_wl_obj(srv, domain_id, cb_id)?;
+                let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].pending_frame_cb_id = cb_id;
                 return Result.Ok(WlDispatchResult.{
                     consumed_bytes: msg_len,
                     emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_SET_OPAQUE_REGION {
+                let region_id = read_u32_wire(msg, 8usize, msg_len)?;
+                verify_optional_domain_region(srv, domain_id, region_id)?;
+                let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].opaque_region_id = region_id;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_SET_INPUT_REGION {
+                let region_id = read_u32_wire(msg, 8usize, msg_len)?;
+                verify_optional_domain_region(srv, domain_id, region_id)?;
+                let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].input_region_id = region_id;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_SET_BUFFER_TRANSFORM {
+                let transform = read_i32_wire(msg, 8usize, msg_len)?;
+                if transform < 0i32 || transform > 7i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].buffer_transform = transform;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_SET_BUFFER_SCALE {
+                let scale = read_i32_wire(msg, 8usize, msg_len)?;
+                if scale < 1i32 || scale > 8i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                let Option.Some(s_idx) = find_wl_surface_slot(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].buffer_scale = scale;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.WL_SURFACE_COMMIT {
+                let sid = wl_commit_surface(srv, ws, domain_id, hdr.object_id)?;
+                let mut emitted: usize = 0usize;
+                match find_wl_surface_slot(srv, domain_id, hdr.object_id) {
+                    Option.Some(s_idx) => {
+                        let cb_id = srv.surfaces[s_idx].pending_frame_cb_id;
+                        if cb_id != 0u32 {
+                            let ser = srv.next_serial;
+                            match wayland_wire.encode_wl_callback_done(out_events, cb_id, ser) {
+                                Result.Ok(n) => {
+                                    emitted = n;
+                                    srv.next_serial = srv.next_serial +% 1u32;
+                                    if srv.next_serial == 0u32 {
+                                        srv.next_serial = 1u32;
+                                    }
+                                    srv.surfaces[s_idx].pending_frame_cb_id = 0u32;
+                                }
+                                Result.Err(err) => {
+                                    return Result.Err(map_wire_err(err));
+                                }
+                            }
+                        }
+                    }
+                    Option.None => {}
+                }
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: emitted,
                     committed_shell_surface_id: sid,
                     committed: true,
                 });
@@ -2306,8 +2560,69 @@ pub fn wl_dispatch_wire_msg(
                     committed_shell_surface_id: 0u32,
                     committed: false,
                 });
+            } else if hdr.opcode == wayland_wire.XDG_WM_BASE_CREATE_POSITIONER {
+                let new_pos_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let _ = register_wl_obj(srv, domain_id, new_pos_id, WlObjKind.XdgPositioner, hdr.object_id)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
             } else if hdr.opcode == wayland_wire.XDG_WM_BASE_DESTROY {
                 srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else {
+                return Result.Err(WlShmError.UnsupportedOpcode);
+            }
+        }
+        WlObjKind.XdgPositioner => {
+            if hdr.opcode == wayland_wire.XDG_POSITIONER_DESTROY {
+                srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_POSITIONER_SET_SIZE {
+                let pw = read_i32_wire(msg, 8usize, msg_len)?;
+                let ph = read_i32_wire(msg, 12usize, msg_len)?;
+                if pw <= 0i32 || ph <= 0i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_POSITIONER_SET_ANCHOR_RECT {
+                let _ax = read_i32_wire(msg, 8usize, msg_len)?;
+                let _ay = read_i32_wire(msg, 12usize, msg_len)?;
+                let aw = read_i32_wire(msg, 16usize, msg_len)?;
+                let ah = read_i32_wire(msg, 20usize, msg_len)?;
+                if aw < 0i32 || ah < 0i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode <= wayland_wire.XDG_POSITIONER_MAX_OPCODE {
+                if hdr.opcode == 3u16 || hdr.opcode == 4u16 || hdr.opcode == 5u16 || hdr.opcode == 9u16 {
+                    let _ = read_u32_wire(msg, 8usize, msg_len)?;
+                } else if hdr.opcode == 6u16 || hdr.opcode == 8u16 {
+                    let _ = read_i32_wire(msg, 8usize, msg_len)?;
+                    let _ = read_i32_wire(msg, 12usize, msg_len)?;
+                }
                 return Result.Ok(WlDispatchResult.{
                     consumed_bytes: msg_len,
                     emitted_event_bytes: 0usize,
@@ -2549,11 +2864,125 @@ pub fn wl_dispatch_wire_msg(
                     committed_shell_surface_id: 0u32,
                     committed: false,
                 });
+            } else if hdr.opcode == wayland_wire.XDG_TOPLEVEL_SHOW_WINDOW_MENU {
+                let seat_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let _serial = read_u32_wire(msg, 12usize, msg_len)?;
+                let _mx = read_i32_wire(msg, 16usize, msg_len)?;
+                let _my = read_i32_wire(msg, 20usize, msg_len)?;
+                verify_domain_seat(srv, domain_id, seat_id)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_TOPLEVEL_MOVE {
+                let seat_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let _serial = read_u32_wire(msg, 12usize, msg_len)?;
+                verify_domain_seat(srv, domain_id, seat_id)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_TOPLEVEL_RESIZE {
+                let seat_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let _serial = read_u32_wire(msg, 12usize, msg_len)?;
+                let _edges = read_u32_wire(msg, 16usize, msg_len)?;
+                verify_domain_seat(srv, domain_id, seat_id)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_TOPLEVEL_SET_MAXIMIZED {
+                let Option.Some(s_idx) = find_wl_surface_by_toplevel(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].maximized = true;
+                let emitted = emit_toplevel_configure_pair(srv, s_idx, hdr.object_id, out_events)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: emitted,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_TOPLEVEL_UNSET_MAXIMIZED {
+                let Option.Some(s_idx) = find_wl_surface_by_toplevel(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].maximized = false;
+                let emitted = emit_toplevel_configure_pair(srv, s_idx, hdr.object_id, out_events)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: emitted,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_TOPLEVEL_SET_FULLSCREEN {
+                let Option.Some(s_idx) = find_wl_surface_by_toplevel(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                if msg_len >= 12usize {
+                    let out_id = read_u32_wire(msg, 8usize, msg_len)?;
+                    if out_id != 0u32 {
+                        let Option.Some(out_idx) = find_wl_obj_slot(srv, domain_id, out_id) else {
+                            return Result.Err(WlShmError.SurfaceDomainMismatch);
+                        };
+                        match srv.objects[out_idx].kind {
+                            WlObjKind.Output => {}
+                            _ => {
+                                return Result.Err(WlShmError.SurfaceDomainMismatch);
+                            }
+                        }
+                    }
+                }
+                srv.surfaces[s_idx].fullscreen = true;
+                let emitted = emit_toplevel_configure_pair(srv, s_idx, hdr.object_id, out_events)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: emitted,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_TOPLEVEL_UNSET_FULLSCREEN {
+                let Option.Some(s_idx) = find_wl_surface_by_toplevel(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                srv.surfaces[s_idx].fullscreen = false;
+                let emitted = emit_toplevel_configure_pair(srv, s_idx, hdr.object_id, out_events)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: emitted,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.XDG_TOPLEVEL_SET_MINIMIZED {
+                let Option.Some(_) = find_wl_surface_by_toplevel(srv, domain_id, hdr.object_id) else {
+                    return Result.Err(WlShmError.SurfaceNotFound);
+                };
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
             } else {
                 return Result.Err(WlShmError.UnsupportedOpcode);
             }
         }
         WlObjKind.Seat => {
+            if hdr.opcode == wayland_wire.WL_SEAT_RELEASE {
+                srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            }
             let new_dev_id = read_u32_wire(msg, 8usize, msg_len)?;
             let mut emitted: usize = 0usize;
             if hdr.opcode == WL_SEAT_GET_KEYBOARD {
@@ -3037,6 +3466,18 @@ pub fn wl_dispatch_wire_msg(
         }
         WlObjKind.Keyboard => {
             if hdr.opcode == wayland_wire.WL_KEYBOARD_RELEASE {
+                srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            }
+            return Result.Err(WlShmError.UnsupportedOpcode);
+        }
+        WlObjKind.Touch => {
+            if hdr.opcode == wayland_wire.WL_TOUCH_RELEASE {
                 srv.objects[obj_idx] = empty_wl_obj();
                 return Result.Ok(WlDispatchResult.{
                     consumed_bytes: msg_len,

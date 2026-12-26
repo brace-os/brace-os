@@ -2119,6 +2119,143 @@ def run_wayland_adversarial_regression_tests(mods, ev_out, opt_none, opt_some):
     reattach_after_destroy = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(15, ww.consts["WL_SUBCOMPOSITOR_GET_SUBSURFACE"], [302, 201, 200]), opt_none, 0, 0, 100, ev_out])
     assert reattach_after_destroy.tag == "Ok", "detached child must be cleanly re-attachable after parent surface destroy"
 
+    run_wayland_toolkit_opcode_tests(mods, ev_out, opt_none, opt_some)
+
+
+def run_wayland_toolkit_opcode_tests(mods, ev_out, opt_none, opt_some):
+    bs = mods["brace_shell"]
+    ww = mods["wayland_wire"]
+    wl = mods["wl_shm"]
+
+    ws = bs.call("shell_init", [128, 128, 512])
+    srv = wl.call("wl_server_init", [])
+    assert bs.call("register_domain", [ws, 1, 9001, 1]).tag == "Ok"
+    assert bs.call("register_domain", [ws, 2, 9002, 1]).tag == "Ok"
+
+    for dom in (1, 2):
+        assert wl.call("wl_dispatch_wire_msg", [srv, ws, dom, make_wl_msg(ww.consts["WL_DISPLAY_ID"], ww.consts["WL_DISPLAY_GET_REGISTRY"], [2]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+        for gname, ver, nid in (
+            (wl.consts["GLOBAL_NAME_WL_COMPOSITOR"], 4, 10),
+            (wl.consts["GLOBAL_NAME_WL_SHM"], 1, 11),
+            (wl.consts["GLOBAL_NAME_XDG_WM_BASE"], 2, 12),
+            (wl.consts["GLOBAL_NAME_WL_SEAT"], 5, 13),
+            (wl.consts["GLOBAL_NAME_WL_OUTPUT"], 3, 14),
+        ):
+            assert wl.call("wl_dispatch_wire_msg", [srv, ws, dom, make_wl_bind_msg(2, gname, b"wl_g", ver, nid), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+        assert wl.call("wl_dispatch_wire_msg", [srv, ws, dom, make_wl_msg(10, ww.consts["WL_COMPOSITOR_CREATE_SURFACE"], [20]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(10, ww.consts["WL_COMPOSITOR_CREATE_REGION"], [60]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 2, make_wl_msg(10, ww.consts["WL_COMPOSITOR_CREATE_REGION"], [61]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(60, ww.consts["WL_REGION_ADD"], [0, 0, 32, 32]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(60, ww.consts["WL_REGION_SUBTRACT"], [4, 4, 8, 8]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    bad_reg_add = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(60, ww.consts["WL_REGION_ADD"], [0, 0, -1, 10]), opt_none, 0, 0, 100, ev_out])
+    assert bad_reg_add.tag == "Err" and bad_reg_add.value.tag == "InvalidGeometry"
+    bad_reg_sub = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(60, ww.consts["WL_REGION_SUBTRACT"], [0, 0, 10, -2]), opt_none, 0, 0, 100, ev_out])
+    assert bad_reg_sub.tag == "Err" and bad_reg_sub.value.tag == "InvalidGeometry"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_OPAQUE_REGION"], [60]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_INPUT_REGION"], [60]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    xd_opaque = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_OPAQUE_REGION"], [61]), opt_none, 0, 0, 100, ev_out])
+    assert xd_opaque.tag == "Err" and xd_opaque.value.tag == "SurfaceDomainMismatch"
+    xd_input = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_INPUT_REGION"], [61]), opt_none, 0, 0, 100, ev_out])
+    assert xd_input.tag == "Err" and xd_input.value.tag == "SurfaceDomainMismatch"
+    wrong_kind_reg = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_OPAQUE_REGION"], [13]), opt_none, 0, 0, 100, ev_out])
+    assert wrong_kind_reg.tag == "Err" and wrong_kind_reg.value.tag == "SurfaceDomainMismatch"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(60, ww.consts["WL_REGION_DESTROY"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(60, ww.consts["WL_REGION_ADD"], [0, 0, 1, 1]), opt_none, 0, 0, 100, ev_out]).tag == "Err"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_OPAQUE_REGION"], [0]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_BUFFER_TRANSFORM"], [0]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_BUFFER_TRANSFORM"], [7]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    bad_tr_lo = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_BUFFER_TRANSFORM"], [-1]), opt_none, 0, 0, 100, ev_out])
+    assert bad_tr_lo.tag == "Err" and bad_tr_lo.value.tag == "InvalidGeometry"
+    bad_tr_hi = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_BUFFER_TRANSFORM"], [8]), opt_none, 0, 0, 100, ev_out])
+    assert bad_tr_hi.tag == "Err" and bad_tr_hi.value.tag == "InvalidGeometry"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_BUFFER_SCALE"], [1]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_BUFFER_SCALE"], [8]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    bad_sc_lo = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_BUFFER_SCALE"], [0]), opt_none, 0, 0, 100, ev_out])
+    assert bad_sc_lo.tag == "Err" and bad_sc_lo.value.tag == "InvalidGeometry"
+    bad_sc_hi = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_SET_BUFFER_SCALE"], [9]), opt_none, 0, 0, 100, ev_out])
+    assert bad_sc_hi.tag == "Err" and bad_sc_hi.value.tag == "InvalidGeometry"
+
+    memfd_1 = StvStruct({"valid": True, "revoked": False, "domain_id": 1, "cap_id": 901, "backing_obj_id": 9001, "pool_paddr": 0x10000000, "pool_bytes": 65536, "gen_epoch": 1})
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(11, ww.consts["WL_SHM_CREATE_POOL"], [30, 65536]), opt_some(memfd_1), 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(30, ww.consts["WL_SHM_POOL_CREATE_BUFFER"], [40, 0, 32, 32, 128, 1]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_ATTACH"], [40, 0, 0]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+
+    bad_cb = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_FRAME"], [10]), opt_none, 0, 0, 100, ev_out])
+    assert bad_cb.tag == "Err" and bad_cb.value.tag == "ObjectAlreadyExists"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_FRAME"], [700]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    cm1 = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_COMMIT"], []), opt_none, 0, 0, 100, ev_out])
+    assert cm1.tag == "Ok" and cm1.value["committed"] and cm1.value["emitted_event_bytes"] == ww.consts["WL_CALLBACK_DONE_BYTES"]
+    assert get_u32_le(ev_out, 0) == 700 and (get_u32_le(ev_out, 4) & 0xFFFF) == ww.consts["WL_CALLBACK_EVENT_DONE"]
+    cb_ser1 = get_u32_le(ev_out, 8)
+    cm2 = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_COMMIT"], []), opt_none, 0, 0, 100, ev_out])
+    assert cm2.tag == "Ok" and cm2.value["emitted_event_bytes"] == 0, "pending_frame_cb_id must clear after commit"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_FRAME"], [701]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    cm3 = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(20, ww.consts["WL_SURFACE_COMMIT"], []), opt_none, 0, 0, 100, ev_out])
+    assert cm3.tag == "Ok" and cm3.value["emitted_event_bytes"] == ww.consts["WL_CALLBACK_DONE_BYTES"]
+    cb_ser2 = get_u32_le(ev_out, 8)
+    assert cb_ser2 > cb_ser1, "frame callback serial must be strictly increasing"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(12, ww.consts["XDG_WM_BASE_CREATE_POSITIONER"], [80]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["XDG_POSITIONER_SET_SIZE"], [100, 50]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    bad_ps = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["XDG_POSITIONER_SET_SIZE"], [0, 50]), opt_none, 0, 0, 100, ev_out])
+    assert bad_ps.tag == "Err" and bad_ps.value.tag == "InvalidGeometry"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["XDG_POSITIONER_SET_ANCHOR_RECT"], [0, 0, 0, 10]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    bad_ar = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["XDG_POSITIONER_SET_ANCHOR_RECT"], [0, 0, -4, 10]), opt_none, 0, 0, 100, ev_out])
+    assert bad_ar.tag == "Err" and bad_ar.value.tag == "InvalidGeometry"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, 3, [1]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, 6, [1, 2]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, 7, []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, 9, [42]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    trunc_pos = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, 3, []), opt_none, 0, 0, 100, ev_out])
+    assert trunc_pos.tag == "Err" and trunc_pos.value.tag == "WireTruncated"
+    bad_pos_op = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, 10, []), opt_none, 0, 0, 100, ev_out])
+    assert bad_pos_op.tag == "Err" and bad_pos_op.value.tag == "UnsupportedOpcode"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["XDG_POSITIONER_DESTROY"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(12, wl.consts["XDG_WM_BASE_GET_XDG_SURFACE"], [500, 20]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(500, wl.consts["XDG_SURFACE_GET_TOPLEVEL"], [501]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_SHOW_WINDOW_MENU"], [13, 1, 10, 10]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_MOVE"], [13, 2]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_RESIZE"], [13, 3, 1]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    bad_move_seat = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_MOVE"], [10, 2]), opt_none, 0, 0, 100, ev_out])
+    assert bad_move_seat.tag == "Err" and bad_move_seat.value.tag == "SurfaceDomainMismatch"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(13, wl.consts["WL_SEAT_GET_TOUCH"], [19]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_RESIZE"], [19, 3, 1]), opt_none, 0, 0, 100, ev_out]).tag == "Err"
+
+    prev_ser = srv["next_serial"]
+    pair_len = ww.consts["XDG_TOPLEVEL_CONFIGURE_BYTES"] + ww.consts["XDG_SURFACE_CONFIGURE_BYTES"]
+    mx_res = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_SET_MAXIMIZED"], []), opt_none, 0, 0, 100, ev_out])
+    assert mx_res.tag == "Ok" and mx_res.value["emitted_event_bytes"] == pair_len
+    assert get_u32_le(ev_out, ww.consts["XDG_TOPLEVEL_CONFIGURE_BYTES"] + 8) == prev_ser
+    assert srv["next_serial"] == prev_ser + 1
+    umx_res = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_UNSET_MAXIMIZED"], []), opt_none, 0, 0, 100, ev_out])
+    assert umx_res.tag == "Ok" and umx_res.value["emitted_event_bytes"] == pair_len
+    fs_res = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_SET_FULLSCREEN"], [14]), opt_none, 0, 0, 100, ev_out])
+    assert fs_res.tag == "Ok" and fs_res.value["emitted_event_bytes"] == pair_len
+    bad_fs = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_SET_FULLSCREEN"], [10]), opt_none, 0, 0, 100, ev_out])
+    assert bad_fs.tag == "Err" and bad_fs.value.tag == "SurfaceDomainMismatch"
+    ufs_res = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_UNSET_FULLSCREEN"], []), opt_none, 0, 0, 100, ev_out])
+    assert ufs_res.tag == "Ok" and ufs_res.value["emitted_event_bytes"] == pair_len
+    assert srv["next_serial"] == prev_ser + 4
+    mn_res = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(501, ww.consts["XDG_TOPLEVEL_SET_MINIMIZED"], []), opt_none, 0, 0, 100, ev_out])
+    assert mn_res.tag == "Ok" and mn_res.value["emitted_event_bytes"] == 0
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(19, ww.consts["WL_TOUCH_RELEASE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(19, ww.consts["WL_TOUCH_RELEASE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Err"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(13, ww.consts["WL_SEAT_RELEASE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(13, ww.consts["WL_SEAT_RELEASE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Err"
+
+    tiny_km = [0] * 32
+    km_err = wl.call("wl_write_minimal_xkb_keymap_checked", [tiny_km])
+    assert km_err.tag == "Err" and km_err.value.tag == "EventBufferTooSmall"
+    full_km = [0] * 256
+    km_ok = wl.call("wl_write_minimal_xkb_keymap_checked", [full_km])
+    assert km_ok.tag == "Ok" and km_ok.value == wl.consts["MINIMAL_XKB_KEYMAP_LEN"]
+    assert bytes(full_km[:12]) == b"xkb_keymap {" and full_km[km_ok.value - 1] == 0
+
 
 MUTANTS = [
     (
@@ -2270,6 +2407,36 @@ MUTANTS = [
         "compositor_blit",
         "    if eff_hud && top.z_order <= brace_shell.Z_SYSTEM_HUD && point_in_privacy_hud(ws, ev.x_px, ev.y_px) {\n        return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);\n    }\n    if brace_shell.shell_is_domain_locked(ws, top.domain_id) {\n        return Result.Err(brace_shell.ShellError.UnauthorizedCapability);\n    }",
         "    if eff_hud && top.z_order <= brace_shell.Z_SYSTEM_HUD && point_in_privacy_hud(ws, ev.x_px, ev.y_px) {\n        return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);\n    }\n    if false {\n        return Result.Err(brace_shell.ShellError.UnauthorizedCapability);\n    }",
+    ),
+    (
+        "M26_bypass_region_domain_check",
+        "wl_shm",
+        "fn verify_optional_domain_region(\n    srv: &WlShmServerState,\n    domain_id: u32,\n    region_id: u32,\n) -> Result<(), WlShmError> {\n    if region_id == 0u32 {\n        return Result.Ok(());\n    }\n    let Option.Some(reg_idx) = find_wl_obj_slot(srv, domain_id, region_id) else {\n        return Result.Err(WlShmError.SurfaceDomainMismatch);\n    };",
+        "fn verify_optional_domain_region(\n    srv: &WlShmServerState,\n    domain_id: u32,\n    region_id: u32,\n) -> Result<(), WlShmError> {\n    return Result.Ok(());\n    let Option.Some(reg_idx) = find_wl_obj_slot(srv, domain_id, region_id) else {\n        return Result.Err(WlShmError.SurfaceDomainMismatch);\n    };",
+    ),
+    (
+        "M27_bypass_frame_cb_clear_on_commit",
+        "wl_shm",
+        "                                    srv.surfaces[s_idx].pending_frame_cb_id = 0u32;",
+        "                                    srv.surfaces[s_idx].pending_frame_cb_id = cb_id;",
+    ),
+    (
+        "M28_bypass_surface_scale_bounds",
+        "wl_shm",
+        "                if scale < 1i32 || scale > 8i32 {\n                    return Result.Err(WlShmError.InvalidGeometry);\n                }",
+        "                if false {\n                    return Result.Err(WlShmError.InvalidGeometry);\n                }",
+    ),
+    (
+        "M29_bypass_toplevel_seat_domain_check",
+        "wl_shm",
+        "fn verify_domain_seat(\n    srv: &WlShmServerState,\n    domain_id: u32,\n    seat_id: u32,\n) -> Result<(), WlShmError> {\n    let Option.Some(seat_idx) = find_wl_obj_slot(srv, domain_id, seat_id) else {\n        return Result.Err(WlShmError.SurfaceDomainMismatch);\n    };",
+        "fn verify_domain_seat(\n    srv: &WlShmServerState,\n    domain_id: u32,\n    seat_id: u32,\n) -> Result<(), WlShmError> {\n    return Result.Ok(());\n    let Option.Some(seat_idx) = find_wl_obj_slot(srv, domain_id, seat_id) else {\n        return Result.Err(WlShmError.SurfaceDomainMismatch);\n    };",
+    ),
+    (
+        "M30_bypass_positioner_size_validation",
+        "wl_shm",
+        "                if pw <= 0i32 || ph <= 0i32 {\n                    return Result.Err(WlShmError.InvalidGeometry);\n                }",
+        "                if false {\n                    return Result.Err(WlShmError.InvalidGeometry);\n                }",
     ),
 ]
 

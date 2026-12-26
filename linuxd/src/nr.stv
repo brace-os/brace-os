@@ -142,10 +142,13 @@ pub const NR_FACCESSAT2: usize = 439;
 pub const NR_EPOLL_PWAIT2: usize = 441;
 
 pub const NR_STATFS: usize = 43;
+pub const NR_FSTATFS: usize = 44;
 pub const NR_CHROOT: usize = 51;
+pub const NR_GETITIMER: usize = 102;
 pub const NR_SETITIMER: usize = 103;
 pub const NR_SCHED_SETSCHEDULER: usize = 119;
 pub const NR_SCHED_GETSCHEDULER: usize = 120;
+pub const NR_SCHED_GETPARAM: usize = 121;
 pub const NR_SETPRIORITY: usize = 140;
 pub const NR_GETPRIORITY: usize = 141;
 pub const NR_SHMGET: usize = 194;
@@ -153,6 +156,9 @@ pub const NR_SHMCTL: usize = 195;
 pub const NR_SHMAT: usize = 196;
 pub const NR_SHMDT: usize = 197;
 pub const NR_MLOCK: usize = 228;
+pub const NR_MUNLOCK: usize = 229;
+pub const NR_MLOCKALL: usize = 230;
+pub const NR_MUNLOCKALL: usize = 231;
 
 pub const TIER1_SYSCALL_COUNT: usize = 124;
 
@@ -183,6 +189,7 @@ pub const ENAMETOOLONG: isize = 36;
 pub const ENOSYS: isize = 38;
 pub const ELOOP: isize = 40;
 pub const ENOTSOCK: isize = 88;
+pub const EDESTADDRREQ: isize = 89;
 pub const EMSGSIZE: isize = 90;
 pub const EOPNOTSUPP: isize = 95;
 pub const EAFNOSUPPORT: isize = 97;
@@ -231,7 +238,12 @@ pub const AT_EACCESS: u32 = 512u32;
 pub const STATX_SIZE: usize = 256;
 pub const STATX_BASIC_STATS: u32 = 0x0000_07FFu32;
 
+pub const AF_UNIX: u32 = 1u32;
 pub const AF_INET: u32 = 2u32;
+pub const SOCK_STREAM: u32 = 1u32;
+pub const SOCK_DGRAM: u32 = 2u32;
+pub const SOCK_NONBLOCK: u32 = 2048u32;
+pub const SOCK_CLOEXEC: u32 = 524288u32;
 pub const IPPROTO_TCP: u32 = 6u32;
 pub const IPPROTO_UDP: u32 = 17u32;
 pub const SOL_TCP: u32 = 6u32;
@@ -250,6 +262,7 @@ pub const ERESTART_RESTARTBLOCK: isize = 516;
 pub const AT_FDCWD: i32 = -100i32;
 pub const AT_SYMLINK_NOFOLLOW: u32 = 256u32;
 pub const AT_REMOVEDIR: u32 = 512u32;
+pub const AT_EMPTY_PATH: u32 = 4096u32;
 
 pub const O_RDONLY: u32 = 0u32;
 pub const O_WRONLY: u32 = 1u32;
