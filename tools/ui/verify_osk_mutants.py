@@ -237,7 +237,11 @@ class OskModel:
         iw = sat_sub_i32(pw, pad * 2)
         iy = sat_add_i32(py, pad)
         total_h = ph - (pad * 2) - (row_gap * 4)
-        bar_h = stv_div(total_h * 16, 100)
+        pct_bar = stv_div(total_h * 18, 100)
+        min_bar = row_gap * 12
+        cap_bar = stv_div(total_h, 3)
+        pref_bar = pct_bar if pct_bar > min_bar else min_bar
+        bar_h = pref_bar if pref_bar < cap_bar else cap_bar
         key_h = stv_div(total_h - bar_h, 4)
         if band_idx <= 0:
             return (ix, iy, iw, bar_h)
@@ -263,11 +267,12 @@ class OskModel:
 
     def row2_key_rect(self, band, key_gap, idx):
         if idx == 0:
-            return self.span_rect(band, key_gap, 0, 15, True)
+            return self.span_rect(band, key_gap, 0, 16, True)
         if idx >= 8:
             return self.span_rect(band, key_gap, 85, 100, False)
-        s = 15 + (idx - 1) * 10
-        return self.span_rect(band, key_gap, s, s + 10, True)
+        s = 16 + stv_div((idx - 1) * 69, 7)
+        e = 16 + stv_div(idx * 69, 7)
+        return self.span_rect(band, key_gap, s, e, True)
 
     def row3_key_rect(self, band, key_gap, idx):
         if idx == 0:
@@ -563,7 +568,7 @@ def main():
         ("M01_z_osk_equals_permission", "widgets", "pub const Z_OSK_OVERLAY: u32 = 400u32;", "pub const Z_OSK_OVERLAY: u32 = 600u32;"),
         ("M02_z_osk_above_hud", "widgets", "pub const Z_OSK_OVERLAY: u32 = 400u32;", "pub const Z_OSK_OVERLAY: u32 = 1001u32;"),
         ("M03_permission_sheet_no_suppress", "widgets", "if show_permission_sheet {\n        return false;\n    }", "if show_permission_sheet {\n        return state.visible;\n    }"),
-        ("M04_panel_overlaps_top_hud", "widgets", "let raw_h = (((sh as i64) * 34i64) / 100i64) as% i32;\n    let half_sh = sh / 2i32;\n    let max_by_sh = sh -| gesture_reserve -| half_sh;", "let raw_h = (((sh as i64) * 95i64) / 100i64) as% i32;\n    let half_sh = sh / 2i32;\n    let disabled = sh -| gesture_reserve -| half_sh;"),
+        ("M04_panel_overlaps_top_hud", "widgets", "let raw_h = (((sh as i64) * 36i64) / 100i64) as% i32;\n    let half_sh = sh / 2i32;\n    let max_by_sh = sh -| gesture_reserve -| half_sh;", "let raw_h = (((sh as i64) * 95i64) / 100i64) as% i32;\n    let half_sh = sh / 2i32;\n    let disabled = sh -| gesture_reserve -| half_sh;"),
         ("M05_panel_overlaps_gesture_bar", "widgets", "let gesture_reserve = dp_min(*surf, 20i32, 10i32);", "let gesture_reserve = dp_min(*surf, 4i32, 2i32);"),
         ("M06_buffer_no_clamp_128", "widgets", "if self.len >= OSK_INPUT_MAX_BYTES {", "if self.len >= 256usize {"),
         ("M07_backspace_empty_underflow", "widgets", "if self.len == 0usize {\n            return false;\n        }", "let unused_len = self.len;"),

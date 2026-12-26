@@ -2,6 +2,7 @@ import gfx2d;
 import typography;
 import icons;
 import widgets;
+import ui_kit;
 import system_chrome;
 import core_screens;
 import spring_gesture;
@@ -64,6 +65,8 @@ pub struct PhoneUiRuntime {
     pub frames_rendered: u64,
     pub last_refresh_hz: u32,
     pub osk: widgets.OskState,
+    pub quick_panel_split_mode: bool,
+    pub light_theme_active: bool,
 }
 
 impl Copy for PhoneUiRuntime {}
@@ -363,7 +366,8 @@ fn is_emergency_dialed(digits: &[u8; 12], len: usize) -> bool {
     let is_112 = digits[0] == 49u8 && digits[1] == 49u8 && digits[2] == 50u8;
     let is_911 = digits[0] == 57u8 && digits[1] == 49u8 && digits[2] == 49u8;
     let is_999 = digits[0] == 57u8 && digits[1] == 57u8 && digits[2] == 57u8;
-    return is_112 || is_911 || is_999;
+    let is_000 = digits[0] == 48u8 && digits[1] == 48u8 && digits[2] == 48u8;
+    return is_112 || is_911 || is_999 || is_000;
 }
 
 fn set_emergency_112(rt: &mut PhoneUiRuntime) {
@@ -460,73 +464,61 @@ fn set_active_screen(rt: &mut PhoneUiRuntime, next: core_screens.ActiveScreenId)
 }
 
 fn handle_home_grid_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
-    let sw = widgets.surf_dim_i32(rt.surf.width);
-    let gutter = widgets.dp_min(rt.surf, 16i32, 6i32);
-    let hero_top = widgets.dp_min(rt.surf, 64i32, 32i32);
-    let hero_bot = hero_top +| widgets.dp_min(rt.surf, 108i32, 64i32);
-    if y >= hero_top && y <= hero_bot {
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_split_pill_rect(rt.surf), x, y) {
         set_active_screen(rt, core_screens.ActiveScreenId.SplitClefAndDialer);
         return;
     }
-    let tile_h = widgets.dp_min(rt.surf, 96i32, 56i32);
-    let row_gap = widgets.dp_min(rt.surf, 18i32, 8i32);
-    let g_y0 = widgets.dp_min(rt.surf, 198i32, 106i32);
-    let g_y1 = g_y0 +| tile_h +| row_gap;
-    let col = if x < (sw / 3i32) then 0u32 else if x < ((sw *| 2i32) / 3i32) then 1u32 else 2u32;
-    if y >= (g_y0 -| 8i32) && y < (g_y0 +| tile_h +| (row_gap / 2i32)) {
-        match col {
-            0u32 => { set_active_screen(rt, core_screens.ActiveScreenId.SystemSettings); }
-            1u32 => { set_active_screen(rt, core_screens.ActiveScreenId.DialerEmergency); }
-            _ => { set_active_screen(rt, core_screens.ActiveScreenId.CameraViewfinder); }
-        }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_tile_rect(rt.surf, 0u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.SystemSettings);
         return;
     }
-    if y >= (g_y1 -| (row_gap / 2i32)) && y <= (g_y1 +| tile_h +| 12i32) {
-        match col {
-            0u32 => { set_active_screen(rt, core_screens.ActiveScreenId.ClefPdfViewer); }
-            1u32 => { set_active_screen(rt, core_screens.ActiveScreenId.LocalApkInstaller); }
-            _ => { rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked; }
-        }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_tile_rect(rt.surf, 1u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.DialerEmergency);
         return;
     }
-    let pv_top = widgets.dp_min(rt.surf, 480i32, 238i32);
-    let pv_bot = widgets.dp_min(rt.surf, 564i32, 292i32);
-    if y >= pv_top && y <= pv_bot {
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_tile_rect(rt.surf, 2u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.CameraViewfinder);
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_tile_rect(rt.surf, 3u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.ClefPdfViewer);
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_tile_rect(rt.surf, 4u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.LocalApkInstaller);
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_tile_rect(rt.surf, 5u32), x, y) {
         rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked;
         return;
     }
-    let dock_top = widgets.dp_min(rt.surf, 682i32, 338i32);
-    let dock_h = widgets.dp_min(rt.surf, 80i32, 48i32);
-    if y >= (dock_top -| 8i32) && y <= (dock_top +| dock_h +| 8i32) {
-        let dock_w = sw -| (gutter *| 2i32);
-        if dock_w <= 0i32 {
-            return;
-        }
-        let rel_x = if x < gutter then 0i32 else x -| gutter;
-        let q = (rel_x *| 4i32) / dock_w;
-        if q <= 0i32 {
-            set_active_screen(rt, core_screens.ActiveScreenId.DialerEmergency);
-        } else if q == 1i32 {
-            set_active_screen(rt, core_screens.ActiveScreenId.CameraViewfinder);
-        } else if q == 2i32 {
-            set_active_screen(rt, core_screens.ActiveScreenId.ClefPdfViewer);
-        } else {
-            set_active_screen(rt, core_screens.ActiveScreenId.SystemSettings);
-        }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_private_space_rect(rt.surf), x, y) {
+        rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked;
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_dock_slot_rect(rt.surf, 0u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.DialerEmergency);
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_dock_slot_rect(rt.surf, 1u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.CameraViewfinder);
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_dock_slot_rect(rt.surf, 2u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.ClefPdfViewer);
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_home_dock_slot_rect(rt.surf, 3u32), x, y) {
+        set_active_screen(rt, core_screens.ActiveScreenId.SystemSettings);
     }
 }
 
 fn handle_shade_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
-    let sw = widgets.surf_dim_i32(rt.surf.width);
-    let gutter = widgets.dp_min(rt.surf, 16i32, 6i32);
-    let content_w = sw -| (gutter *| 2i32);
-    let ks_r = gfx2d.rect_i32(
-        gutter,
-        widgets.dp_min(rt.surf, 124i32, 62i32),
-        content_w,
-        widgets.dp_min(rt.surf, 74i32, 46i32),
-    );
-    if gfx2d.rect_contains_pt(ks_r, x, y) {
+    if gfx2d.rect_contains_pt(ui_kit.canonical_shade_mode_toggle_rect(rt.surf), x, y) {
+        rt.quick_panel_split_mode = !rt.quick_panel_split_mode;
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_shade_killswitch_rect(rt.surf), x, y) {
         if rt.radio.kill_switch_latched {
             rearm_kill_switch_ui(rt);
         } else {
@@ -534,94 +526,80 @@ fn handle_shade_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
         }
         return;
     }
-    let gap = widgets.dp_min(rt.surf, 12i32, 4i32);
-    let th = widgets.dp_min(rt.surf, 72i32, 44i32);
-    let sys_h = widgets.dp_min(rt.surf, 68i32, 42i32);
-    let r1_y = ks_r.y +| ks_r.h +| widgets.dp_min(rt.surf, 14i32, 6i32);
-    let r2_y = r1_y +| th +| gap;
-    let r3_y = r2_y +| th +| gap;
-    let half_w = sw / 2i32;
-    if y >= r1_y && y < (r1_y +| th) {
-        if x < half_w {
-            let next_wifi = !rt.radio.wifi_desired;
-            set_radio_wifi_checked(rt, next_wifi);
-        } else {
-            toggle_radio_bt(rt);
-        }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_shade_tile_rect(rt.surf, 0u32), x, y) {
+        let next_wifi = !rt.radio.wifi_desired;
+        set_radio_wifi_checked(rt, next_wifi);
         return;
     }
-    if y >= r2_y && y < (r2_y +| th) {
-        if x < half_w {
-            toggle_radio_cell(rt);
-        } else {
-            toggle_airplane(rt);
-        }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_shade_tile_rect(rt.surf, 1u32), x, y) {
+        toggle_radio_bt(rt);
         return;
     }
-    if y >= r3_y && y < (r3_y +| sys_h) {
-        if x < half_w {
-            let next_cap = !rt.status.longevity_cap_80;
-            rt.status.longevity_cap_80 = next_cap;
-            rt.view_model.longevity_cap_80 = next_cap;
-        } else {
-            rt.anim_snappy = !rt.anim_snappy;
-        }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_shade_tile_rect(rt.surf, 2u32), x, y) {
+        toggle_radio_cell(rt);
         return;
     }
-    if y >= (r3_y +| sys_h +| widgets.dp_min(rt.surf, 120i32, 70i32)) {
+    if gfx2d.rect_contains_pt(ui_kit.canonical_shade_tile_rect(rt.surf, 3u32), x, y) {
+        toggle_airplane(rt);
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_shade_tile_rect(rt.surf, 4u32), x, y) {
+        let next_cap = !rt.status.longevity_cap_80;
+        rt.status.longevity_cap_80 = next_cap;
+        rt.view_model.longevity_cap_80 = next_cap;
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_shade_tile_rect(rt.surf, 5u32), x, y) {
+        rt.anim_snappy = !rt.anim_snappy;
+        return;
+    }
+    if y >= ui_kit.canonical_shade_dismiss_y(rt.surf) {
         rt.shade_open = false;
         set_spring_state(&mut rt.shade_spring, 0u32, false);
     }
 }
 
-fn handle_settings_tap(rt: &mut PhoneUiRuntime, y: i32) {
-    let y0 = widgets.dp_min(rt.surf, 122i32, 68i32);
-    let row_h = widgets.dp_min(rt.surf, 62i32, 38i32);
-    let gap = widgets.dp_min(rt.surf, 10i32, 4i32);
-    let step = row_h +| gap;
-    if y < y0 || step <= 0i32 {
+fn handle_settings_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
+    if gfx2d.rect_contains_pt(ui_kit.canonical_settings_row_rect(rt.surf, 3u32), x, y) {
+        rt.view_model.usb_data_enabled = !rt.view_model.usb_data_enabled;
         return;
     }
-    let idx = (y -| y0) / step;
-    if idx == 3i32 {
-        rt.view_model.usb_data_enabled = !rt.view_model.usb_data_enabled;
-    } else if idx == 4i32 {
+    if gfx2d.rect_contains_pt(ui_kit.canonical_settings_row_rect(rt.surf, 4u32), x, y) {
         let next_cap = !rt.view_model.longevity_cap_80;
         rt.view_model.longevity_cap_80 = next_cap;
         rt.status.longevity_cap_80 = next_cap;
-    } else if idx == 5i32 {
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_settings_row_rect(rt.surf, 5u32), x, y) {
         rt.view_model.private_space_unlocked = !rt.view_model.private_space_unlocked;
     }
 }
 
 fn handle_camera_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
-    let sw = widgets.surf_dim_i32(rt.surf.width);
-    let nav_r = widgets.bottom_nav_bar_rect(rt.surf);
-    let third = if sw <= 0i32 then 1i32 else sw / 3i32;
-    let col = if x < third then 0i32 else if x < (third *| 2i32) then 1i32 else 2i32;
-    let z_top = widgets.dp_min(rt.surf, 582i32, 284i32);
-    let z_bot = widgets.dp_min(rt.surf, 632i32, 314i32);
-    if y >= z_top && y <= z_bot {
-        if col == 0i32 {
-            rt.view_model.camera_zoom_tenths = 5u32;
-        } else if col == 1i32 {
-            rt.view_model.camera_zoom_tenths = 10u32;
-        } else {
-            rt.view_model.camera_zoom_tenths = 30u32;
-        }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_camera_zoom_slot_rect(rt.surf, 0u32), x, y) {
+        rt.view_model.camera_zoom_tenths = 5u32;
         return;
     }
-    let sh_top = widgets.dp_min(rt.surf, 638i32, 315i32);
-    if y >= sh_top && y < nav_r.y {
-        if col == 0i32 {
-            navigate_back(rt);
-        } else if col == 1i32 {
-            rt.view_model.camera_frame_seq = rt.view_model.camera_frame_seq +% 1u32;
-        } else {
-            rt.view_model.show_permission_sheet = true;
-            rt.view_model.perm_dwell_ms = 0u32;
-            rt.osk.visible = false;
-        }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_camera_zoom_slot_rect(rt.surf, 1u32), x, y) {
+        rt.view_model.camera_zoom_tenths = 10u32;
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_camera_zoom_slot_rect(rt.surf, 2u32), x, y) {
+        rt.view_model.camera_zoom_tenths = 30u32;
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_camera_action_slot_rect(rt.surf, 0u32), x, y) {
+        navigate_back(rt);
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_camera_action_slot_rect(rt.surf, 1u32), x, y) {
+        rt.view_model.camera_frame_seq = rt.view_model.camera_frame_seq +% 1u32;
+        return;
+    }
+    if gfx2d.rect_contains_pt(ui_kit.canonical_camera_action_slot_rect(rt.surf, 2u32), x, y) {
+        rt.view_model.show_permission_sheet = true;
+        rt.view_model.perm_dwell_ms = 0u32;
+        rt.osk.visible = false;
     }
 }
 
@@ -644,11 +622,7 @@ fn dialer_key_char(row: i32, col: i32) -> u8 {
 }
 
 fn handle_dialer_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
-    let sw = widgets.surf_dim_i32(rt.surf.width);
-    let sh = widgets.surf_dim_i32(rt.surf.height);
-    let disp_top = widgets.dp_min(rt.surf, 54i32, 24i32);
-    let disp_bot = widgets.dp_min(rt.surf, 156i32, 82i32);
-    if y >= disp_top && y <= disp_bot {
+    if gfx2d.rect_contains_pt(ui_kit.canonical_dialer_display_rect(rt.surf), x, y) {
         if rt.view_model.dialed_len > 0usize {
             let next_len = rt.view_model.dialed_len - 1usize;
             rt.view_model.dialed_digits[next_len] = 0u8;
@@ -656,9 +630,7 @@ fn handle_dialer_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
         }
         return;
     }
-    let call_top = sh -| widgets.dp_min(rt.surf, 126i32, 74i32);
-    let call_bot = sh -| widgets.dp_min(rt.surf, 56i32, 34i32);
-    if y >= call_top && y < call_bot {
+    if gfx2d.rect_contains_pt(ui_kit.canonical_dialer_call_rect(rt.surf), x, y) {
         let next_active = !rt.view_model.call_active;
         let is_emerg = is_emergency_dialed(&rt.view_model.dialed_digits, rt.view_model.dialed_len);
         if next_active && is_lock_screen_active(rt) && !is_emerg {
@@ -670,18 +642,17 @@ fn handle_dialer_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
         rt.view_model.call_is_emergency = if next_active then is_emerg else false;
         return;
     }
-    if y > disp_bot && y < call_top {
-        let kp_h = call_top -| disp_bot;
-        if kp_h <= 0i32 || sw <= 0i32 {
-            return;
+    let mut r: u32 = 0u32;
+    while r < 4u32 {
+        let mut c: u32 = 0u32;
+        while c < 3u32 {
+            if gfx2d.rect_contains_pt(ui_kit.canonical_dialer_key_rect(rt.surf, r, c), x, y) {
+                append_dial_digit(rt, dialer_key_char(r as% i32, c as% i32));
+                return;
+            }
+            c = c + 1u32;
         }
-        let mut row = ((y -| disp_bot) *| 4i32) / kp_h;
-        if row < 0i32 { row = 0i32; }
-        if row > 3i32 { row = 3i32; }
-        let mut col = (x *| 3i32) / sw;
-        if col < 0i32 { col = 0i32; }
-        if col > 2i32 { col = 2i32; }
-        append_dial_digit(rt, dialer_key_char(row, col));
+        r = r + 1u32;
     }
 }
 
@@ -722,14 +693,12 @@ fn handle_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
             handle_dialer_tap(rt, x, y);
             return;
         }
-        let em_y = widgets.dp_min(rt.surf, 694i32, 340i32);
-        let em_h = widgets.dp_min(rt.surf, 44i32, 30i32);
-        if x < (sw / 2i32) && y >= (em_y -| 12i32) && y <= (em_y +| em_h +| 12i32) {
+        if gfx2d.rect_contains_pt(ui_kit.canonical_lock_emergency_rect(rt.surf), x, y) {
             set_emergency_112(rt);
             apply_screen_without_push(rt, core_screens.ActiveScreenId.DialerEmergency);
             return;
         }
-        if y >= (sh / 2i32) {
+        if gfx2d.rect_contains_pt(ui_kit.canonical_lock_unlock_rect(rt.surf), x, y) || y >= (sh / 2i32) {
             rt.lock_state = secure_hud.LockScreenState.Unlocked;
             set_active_screen(rt, core_screens.ActiveScreenId.HomeLauncher);
         }
@@ -808,16 +777,13 @@ fn handle_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
         }
         return;
     }
-    let back_btn_hit = x <= widgets.dp_min(rt.surf, 76i32, 46i32)
-        && y >= widgets.dp_min(rt.surf, 40i32, 20i32)
-        && y <= widgets.dp_min(rt.surf, 112i32, 64i32);
     match rt.view_model.screen {
         core_screens.ActiveScreenId.SystemSettings => {
-            if back_btn_hit {
+            if gfx2d.rect_contains_pt(ui_kit.canonical_settings_back_rect(rt.surf), x, y) {
                 navigate_back(rt);
                 return;
             }
-            handle_settings_tap(rt, y);
+            handle_settings_tap(rt, x, y);
         }
         core_screens.ActiveScreenId.CameraViewfinder => {
             handle_camera_tap(rt, x, y);
@@ -826,27 +792,30 @@ fn handle_tap(rt: &mut PhoneUiRuntime, x: i32, y: i32) {
             handle_dialer_tap(rt, x, y);
         }
         core_screens.ActiveScreenId.ClefPdfViewer => {
-            step_pdf_page(rt, x >= (sw / 2i32));
+            if gfx2d.rect_contains_pt(ui_kit.canonical_clef_prev_rect(rt.surf), x, y) {
+                step_pdf_page(rt, false);
+            } else if gfx2d.rect_contains_pt(ui_kit.canonical_clef_next_rect(rt.surf), x, y) {
+                step_pdf_page(rt, true);
+            } else {
+                step_pdf_page(rt, x >= (sw / 2i32));
+            }
         }
         core_screens.ActiveScreenId.LocalApkInstaller => {
-            if back_btn_hit {
+            if gfx2d.rect_contains_pt(ui_kit.canonical_installer_back_rect(rt.surf), x, y) {
                 navigate_back(rt);
                 return;
             }
-            let cancel_top = widgets.dp_min(rt.surf, 608i32, 340i32);
-            let cancel_bot = widgets.dp_min(rt.surf, 660i32, 374i32);
-            let inst_top = widgets.dp_min(rt.surf, 550i32, 306i32);
-            let inst_bot = widgets.dp_min(rt.surf, 606i32, 339i32);
-            if y >= cancel_top && y <= cancel_bot {
+            if gfx2d.rect_contains_pt(ui_kit.canonical_installer_cancel_rect(rt.surf), x, y) {
                 navigate_back(rt);
-            } else if y >= inst_top && y <= inst_bot {
+            } else if gfx2d.rect_contains_pt(ui_kit.canonical_installer_verify_rect(rt.surf), x, y) {
                 rt.view_model.installer_verified = !rt.view_model.installer_verified;
             }
         }
         core_screens.ActiveScreenId.SplitClefAndDialer => {
-            if y < (sh / 2i32) {
+            let sp = ui_kit.canonical_split_panes(rt.surf);
+            if y < sp.divider.y {
                 step_pdf_page(rt, x >= (sw / 2i32));
-            } else {
+            } else if y >= sp.bottom_pane.y {
                 let next_active = !rt.view_model.call_active;
                 rt.view_model.call_active = next_active;
                 rt.view_model.call_is_emergency = if next_active then is_emergency_dialed(&rt.view_model.dialed_digits, rt.view_model.dialed_len) else false;
@@ -1101,6 +1070,8 @@ pub fn runtime_init(width: u32, height: u32, stride: u32, scale_q8: u32) -> Phon
         frames_rendered: 0u64,
         last_refresh_hz: 120u32,
         osk: widgets.osk_state_new(),
+        quick_panel_split_mode: false,
+        light_theme_active: false,
     };
 }
 
@@ -1242,7 +1213,7 @@ pub fn runtime_render_frame(rt: &mut PhoneUiRuntime, fb: &mut [u32]) -> FramePre
         widgets.draw_osk_overlay(&rt.surf, fb, &rt.osk, &rt.palette);
     }
     if !is_lock_screen_active(rt) && (rt.shade_open || open_permille > 0u32) {
-        system_chrome.render_quick_settings_shade_z500(
+        system_chrome.render_quick_settings_shade_z500_ex(
             fb,
             rt.surf,
             rt.palette,
@@ -1250,6 +1221,7 @@ pub fn runtime_render_frame(rt: &mut PhoneUiRuntime, fb: &mut [u32]) -> FramePre
             rt.anim_snappy,
             rt.status.longevity_cap_80,
             open_permille,
+            rt.quick_panel_split_mode,
         );
     }
     let cap_r = system_chrome.render_status_bar_and_privacy_capsule_z1000(fb, rt.surf, rt.palette, rt.status);

@@ -131,20 +131,25 @@ fn draw_brace_pair(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, side_s
 }
 
 fn draw_brace_shield(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    let shield_body = icon_rect(ctx, 22i32, 18i32, 56i32, 64i32);
+    gfx2d.fill_rrect_aa(fb, surf, shield_body, isz(ctx, 18i32), gfx2d.with_alpha(accent, 44u8));
     draw_brace_pair(fb, surf, ctx, -1i32, primary);
     draw_brace_pair(fb, surf, ctx, 1i32, primary);
-    let qed = icon_rect(ctx, 41i32, 41i32, 18i32, 18i32);
-    gfx2d.fill_rrect_aa(fb, surf, qed, isz(ctx, 3i32), accent);
+    let qed = icon_rect(ctx, 40i32, 40i32, 20i32, 20i32);
+    gfx2d.fill_rrect_aa(fb, surf, qed, isz(ctx, 5i32), accent);
+    gfx2d.fill_rrect_aa(fb, surf, icon_rect(ctx, 45i32, 45i32, 10i32, 10i32), isz(ctx, 2i32), gfx2d.with_alpha(primary, 200u8));
 }
 
 fn draw_camera(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
-    let body = icon_rect(ctx, 13i32, 30i32, 74i32, 48i32);
-    gfx2d.stroke_rrect_aa(fb, surf, body, isz(ctx, 12i32), ctx.thick_px, primary);
-    seg(fb, surf, ctx, 34i32, 30i32, 40i32, 20i32, primary);
-    seg(fb, surf, ctx, 40i32, 20i32, 60i32, 20i32, primary);
-    seg(fb, surf, ctx, 60i32, 20i32, 66i32, 30i32, primary);
+    let body = icon_rect(ctx, 12i32, 29i32, 76i32, 50i32);
+    gfx2d.fill_rrect_aa(fb, surf, body, isz(ctx, 13i32), gfx2d.with_alpha(primary, 32u8));
+    gfx2d.stroke_rrect_aa(fb, surf, body, isz(ctx, 13i32), ctx.thick_px, primary);
+    seg(fb, surf, ctx, 33i32, 29i32, 39i32, 19i32, primary);
+    seg(fb, surf, ctx, 39i32, 19i32, 61i32, 19i32, primary);
+    seg(fb, surf, ctx, 61i32, 19i32, 67i32, 29i32, primary);
+    gfx2d.fill_circle_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 54i32), isz(ctx, 14i32), gfx2d.with_alpha(accent, 42u8));
     gfx2d.stroke_ring_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 54i32), isz(ctx, 15i32), ctx.thick_px, accent);
-    gfx2d.fill_circle_aa(fb, surf, ix(ctx, 73i32), iy(ctx, 41i32), isz(ctx, 3i32), accent);
+    gfx2d.fill_circle_aa(fb, surf, ix(ctx, 73i32), iy(ctx, 40i32), isz(ctx, 3i32), accent);
 }
 
 fn draw_microphone(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
@@ -230,6 +235,7 @@ fn draw_airplane(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary:
 }
 
 fn draw_radio_kill(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    gfx2d.fill_circle_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 50i32), isz(ctx, 34i32), gfx2d.with_alpha(accent, 34u8));
     gfx2d.stroke_ring_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 50i32), isz(ctx, 35i32), ctx.thick_px, accent);
     seg(fb, surf, ctx, 50i32, 35i32, 50i32, 68i32, primary);
     gfx2d.fill_circle_aa(fb, surf, ix(ctx, 50i32), iy(ctx, 34i32), isz(ctx, 5i32), primary);
@@ -238,6 +244,7 @@ fn draw_radio_kill(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primar
 
 fn draw_lock(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, is_open: bool, primary: gfx2d.Color, accent: gfx2d.Color) {
     let body = icon_rect(ctx, 21i32, 46i32, 58i32, 40i32);
+    gfx2d.fill_rrect_aa(fb, surf, body, isz(ctx, 10i32), gfx2d.with_alpha(primary, 36u8));
     gfx2d.stroke_rrect_aa(fb, surf, body, isz(ctx, 10i32), ctx.thick_px, primary);
     let top_y = if is_open then 14i32 else 22i32;
     let shackle_c = if is_open then accent else primary;
@@ -284,6 +291,7 @@ fn draw_phone(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gf
 }
 
 fn draw_document(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    gfx2d.fill_rrect_aa(fb, surf, icon_rect(ctx, 22i32, 13i32, 56i32, 74i32), isz(ctx, 7i32), gfx2d.with_alpha(primary, 32u8));
     seg(fb, surf, ctx, 22i32, 13i32, 59i32, 13i32, primary);
     seg(fb, surf, ctx, 59i32, 13i32, 78i32, 32i32, primary);
     seg(fb, surf, ctx, 78i32, 32i32, 78i32, 87i32, primary);
@@ -297,6 +305,7 @@ fn draw_document(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary:
 }
 
 fn draw_package_verify(fb: &mut [u32], surf: gfx2d.SurfaceSpec, ctx: IconCtx, primary: gfx2d.Color, accent: gfx2d.Color) {
+    gfx2d.fill_rrect_aa(fb, surf, icon_rect(ctx, 20i32, 24i32, 60i32, 52i32), isz(ctx, 12i32), gfx2d.with_alpha(accent, 34u8));
     seg(fb, surf, ctx, 50i32, 12i32, 83i32, 30i32, primary);
     seg(fb, surf, ctx, 83i32, 30i32, 83i32, 70i32, primary);
     seg(fb, surf, ctx, 83i32, 70i32, 50i32, 88i32, primary);
@@ -373,18 +382,17 @@ pub fn draw_squircle_app_icon(
     let sx = box_r.x + (box_r.w - min_dim) / 2i32;
     let sy = box_r.y + (box_r.h - min_dim) / 2i32;
     let sq = gfx2d.rect_i32(sx, sy, min_dim, min_dim);
-    let rad = if (min_dim * 24i32) / 100i32 < 4i32 then 4i32 else (min_dim * 24i32) / 100i32;
-    let sh_oy = if min_dim / 14i32 < 2i32 then 2i32 else min_dim / 14i32;
-    let sh_sp = if min_dim / 10i32 < 4i32 then 4i32 else min_dim / 10i32;
-    gfx2d.draw_drop_shadow(fb, surf, sq, rad, sh_oy, sh_sp, gfx2d.rgba(22u8, 26u8, 34u8, 112u8));
+    let rad = if (min_dim * 29i32) / 100i32 < 4i32 then 4i32 else (min_dim * 29i32) / 100i32;
+    gfx2d.draw_soft_shadow_rrect(fb, surf, sq, rad, 2u8);
     gfx2d.fill_linear_gradient_v(fb, surf, sq, bg_top, bg_bot, rad);
-    gfx2d.fill_linear_gradient_v(fb, surf, sq, gfx2d.rgba(255u8, 255u8, 255u8, 42u8), gfx2d.rgba(255u8, 255u8, 255u8, 0u8), rad);
-    let pad = (min_dim * 19i32) / 100i32;
+    gfx2d.fill_linear_gradient_v(fb, surf, sq, gfx2d.rgba(255u8, 255u8, 255u8, 48u8), gfx2d.rgba(255u8, 255u8, 255u8, 0u8), rad);
+    gfx2d.draw_specular_top_edge(fb, surf, sq, rad, gfx2d.rgba(255u8, 255u8, 255u8, 96u8));
+    let pad = (min_dim * 20i32) / 100i32;
     let inner = gfx2d.rect_i32(sx + pad, sy + pad, min_dim - (pad * 2i32), min_dim - (pad * 2i32));
     let accent = gfx2d.lerp_color(fg, gfx2d.rgb(255u8, 255u8, 255u8), 220u32);
     draw_icon(fb, surf, id, inner, fg, accent);
     let rim_t = if surf.scale_q8 >= 640u32 then 2i32 else 1i32;
-    gfx2d.stroke_rrect_aa(fb, surf, sq, rad, rim_t, gfx2d.rgba(255u8, 255u8, 255u8, 86u8));
+    gfx2d.stroke_rrect_aa(fb, surf, sq, rad, rim_t, gfx2d.rgba(255u8, 255u8, 255u8, 72u8));
 
     if badge_count > 0u32 {
         let mut buf: [u8; 16] = [0u8; 16];
