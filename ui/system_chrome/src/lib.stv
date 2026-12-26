@@ -276,7 +276,15 @@ fn draw_lock_notif_card(
     let mut c_bot = gfx2d.rgb(67u8, 56u8, 202u8);
     let mut title = "Private Space Sealed";
     let mut body = "Zero network traffic while locked";
-    if !private_redacted {
+    if private_redacted {
+        if idx >= 1u32 {
+            icon = icons.IconId.LockClosed;
+            c_top = tok.primary;
+            c_bot = gfx2d.rgb(37u8, 99u8, 235u8);
+            title = "Encrypted Notification";
+            body = "Content redacted until unlock";
+        }
+    } else {
         if idx == 0u32 {
             icon = icons.IconId.BraceShield;
             c_top = tok.success;
