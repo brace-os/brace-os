@@ -29,11 +29,13 @@ pub const GLOBAL_NAME_WL_SEAT: u32 = 4u32;
 pub const GLOBAL_NAME_WL_OUTPUT: u32 = 5u32;
 pub const GLOBAL_NAME_WL_SUBCOMPOSITOR: u32 = 6u32;
 pub const GLOBAL_NAME_WL_DATA_DEVICE_MANAGER: u32 = 7u32;
+pub const GLOBAL_NAME_ZWP_TEXT_INPUT_MANAGER_V3: u32 = 8u32;
 
 pub const MAX_MIME_OFFERS: usize = 4usize;
 pub const MAX_MIME_LEN: usize = 64usize;
 pub const MAX_DATA_SOURCES: usize = 16usize;
 pub const MAX_DATA_DEVICES: usize = 16usize;
+pub const MAX_TEXT_INPUTS: usize = 16usize;
 pub const MAX_XDG_STR_LEN: usize = 64usize;
 pub const WL_SUBSURFACE_Z_MAX: u32 = 299u32;
 pub const MINIMAL_XKB_KEYMAP_LEN: usize = 168usize;
@@ -97,6 +99,8 @@ pub enum WlObjKind {
     Pointer,
     Region,
     XdgPositioner,
+    TextInputManagerV3,
+    TextInputV3,
 }
 
 impl Copy for WlObjKind {}
@@ -231,6 +235,24 @@ pub struct WlDataDeviceEntry {
 
 impl Copy for WlDataDeviceEntry {}
 
+pub struct WlTextInputEntry {
+    pub active: bool,
+    pub obj_id: u32,
+    pub domain_id: u32,
+    pub seat_id: u32,
+    pub pending_enable: bool,
+    pub has_pending_toggle: bool,
+    pub pending_purpose: u32,
+    pub committed_enabled: bool,
+    pub committed_purpose: u32,
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    pub cursor_w: i32,
+    pub cursor_h: i32,
+}
+
+impl Copy for WlTextInputEntry {}
+
 pub struct WlObjEntry {
     pub active: bool,
     pub object_id: u32,
@@ -267,6 +289,11 @@ pub struct WlShmServerState {
     pub focused_domain_id: u32,
     pub focused_surface_id: u32,
     pub private_locked_domain: u32,
+    pub text_inputs: [WlTextInputEntry; 16],
+    pub ime_osk_requested: bool,
+    pub ime_active_domain_id: u32,
+    pub ime_active_obj_id: u32,
+    pub ime_content_purpose: u32,
 }
 
 fn empty_shm_pool() -> WlShmPool {
@@ -401,6 +428,24 @@ fn empty_wl_obj() -> WlObjEntry {
     };
 }
 
+fn empty_text_input() -> WlTextInputEntry {
+    return WlTextInputEntry.{
+        active: false,
+        obj_id: 0u32,
+        domain_id: 0u32,
+        seat_id: 0u32,
+        pending_enable: false,
+        has_pending_toggle: false,
+        pending_purpose: 0u32,
+        committed_enabled: false,
+        committed_purpose: 0u32,
+        cursor_x: 0i32,
+        cursor_y: 0i32,
+        cursor_w: 0i32,
+        cursor_h: 0i32,
+    };
+}
+
 pub fn wl_server_init_in_place(srv: &mut WlShmServerState) {
     srv.next_shell_surface_id = 1u32;
     srv.next_serial = 1u32;
@@ -442,6 +487,15 @@ pub fn wl_server_init_in_place(srv: &mut WlShmServerState) {
         srv.data_devices[dd] = empty_data_device();
         dd = dd + 1usize;
     }
+    let mut ti: usize = 0usize;
+    while ti < MAX_TEXT_INPUTS {
+        srv.text_inputs[ti] = empty_text_input();
+        ti = ti + 1usize;
+    }
+    srv.ime_osk_requested = false;
+    srv.ime_active_domain_id = 0u32;
+    srv.ime_active_obj_id = 0u32;
+    srv.ime_content_purpose = 0u32;
 }
 
 pub fn wl_server_init() -> WlShmServerState {
@@ -462,6 +516,11 @@ pub fn wl_server_init() -> WlShmServerState {
         focused_domain_id: 0u32,
         focused_surface_id: 0u32,
         private_locked_domain: 0u32,
+        text_inputs: [empty_text_input(); 16],
+        ime_osk_requested: false,
+        ime_active_domain_id: 0u32,
+        ime_active_obj_id: 0u32,
+        ime_content_purpose: 0u32,
     };
 }
 
@@ -792,11 +851,49 @@ pub fn wl_set_focus_surface(
     return Result.Ok(());
 }
 
+pub fn wl_clear_ime_osk_request(srv: &mut WlShmServerState) {
+    srv.ime_osk_requested = false;
+    srv.ime_active_domain_id = 0u32;
+    srv.ime_active_obj_id = 0u32;
+    srv.ime_content_purpose = 0u32;
+}
+
+pub fn wl_ime_content_purpose(srv: &WlShmServerState) -> u32 {
+    return srv.ime_content_purpose;
+}
+
+pub fn wl_ime_osk_effective_visible(
+    srv: &WlShmServerState,
+    ws: &brace_shell.ShellWorkspace,
+    show_permission_sheet: bool,
+) -> bool {
+    if show_permission_sheet {
+        return false;
+    }
+    if !srv.ime_osk_requested {
+        return false;
+    }
+    let dom = srv.ime_active_domain_id;
+    if dom == 0u32 {
+        return false;
+    }
+    if dom == srv.private_locked_domain || brace_shell.shell_is_domain_locked(ws, dom) {
+        return false;
+    }
+    if srv.focused_domain_id == 0u32 || srv.focused_domain_id != dom {
+        return false;
+    }
+    return true;
+}
+
 pub fn wl_set_private_locked_domain(srv: &mut WlShmServerState, locked_domain_id: u32) {
     srv.private_locked_domain = locked_domain_id;
     if locked_domain_id != 0u32 && srv.focused_domain_id == locked_domain_id {
         srv.focused_domain_id = 0u32;
         srv.focused_surface_id = 0u32;
+    }
+    if locked_domain_id != 0u32 && srv.ime_active_domain_id == locked_domain_id {
+        wl_clear_ime_osk_request(srv);
     }
 }
 
@@ -1297,9 +1394,19 @@ pub fn wl_teardown_domain(
         }
         dd = dd + 1usize;
     }
+    let mut ti: usize = 0usize;
+    while ti < MAX_TEXT_INPUTS {
+        if srv.text_inputs[ti].active && srv.text_inputs[ti].domain_id == domain_id {
+            srv.text_inputs[ti] = empty_text_input();
+        }
+        ti = ti + 1usize;
+    }
     if srv.focused_domain_id == domain_id {
         srv.focused_domain_id = 0u32;
         srv.focused_surface_id = 0u32;
+    }
+    if srv.ime_active_domain_id == domain_id {
+        wl_clear_ime_osk_request(srv);
     }
     let _ = brace_shell.teardown_domain_isolated(ws, domain_id);
     return cleared;
@@ -1701,6 +1808,17 @@ fn find_data_device_slot(srv: &WlShmServerState, domain_id: u32, device_id: u32)
     return Option.None;
 }
 
+fn find_text_input_slot(srv: &WlShmServerState, domain_id: u32, obj_id: u32) -> Option<usize> {
+    let mut i: usize = 0usize;
+    while i < MAX_TEXT_INPUTS {
+        if srv.text_inputs[i].active && srv.text_inputs[i].domain_id == domain_id && srv.text_inputs[i].obj_id == obj_id {
+            return Option.Some(i);
+        }
+        i = i + 1usize;
+    }
+    return Option.None;
+}
+
 fn find_wl_surface_by_toplevel(srv: &WlShmServerState, domain_id: u32, toplevel_id: u32) -> Option<usize> {
     let mut i: usize = 0usize;
     while i < MAX_WL_SURFACES {
@@ -2065,6 +2183,15 @@ fn emit_globals_bundle(
             return Result.Err(WlShmError.EventBufferTooSmall);
         }
     }
+    let ti_name: [u8; 25] = [122u8, 119u8, 112u8, 95u8, 116u8, 101u8, 120u8, 116u8, 95u8, 105u8, 110u8, 112u8, 117u8, 116u8, 95u8, 109u8, 97u8, 110u8, 97u8, 103u8, 101u8, 114u8, 95u8, 118u8, 51u8];
+    match wayland_wire.encode_wl_registry_global(&mut out_events[off..out_events.len()], registry_obj, GLOBAL_NAME_ZWP_TEXT_INPUT_MANAGER_V3, &ti_name, 1u32) {
+        Result.Ok(n) => {
+            off = off + n;
+        }
+        Result.Err(_) => {
+            return Result.Err(WlShmError.EventBufferTooSmall);
+        }
+    }
     return Result.Ok(off);
 }
 
@@ -2183,6 +2310,8 @@ pub fn wl_dispatch_wire_msg(
                 kind = WlObjKind.Subcompositor;
             } else if global_name == GLOBAL_NAME_WL_DATA_DEVICE_MANAGER {
                 kind = WlObjKind.DataDeviceManager;
+            } else if global_name == GLOBAL_NAME_ZWP_TEXT_INPUT_MANAGER_V3 {
+                kind = WlObjKind.TextInputManagerV3;
             } else {
                 return Result.Err(WlShmError.UnknownObject);
             }
@@ -3479,6 +3608,187 @@ pub fn wl_dispatch_wire_msg(
         WlObjKind.Touch => {
             if hdr.opcode == wayland_wire.WL_TOUCH_RELEASE {
                 srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            }
+            return Result.Err(WlShmError.UnsupportedOpcode);
+        }
+        WlObjKind.TextInputManagerV3 => {
+            if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_MANAGER_V3_DESTROY {
+                srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT {
+                let new_id = read_u32_wire(msg, 8usize, msg_len)?;
+                let seat_id = read_u32_wire(msg, 12usize, msg_len)?;
+                verify_domain_seat(srv, domain_id, seat_id)?;
+                can_register_wl_obj(srv, domain_id, new_id)?;
+                let mut free_slot: usize = MAX_TEXT_INPUTS;
+                let mut i: usize = 0usize;
+                while i < MAX_TEXT_INPUTS {
+                    if !srv.text_inputs[i].active {
+                        free_slot = i;
+                        break;
+                    }
+                    i = i + 1usize;
+                }
+                if free_slot >= MAX_TEXT_INPUTS {
+                    return Result.Err(WlShmError.ObjectTableFull);
+                }
+                let _ = register_wl_obj(srv, domain_id, new_id, WlObjKind.TextInputV3, seat_id)?;
+                srv.text_inputs[free_slot] = WlTextInputEntry.{
+                    active: true,
+                    obj_id: new_id,
+                    domain_id: domain_id,
+                    seat_id: seat_id,
+                    pending_enable: false,
+                    has_pending_toggle: false,
+                    pending_purpose: wayland_wire.ZWP_TEXT_INPUT_V3_PURPOSE_NORMAL,
+                    committed_enabled: false,
+                    committed_purpose: wayland_wire.ZWP_TEXT_INPUT_V3_PURPOSE_NORMAL,
+                    cursor_x: 0i32,
+                    cursor_y: 0i32,
+                    cursor_w: 0i32,
+                    cursor_h: 0i32,
+                };
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            }
+            return Result.Err(WlShmError.UnsupportedOpcode);
+        }
+        WlObjKind.TextInputV3 => {
+            let Option.Some(ti_idx) = find_text_input_slot(srv, domain_id, hdr.object_id) else {
+                return Result.Err(WlShmError.UnknownObject);
+            };
+            if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_DESTROY {
+                if srv.ime_active_domain_id == domain_id && srv.ime_active_obj_id == hdr.object_id {
+                    wl_clear_ime_osk_request(srv);
+                }
+                srv.text_inputs[ti_idx] = empty_text_input();
+                srv.objects[obj_idx] = empty_wl_obj();
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_ENABLE {
+                srv.text_inputs[ti_idx].pending_enable = true;
+                srv.text_inputs[ti_idx].has_pending_toggle = true;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_DISABLE {
+                srv.text_inputs[ti_idx].pending_enable = false;
+                srv.text_inputs[ti_idx].has_pending_toggle = true;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT {
+                if msg_len < 20usize {
+                    return Result.Err(WlShmError.WireTruncated);
+                }
+                let str_len = read_u32_wire(msg, 8usize, msg_len)? as usize;
+                if str_len == 0usize || str_len > wayland_wire.WL_MAX_MSG_BYTES {
+                    return Result.Err(WlShmError.WireBadSize);
+                }
+                let rem = str_len & 3usize;
+                let pad = if rem == 0usize then 0usize else 4usize - rem;
+                let padded_len = str_len + pad;
+                if padded_len > msg_len - 20usize {
+                    return Result.Err(WlShmError.WireTruncated);
+                }
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE {
+                if msg_len != 12usize {
+                    return Result.Err(WlShmError.WireBadSize);
+                }
+                let _cause = read_u32_wire(msg, 8usize, msg_len)?;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE {
+                if msg_len != 16usize {
+                    return Result.Err(WlShmError.WireBadSize);
+                }
+                let _hint = read_u32_wire(msg, 8usize, msg_len)?;
+                let purpose = read_u32_wire(msg, 12usize, msg_len)?;
+                srv.text_inputs[ti_idx].pending_purpose = purpose;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE {
+                if msg_len != 24usize {
+                    return Result.Err(WlShmError.WireBadSize);
+                }
+                let cx = read_i32_wire(msg, 8usize, msg_len)?;
+                let cy = read_i32_wire(msg, 12usize, msg_len)?;
+                let cw = read_i32_wire(msg, 16usize, msg_len)?;
+                let ch = read_i32_wire(msg, 20usize, msg_len)?;
+                if cw < 0i32 || ch < 0i32 {
+                    return Result.Err(WlShmError.InvalidGeometry);
+                }
+                srv.text_inputs[ti_idx].cursor_x = cx;
+                srv.text_inputs[ti_idx].cursor_y = cy;
+                srv.text_inputs[ti_idx].cursor_w = cw;
+                srv.text_inputs[ti_idx].cursor_h = ch;
+                return Result.Ok(WlDispatchResult.{
+                    consumed_bytes: msg_len,
+                    emitted_event_bytes: 0usize,
+                    committed_shell_surface_id: 0u32,
+                    committed: false,
+                });
+            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_COMMIT {
+                if domain_id != 0u32 && (domain_id == srv.private_locked_domain || brace_shell.shell_is_domain_locked(ws, domain_id)) {
+                    return Result.Err(WlShmError.SurfaceDomainMismatch);
+                }
+                if srv.focused_domain_id == 0u32 || srv.focused_domain_id != domain_id {
+                    return Result.Err(WlShmError.SurfaceDomainMismatch);
+                }
+                if srv.text_inputs[ti_idx].has_pending_toggle {
+                    let next_en = srv.text_inputs[ti_idx].pending_enable;
+                    let next_purp = srv.text_inputs[ti_idx].pending_purpose;
+                    srv.text_inputs[ti_idx].committed_enabled = next_en;
+                    srv.text_inputs[ti_idx].committed_purpose = next_purp;
+                    srv.text_inputs[ti_idx].has_pending_toggle = false;
+                    if next_en {
+                        srv.ime_osk_requested = true;
+                        srv.ime_active_domain_id = domain_id;
+                        srv.ime_active_obj_id = hdr.object_id;
+                        srv.ime_content_purpose = next_purp;
+                    } else if srv.ime_active_domain_id == domain_id && srv.ime_active_obj_id == hdr.object_id {
+                        wl_clear_ime_osk_request(srv);
+                    }
+                }
                 return Result.Ok(WlDispatchResult.{
                     consumed_bytes: msg_len,
                     emitted_event_bytes: 0usize,

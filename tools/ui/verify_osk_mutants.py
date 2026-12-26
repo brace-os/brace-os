@@ -138,6 +138,12 @@ class OskModel:
         kc_body = extract_fn_body(widgets_src, "osk_linux_keycode_for_ascii")
         self.keycode_map = parse_match_u8_to_u32(kc_body)
 
+        shift_body = extract_fn_body(widgets_src, "osk_ascii_needs_shift")
+        self.shift_upper_guard = "ch >= 65u8 && ch <= 90u8" in shift_body
+        self.shift_sym_set = set()
+        for sm in re.finditer(r"(\d+)u8\s*=>\s*\{\s*return\s+true\s*;\s*\}", shift_body):
+            self.shift_sym_set.add(int(sm.group(1)))
+
         self.row0_tbl = parse_row_char_table(extract_fn_body(widgets_src, "osk_row0_char"))
         self.row1_tbl = parse_row_char_table(extract_fn_body(widgets_src, "osk_row1_char"))
         self.row2_tbl = parse_row_char_table(extract_fn_body(widgets_src, "osk_row2_char"))
@@ -194,6 +200,11 @@ class OskModel:
     def linux_keycode_for_ascii(self, ch):
         lower = ch + 32 if 65 <= ch <= 90 else ch
         return self.keycode_map.get(lower, 0)
+
+    def ascii_needs_shift(self, ch):
+        if self.shift_upper_guard and 65 <= ch <= 90:
+            return True
+        return ch in self.shift_sym_set
 
     def row_char(self, tbl, layer, col):
         mapping, default_val = tbl[layer]
@@ -447,6 +458,11 @@ def run_suite(model):
         got = model.linux_keycode_for_ascii(ch)
         assert got == kc, f"keycode mismatch for {ch}: got {got}, expected {kc}"
 
+    for ch in ("A", "M", "Z", "_", "+", ":", "?", "&", "@", "#", "%", "~", "!"):
+        assert model.ascii_needs_shift(ord(ch)) is True, f"expected shift for {ch!r}"
+    for ch in ("a", "m", "z", ".", "/", "0", "9", "-", "=", ";", ",", " "):
+        assert model.ascii_needs_shift(ord(ch)) is False, f"unexpected shift for {ch!r}"
+
     golden_targets = ((1080, 2340, 720), (540, 1170, 360))
     for sw, sh, sc in golden_targets:
         panel = model.panel_rect(sw, sh, sc)
@@ -558,6 +574,9 @@ def main():
         ("M12_dismiss_does_not_hide", "widgets", "if gfx2d.rect_contains_pt(osk_topbar_dismiss_rect(b0, key_gap), x_px, y_px) {\n        state.visible = false;", "if gfx2d.rect_contains_pt(osk_topbar_dismiss_rect(b0, key_gap), x_px, y_px) {\n        state.visible = true;"),
         ("M13_shift_no_upper", "widgets", "OskLayer.Lower => { state.layer = OskLayer.Upper; }", "OskLayer.Lower => { state.layer = OskLayer.Lower; }"),
         ("M14_runtime_missing_osk_guard", "runtime", "if !is_lock_screen_active(rt) && widgets.osk_effective_visible(&rt.osk, rt.view_model.show_permission_sheet) {", "if !is_lock_screen_active(rt) && rt.osk.visible {"),
+        ("M15_shift_missing_colon", "widgets", "58u8 => { return true; }", "58u8 => { return false; }"),
+        ("M16_shift_missing_upper_range", "widgets", "if ch >= 65u8 && ch <= 90u8 {", "if false {"),
+        ("M17_shift_marks_slash", "widgets", "33u8 => { return true; }", "33u8 => { return true; }\n        47u8 => { return true; }"),
     ]
 
     killed = 0

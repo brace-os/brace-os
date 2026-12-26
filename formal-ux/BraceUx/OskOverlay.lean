@@ -551,4 +551,23 @@ theorem oskHitTest_deterministic (visible showPermissionSheet : Bool)
   rw [h1] at h2
   injection h2
 
+def oskAsciiNeedsShift (ch : Nat) : Bool :=
+  if 65 ≤ ch ∧ ch ≤ 90 then true
+  else if ch = 95 ∨ ch = 43 ∨ ch = 58 ∨ ch = 63 ∨ ch = 38 ∨
+      ch = 64 ∨ ch = 35 ∨ ch = 37 ∨ ch = 126 ∨ ch = 33 then true
+  else false
+
+theorem oskAsciiNeedsShift_colon_and_upper :
+    oskAsciiNeedsShift 58 = true ∧
+    oskAsciiNeedsShift 65 = true ∧
+    oskAsciiNeedsShift 90 = true := by
+  decide
+
+theorem oskAsciiNeedsShift_false_for_lower_and_slash_dot :
+    oskAsciiNeedsShift 97 = false ∧
+    oskAsciiNeedsShift 122 = false ∧
+    oskAsciiNeedsShift 47 = false ∧
+    oskAsciiNeedsShift 46 = false := by
+  decide
+
 end BraceUx

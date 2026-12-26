@@ -1843,7 +1843,19 @@ def run_wayland_protocol_tests(mods, ev_out, opt_none, opt_some):
     wl.call("wl_set_output_dims", [srv, 720, 1600, 2, 120000])
 
     reg_res = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(ww.consts["WL_DISPLAY_ID"], ww.consts["WL_DISPLAY_GET_REGISTRY"], [2]), opt_none, 0, 0, 100, ev_out])
-    assert reg_res.tag == "Ok" and reg_res.value["emitted_event_bytes"] >= 200
+    assert reg_res.tag == "Ok" and reg_res.value["emitted_event_bytes"] == 288, f"expected 8 globals (288 bytes), got {reg_res.value}"
+    reg_bytes = bytes(ev_out[:reg_res.value["emitted_event_bytes"]])
+    for expected_global in (
+        b"wl_compositor\x00",
+        b"wl_shm\x00",
+        b"xdg_wm_base\x00",
+        b"wl_seat\x00",
+        b"wl_output\x00",
+        b"wl_subcompositor\x00",
+        b"wl_data_device_manager\x00",
+        b"zwp_text_input_manager_v3\x00",
+    ):
+        assert expected_global in reg_bytes, f"missing global {expected_global!r}"
 
     for gname, ver, nid in (
         (wl.consts["GLOBAL_NAME_WL_COMPOSITOR"], 4, 10),
@@ -2256,6 +2268,140 @@ def run_wayland_toolkit_opcode_tests(mods, ev_out, opt_none, opt_some):
     assert km_ok.tag == "Ok" and km_ok.value == wl.consts["MINIMAL_XKB_KEYMAP_LEN"]
     assert bytes(full_km[:12]) == b"xkb_keymap {" and full_km[km_ok.value - 1] == 0
 
+    run_text_input_and_atomic_scanout_tests(mods, ev_out, opt_none, opt_some)
+
+
+def run_text_input_and_atomic_scanout_tests(mods, ev_out, opt_none, opt_some):
+    bs = mods["brace_shell"]
+    ww = mods["wayland_wire"]
+    wl = mods["wl_shm"]
+    cb = mods["compositor_blit"]
+
+    ws = bs.call("shell_init", [128, 128, 512])
+    srv = wl.call("wl_server_init", [])
+    assert bs.call("register_domain", [ws, 1, 9001, 1]).tag == "Ok"
+    assert bs.call("register_domain", [ws, 2, 9002, 1]).tag == "Ok"
+
+    for dom in (1, 2):
+        assert wl.call("wl_dispatch_wire_msg", [srv, ws, dom, make_wl_msg(ww.consts["WL_DISPLAY_ID"], ww.consts["WL_DISPLAY_GET_REGISTRY"], [2]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+        assert wl.call("wl_dispatch_wire_msg", [srv, ws, dom, make_wl_bind_msg(2, wl.consts["GLOBAL_NAME_WL_COMPOSITOR"], b"wl_compositor", 4, 10), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+        assert wl.call("wl_dispatch_wire_msg", [srv, ws, dom, make_wl_bind_msg(2, wl.consts["GLOBAL_NAME_WL_SEAT"], b"wl_seat", 5, 13), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+        assert wl.call("wl_dispatch_wire_msg", [srv, ws, dom, make_wl_bind_msg(2, wl.consts["GLOBAL_NAME_ZWP_TEXT_INPUT_MANAGER_V3"], b"zwp_text_input_manager_v3", 1, 17), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+        assert wl.call("wl_dispatch_wire_msg", [srv, ws, dom, make_wl_msg(10, ww.consts["WL_COMPOSITOR_CREATE_SURFACE"], [20]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 2, make_wl_bind_msg(2, wl.consts["GLOBAL_NAME_WL_SEAT"], b"wl_seat", 5, 99), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    xd_seat = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(17, ww.consts["ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT"], [80, 99]), opt_none, 0, 0, 100, ev_out])
+    assert xd_seat.tag == "Err" and xd_seat.value.tag == "SurfaceDomainMismatch", f"cross-domain seat must fail: {xd_seat}"
+    wrong_seat_kind = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(17, ww.consts["ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT"], [80, 10]), opt_none, 0, 0, 100, ev_out])
+    assert wrong_seat_kind.tag == "Err" and wrong_seat_kind.value.tag == "SurfaceDomainMismatch", f"non-seat object must fail: {wrong_seat_kind}"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(17, ww.consts["ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT"], [80, 13]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 2, make_wl_msg(17, ww.consts["ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT"], [81, 13]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+
+    def make_surrounding_msg(obj_id, text_bytes, cursor, anchor, override_str_len=None):
+        raw = text_bytes + b"\x00"
+        pad = (4 - (len(raw) & 3)) & 3
+        padded = raw + (b"\x00" * pad)
+        slen = len(raw) if override_str_len is None else override_str_len
+        payload = struct_u32(slen) + padded + struct_u32(cursor & 0xFFFFFFFF) + struct_u32(anchor & 0xFFFFFFFF)
+        size = 8 + len(payload)
+        hdr = struct_u32(obj_id) + struct_u32(((size & 0xFFFF) << 16) | ww.consts["ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT"])
+        return list(hdr + payload)
+
+    def struct_u32(v):
+        return bytes((v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF))
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_surrounding_msg(80, b"https://a", 9, 9), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    bad_surr = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_surrounding_msg(80, b"hi", 1, 1, override_str_len=64), opt_none, 0, 0, 100, ev_out])
+    assert bad_surr.tag == "Err" and bad_surr.value.tag == "WireTruncated"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE"], [1]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE"], [1, 2]), opt_none, 0, 0, 100, ev_out]).tag == "Err"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE"], [0, ww.consts["ZWP_TEXT_INPUT_V3_PURPOSE_URL"]]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE"], [0]), opt_none, 0, 0, 100, ev_out]).tag == "Err"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE"], [4, 8, 2, 16]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    bad_cur = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE"], [4, 8, -1, 16]), opt_none, 0, 0, 100, ev_out])
+    assert bad_cur.tag == "Err" and bad_cur.value.tag == "InvalidGeometry"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_ENABLE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    unfocused_commit = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_COMMIT"], []), opt_none, 0, 0, 100, ev_out])
+    assert unfocused_commit.tag == "Err" and unfocused_commit.value.tag == "SurfaceDomainMismatch", "unfocused text_input commit must fail"
+    assert srv["ime_osk_requested"] is False
+
+    assert wl.call("wl_set_focus_surface", [srv, 1, 20]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 2, make_wl_msg(81, ww.consts["ZWP_TEXT_INPUT_V3_ENABLE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    other_dom_commit = wl.call("wl_dispatch_wire_msg", [srv, ws, 2, make_wl_msg(81, ww.consts["ZWP_TEXT_INPUT_V3_COMMIT"], []), opt_none, 0, 0, 100, ev_out])
+    assert other_dom_commit.tag == "Err" and other_dom_commit.value.tag == "SurfaceDomainMismatch", "unfocused domain 2 text_input commit must fail"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_COMMIT"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert srv["ime_osk_requested"] is True
+    assert srv["ime_active_domain_id"] == 1 and srv["ime_active_obj_id"] == 80
+    assert wl.call("wl_ime_content_purpose", [srv]) == ww.consts["ZWP_TEXT_INPUT_V3_PURPOSE_URL"]
+    assert wl.call("wl_ime_osk_effective_visible", [srv, ws, False]) is True
+    assert wl.call("wl_ime_osk_effective_visible", [srv, ws, True]) is False, "permission sheet must suppress IME OSK"
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(80, ww.consts["ZWP_TEXT_INPUT_V3_DESTROY"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert srv["ime_osk_requested"] is False
+    assert wl.call("wl_ime_osk_effective_visible", [srv, ws, False]) is False, "destroy must auto-hide IME OSK"
+    assert wl.call("wl_ime_content_purpose", [srv]) == 0
+
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(17, ww.consts["ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT"], [82, 13]), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(82, ww.consts["ZWP_TEXT_INPUT_V3_ENABLE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(82, ww.consts["ZWP_TEXT_INPUT_V3_COMMIT"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_ime_osk_effective_visible", [srv, ws, False]) is True
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(82, ww.consts["ZWP_TEXT_INPUT_V3_DISABLE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(82, ww.consts["ZWP_TEXT_INPUT_V3_COMMIT"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert srv["ime_osk_requested"] is False and wl.call("wl_ime_osk_effective_visible", [srv, ws, False]) is False
+    bs.call("shell_set_private_space_lock", [ws, True, 1])
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(82, ww.consts["ZWP_TEXT_INPUT_V3_ENABLE"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    locked_commit_shell = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(82, ww.consts["ZWP_TEXT_INPUT_V3_COMMIT"], []), opt_none, 0, 0, 100, ev_out])
+    assert locked_commit_shell.tag == "Err" and locked_commit_shell.value.tag == "SurfaceDomainMismatch", "shell-locked domain must reject text_input commit"
+    bs.call("shell_set_private_space_lock", [ws, False, 0])
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(82, ww.consts["ZWP_TEXT_INPUT_V3_COMMIT"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+    assert wl.call("wl_ime_osk_effective_visible", [srv, ws, False]) is True
+    wl.call("wl_set_private_locked_domain", [srv, 1])
+    assert srv["ime_osk_requested"] is False and wl.call("wl_ime_osk_effective_visible", [srv, ws, False]) is False
+    bs.call("shell_set_private_space_lock", [ws, True, 1])
+    locked_commit = wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(82, ww.consts["ZWP_TEXT_INPUT_V3_COMMIT"], []), opt_none, 0, 0, 100, ev_out])
+    assert locked_commit.tag == "Err" and locked_commit.value.tag == "SurfaceDomainMismatch"
+    wl.call("wl_clear_ime_osk_request", [srv])
+    assert wl.call("wl_dispatch_wire_msg", [srv, ws, 1, make_wl_msg(17, ww.consts["ZWP_TEXT_INPUT_MANAGER_V3_DESTROY"], []), opt_none, 0, 0, 100, ev_out]).tag == "Ok"
+
+    backbuf = [0xAA112233, 0xFF445566, 0x12778899, 0x00ABCDEF]
+    scanout_fb = [0x00010101, 0x00020202, 0x00030303, 0x00040404]
+    prior = list(scanout_fb)
+    unsealed_frame = StvStruct({
+        "bg_rendered": True,
+        "surfaces_composited": True,
+        "osk_considered": True,
+        "hud_z1000_sealed": False,
+        "pixel_count": 4,
+    })
+    rej_unsealed = cb.call("present_atomic_backbuffer", [unsealed_frame, backbuf, scanout_fb])
+    assert rej_unsealed.tag == "Err" and rej_unsealed.value.tag == "UnauthorizedZLevel", "unsealed HUD must fail atomic present"
+    assert scanout_fb == prior, "failed atomic present must not mutate scanout_fb"
+
+    short_frame = StvStruct({
+        "bg_rendered": True,
+        "surfaces_composited": True,
+        "osk_considered": True,
+        "hud_z1000_sealed": True,
+        "pixel_count": 8,
+    })
+    rej_short = cb.call("present_atomic_backbuffer", [short_frame, backbuf, scanout_fb])
+    assert rej_short.tag == "Err" and rej_short.value.tag == "InvalidGeometry"
+    assert scanout_fb == prior
+
+    sealed_frame = StvStruct({
+        "bg_rendered": True,
+        "surfaces_composited": True,
+        "osk_considered": True,
+        "hud_z1000_sealed": True,
+        "pixel_count": 4,
+    })
+    ok_present = cb.call("present_atomic_backbuffer", [sealed_frame, backbuf, scanout_fb])
+    assert ok_present.tag == "Ok" and ok_present.value == 4
+    assert scanout_fb == [0x00112233, 0x00445566, 0x00778899, 0x00ABCDEF]
+
 
 MUTANTS = [
     (
@@ -2437,6 +2583,42 @@ MUTANTS = [
         "wl_shm",
         "                if pw <= 0i32 || ph <= 0i32 {\n                    return Result.Err(WlShmError.InvalidGeometry);\n                }",
         "                if false {\n                    return Result.Err(WlShmError.InvalidGeometry);\n                }",
+    ),
+    (
+        "M31_bypass_text_input_seat_check",
+        "wl_shm",
+        "                let new_id = read_u32_wire(msg, 8usize, msg_len)?;\n                let seat_id = read_u32_wire(msg, 12usize, msg_len)?;\n                verify_domain_seat(srv, domain_id, seat_id)?;",
+        "                let new_id = read_u32_wire(msg, 8usize, msg_len)?;\n                let seat_id = read_u32_wire(msg, 12usize, msg_len)?;",
+    ),
+    (
+        "M32_bypass_text_input_focus_check",
+        "wl_shm",
+        "                if srv.focused_domain_id == 0u32 || srv.focused_domain_id != domain_id {\n                    return Result.Err(WlShmError.SurfaceDomainMismatch);\n                }\n                if srv.text_inputs[ti_idx].has_pending_toggle {",
+        "                if false {\n                    return Result.Err(WlShmError.SurfaceDomainMismatch);\n                }\n                if srv.text_inputs[ti_idx].has_pending_toggle {",
+    ),
+    (
+        "M33_bypass_ime_permission_sheet_suppression",
+        "wl_shm",
+        "pub fn wl_ime_osk_effective_visible(\n    srv: &WlShmServerState,\n    ws: &brace_shell.ShellWorkspace,\n    show_permission_sheet: bool,\n) -> bool {\n    if show_permission_sheet {\n        return false;\n    }",
+        "pub fn wl_ime_osk_effective_visible(\n    srv: &WlShmServerState,\n    ws: &brace_shell.ShellWorkspace,\n    show_permission_sheet: bool,\n) -> bool {\n    if false {\n        return false;\n    }",
+    ),
+    (
+        "M34_bypass_text_input_destroy_clear",
+        "wl_shm",
+        "            if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_DESTROY {\n                if srv.ime_active_domain_id == domain_id && srv.ime_active_obj_id == hdr.object_id {\n                    wl_clear_ime_osk_request(srv);\n                }",
+        "            if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_DESTROY {\n                if false {\n                    wl_clear_ime_osk_request(srv);\n                }",
+    ),
+    (
+        "M35_bypass_scanout_hud_sealed_check",
+        "compositor_blit",
+        "    if !(gate.bg_rendered && gate.surfaces_composited && gate.osk_considered && gate.hud_z1000_sealed) {\n        return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);\n    }",
+        "    if !(gate.bg_rendered && gate.surfaces_composited && gate.osk_considered) {\n        return Result.Err(brace_shell.ShellError.UnauthorizedZLevel);\n    }",
+    ),
+    (
+        "M36_bypass_text_input_commit_lock_check",
+        "wl_shm",
+        "            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_COMMIT {\n                if domain_id != 0u32 && (domain_id == srv.private_locked_domain || brace_shell.shell_is_domain_locked(ws, domain_id)) {\n                    return Result.Err(WlShmError.SurfaceDomainMismatch);\n                }",
+        "            } else if hdr.opcode == wayland_wire.ZWP_TEXT_INPUT_V3_COMMIT {\n                if false {\n                    return Result.Err(WlShmError.SurfaceDomainMismatch);\n                }",
     ),
 ]
 
