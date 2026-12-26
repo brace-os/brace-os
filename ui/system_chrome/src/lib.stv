@@ -187,7 +187,7 @@ pub fn render_status_bar_and_privacy_capsule_z1000(
         let halo_pad = widgets.dp_min(surf, 4i32, 1i32);
         let halo_r = gfx2d.rect_i32(cap_r.x -| halo_pad, cap_r.y -| halo_pad, cap_r.w +| (halo_pad *| 2i32), cap_r.h +| (halo_pad *| 2i32));
         gfx2d.fill_rrect_aa(fb, surf, halo_r, rad +| halo_pad, gfx2d.with_alpha(tok.success, 72u8));
-        gfx2d.fill_rrect_aa(fb, surf, cap_r, rad, gfx2d.rgb(4u8, 12u8, 10u8));
+        gfx2d.fill_rrect_aa(fb, surf, cap_r, rad, gfx2d.rgb(30u8, 38u8, 35u8));
         gfx2d.stroke_rrect_aa(fb, surf, cap_r, rad, stroke_w, tok.success);
 
         let dot_r = widgets.dp_min(surf, 4i32, 2i32);
@@ -216,11 +216,11 @@ pub fn render_status_bar_and_privacy_capsule_z1000(
             let st_p = typography.style_for_role(surf, typography.FontRole.MonoBadge, tok.success);
             let _ = typography.draw_text_aligned(fb, surf, lbl_r, lbl_txt, st_p, typography.TextAlign.Left);
             let lens_cx = (cap_r.x +| cap_r.w) -| widgets.dp_min(surf, 14i32, 8i32);
-            gfx2d.fill_circle_aa(fb, surf, lens_cx, cap_cy, widgets.dp_min(surf, 6i32, 3i32), gfx2d.rgb(10u8, 28u8, 22u8));
+            gfx2d.fill_circle_aa(fb, surf, lens_cx, cap_cy, widgets.dp_min(surf, 6i32, 3i32), gfx2d.rgb(38u8, 52u8, 42u8));
             gfx2d.fill_circle_aa(fb, surf, lens_cx, cap_cy, widgets.dp_min(surf, 3i32, 2i32), tok.success);
         }
     } else if model.kill_switch_latched {
-        gfx2d.fill_rrect_aa(fb, surf, cap_r, rad, gfx2d.rgb(20u8, 6u8, 12u8));
+        gfx2d.fill_rrect_aa(fb, surf, cap_r, rad, gfx2d.rgb(46u8, 30u8, 36u8));
         gfx2d.stroke_rrect_aa(fb, surf, cap_r, rad, stroke_w, tok.error);
         let dot_cx = cap_r.x +| widgets.dp_min(surf, 16i32, 8i32);
         gfx2d.fill_circle_aa(fb, surf, dot_cx, cap_cy, widgets.dp_min(surf, 4i32, 2i32), tok.error);
@@ -228,7 +228,7 @@ pub fn render_status_bar_and_privacy_capsule_z1000(
         let st_rf = typography.style_for_role(surf, typography.FontRole.MonoBadge, tok.error);
         let _ = typography.draw_text_aligned(fb, surf, txt_r, "RF OFF · KILL", st_rf, typography.TextAlign.Center);
     } else if model.alert_active {
-        gfx2d.fill_rrect_aa(fb, surf, cap_r, rad, gfx2d.rgb(20u8, 14u8, 4u8));
+        gfx2d.fill_rrect_aa(fb, surf, cap_r, rad, gfx2d.rgb(46u8, 39u8, 28u8));
         gfx2d.stroke_rrect_aa(fb, surf, cap_r, rad, stroke_w, tok.warning);
         let dot_cx = cap_r.x +| widgets.dp_min(surf, 16i32, 8i32);
         gfx2d.fill_circle_aa(fb, surf, dot_cx, cap_cy, widgets.dp_min(surf, 4i32, 2i32), tok.warning);
@@ -236,11 +236,11 @@ pub fn render_status_bar_and_privacy_capsule_z1000(
         let st_al = typography.style_for_role(surf, typography.FontRole.MonoBadge, tok.warning);
         let _ = typography.draw_text_aligned(fb, surf, txt_r, "SYSTEM ALERT", st_al, typography.TextAlign.Center);
     } else {
-        gfx2d.fill_rrect_aa(fb, surf, cap_r, rad, gfx2d.rgb(4u8, 6u8, 11u8));
-        gfx2d.stroke_rrect_aa(fb, surf, cap_r, rad, widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgba(148u8, 163u8, 184u8, 48u8));
+        gfx2d.fill_rrect_aa(fb, surf, cap_r, rad, gfx2d.rgb(32u8, 37u8, 46u8));
+        gfx2d.stroke_rrect_aa(fb, surf, cap_r, rad, widgets.dp_min(surf, 1i32, 1i32), gfx2d.rgba(216u8, 222u8, 233u8, 52u8));
         let lens_cx = cap_r.x +| (cap_r.w / 2i32);
-        gfx2d.fill_circle_aa(fb, surf, lens_cx, cap_cy, widgets.dp_min(surf, 7i32, 3i32), gfx2d.rgb(12u8, 18u8, 30u8));
-        gfx2d.fill_circle_aa(fb, surf, lens_cx, cap_cy, widgets.dp_min(surf, 3i32, 2i32), gfx2d.rgb(34u8, 56u8, 92u8));
+        gfx2d.fill_circle_aa(fb, surf, lens_cx, cap_cy, widgets.dp_min(surf, 7i32, 3i32), gfx2d.rgb(46u8, 54u8, 68u8));
+        gfx2d.fill_circle_aa(fb, surf, lens_cx, cap_cy, widgets.dp_min(surf, 3i32, 2i32), gfx2d.rgb(94u8, 129u8, 172u8));
     }
 
     let ic_h = widgets.dp_min(surf, 14i32, 9i32);
@@ -250,7 +250,7 @@ pub fn render_status_bar_and_privacy_capsule_z1000(
     let bat_col = if model.longevity_cap_80 then tok.success else tok.base_content;
     icons.draw_icon(fb, surf, icons.IconId.BatteryLongevity, gfx2d.rect_i32(rx, cap_cy -| (ic_h / 2i32), bat_w, ic_h), bat_col, tok.success);
     rx = rx -| gap -| ic_h;
-    let dim_col = gfx2d.rgba(148u8, 163u8, 184u8, 86u8);
+    let dim_col = gfx2d.rgba(216u8, 222u8, 233u8, 86u8);
     let cell_col = if model.cell_bars > 0u8 && !model.kill_switch_latched then tok.base_content else dim_col;
     icons.draw_icon(fb, surf, icons.IconId.CellularBars, gfx2d.rect_i32(rx, cap_cy -| (ic_h / 2i32), ic_h, ic_h), cell_col, tok.accent);
     rx = rx -| gap -| ic_h;
@@ -272,35 +272,35 @@ fn draw_lock_notif_card(
     let chip_d = widgets.dp_min(surf, 38i32, 22i32);
     let chip_r = gfx2d.rect_i32(r.x +| pad, r.y +| ((r.h -| chip_d) / 2i32), chip_d, chip_d);
     let mut icon = icons.IconId.BraceShield;
-    let mut c_top = tok.secondary;
-    let mut c_bot = gfx2d.rgb(67u8, 56u8, 202u8);
+    let mut c_top = gfx2d.rgb(164u8, 126u8, 156u8);
+    let mut c_bot = gfx2d.rgb(122u8, 88u8, 116u8);
     let mut title = "Private Space Sealed";
     let mut body = "Zero network traffic while locked";
     if private_redacted {
         if idx >= 1u32 {
             icon = icons.IconId.LockClosed;
-            c_top = tok.primary;
-            c_bot = gfx2d.rgb(37u8, 99u8, 235u8);
+            c_top = gfx2d.rgb(129u8, 161u8, 193u8);
+            c_bot = gfx2d.rgb(94u8, 129u8, 172u8);
             title = "Encrypted Notification";
             body = "Content redacted until unlock";
         }
     } else {
         if idx == 0u32 {
             icon = icons.IconId.BraceShield;
-            c_top = tok.success;
-            c_bot = gfx2d.rgb(5u8, 120u8, 87u8);
+            c_top = gfx2d.rgb(143u8, 172u8, 120u8);
+            c_bot = gfx2d.rgb(104u8, 132u8, 84u8);
             title = "Security Monitor";
             body = "SMMUv3 zero-copy audit passed";
         } else if idx == 1u32 {
             icon = icons.IconId.PhoneHandset;
-            c_top = tok.primary;
-            c_bot = gfx2d.rgb(37u8, 99u8, 235u8);
+            c_top = gfx2d.rgb(129u8, 161u8, 193u8);
+            c_bot = gfx2d.rgb(94u8, 129u8, 172u8);
             title = "Messaging Vault";
             body = "ML-KEM-1024 session rotated";
         } else {
             icon = icons.IconId.BatteryLongevity;
-            c_top = tok.accent;
-            c_bot = gfx2d.rgb(14u8, 116u8, 144u8);
+            c_top = gfx2d.rgb(136u8, 192u8, 208u8);
+            c_bot = gfx2d.rgb(94u8, 144u8, 162u8);
             title = "Battery Guard";
             body = "80% longevity cap active";
         }
@@ -309,7 +309,7 @@ fn draw_lock_notif_card(
     gfx2d.fill_linear_gradient_v(fb, surf, chip_r, c_top, c_bot, c_rad);
     gfx2d.draw_specular_top_edge(fb, surf, chip_r, c_rad, gfx2d.rgba(255u8, 255u8, 255u8, 92u8));
     let ic_sz = widgets.dp_min(surf, 18i32, 10i32);
-    icons.draw_icon(fb, surf, icon, gfx2d.rect_i32(chip_r.x +| ((chip_d -| ic_sz) / 2i32), chip_r.y +| ((chip_d -| ic_sz) / 2i32), ic_sz, ic_sz), gfx2d.rgb(248u8, 250u8, 252u8), gfx2d.rgb(226u8, 232u8, 240u8));
+    icons.draw_icon(fb, surf, icon, gfx2d.rect_i32(chip_r.x +| ((chip_d -| ic_sz) / 2i32), chip_r.y +| ((chip_d -| ic_sz) / 2i32), ic_sz, ic_sz), gfx2d.rgb(236u8, 239u8, 244u8), gfx2d.rgb(216u8, 222u8, 233u8));
     let tx = chip_r.x +| chip_d +| widgets.dp_min(surf, 12i32, 4i32);
     let tw = (r.x +| r.w) -| pad -| tx;
     let st_t = typography.style_for_role(surf, typography.FontRole.LabelBold, tok.base_content);
@@ -344,7 +344,7 @@ pub fn render_lock_screen(
     let mut clk: [u8; 5] = [48u8; 5];
     format_clock_5(status.hour, status.minute, &mut clk);
     let st_clk = typography.style_for_role(surf, typography.FontRole.DisplayClock, tok.base_content);
-    let st_clk_sh = typography.style_for_role(surf, typography.FontRole.DisplayClock, gfx2d.rgba(96u8, 165u8, 250u8, 72u8));
+    let st_clk_sh = typography.style_for_role(surf, typography.FontRole.DisplayClock, gfx2d.rgba(94u8, 129u8, 172u8, 76u8));
     let clk_box = gfx2d.rect_i32(0i32, widgets.dp_min(surf, 108i32, 52i32), sw, st_clk.size_px +| widgets.dp_min(surf, 10i32, 4i32));
     widgets.draw_bytes_centered(fb, surf, gfx2d.rect_i32(0i32, clk_box.y +| widgets.dp_min(surf, 3i32, 1i32), sw, clk_box.h), &clk, 5usize, st_clk_sh);
     widgets.draw_bytes_centered(fb, surf, clk_box, &clk, 5usize, st_clk);
@@ -430,13 +430,13 @@ pub fn render_quick_settings_shade_z500_ex(
     let sw = widgets.surf_dim_i32(surf.width);
     let sh = widgets.surf_dim_i32(surf.height);
     let dim_a = ((p * 232u32) / 1000u32) as% u8;
-    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, 0i32, sw, sh), 0i32, gfx2d.rgba(6u8, 9u8, 15u8, dim_a));
+    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(0i32, 0i32, sw, sh), 0i32, gfx2d.rgba(28u8, 33u8, 42u8, dim_a));
 
     let inv = 1000u32 - p;
     let y_off = -((((sh as i64) * (inv as i64)) / 1000i64) as% i32);
     let sheet_h = sh -| widgets.dp_min(surf, 10i32, 4i32);
     let sheet_r = gfx2d.rect_i32(0i32, y_off, sw, sheet_h);
-    gfx2d.fill_linear_gradient_v(fb, surf, sheet_r, tok.base_100, gfx2d.rgb(7u8, 10u8, 16u8), widgets.dp_min(surf, 28i32, 10i32));
+    gfx2d.fill_linear_gradient_v(fb, surf, sheet_r, tok.base_100, gfx2d.rgb(36u8, 41u8, 51u8), widgets.dp_min(surf, 28i32, 10i32));
 
     let gutter = widgets.dp_min(surf, 16i32, 6i32);
     let st_eyebrow = typography.style_for_role(surf, typography.FontRole.MonoBadge, if radio.kill_switch_latched then tok.error else tok.success);
@@ -479,12 +479,12 @@ pub fn render_quick_settings_shade_z500_ex(
     let chip_d = widgets.dp_min(surf, 38i32, 22i32);
     let chip_r = gfx2d.rect_i32(sec_r.x +| widgets.dp_min(surf, 14i32, 6i32), sec_r.y +| ((sec_r.h -| chip_d) / 2i32), chip_d, chip_d);
     let c_rad = (chip_d *| 29i32) / 100i32;
-    let badge_top = if radio.kill_switch_latched then tok.warning else tok.success;
-    let badge_bot = if radio.kill_switch_latched then gfx2d.rgb(180u8, 83u8, 9u8) else gfx2d.rgb(5u8, 120u8, 87u8);
+    let badge_top = if radio.kill_switch_latched then gfx2d.rgb(214u8, 176u8, 108u8) else gfx2d.rgb(143u8, 172u8, 120u8);
+    let badge_bot = if radio.kill_switch_latched then gfx2d.rgb(158u8, 118u8, 62u8) else gfx2d.rgb(104u8, 132u8, 84u8);
     gfx2d.fill_linear_gradient_v(fb, surf, chip_r, badge_top, badge_bot, c_rad);
     gfx2d.draw_specular_top_edge(fb, surf, chip_r, c_rad, gfx2d.rgba(255u8, 255u8, 255u8, 92u8));
     let ic_sz = widgets.dp_min(surf, 19i32, 11i32);
-    icons.draw_icon(fb, surf, icons.IconId.BraceShield, gfx2d.rect_i32(chip_r.x +| ((chip_d -| ic_sz) / 2i32), chip_r.y +| ((chip_d -| ic_sz) / 2i32), ic_sz, ic_sz), gfx2d.rgb(248u8, 250u8, 252u8), gfx2d.rgb(226u8, 232u8, 240u8));
+    icons.draw_icon(fb, surf, icons.IconId.BraceShield, gfx2d.rect_i32(chip_r.x +| ((chip_d -| ic_sz) / 2i32), chip_r.y +| ((chip_d -| ic_sz) / 2i32), ic_sz, ic_sz), gfx2d.rgb(236u8, 239u8, 244u8), gfx2d.rgb(216u8, 222u8, 233u8));
     let stx = chip_r.x +| chip_d +| widgets.dp_min(surf, 12i32, 5i32);
     let stw = (sec_r.x +| sec_r.w) -| stx -| widgets.dp_min(surf, 14i32, 5i32);
     let st_l1 = typography.style_for_role(surf, typography.FontRole.LabelBold, tok.base_content);
@@ -498,7 +498,7 @@ pub fn render_quick_settings_shade_z500_ex(
     let gh = widgets.dp_min(surf, 5i32, 3i32);
     let gx = (sw -| gw) / 2i32;
     let gy = y_off +| ui_kit.canonical_shade_dismiss_y(surf) +| widgets.dp_min(surf, 40i32, 18i32);
-    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(gx, gy, gw, gh), gh / 2i32, gfx2d.rgba(241u8, 245u8, 249u8, 200u8));
+    gfx2d.fill_rrect_aa(fb, surf, gfx2d.rect_i32(gx, gy, gw, gh), gh / 2i32, gfx2d.rgba(236u8, 239u8, 244u8, 200u8));
 }
 
 pub fn render_quick_settings_shade_z500(
